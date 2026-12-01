@@ -22,8 +22,11 @@ pub mod host;
 mod interfaces;
 pub mod select;
 mod socket;
+mod stun;
 pub(crate) mod tls;
+mod upnp;
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
@@ -35,38 +38,105 @@ pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
 pub(crate) use socket::bind;
 
-/// 问路由用的公网地址（[`route_ip`]：UDP 的 connect 不发包，哪个公网地址都行）
-const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53);
+/// 问路由用的国内公网地址（阿里 DNS，避免海外代理/TUN 分流污染；UDP connect 不发包）
+const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 53);
 const PUBLIC_V6: SocketAddr = SocketAddr::new(
-    IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
+    IpAddr::V6(Ipv6Addr::new(0x2400, 0x3200, 0, 0, 0, 0, 0, 1)),
     53,
 );
 
-/// 每轮交换的候选地址包含中转看到的地址、系统选出的出口地址，以及其他活动网卡上的地址。
-/// 中转观察到的保留 NAT 映射端口，所有本地地址用同一个 QUIC socket 的端口。
+/// 每轮交换的候选地址按穿透成功率从高到低排布（最多 [`MAX_DIRECT_ADDRS`] 个）：
+/// 1. 公网 IPv6（STUN 双栈反射 + 路由出口）：绕开 CGNAT / NAT4，直连首选；
+/// 2. 经 UPnP IGD 映射的 Full Cone 公网 IPv4、中转服务器观测地址、多线国内 STUN 反射 IPv4；
+/// 3. 路由出口、Tailscale 等 Mesh 组网地址与物理局域网网卡（过滤代理 TUN 与容器虚拟网卡）；
+/// 4. 顺序对称型 NAT 端口步长预测与多出口 IP 池邻近地址预测（仅在检测到对应 NAT 规律时附加）。
 pub(crate) async fn candidates(
     endpoint: &Endpoint,
+    punch: &Punch,
     relay: &Connection,
     observed: SocketAddr,
     round: u32,
 ) -> Vec<SocketAddr> {
-    let mut out = vec![canonical(observed)];
+    let observed = canonical(observed);
     let Ok(local) = endpoint.local_addr() else {
-        return out;
+        return vec![observed];
     };
-    for to in [canonical(relay.remote_address()), PUBLIC_V4, PUBLIC_V6] {
+    let relay_addr = canonical(relay.remote_address());
+    let is_loopback = relay_addr.ip().is_loopback() || observed.ip().is_loopback();
+
+    // 并发执行双栈 STUN 探测、UPnP IGD 端口映射、活动网卡枚举（本地回环测试跳过外部网络探测）
+    let (stun_res, upnp_addr, ifaces) = if is_loopback {
+        (stun::ProbeResult::default(), None, interfaces::enumerate().await)
+    } else {
+        tokio::join!(
+            stun::probe(punch, endpoint, observed),
+            upnp::try_map_udp(local.port()),
+            interfaces::enumerate(),
+        )
+    };
+
+    let mut out = Vec::with_capacity(MAX_DIRECT_ADDRS);
+    let mut push_unique = |a: SocketAddr| {
+        let a = canonical(a);
+        if a.port() != 0 && usable_ip(a.ip()) && !(a.is_ipv6() && local.is_ipv4()) && !out.contains(&a) {
+            out.push(a);
+        }
+    };
+
+    // 1. 公网 IPv6 最高优先级（无 NAT，跨运营商也能秒通）
+    for a in &stun_res.public_v6 {
+        push_unique(*a);
+    }
+    if local.is_ipv6()
+        && let Some(IpAddr::V6(v6)) = route_ip(PUBLIC_V6)
+        && stun::is_global_v6(v6)
+    {
+        push_unique(SocketAddr::new(IpAddr::V6(v6), local.port()));
+    }
+    if let SocketAddr::V6(v6) = observed
+        && stun::is_global_v6(*v6.ip())
+    {
+        push_unique(observed);
+    }
+
+    // 2. UPnP Full Cone 映射 + 中转观测地址 + 国内多线 STUN 反射 IPv4
+    if let Some(mapped) = upnp_addr {
+        push_unique(mapped);
+    }
+    push_unique(observed);
+    for a in &stun_res.public_v4 {
+        push_unique(*a);
+    }
+
+    // 3. 系统默认路由出口地址（避开海外目标，减少代理 TUN 干扰）
+    for to in [relay_addr, PUBLIC_V4, PUBLIC_V6] {
         if to.is_ipv6() && local.is_ipv4() {
             continue;
         }
         if let Some(ip) = route_ip(to) {
-            let a = SocketAddr::new(ip, local.port());
-            if !out.contains(&a) {
-                out.push(a);
-            }
+            push_unique(SocketAddr::new(ip, local.port()));
         }
     }
+
+    // 4. 活动网卡补全（为 NAT 预测候选保留少量槽位，同时优先保留公网 IPv6 / Tailscale / 物理 LAN）
+    let reserve = stun_res.predicted_v4.len().min(12);
+    out.truncate(MAX_DIRECT_ADDRS.saturating_sub(reserve));
+    if let Some(ifaces) = ifaces {
+        interfaces::append_with_reserve(&mut out, local, round, &ifaces, reserve);
+    }
+
+    // 5. 附加对称 NAT / 多出口 IP 池预测候选到剩余槽位
+    for a in stun_res.predicted_v4 {
+        if out.len() >= MAX_DIRECT_ADDRS {
+            break;
+        }
+        let a = canonical(a);
+        if a.port() != 0 && usable_ip(a.ip()) && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+
     out.truncate(MAX_DIRECT_ADDRS);
-    interfaces::add(&mut out, local, round).await;
     out
 }
 
@@ -83,10 +153,14 @@ fn route_ip(to: SocketAddr) -> Option<IpAddr> {
     usable_ip(ip).then_some(ip)
 }
 
-/// 可用的单播地址。IPv6 链路本地地址需要接收端自己的网卡作用域，不能直接交换。
+/// 可用的单播地址。排除未指定/组播/广播/IPv6 链路本地，以及代理 TUN 常用的 Fake-IP 网段（198.18.0.0/15）。
 fn usable_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
+        IpAddr::V4(ip) => {
+            let o = ip.octets();
+            let is_fake_ip = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+            !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() || is_fake_ip)
+        }
         IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local()),
     }
 }
@@ -97,20 +171,20 @@ pub(crate) fn canonical(a: SocketAddr) -> SocketAddr {
 }
 
 /// 对方的候选地址里本端用得上的：本端的 socket 说得了的地址族（双栈的两种都行，只有 IPv4 的只要 IPv4），
-/// 不是 0.0.0.0、组播、广播，最多 [`MAX_DIRECT_ADDRS`] 个
+/// 不是 0.0.0.0、组播、广播、代理 Fake-IP，保留发送方优先级去重，最多 [`MAX_DIRECT_ADDRS`] 个
 pub(crate) fn usable(theirs: &[SocketAddr], endpoint: &Endpoint) -> Vec<SocketAddr> {
     let Ok(local) = endpoint.local_addr() else {
         return Vec::new();
     };
-    let mut out: Vec<SocketAddr> = theirs
+    let mut seen = BTreeSet::new();
+    theirs
         .iter()
         .take(MAX_DIRECT_ADDRS)
         .map(|a| canonical(*a))
         .filter(|a| (a.is_ipv4() || local.is_ipv6()) && a.port() != 0)
         .filter(|a| usable_ip(a.ip()))
-        .collect();
-    out.dedup();
-    out
+        .filter(|a| seen.insert(*a))
+        .collect()
 }
 
 #[cfg(test)]

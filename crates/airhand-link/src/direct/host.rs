@@ -31,18 +31,25 @@ use crate::paths::{DatagramSender, Paths};
 use crate::tasks::OwnedTask;
 
 /// 同时最多这么多条还没交给会话的直连（握手中、等控制端的回答到）
-const MAX_ARRIVING: usize = 8;
+const MAX_ARRIVING: usize = 32;
 /// 发了候选地址之后最多等控制端的回答这么久
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// 打洞包每隔这么久发一轮，发这么多轮（之后控制端还在重发 QUIC 的握手包，NAT 上的映射也还在）
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+/// 打洞包每隔这么久发一轮，发这么多轮（首轮 0ms+40ms 双连发抢先打开 NAT3 洞口）
 const PUNCH_EVERY: Duration = Duration::from_millis(100);
-const PUNCHES: usize = 30;
+const PUNCHES: usize = 45;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试
-const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(30)];
+/// 打不通时持续后台静默指数退避重试（绝不永久放弃，网络切换或 NAT 变化后可自动无感升级为直连）
+const RETRY_BACKOFF: [Duration; 6] = [
+    Duration::from_secs(10),
+    Duration::from_secs(25),
+    Duration::from_secs(45),
+    Duration::from_secs(90),
+    Duration::from_secs(180),
+    Duration::from_secs(300),
+];
 
 #[derive(Default)]
 struct HubState {
@@ -117,7 +124,7 @@ impl DirectHub {
     }
 
     fn expect(self: &Arc<Self>, controller: [u8; 32]) -> (mpsc::Receiver<Connection>, Expecting) {
-        let (tx, rx) = mpsc::channel(1);
+        let (tx, rx) = mpsc::channel(4);
         self.state.lock().unwrap().expecting.insert(controller, tx);
         self.expected.notify_waiters();
         (rx, Expecting(self.clone(), controller))
@@ -188,11 +195,11 @@ pub(crate) struct Session {
 pub(crate) async fn run(mut s: Session) {
     s.started.notified().await;
     let mut round = 0;
-    let mut failures = 0;
+    let mut failures: usize = 0;
     loop {
         round += 1;
         let hub = s.link.hub.clone();
-        let ours = candidates(&hub.endpoint, &hub.relay, s.link.observed, round).await;
+        let ours = candidates(&hub.endpoint, &hub.punch, &hub.relay, s.link.observed, round).await;
         debug!(
             session_id = s.session_id,
             round,
@@ -227,20 +234,16 @@ pub(crate) async fn run(mut s: Session) {
             tokio::time::sleep(RETRY_AFTER_LOSS).await;
             continue;
         }
-        // 没连上，或者连上了却用不了：都算没打通，间隔越来越长（不能每轮都当成"通过又断了"，那样会一直重来）
-        let Some(wait) = RETRY_AFTER_FAILURE.get(failures) else {
-            info!(
-                session_id = s.session_id,
-                "no direct path (symmetric NAT or a firewall?), staying on the relay"
-            );
-            return;
-        };
-        failures += 1;
+        // 没连上，或者连上了却用不了：静默指数退避后在后台继续尝试直连，绝不永久放弃
+        let wait = RETRY_BACKOFF[failures.min(RETRY_BACKOFF.len() - 1)];
+        failures = failures.saturating_add(1);
         debug!(
             session_id = s.session_id,
-            round, "no direct path this round"
+            round,
+            retry_in_secs = wait.as_secs(),
+            "no direct path this round, retrying in background"
         );
-        tokio::time::sleep(*wait).await;
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -261,13 +264,18 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     let (mut arrived, _expecting) = hub.expect(answer.cert);
     let addrs = usable(&answer.addrs, &hub.endpoint);
     debug!(session_id = s.session_id, ?addrs, "punching");
-    // 往控制端的地址发打洞包（打开本端 NAT 上的映射，控制端的握手包才进得来），同时等它连过来
+    // 往控制端的地址发打洞包（首轮 0ms+40ms 双连发抢开 NAT 洞口，控制端的握手包才进得来），同时等它连过来
     let punch = async {
-        for _ in 0..PUNCHES {
+        for i in 0..PUNCHES {
             for a in &addrs {
                 hub.punch.send(*a);
             }
-            tokio::time::sleep(PUNCH_EVERY).await;
+            let delay = if i == 0 {
+                Duration::from_millis(40)
+            } else {
+                PUNCH_EVERY
+            };
+            tokio::time::sleep(delay).await;
         }
         std::future::pending::<()>().await;
     };

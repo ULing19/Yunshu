@@ -1,0 +1,263 @@
+# Custom P2P-Enhanced Build (Windows x64 + Android APK)
+# Triggered manually via workflow_dispatch; does NOT hardcode any personal server IP/fingerprint.
+# Users configure their relay server via config.toml (Windows) or Settings (Android),
+# or optionally set AIRHAND_SERVER / AIRHAND_SERVER_FP in repository variables.
+name: Build P2P Edition (Windows & Android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string (X.Y.Z or X.Y.Z-rc.N for Android versionCode)"
+        required: true
+        default: "0.4.2-rc.1"
+        type: string
+      android_abis:
+        description: "Android ABIs to compile (comma-separated)"
+        required: true
+        default: "arm64-v8a,armeabi-v7a"
+        type: string
+      publish_release:
+        description: "Publish Windows installer + Android APK to GitHub Releases"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-p2p-${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  AIRHAND_UPDATE_REPO: ${{ github.repository }}
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Validate Inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Validate version format
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          version="${INPUT_VERSION#v}"
+          if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::Version '$version' must be X.Y.Z or X.Y.Z-rc.N (required by Android versionCode)"
+            exit 1
+          fi
+          if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows x64 (P2P Edition)
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      OPT_SERVER: ${{ vars.AIRHAND_SERVER }}
+      OPT_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Export optional server defaults
+        run: |
+          if [ -n "$OPT_SERVER" ]; then
+            echo "AIRHAND_SERVER=$OPT_SERVER" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_SERVER_FP" ]; then
+            echo "AIRHAND_SERVER_FP=$OPT_SERVER_FP" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install NASM
+        run: |
+          if choco install nasm -y --no-progress; then
+            echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          else
+            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+          fi
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build Windows NSIS installer
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build
+
+      - name: Collect Windows artifact
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    name: Android APK (P2P Edition)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      AIRHAND_ABIS: ${{ inputs.android_abis }}
+      OPT_SERVER: ${{ vars.AIRHAND_SERVER }}
+      OPT_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Export optional server defaults
+        run: |
+          if [ -n "$OPT_SERVER" ]; then
+            echo "AIRHAND_SERVER=$OPT_SERVER" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_SERVER_FP" ]; then
+            echo "AIRHAND_SERVER_FP=$OPT_SERVER_FP" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set: APK uses debug signing (uninstall official APK first before installing)"
+          fi
+
+      - name: Build Android Release APK
+        working-directory: android
+        env:
+          AIRHAND_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          AIRHAND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          AIRHAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
+
+      - name: Collect Android artifact
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: ${{ inputs.publish_release }}
+    needs: [prepare, windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        run: |
+          v="$VERSION"
+          url="https://github.com/$GH_REPO/releases/download/$TAG"
+          cat > notes.md <<EOF
+          ## Airhand $v — P2P Hole-Punching Enhanced Build
+
+          ### P2P Upgrades (100% compatible with official airhand-server v0.4.1)
+          - **Same-socket RFC 5389 Dual-Stack STUN** (\`stun.hitv.com\`, \`stun.miwifi.com\`, \`stun.douyucdn.cn\`, \`stun.cloudflare.com\`): discovers public IPv6 & real broadband IPv4 directly on Android 11+ (bypassing SELinux \`getifaddrs\` restrictions) and behind desktop proxy TUNs.
+          - **Sequential Symmetric NAT & Multi-IP Pool Prediction**: detects port stride / adjacent \`/28\` NAT pools and appends targeted fallback candidates (\`MAX_DIRECT_ADDRS: 8 → 32\`).
+          - **Zero-dependency UPnP IGD UDP Port Mapping**: automatically requests Full Cone UDP mapping on home routers.
+          - **Simultaneous Bidirectional Punching + Staggered Wave-2 QUIC Initial**: prevents NAT3 early-drop / ICMP-rejection races and fires a clean Wave-2 handshake right after the Host opens its pinhole.
+          - **Cross-ISP Direct Path Preference**: raised \`PREFER_DIRECT_MS\` (\`2ms → 45ms\`) and \`back_margin\` (\`max(10%, 5ms) → max(50%, 80ms)\`) so direct P2P wins over low-bandwidth BGP relays.
+          - **Continuous Capped Exponential Backoff**: never permanently gives up P2P after 40s; silently retries in the background (\`10s → 25s → 45s → 90s → 180s → 300s\`).
+          - **Domestic Route Probes & Proxy/Container NIC Filtering**: uses AliDNS (\`223.5.5.5\` / \`2400:3200::1\`), prioritizes Global IPv6 & Tailscale, and filters Clash/Mihomo/Docker/WSL virtual interfaces & \`198.18.0.0/15\` Fake-IPs.
+
+          ### Downloads
+          | Platform | File |
+          |---|---|
+          | Windows 10 / 11 (x64) | [Airhand_${v}_windows-x64-setup.exe]($url/Airhand_${v}_windows-x64-setup.exe) |
+          | Android (arm64-v8a / armeabi-v7a) | [Airhand_${v}_android.apk]($url/Airhand_${v}_android.apk) |
+
+          - **Windows**: installs in-place and preserves your existing \`config.toml\`.
+          - **Android**: uninstall the official Airhand APK first (different signing key), install this APK, and enter your relay server address in Settings.
+          - Checksums: [SHA256SUMS.txt]($url/SHA256SUMS.txt)
+          EOF
+
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            pre=()
+            [ "$PRERELEASE" = true ] && pre=(--prerelease)
+            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Airhand $TAG (P2P Enhanced)" \
+              --notes-file notes.md "${pre[@]}"
+          else
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"
