@@ -25,8 +25,8 @@ pub const PROBE_EVERY: Duration = Duration::from_millis(250);
 pub const SAMPLES: usize = 40;
 /// 至少这么多次才算量出来了
 const MIN_SAMPLES: usize = 3;
-/// 直连比中转慢不超过这么多（毫秒）也走直连
-pub const PREFER_DIRECT_MS: f64 = 2.0;
+/// 直连比中转慢不超过这么多（毫秒）也走直连（跨运营商直连虽可能比 BGP 中转多十几毫秒，但带宽远大于小水管自建中转）
+pub const PREFER_DIRECT_MS: f64 = 45.0;
 /// 直连一直不比中转慢这么久才换过去（第一次除外）
 pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
 /// 中转一直明显更快这么久才换回中转
@@ -40,9 +40,9 @@ pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     (rtt * 4).max(Duration::from_secs(1))
 }
 
-/// 中转要比直连快这么多（毫秒）才换回去：至少 5 ms，或者中转往返时延的 10%
+/// 中转要比直连快这么多（毫秒）才换回去：至少 80 ms，或者中转往返时延的 50%
 pub fn back_margin(relay_ms: f64) -> f64 {
-    (relay_ms * 0.1).max(5.0)
+    (relay_ms * 0.5).max(80.0)
 }
 
 /// 换路
@@ -247,13 +247,18 @@ mod tests {
         assert_eq!(switches, [to(Via::Direct, false)]);
     }
 
-    /// 直连比中转慢（例如两端的运营商之间绕路）：一直走中转
+    /// 直连比中转慢很多（超过 PREFER_DIRECT_MS，例如严重绕路）：一直走中转；仅慢一点点（<= 45ms）则仍优先直连
     #[test]
     fn a_slower_direct_path_is_not_used() {
         let mut s = Selector::default();
         let mut now = Instant::now();
-        assert!(run(&mut s, &mut now, 40, Some(30.0), Some(60.0)).is_empty());
+        assert!(run(&mut s, &mut now, 40, Some(30.0), Some(100.0)).is_empty());
         assert_eq!(s.media(), Via::Relay);
+
+        // 跨运营商直连只比 BGP 中转慢 25ms（<= 45ms）：依然优先切到高带宽直连
+        let mut s2 = Selector::default();
+        let switches = run(&mut s2, &mut now, 4, Some(30.0), Some(55.0));
+        assert_eq!(switches, [to(Via::Direct, false)]);
     }
 
     /// 画面走的直连上排着队（码率控制允许的那几十毫秒）：不算直连变慢，不换回中转
@@ -270,20 +275,20 @@ mod tests {
         }
     }
 
-    /// 直连本身变慢了（换了路由）：中转一直明显更快才换回去；直连又变快了也要等一会儿才换回来
+    /// 直连本身严重变慢了（换了劣质路由）：中转一直明显更快（超出 back_margin）才换回去；直连又变快了也要等一会儿才换回来
     #[test]
     fn switches_back_only_when_the_relay_is_clearly_faster_for_a_while() {
         let mut s = Selector::default();
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        // 只慢一点点（在 back_margin 之内）：不换
-        assert!(run(&mut s, &mut now, 60, Some(50.0), Some(54.0)).is_empty());
-        // 一直明显更慢：最快的那次也比中转慢（旧的样本出了窗口）之后再等一会儿才换
+        // 慢一些但仍在 back_margin(50.0) = 80ms 之内（50 + 80 = 130）：不换
+        assert!(run(&mut s, &mut now, 60, Some(50.0), Some(110.0)).is_empty());
+        // 一直明显更慢（160 > 130）：最快的那次也比中转慢（旧的样本出了窗口）之后再等一会儿才换
         let ticks = SAMPLES + (SWITCH_BACK_AFTER.as_millis() / PROBE_EVERY.as_millis()) as usize;
-        let early = run(&mut s, &mut now, SAMPLES - 1, Some(50.0), Some(90.0));
+        let early = run(&mut s, &mut now, SAMPLES - 1, Some(50.0), Some(160.0));
         assert!(early.is_empty(), "{early:?}");
-        let switches = run(&mut s, &mut now, ticks, Some(50.0), Some(90.0));
+        let switches = run(&mut s, &mut now, ticks, Some(50.0), Some(160.0));
         assert_eq!(switches, [to(Via::Relay, false)]);
         // 又快回来了：不会马上换回去，过一会儿才换
         let quick = run(&mut s, &mut now, 4, Some(50.0), Some(20.0));
@@ -330,7 +335,7 @@ mod tests {
         assert_eq!(dead_after(None), Duration::from_secs(1));
         assert_eq!(dead_after(Some(20.0)), Duration::from_secs(1));
         assert_eq!(dead_after(Some(500.0)), Duration::from_secs(2));
-        assert_eq!(back_margin(20.0), 5.0);
-        assert_eq!(back_margin(300.0), 30.0);
+        assert_eq!(back_margin(20.0), 80.0);
+        assert_eq!(back_margin(300.0), 150.0);
     }
 }

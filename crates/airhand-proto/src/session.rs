@@ -287,7 +287,7 @@ pub struct DirectOffer {
 }
 
 /// [`DirectOffer`] 里最多这么多个地址（多出来的不用）
-pub const MAX_DIRECT_ADDRS: usize = 8;
+pub const MAX_DIRECT_ADDRS: usize = 32;
 
 impl HostMsg {
     /// 这条消息走哪条通道（见模块说明的"走哪条通道"）
