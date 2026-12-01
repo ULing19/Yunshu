@@ -37,20 +37,24 @@ data class Quality(
 }
 
 /** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同 */
-enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int) {
+enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int, val adaptive: Boolean = true) {
     SAVER("saver", 24, 1200, 720),
     BALANCED("balanced", 30, 4000, 1080),
     SMOOTH("smooth", 60, 8000, 1080),
     HD("hd", 60, 16000, 1440),
-    NATIVE("native", 60, 30000, 0);
+    NATIVE("native", 60, 30000, 0),
+    ULTRA("ultra", 90, 60000, 0),
+    EXTREME("extreme", 120, 150000, 0, adaptive = false);
 
     fun quality(codec: Codec) =
-        Quality(fps, kbps, maxShort, true, codec)
+        Quality(fps, kbps, maxShort, adaptive, codec)
 
     companion object {
         val DEFAULT = BALANCED
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
-        fun match(q: Quality) = entries.firstOrNull { it.fps == q.fps && it.kbps == q.kbps && it.maxShort == q.maxShort }
+        fun match(q: Quality) = entries.firstOrNull {
+            it.fps == q.fps && it.kbps == q.kbps && it.maxShort == q.maxShort && it.adaptive == q.adaptive
+        }
     }
 }
 

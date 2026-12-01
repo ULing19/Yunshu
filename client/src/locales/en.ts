@@ -133,6 +133,10 @@ const en: Record<MsgKey, Msg> = {
   "preset.hd.desc": "1440p · 60fps · 16 Mbps, for design and images",
   "preset.native": "Original",
   "preset.native.desc": "Native resolution · 60fps · 30 Mbps, for LAN",
+  "preset.ultra": "Ultra",
+  "preset.ultra.desc": "Native resolution · 90fps · 60 Mbps, fast direct link",
+  "preset.extreme": "Extreme Bitrate",
+  "preset.extreme.desc": "Native resolution · 120fps · 150 Mbps (fixed bitrate, dedicated link)",
 
   "codec.hint.h264": "Best compatibility",
   "codec.hint.h265": "30–40% less bandwidth at the same quality",

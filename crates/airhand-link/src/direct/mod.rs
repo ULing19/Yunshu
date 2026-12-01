@@ -36,7 +36,7 @@ pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
-pub(crate) use socket::bind;
+pub(crate) use socket::bind_with_mask;
 
 /// 问路由用的国内公网地址（阿里 DNS，避免海外代理/TUN 分流污染；UDP connect 不发包）
 const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 53);

@@ -115,6 +115,7 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
 import app.airhand.android.ui.ConfirmDialog
+import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.phone.presetDesc
@@ -124,6 +125,8 @@ import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import java.util.Locale
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** 手机上看到的操作方式：触控板 / 触屏（控制手机时"触屏"就是直通） */
@@ -945,6 +948,50 @@ private fun Quality(session: RemoteSession) {
             }
         }
     }
+
+    HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+
+    // 自定义帧率（30 / 60 / 90 / 120 fps）
+    Text(stringResource(R.string.quality_fps), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(30, 60, 90, 120).forEach { fps ->
+            FilterChip(
+                selected = q.fps == fps,
+                onClick = { session.setQuality(q.copy(fps = fps)) },
+                label = { Text("$fps fps") },
+            )
+        }
+    }
+
+    // 自定义码率上限（1 ~ 200 Mbps 对数滑块，兼顾低码率微调与 150~200 Mbps 极限画质）
+    var sliderPos by remember(q.kbps) { mutableFloatStateOf(kbpsToSlider(q.kbps)) }
+    val previewKbps = sliderToKbps(sliderPos)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.quality_bitrate), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                formatBitrate(previewKbps),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Slider(
+            value = sliderPos,
+            onValueChange = { sliderPos = it },
+            onValueChangeFinished = {
+                val target = sliderToKbps(sliderPos)
+                if (target != q.kbps) session.setQuality(q.copy(kbps = target))
+            },
+            valueRange = 0f..1f,
+        )
+    }
+
+    ToggleRow(
+        title = stringResource(R.string.quality_adaptive),
+        desc = stringResource(R.string.quality_adaptive_desc),
+        checked = q.adaptive,
+    ) { v -> session.setQuality(q.copy(adaptive = v)) }
+
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
     Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
     val hostCodecs = hello?.codecs ?: listOf(Codec.H264)
@@ -968,6 +1015,27 @@ private fun Quality(session: RemoteSession) {
         )
     }
 }
+
+private const val MIN_CUSTOM_KBPS = 1_000
+private const val MAX_CUSTOM_KBPS = 200_000
+
+private fun kbpsToSlider(kbps: Int): Float {
+    val clamped = kbps.coerceIn(MIN_CUSTOM_KBPS, MAX_CUSTOM_KBPS).toDouble()
+    return (ln(clamped / MIN_CUSTOM_KBPS) / ln(MAX_CUSTOM_KBPS.toDouble() / MIN_CUSTOM_KBPS)).toFloat().coerceIn(0f, 1f)
+}
+
+private fun sliderToKbps(t: Float): Int {
+    val raw = MIN_CUSTOM_KBPS * (MAX_CUSTOM_KBPS.toDouble() / MIN_CUSTOM_KBPS).pow(t.coerceIn(0f, 1f).toDouble())
+    val step = when {
+        raw < 10_000 -> 500
+        raw < 50_000 -> 2_000
+        else -> 5_000
+    }
+    return ((raw / step).roundToInt() * step).coerceIn(MIN_CUSTOM_KBPS, MAX_CUSTOM_KBPS)
+}
+
+private fun formatBitrate(kbps: Int): String =
+    if (kbps % 1000 == 0) "${kbps / 1000} Mbps" else "%.1f Mbps".format(Locale.US, kbps / 1000.0)
 
 /** 分类 1：视频与画面（状态浮窗、自动旋转、适应屏幕、画质/编码、多屏切换、防窥模式） */
 @Composable
@@ -1125,7 +1193,7 @@ private fun MouseTouchCategoryPage(
     ) { v -> onUpdate { it.copy(touchScrollFling = v) } }
 }
 
-/** 分类 4：键盘与输入（双击浮标开关键盘、剪贴板、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
+/** 分类 4：键盘与输入（双击浮标开关键盘、物理键盘映射、剪贴板、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
 @Composable
 private fun KeyboardCategoryPage(
     session: RemoteSession,
@@ -1142,6 +1210,9 @@ private fun KeyboardCategoryPage(
         desc = stringResource(R.string.double_tap_keyboard_desc),
         checked = settings.doubleTapKeyboard,
     ) { v -> onUpdate { it.copy(doubleTapKeyboard = v) } }
+
+    MenuSection(stringResource(R.string.key_remap_section))
+    KeyRemapSection(settings = settings, onUpdate = onUpdate, horizontalPadding = 24)
 
     MenuSection(stringResource(R.string.menu_clipboard))
     ClipboardActions(session, onDone = onClose)

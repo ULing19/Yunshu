@@ -140,6 +140,10 @@ export default {
   "preset.hd.desc": "1440p · 60fps · 16 Mbps，设计/看图",
   "preset.native": "原画",
   "preset.native.desc": "原始分辨率 · 60fps · 30 Mbps，局域网",
+  "preset.ultra": "极清",
+  "preset.ultra.desc": "原始分辨率 · 90fps · 60 Mbps，高速直连",
+  "preset.extreme": "超级无敌高码率",
+  "preset.extreme.desc": "原始分辨率 · 120fps · 150 Mbps（锁定不降码率，独享带宽/直连）",
 
   "codec.hint.h264": "兼容性最好",
   "codec.hint.h265": "同画质省 30~40% 带宽",

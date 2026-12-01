@@ -20,10 +20,12 @@ use tokio::sync::oneshot;
 /// 对方的 quinn 收到了直接丢掉，也不会回一个无状态重置
 const PUNCH: [u8; 4] = [0, b'a', b'h', b'p'];
 
-/// 包了一层的 socket：除了打洞和同 socket 双栈 STUN 探测，什么都原样交给 quinn 自己的实现
+/// 包了一层的 socket：除了打洞、同 socket 双栈 STUN 探测、ECN 黑洞规避与可选中转握手伪装，其余原样交给 quinn
 #[derive(Debug)]
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
+    /// 启用中转握手伪装时保存规范化后的服务器地址（仅对该地址的 Long Header 握手包伪装，不影响 1-RTT 与直连打洞）
+    mask_target: Option<SocketAddr>,
     stun_active: AtomicUsize,
     stun_waiters: Mutex<HashMap<[u8; 12], oneshot::Sender<SocketAddr>>>,
     /// 测试用：只往这个地址发，发给别处的悄悄丢掉（模拟直连断了）
@@ -46,7 +48,65 @@ impl AsyncUdpSocket for PunchSocket {
         {
             return Ok(());
         }
-        self.inner.try_send(transmit)
+        // 规避校园网/老旧网关对 QUIC Initial ECT(0) 的 ECN 黑洞丢包：始终清零 outgoing ECN 位
+        if self
+            .mask_target
+            .is_some_and(|t| t == crate::obfs::canonical_addr(transmit.destination))
+        {
+            if let Some(seg) = transmit
+                .segment_size
+                .filter(|&s| s > 0 && s < transmit.contents.len())
+            {
+                let mut sent_masked = false;
+                for chunk in transmit.contents.chunks(seg) {
+                    if crate::obfs::is_long_header(chunk) {
+                        sent_masked = true;
+                        let masked = crate::obfs::mask_long_header(chunk);
+                        self.inner.try_send(&Transmit {
+                            destination: transmit.destination,
+                            ecn: None,
+                            contents: &masked,
+                            segment_size: None,
+                            src_ip: transmit.src_ip,
+                        })?;
+                    } else if sent_masked {
+                        self.inner.try_send(&Transmit {
+                            destination: transmit.destination,
+                            ecn: None,
+                            contents: chunk,
+                            segment_size: None,
+                            src_ip: transmit.src_ip,
+                        })?;
+                    } else {
+                        // 整批均为 1-RTT：保留原始 GSO，零额外开销
+                        return self.inner.try_send(&Transmit {
+                            destination: transmit.destination,
+                            ecn: None,
+                            contents: transmit.contents,
+                            segment_size: transmit.segment_size,
+                            src_ip: transmit.src_ip,
+                        });
+                    }
+                }
+                return Ok(());
+            } else if crate::obfs::is_long_header(transmit.contents) {
+                let masked = crate::obfs::mask_long_header(transmit.contents);
+                return self.inner.try_send(&Transmit {
+                    destination: transmit.destination,
+                    ecn: None,
+                    contents: &masked,
+                    segment_size: None,
+                    src_ip: transmit.src_ip,
+                });
+            }
+        }
+        self.inner.try_send(&Transmit {
+            destination: transmit.destination,
+            ecn: None,
+            contents: transmit.contents,
+            segment_size: transmit.segment_size,
+            src_ip: transmit.src_ip,
+        })
     }
 
     fn poll_recv(
@@ -55,8 +115,9 @@ impl AsyncUdpSocket for PunchSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        // 无 STUN 探测时走零锁快路径，对 120fps 画面零开销
-        if self.stun_active.load(Ordering::Relaxed) == 0 {
+        let stun_on = self.stun_active.load(Ordering::Relaxed) > 0;
+        // 无 STUN 探测且未开启握手伪装时走零锁零拷贝快路径
+        if !stun_on && self.mask_target.is_none() {
             return self.inner.poll_recv(cx, bufs, meta);
         }
 
@@ -71,8 +132,16 @@ impl AsyncUdpSocket for PunchSocket {
 
             let mut kept = 0usize;
             for i in 0..count {
-                let len = meta[i].len.min(bufs[i].len());
-                if let Some((tx_id, mapped)) = super::stun::parse_binding_response(&bufs[i][..len])
+                let mut len = meta[i].len.min(bufs[i].len());
+                if self.mask_target.is_some()
+                    && let Some(plain_len) = crate::obfs::unmask_in_place(&mut bufs[i][..len])
+                {
+                    meta[i].len = plain_len;
+                    len = plain_len;
+                }
+                if stun_on
+                    && let Some((tx_id, mapped)) =
+                        super::stun::parse_binding_response(&bufs[i][..len])
                 {
                     let matched = {
                         let mut waiters = self.stun_waiters.lock().unwrap();
@@ -178,7 +247,13 @@ impl Punch {
 pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 
 /// 绑定一个给 quinn 用、也能打洞的 UDP socket：双栈的；开不了双栈时按 `peer`（要连的服务器）的地址族开
+#[allow(dead_code)]
 pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
+    bind_with_mask(peer, false)
+}
+
+/// 同 [`bind`]；`mask_relay` 为 true 时对发往 `peer` 的 QUIC Long Header 握手包启用无特征掩码以绕过校园网 DPI
+pub(crate) fn bind_with_mask(peer: SocketAddr, mask_relay: bool) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
     let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
@@ -191,6 +266,7 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     })?;
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
+        mask_target: mask_relay.then(|| crate::obfs::canonical_addr(peer)),
         stun_active: AtomicUsize::new(0),
         stun_waiters: Mutex::default(),
         #[cfg(feature = "test-hooks")]

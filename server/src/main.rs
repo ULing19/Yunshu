@@ -84,8 +84,137 @@ pub fn transport_config() -> TransportConfig {
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.datagram_send_buffer_size(256 * 1024);
     // BBR：在有随机丢包的网络（Wi-Fi/跨境）上比 Cubic 更能维持吞吐，且排队延迟更低
+    t.initial_rtt(Duration::from_millis(50));
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     t
+}
+
+/// 服务端 UDP 包装层：
+/// 1. 清零出站 ECN 位，避免校园网/老旧网关丢弃带 ECT(0) 的握手回包；
+/// 2. 自动识别经 `airhand_link::obfs` 伪装的 QUIC Long Header 握手包并用同等伪装回复握手阶段，
+///    同时对明文客户端和进入 1-RTT 后的所有媒体数据包零开销原样直通（100% 兼容官方 v0.4.1 客户端）。
+#[derive(Debug)]
+struct ServerUdpSocket {
+    inner: Arc<dyn quinn::AsyncUdpSocket>,
+    masked_peers: std::sync::Mutex<std::collections::HashMap<SocketAddr, std::time::Instant>>,
+}
+
+impl ServerUdpSocket {
+    const MASK_TTL: Duration = Duration::from_secs(60);
+
+    fn new(inner: Arc<dyn quinn::AsyncUdpSocket>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            masked_peers: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+
+    fn remember_masked(&self, peer: SocketAddr) {
+        let now = std::time::Instant::now();
+        let peer = airhand_link::obfs::canonical_addr(peer);
+        let mut map = self.masked_peers.lock().unwrap();
+        if map.len() >= 128 {
+            map.retain(|_, seen| now.duration_since(*seen) < Self::MASK_TTL);
+        }
+        map.insert(peer, now);
+    }
+
+    fn is_masked(&self, peer: SocketAddr) -> bool {
+        let peer = airhand_link::obfs::canonical_addr(peer);
+        let map = self.masked_peers.lock().unwrap();
+        map.get(&peer)
+            .is_some_and(|seen| seen.elapsed() < Self::MASK_TTL)
+    }
+}
+
+impl quinn::AsyncUdpSocket for ServerUdpSocket {
+    fn create_io_poller(self: Arc<Self>) -> std::pin::Pin<Box<dyn quinn::UdpPoller>> {
+        self.inner.clone().create_io_poller()
+    }
+
+    fn try_send(&self, transmit: &quinn::udp::Transmit) -> std::io::Result<()> {
+        if airhand_link::obfs::is_long_header(transmit.contents)
+            && self.is_masked(transmit.destination)
+        {
+            if let Some(seg) = transmit
+                .segment_size
+                .filter(|&s| s > 0 && s < transmit.contents.len())
+            {
+                for chunk in transmit.contents.chunks(seg) {
+                    if airhand_link::obfs::is_long_header(chunk) {
+                        let masked = airhand_link::obfs::mask_long_header(chunk);
+                        self.inner.try_send(&quinn::udp::Transmit {
+                            destination: transmit.destination,
+                            ecn: None,
+                            contents: &masked,
+                            segment_size: None,
+                            src_ip: transmit.src_ip,
+                        })?;
+                    } else {
+                        self.inner.try_send(&quinn::udp::Transmit {
+                            destination: transmit.destination,
+                            ecn: None,
+                            contents: chunk,
+                            segment_size: None,
+                            src_ip: transmit.src_ip,
+                        })?;
+                    }
+                }
+                return Ok(());
+            }
+            let masked = airhand_link::obfs::mask_long_header(transmit.contents);
+            return self.inner.try_send(&quinn::udp::Transmit {
+                destination: transmit.destination,
+                ecn: None,
+                contents: &masked,
+                segment_size: None,
+                src_ip: transmit.src_ip,
+            });
+        }
+        self.inner.try_send(&quinn::udp::Transmit {
+            destination: transmit.destination,
+            ecn: None,
+            contents: transmit.contents,
+            segment_size: transmit.segment_size,
+            src_ip: transmit.src_ip,
+        })
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut std::task::Context,
+        bufs: &mut [std::io::IoSliceMut<'_>],
+        meta: &mut [quinn::udp::RecvMeta],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let count = match self.inner.poll_recv(cx, bufs, meta) {
+            std::task::Poll::Ready(Ok(n)) => n,
+            other => return other,
+        };
+        for i in 0..count {
+            let len = meta[i].len.min(bufs[i].len());
+            if let Some(plain_len) = airhand_link::obfs::unmask_in_place(&mut bufs[i][..len]) {
+                meta[i].len = plain_len;
+                self.remember_masked(meta[i].addr);
+            }
+        }
+        std::task::Poll::Ready(Ok(count))
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+
+    fn max_transmit_segments(&self) -> usize {
+        self.inner.max_transmit_segments()
+    }
+
+    fn max_receive_segments(&self) -> usize {
+        self.inner.max_receive_segments()
+    }
+
+    fn may_fragment(&self) -> bool {
+        self.inner.may_fragment()
+    }
 }
 
 pub fn server_config(
@@ -173,14 +302,21 @@ async fn main() -> Result<()> {
     let socket = airhand_link::udp::bind(listen, false)
         .with_context(|| format!("can't listen on {listen}"))?;
     let runtime = quinn::default_runtime().context("no async runtime")?;
-    let endpoint = Endpoint::new(
+    let wrapped = ServerUdpSocket::new(
+        runtime
+            .wrap_udp_socket(socket)
+            .with_context(|| format!("can't wrap UDP socket on {listen}"))?,
+    );
+    let endpoint = Endpoint::new_with_abstract_socket(
         EndpointConfig::default(),
         Some(server_config(cert.chain, cert.key)?),
-        socket,
+        wrapped,
         runtime,
     )
     .with_context(|| format!("can't listen on {listen}"))?;
-    info!("Airhand server started on udp://{listen}, up to {max_sessions} sessions per host");
+    info!(
+        "Airhand server started on udp://{listen} (ECN-safe + DPI-camouflage auto-detect), up to {max_sessions} sessions per host"
+    );
     match file_limit {
         None => info!("clipboard files: no limit on what the relay carries"),
         Some(0) => info!("clipboard files: not relayed (direct connections only)"),
@@ -312,5 +448,141 @@ mod size_tests {
         assert!(parse_size("99999999999999999999").is_err());
         assert_eq!(format_size(50 << 20), "50.0 MiB");
         assert_eq!(format_size(12), "12 B");
+    }
+
+    /// 端到端验证：模拟校园网防火墙丢弃所有明文 QUIC Long Header 包（双向，首字节 bit7 == 1），
+    /// 客户端在 500ms 后自动切到无特征伪装握手并穿过防火墙完成 Airhand 信令建连；同时明文客户端直连照常可用。
+    #[tokio::test]
+    async fn dpi_blocked_campus_wifi_connects_via_masked_fallback() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "airhand-dpi-test-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let cert = tls::load_or_generate(
+            &dir.join("cert.pem"),
+            &dir.join("key.pem"),
+            &["localhost".into(), "127.0.0.1".into(), "airhand".into()],
+        )
+        .unwrap();
+        let fp = cert.fingerprint.clone();
+        let runtime = quinn::default_runtime().unwrap();
+        let raw = airhand_link::udp::bind("127.0.0.1:0".parse().unwrap(), false).unwrap();
+        let wrapped = ServerUdpSocket::new(runtime.wrap_udp_socket(raw).unwrap());
+        let endpoint = Endpoint::new_with_abstract_socket(
+            EndpointConfig::default(),
+            Some(server_config(cert.chain, cert.key).unwrap()),
+            wrapped,
+            runtime,
+        )
+        .unwrap();
+        let server_addr = endpoint.local_addr().unwrap();
+
+        let broker = broker::Broker::new(broker::Config {
+            max_sessions_per_host: 4,
+            db: None,
+            max_conns_per_ip: broker::Config::DEFAULT_MAX_CONNS_PER_IP,
+            new_codes_per_ip: broker::Config::DEFAULT_NEW_CODES_PER_IP,
+            connects_per_minute: broker::Config::DEFAULT_CONNECTS_PER_MINUTE,
+            file_limit: Some(broker::Config::DEFAULT_FILE_LIMIT),
+        })
+        .unwrap();
+        let accept_task = {
+            let endpoint = endpoint.clone();
+            let broker = broker.clone();
+            tokio::spawn(async move {
+                while let Some(incoming) = endpoint.accept().await {
+                    tokio::spawn(broker.clone().handle_incoming(incoming));
+                }
+            })
+        };
+
+        // 1. 模拟校园网 DPI 代理：双向丢弃所有明文 QUIC Long Header 包（首字节 bit7 == 1），仅放行非 Long Header 包
+        let dropped_plain = Arc::new(AtomicUsize::new(0));
+        let forwarded_masked = Arc::new(AtomicUsize::new(0));
+        let proxy = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let proxy_addr = proxy.local_addr().unwrap();
+        let dpi_task = {
+            let proxy = proxy.clone();
+            let dropped = dropped_plain.clone();
+            let forwarded = forwarded_masked.clone();
+            tokio::spawn(async move {
+                // 每个 client 源地址分配一个独立上游 socket，实现完整 NAT + DPI 过滤
+                let mut by_client: std::collections::HashMap<
+                    SocketAddr,
+                    Arc<tokio::net::UdpSocket>,
+                > = std::collections::HashMap::new();
+                let mut buf = vec![0u8; 65536];
+                while let Ok((n, from)) = proxy.recv_from(&mut buf).await {
+                    if n > 0 && airhand_link::obfs::is_long_header(&buf[..n]) {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    forwarded.fetch_add(1, Ordering::Relaxed);
+                    let up = by_client.entry(from).or_insert_with(|| {
+                        let std_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                        std_sock.set_nonblocking(true).unwrap();
+                        let s = Arc::new(tokio::net::UdpSocket::from_std(std_sock).unwrap());
+                        let s_read = s.clone();
+                        let proxy_back = proxy.clone();
+                        let dropped_back = dropped.clone();
+                        tokio::spawn(async move {
+                            let mut rbuf = vec![0u8; 65536];
+                            while let Ok((m, _)) = s_read.recv_from(&mut rbuf).await {
+                                // 反向也做严格 DPI：若服务端发出明文 Long Header 也丢弃！
+                                if m > 0 && airhand_link::obfs::is_long_header(&rbuf[..m]) {
+                                    dropped_back.fetch_add(1, Ordering::Relaxed);
+                                    continue;
+                                }
+                                let _ = proxy_back.send_to(&rbuf[..m], from).await;
+                            }
+                        });
+                        s
+                    });
+                    let _ = up.send_to(&buf[..n], server_addr).await;
+                }
+            })
+        };
+
+        // 穿过严苛 DPI 代理连接：必须自动切到伪装握手并在 3 秒内建连成功！
+        let cfg =
+            airhand_link::LinkConfig::new(proxy_addr.to_string(), &fp, "pad", "Android 14").unwrap();
+        let sig = tokio::time::timeout(
+            Duration::from_secs(3),
+            airhand_link::net::connect_signal(&cfg, airhand_proto::Role::Controller, None),
+        )
+        .await
+        .expect("connect through campus DPI proxy must not time out")
+        .expect("connect through campus DPI proxy must succeed");
+        assert!(
+            dropped_plain.load(Ordering::Relaxed) >= 1,
+            "plain QUIC Initial should have been dropped by simulated campus DPI"
+        );
+        assert!(forwarded_masked.load(Ordering::Relaxed) >= 1);
+        sig.conn.close(VarInt::from_u32(0), b"done");
+
+        // 2. 同时验证普通明文直连到同一服务端也能正常工作（向后兼容官方客户端）
+        let cfg_direct =
+            airhand_link::LinkConfig::new(server_addr.to_string(), &fp, "pc", "Windows 11")
+                .unwrap();
+        let sig2 = tokio::time::timeout(
+            Duration::from_secs(3),
+            airhand_link::net::connect_signal(
+                &cfg_direct,
+                airhand_proto::Role::Controller,
+                None,
+            ),
+        )
+        .await
+        .expect("plain connect must not time out")
+        .expect("plain connect must succeed");
+        sig2.conn.close(VarInt::from_u32(0), b"done");
+
+        dpi_task.abort();
+        accept_task.abort();
+        endpoint.close(VarInt::from_u32(0), b"test end");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

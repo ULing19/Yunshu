@@ -1,5 +1,8 @@
 package app.airhand.android.controller
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,8 +23,9 @@ import kotlin.concurrent.thread
 /**
  * 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
  * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
+ * 监听系统默认网络切换：处于未连接/退避等待状态时立即重连，已连接状态不打断（由 QUIC 连接迁移接管）。
  */
-class ControllerClient(private val settings: SettingsStore) {
+class ControllerClient(context: Context, private val settings: SettingsStore) {
     private val lock = Any()
 
     @Volatile
@@ -42,6 +46,25 @@ class ControllerClient(private val settings: SettingsStore) {
 
     /** 在等的被控端（6 位控制码）重新上线了 */
     val hostOnline: SharedFlow<String> = _hostOnline.asSharedFlow()
+
+    init {
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onNetworkChanged()
+                }
+            })
+        }
+    }
+
+    /** 切换 Wi-Fi / 流量时如果当前未连上服务器，跳过指数退避立刻重连；已连上时交由 QUIC 无缝迁移 */
+    private fun onNetworkChanged() = synchronized(lock) {
+        if (handle != 0L && (foreground || users > 0) && _server.value is ServerState.Disconnected) {
+            stopLocked()
+            startLocked()
+        }
+    }
 
     /** 应用进入 / 离开前台 */
     fun setForeground(fg: Boolean) = synchronized(lock) {

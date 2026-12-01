@@ -82,11 +82,11 @@ object Input {
 }
 
 /**
- * 把输入事件合并后发出去：连续的绝对移动只保留最后一个、相对移动加起来，最多每 8 ms 发一批。
- * 发送在单独的线程上，触摸处理不会被 JNI 调用拖慢。
+ * 把输入事件合并后发出去：连续的绝对移动只保留最后一个、相对移动加起来，最多每 4 ms 发一批（适配 120/144Hz 高刷屏）。
+ * 发送在单独的高优先级线程上，触摸与外接键鼠处理不会被 JNI 调用拖慢。
  */
 class InputSender(private val deliver: (JSONArray) -> Unit) {
-    private val thread = HandlerThread("airhand-input").apply { start() }
+    private val thread = HandlerThread("airhand-input", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
     private val lock = Any()
     private var pending = ArrayList<Any>()
@@ -103,7 +103,7 @@ class InputSender(private val deliver: (JSONArray) -> Unit) {
                 scheduled = true
             } else if (!scheduled) {
                 scheduled = true
-                handler.postDelayed(flushTask, 8)
+                handler.postDelayed(flushTask, 4)
             }
         }
     }

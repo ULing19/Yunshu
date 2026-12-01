@@ -127,6 +127,10 @@ data class Settings(
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
     val checkUpdates: Boolean = true,
+    /** 外接物理键盘按下 Esc / 返回键时拦截发给远端 Esc，避免误触发返回退出（触屏手势返回不受影响） */
+    val capturePhysicalEsc: Boolean = true,
+    /** 外接物理键盘的底层按键映射规则（scanCode 优先、keyCode 回退） */
+    val keyRemaps: List<KeyRemapRule> = emptyList(),
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -162,6 +166,8 @@ data class Settings(
         .put("identity", identity)
         .put("updateChannel", updateChannel.id)
         .put("checkUpdates", checkUpdates)
+        .put("capturePhysicalEsc", capturePhysicalEsc)
+        .put("keyRemaps", JSONArray(keyRemaps.map { it.toJson() }))
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -176,6 +182,14 @@ data class Settings(
         fun parse(o: JSONObject): Settings {
             val d = Settings()
             val tips = o.optJSONArray("tipsSeen")
+            val remapsArr = o.optJSONArray("keyRemaps")
+            val remaps = if (remapsArr == null) {
+                emptyList()
+            } else {
+                (0 until remapsArr.length()).mapNotNull { i ->
+                    remapsArr.optJSONObject(i)?.let { KeyRemapRule.parse(it) }
+                }
+            }
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
                 fingerprint = o.optString("fingerprint", d.fingerprint),
@@ -203,6 +217,8 @@ data class Settings(
                 identity = o.optString("identity", ""),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
+                capturePhysicalEsc = o.optBoolean("capturePhysicalEsc", d.capturePhysicalEsc),
+                keyRemaps = remaps,
             )
         }
     }

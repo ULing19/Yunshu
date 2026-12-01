@@ -34,6 +34,13 @@ class CodeTest {
         assertEquals(Preset.BALANCED, Preset.of("nope"))
         assertEquals(Preset.HD, Preset.match(Preset.HD.quality(Codec.AV1)))
         assertEquals(1080, Preset.SMOOTH.maxShort)
+        assertEquals(Preset.ULTRA, Preset.match(Preset.ULTRA.quality(Codec.H265)))
+        assertEquals(90, Preset.ULTRA.fps)
+        assertEquals(60000, Preset.ULTRA.kbps)
+        assertEquals(Preset.EXTREME, Preset.match(Preset.EXTREME.quality(Codec.H265)))
+        assertEquals(120, Preset.EXTREME.fps)
+        assertEquals(150000, Preset.EXTREME.kbps)
+        assertFalse(Preset.EXTREME.adaptive)
     }
 
     @Test

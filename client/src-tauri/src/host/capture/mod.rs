@@ -609,7 +609,7 @@ fn capture_loop(shared: Arc<CaptureShared>) {
         }
         let wait = pacer.wait(Instant::now());
         if !wait.is_zero() {
-            std::thread::sleep(wait);
+            sleep_precise(wait);
         }
         let draw = shared.wants_drawn();
         if !draw {
@@ -736,6 +736,84 @@ pub(crate) fn raise_priority() {
     }
     #[cfg(target_os = "macos")]
     super::macos::raise_thread_qos();
+}
+
+/// 亚毫秒级高精度睡眠：Windows 10 1803+ / Windows 11 上后台服务进程调用 `std::thread::sleep`
+/// 会被系统定时器合并成 15.6 ms（导致 90/120 fps 节流和异步硬件编码轮询白白多等一整帧）。
+/// 使用 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` 线程局部定时器实现 ~0.5 ms 精度且不拉高全局功耗。
+pub(crate) fn sleep_precise(d: Duration) {
+    if d.is_zero() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+        const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+        const INFINITE: u32 = 0xFFFF_FFFF;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateWaitableTimerExW(
+                lp_timer_attributes: *const c_void,
+                lp_timer_name: *const u16,
+                dw_flags: u32,
+                dw_desired_access: u32,
+            ) -> *mut c_void;
+            fn SetWaitableTimer(
+                h_timer: *mut c_void,
+                lp_due_time: *const i64,
+                l_period: i32,
+                pfn_completion_routine: *const c_void,
+                lp_arg_to_completion_routine: *const c_void,
+                f_resume: i32,
+            ) -> i32;
+            fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+
+        struct HighResTimer(*mut c_void);
+        impl Drop for HighResTimer {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        CloseHandle(self.0);
+                    }
+                }
+            }
+        }
+
+        thread_local! {
+            static TIMER: HighResTimer = HighResTimer(unsafe {
+                CreateWaitableTimerExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+            });
+        }
+
+        let waited = TIMER.with(|t| {
+            if t.0.is_null() {
+                return false;
+            }
+            // 负值表示相对时间，单位 100 ns
+            let ticks = (d.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64;
+            let due = -ticks;
+            unsafe {
+                if SetWaitableTimer(t.0, &due, 0, std::ptr::null(), std::ptr::null(), 0) != 0 {
+                    WaitForSingleObject(t.0, INFINITE);
+                    return true;
+                }
+            }
+            false
+        });
+        if waited {
+            return;
+        }
+    }
+    std::thread::sleep(d);
 }
 
 #[cfg(test)]
