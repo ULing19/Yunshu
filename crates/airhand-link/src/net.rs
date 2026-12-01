@@ -225,6 +225,8 @@ pub fn transport_config() -> TransportConfig {
     t.send_window(64 * 1024 * 1024);
     // 限制声音和控制数据报的排队时延。
     t.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
+    // 国内直连/单跳中转 RTT 通常在 10–60ms；降低默认 333ms 初始 RTT，加快建连初期 BBR 爬坡与首包重传恢复
+    t.initial_rtt(Duration::from_millis(50));
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     t
 }
@@ -268,10 +270,14 @@ async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
     } else {
         host.to_string()
     };
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host(addr)
-        .await
-        .with_context(|| format!("can't resolve {addr}"))?
-        .collect();
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host(addr),
+    )
+    .await
+    .map_err(|_| anyhow!("DNS lookup timed out for {addr}"))?
+    .with_context(|| format!("can't resolve {addr}"))?
+    .collect();
     if addrs.is_empty() {
         bail!("{addr} has no usable IP address");
     }
@@ -305,16 +311,17 @@ fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 /// 连上了的一个地址：endpoint、打洞用的句柄、连接、对方证书的指纹
 type Attempt = (Endpoint, Punch, Connection, [u8; 32]);
 
-/// 连上服务器的一个地址（QUIC + TLS）
+/// 连上服务器的一个地址（QUIC + TLS）。`masked` 为 true 时对 Long Header 握手包启用无特征伪装以绕过校园网 DPI
 async fn attempt(
     addr: SocketAddr,
+    masked: bool,
     sni: Arc<str>,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
 ) -> Result<Attempt> {
     let seen = Arc::new(Seen::default());
     let (socket, punch, runtime) =
-        crate::direct::bind(addr).context("can't create a UDP socket")?;
+        crate::direct::bind_with_mask(addr, masked).context("can't create a UDP socket")?;
     let mut endpoint =
         Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)
             .context("can't create a QUIC endpoint")?;
@@ -329,11 +336,13 @@ async fn attempt(
         .lock()
         .unwrap()
         .ok_or_else(|| anyhow!("{addr} didn't present a certificate"))?;
+    info!(%addr, masked, "QUIC relay handshake completed");
     Ok((endpoint, punch, conn, fp))
 }
 
-/// Happy Eyeballs（RFC 8305）：按顺序每隔 250 ms 多试一个地址（前一个失败了马上试下一个），
-/// 先连上的胜出，其余的取消
+/// Happy Eyeballs（RFC 8305）+ 校园网 DPI 自动竞速回退：
+/// 先按标准明文 QUIC（已清零 ECN 防黑洞）每隔 250 ms 依次尝试各地址；若 500 ms 仍未连上，
+/// 自动并发发起 Long Header 无特征伪装握手（绕过拦截 QUIC Initial 的校园网/企业网 DPI），先连上者胜出。
 async fn connect_any(
     server: &str,
     addrs: Vec<SocketAddr>,
@@ -341,22 +350,39 @@ async fn connect_any(
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
 ) -> Result<Attempt> {
-    const STAGGER: Duration = Duration::from_millis(250);
+    const PLAIN_STAGGER: Duration = Duration::from_millis(250);
+    const MASKED_STAGGER: Duration = Duration::from_millis(500);
     type Attempts = JoinSet<Result<Attempt>>;
     let sni: Arc<str> = sni.into();
-    let mut next = addrs.into_iter();
+    let candidates: Vec<(SocketAddr, bool)> = addrs
+        .iter()
+        .map(|&a| (a, false))
+        .chain(addrs.iter().map(|&a| (a, true)))
+        .collect();
+    let mut next = candidates.into_iter().peekable();
     let mut tasks: Attempts = JoinSet::new();
     let mut last_err: Option<anyhow::Error> = None;
-    let spawn = |tasks: &mut Attempts, addr: SocketAddr| {
-        tasks.spawn(attempt(addr, sni.clone(), expected, mismatch.clone()));
+    let spawn = |tasks: &mut Attempts, (addr, masked): (SocketAddr, bool)| {
+        tasks.spawn(attempt(
+            addr,
+            masked,
+            sni.clone(),
+            expected,
+            mismatch.clone(),
+        ));
     };
-    if let Some(addr) = next.next() {
-        spawn(&mut tasks, addr);
+    if let Some(first) = next.next() {
+        spawn(&mut tasks, first);
     }
     let deadline = tokio::time::sleep(CONNECT_TIMEOUT);
     tokio::pin!(deadline);
     loop {
-        let stagger = tokio::time::sleep(STAGGER);
+        let wait = if next.peek().is_some_and(|&(_, masked)| masked) {
+            MASKED_STAGGER
+        } else {
+            PLAIN_STAGGER
+        };
+        let stagger = tokio::time::sleep(wait);
         tokio::select! {
             _ = &mut deadline => {
                 return Err(last_err.unwrap_or_else(|| anyhow!("timed out connecting to {server}")));
@@ -367,16 +393,16 @@ async fn connect_any(
                 Ok(Err(e)) => {
                     last_err = Some(e);
                     match next.next() {
-                        Some(addr) => spawn(&mut tasks, addr),
+                        Some(cand) => spawn(&mut tasks, cand),
                         None if tasks.is_empty() => return Err(last_err.unwrap()),
                         None => {}
                     }
                 }
                 Err(e) => return Err(anyhow!("connection attempt failed: {e}")),
             },
-            _ = stagger, if next.len() > 0 => {
-                if let Some(addr) = next.next() {
-                    spawn(&mut tasks, addr);
+            _ = stagger, if next.peek().is_some() => {
+                if let Some(cand) = next.next() {
+                    spawn(&mut tasks, cand);
                 }
             }
         }

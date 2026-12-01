@@ -331,7 +331,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         // 帧率节流：按画面的时间戳排时间线（见 pace），不按上一帧编完的时刻
         let wait = pacer.wait(Instant::now());
         if !wait.is_zero() {
-            std::thread::sleep(wait);
+            capture::sleep_precise(wait);
         }
         // 在途控制：网络跟不上时在这里等待（期间新的画面会覆盖旧画面，不会排队）
         while !ctrl

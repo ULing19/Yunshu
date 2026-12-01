@@ -93,6 +93,7 @@ import app.airhand.android.host.HostState
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
+import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.session.Gestures
@@ -166,7 +167,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             CategoryRow(
                 Icons.Outlined.Keyboard,
                 stringResource(R.string.cat_keyboard),
-                "${stringResource(R.string.double_tap_keyboard)} ${if (s.doubleTapKeyboard) onText else offText}",
+                "${stringResource(R.string.capture_physical_esc)} ${if (s.capturePhysicalEsc) onText else offText} · ${stringResource(R.string.key_remap_count, s.keyRemaps.size)}",
             ) { category = SettingsCategory.KEYBOARD }
             CategoryRow(
                 Icons.Outlined.SportsEsports,
@@ -254,6 +255,12 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     Toggle(Icons.Outlined.Keyboard, stringResource(R.string.double_tap_keyboard), stringResource(R.string.double_tap_keyboard_desc), s.doubleTapKeyboard) { v ->
                         app.updateSettings { it.copy(doubleTapKeyboard = v) }
                     }
+                    SectionTitle(stringResource(R.string.key_remap_section))
+                    KeyRemapSection(
+                        settings = s,
+                        onUpdate = { app.updateSettings(it) },
+                        horizontalPadding = 20,
+                    )
                 }
                 SettingsCategory.ON_SCREEN_KEYS -> {
                     Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
@@ -715,6 +722,8 @@ fun presetName(p: Preset): String = stringResource(
         Preset.SMOOTH -> R.string.preset_smooth
         Preset.HD -> R.string.preset_hd
         Preset.NATIVE -> R.string.preset_native
+        Preset.ULTRA -> R.string.preset_ultra
+        Preset.EXTREME -> R.string.preset_extreme
     },
 )
 
@@ -726,6 +735,8 @@ fun presetDesc(p: Preset): String = stringResource(
         Preset.SMOOTH -> R.string.preset_smooth_desc
         Preset.HD -> R.string.preset_hd_desc
         Preset.NATIVE -> R.string.preset_native_desc
+        Preset.ULTRA -> R.string.preset_ultra_desc
+        Preset.EXTREME -> R.string.preset_extreme_desc
     },
 )
 

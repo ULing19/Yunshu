@@ -56,4 +56,24 @@ class SettingsTest {
         val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
+
+    /** 物理 Esc 拦截与底层按键映射规则：默认值、持久化与匹配优先级 */
+    @Test
+    fun physicalKeyRemapsPersistence() {
+        val def = Settings()
+        assertTrue(def.capturePhysicalEsc)
+        assertTrue(def.keyRemaps.isEmpty())
+        assertTrue(Settings.parse(JSONObject()).capturePhysicalEsc)
+
+        val rules = listOf(
+            KeyRemapRule(scanCode = 58, keyCode = 115, sourceLabel = "CapsLock", targets = listOf("Escape")),
+            KeyRemapRule(keyCode = 58, sourceLabel = "Right Alt", targets = listOf("MetaLeft")),
+            KeyRemapRule(scanCode = 158, keyCode = 4, sourceLabel = "Back", targets = listOf("MetaLeft", "KeyD")),
+        )
+        val custom = Settings(capturePhysicalEsc = false, keyRemaps = rules)
+        val parsed = Settings.parse(custom.toJson())
+        assertFalse(parsed.capturePhysicalEsc)
+        assertEquals(rules, parsed.keyRemaps)
+        assertEquals(custom, parsed)
+    }
 }

@@ -876,22 +876,31 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /**
      * 外接键盘的按键（[SessionActivity.dispatchKeyEvent] 把窗口收到的都先交给这里）：焦点不在画面上也发给对方。
-     * 返回、音量键等留给本机；电视上、编辑游戏按键时不发。返回是否发了
+     * 音量/电源/系统键永远留给本机；返回键仅当命中物理 Esc 拦截或用户自定义映射时截获发给远端（触屏手势与虚拟返回键不受影响）；
+     * 电视上、编辑游戏按键时不发。返回是否发了
      */
     fun hardwareKey(e: KeyEvent): Boolean {
-        if (!interactive || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
+        if (!interactive || editor != null || !hasWindowFocus()) return false
         if (e.device?.isVirtual != false) return false
+        if (e.keyCode in ALWAYS_LOCAL_KEYS) return false
+        if (e.keyCode == KeyEvent.KEYCODE_BACK && !host.keyboard.shouldInterceptPhysical(e)) return false
         return host.keyboard.key(e)
     }
 
     /** 外接键盘在输入法之前发的按键 */
     private val imeBypass = ImeBypass()
 
-    /** 输入法之前：Ctrl / ⌘ 的组合键先发，抬起跟着按下走（见 [ImeBypass]） */
+    /**
+     * 输入法之前：Ctrl / Alt / ⌘ 组合键、物理 Esc / 返回键拦截、以及命中自定义映射（或正按着映射出来的修饰键）的按键先发，
+     * 抬起跟着按下走（见 [ImeBypass]），避免输入法拦截或把物理 Esc 当成收起输入法/退出软件。
+     */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (!down && event.action != KeyEvent.ACTION_UP) return super.onKeyPreIme(keyCode, event)
-        val shortcut = event.isCtrlPressed || event.isMetaPressed || keyCode in SHORTCUT_MODIFIERS
+        val shortcut = event.isCtrlPressed || event.isMetaPressed || event.isAltPressed ||
+            keyCode in SHORTCUT_MODIFIERS ||
+            host.keyboard.shouldInterceptPhysical(event) ||
+            host.keyboard.hasHeldShortcutModifier()
         if (imeBypass.early(keyCode, down, shortcut) && hardwareKey(event)) {
             if (down) imeBypass.sent(keyCode, event.repeatCount)
             return true
@@ -899,7 +908,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         return super.onKeyPreIme(keyCode, event)
     }
 
-    /** 外接键盘（连上之前、断线时）和软键盘发来的按键：原样发过去（返回、音量键留给本机） */
+    /** 外接键盘（连上之前、断线时）和软键盘发来的按键：原样发过去（系统键和未拦截的返回键留给本机） */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
         if (interactive && passKey(event)) host.keyboard.key(event) else super.onKeyDown(keyCode, event)
 
@@ -907,7 +916,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (interactive && passKey(event)) host.keyboard.key(event) else super.onKeyUp(keyCode, event)
 
     private fun passKey(e: KeyEvent): Boolean {
-        if (e.keyCode in LOCAL_KEYS) return false
+        if (e.keyCode in ALWAYS_LOCAL_KEYS) return false
+        if (e.keyCode == KeyEvent.KEYCODE_BACK && !host.keyboard.shouldInterceptPhysical(e)) return false
         return e.device?.isVirtual == false || keyboardWanted
     }
 
@@ -920,14 +930,17 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             MotionEvent.BUTTON_BACK to Input.BACK,
             MotionEvent.BUTTON_FORWARD to Input.FORWARD,
         )
-        private val LOCAL_KEYS = setOf(
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
+        private val ALWAYS_LOCAL_KEYS = setOf(
+            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH,
         )
 
-        /** 在输入法之前发的修饰键（见 [onKeyPreIme]） */
+        /** 在输入法之前发的修饰键与功能键（见 [onKeyPreIme]） */
         private val SHORTCUT_MODIFIERS = setOf(
-            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT,
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT,
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT,
+            KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT,
+            KeyEvent.KEYCODE_ESCAPE,
         )
     }
 }

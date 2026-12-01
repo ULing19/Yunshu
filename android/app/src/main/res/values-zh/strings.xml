@@ -270,8 +270,41 @@
     <string name="preset_hd_desc">1440p · 60 fps · 16 Mbps</string>
     <string name="preset_native">原画</string>
     <string name="preset_native_desc">原始分辨率 · 60 fps · 30 Mbps</string>
+    <string name="preset_ultra">极清高刷</string>
+    <string name="preset_ultra_desc">原始分辨率 · 90 fps · 60 Mbps，适合高刷屏与宽带直连</string>
+    <string name="preset_extreme">超级无敌高码率</string>
+    <string name="preset_extreme_desc">原始分辨率 · 120 fps · 150 Mbps 固定码率，近无损极限画质</string>
+    <string name="quality_fps">目标帧率</string>
+    <string name="quality_bitrate">码率上限</string>
+    <string name="quality_adaptive">自适应码率</string>
+    <string name="quality_adaptive_desc">网络拥塞时自动降码率保流畅；关闭后锁定目标码率</string>
     <string name="codec">编码格式</string>
     <string name="encoder_info">正在使用 %1$s %2$d×%3$d（%4$s，%5$s）</string>
+
+    <!-- 物理键盘底层按键映射 -->
+    <string name="key_remap_section">物理键盘按键映射</string>
+    <string name="capture_physical_esc">物理键盘 Esc / 返回键发给远端</string>
+    <string name="capture_physical_esc_desc">将外接键盘的 Esc 与返回键直接作为远端 Esc 发送，防止按 Esc 退出软件（触屏手势返回不受影响）</string>
+    <string name="key_remap_presets">常用一键映射</string>
+    <string name="key_remap_empty">暂无自定义映射，可点上方预设一键开启或按下方按钮录制按键</string>
+    <string name="key_remap_active">已生效的映射</string>
+    <string name="key_remap_add">录制物理按键并添加映射</string>
+    <string name="key_remap_win_hint">提示：Android 系统可能全局抢占物理 Win 键本身，建议将「右 Alt」或「CapsLock」映射为 Win，即可原生使用 Win、Win+D、Win+E、Win+Shift+S 等组合键。</string>
+    <string name="key_remap_mode_hold">1:1 按键（支持长按/组合键）</string>
+    <string name="key_remap_mode_combo">一键组合键</string>
+    <string name="key_remap_dialog_title">添加物理按键映射</string>
+    <string name="key_remap_step_source">1. 按下外接键盘上的原按键</string>
+    <string name="key_remap_press_prompt">请按下外接键盘上的任意按键…</string>
+    <string name="key_remap_press_hint">支持直接录制 Esc、CapsLock、右 Alt 等功能键（优先按底层 scanCode 识别，不会误退）</string>
+    <string name="key_remap_captured">已识别：%1$s（再按其他键可重新录制）</string>
+    <string name="key_remap_or_pick_source">或直接选择常见原按键：</string>
+    <string name="key_remap_step_target">2. 映射为远端按键 / 组合键</string>
+    <string name="key_remap_group_essential">常用功能键</string>
+    <string name="key_remap_group_modifiers">修饰键</string>
+    <string name="key_remap_group_combos">常用一键组合键</string>
+    <string name="key_remap_group_nav">方向与编辑键</string>
+    <string name="key_remap_group_function">功能键 F1–F12</string>
+    <string name="key_remap_count">%1$d 条映射</string>
 
     <!-- 远程画面 -->
     <string name="session_connecting">正在连接 %1$s…</string>

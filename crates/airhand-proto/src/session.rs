@@ -851,7 +851,7 @@ impl QualitySettings {
     /// 范围校验；不认识的编码格式按 H.264、传输方式按自动处理
     pub fn sanitized(mut self) -> Self {
         self.fps = self.fps.clamp(1, 120);
-        self.bitrate_kbps = self.bitrate_kbps.clamp(100, 100_000);
+        self.bitrate_kbps = self.bitrate_kbps.clamp(100, 200_000);
         self.codec = self.codec.or_h264();
         self
     }

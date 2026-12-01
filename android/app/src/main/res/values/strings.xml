@@ -277,8 +277,41 @@
     <string name="preset_hd_desc">1440p · 60 fps · 16 Mbps</string>
     <string name="preset_native">Original</string>
     <string name="preset_native_desc">Native resolution · 60 fps · 30 Mbps</string>
+    <string name="preset_ultra">Ultra</string>
+    <string name="preset_ultra_desc">Native resolution · 90 fps · 60 Mbps, for high-refresh screens</string>
+    <string name="preset_extreme">Extreme Bitrate</string>
+    <string name="preset_extreme_desc">Native resolution · 120 fps · 150 Mbps fixed, near-lossless for LAN / direct P2P</string>
+    <string name="quality_fps">Frame rate</string>
+    <string name="quality_bitrate">Bitrate limit</string>
+    <string name="quality_adaptive">Adaptive bitrate</string>
+    <string name="quality_adaptive_desc">Scale bitrate down when congested; turn off to lock target bitrate</string>
     <string name="codec">Video format</string>
     <string name="encoder_info">Using %1$s %2$d×%3$d (%4$s, %5$s)</string>
+
+    <!-- Hardware keyboard remapping -->
+    <string name="key_remap_section">Physical keyboard remapping</string>
+    <string name="capture_physical_esc">Send physical Esc / Back to remote</string>
+    <string name="capture_physical_esc_desc">Intercept physical keyboard Esc and Back keys as remote Esc so pressing Esc never exits the app (touch swipe-back still works)</string>
+    <string name="key_remap_presets">One-tap presets</string>
+    <string name="key_remap_empty">No custom remaps yet. Tap a preset above or record a physical key below</string>
+    <string name="key_remap_active">Active remaps</string>
+    <string name="key_remap_add">Record &amp; add remap</string>
+    <string name="key_remap_win_hint">Tip: Android may reserve the physical Win key globally. Remapping Right Alt or CapsLock to Win lets you use Win, Win+D, Win+E and Win+Shift+S natively.</string>
+    <string name="key_remap_mode_hold">1:1 key (hold &amp; combos)</string>
+    <string name="key_remap_mode_combo">One-key shortcut</string>
+    <string name="key_remap_dialog_title">Add key remap</string>
+    <string name="key_remap_step_source">1. Press a key on your physical keyboard</string>
+    <string name="key_remap_press_prompt">Waiting for a physical key…</string>
+    <string name="key_remap_press_hint">Press Esc, CapsLock, Right Alt or any hardware key (matches by scanCode first)</string>
+    <string name="key_remap_captured">Captured: %1$s (press another key to re-record)</string>
+    <string name="key_remap_or_pick_source">Or pick a common source key:</string>
+    <string name="key_remap_step_target">2. Send to remote as</string>
+    <string name="key_remap_group_essential">Essential keys</string>
+    <string name="key_remap_group_modifiers">Modifiers</string>
+    <string name="key_remap_group_combos">One-key shortcuts</string>
+    <string name="key_remap_group_nav">Navigation &amp; arrows</string>
+    <string name="key_remap_group_function">Function keys</string>
+    <string name="key_remap_count">%1$d remaps</string>
 
     <!-- Session -->
     <string name="session_connecting">Connecting to %1$s…</string>

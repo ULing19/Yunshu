@@ -63,8 +63,8 @@ use crate::refs::{LtrReport, Plan, Refs};
 
 /// 在途帧数的上限（Android 的画面队列、控制端记到达时刻的环形缓冲都按它定大小）
 pub const MAX_WINDOW: u32 = 32;
-/// 在途字节的上限，与码率、RTT 无关
-pub const MAX_INFLIGHT_BYTES: usize = 4 * 1024 * 1024;
+/// 在途字节的上限，与码率、RTT 无关（8 MiB 足以支撑 150–200 Mbps 超高码率与 2K/4K 关键帧突发）
+pub const MAX_INFLIGHT_BYTES: usize = 8 * 1024 * 1024;
 /// 控制心跳正常也不能永久占着未确认的视频；超过期限由会话关闭并重连。
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(20);
 /// 基础 RTT、最小单向时延取这么长时间里的最小样本
@@ -599,9 +599,9 @@ impl Rate {
             self.raised = Some(now);
             if s.used.is_some_and(|u| u >= self.estimate * 0.5) && !self.lossy(now) {
                 let near = self.capacity.is_some_and(|c| self.estimate >= c * 0.9);
-                let per_sec = if near { 0.04 } else { 0.15 };
+                let per_sec = if near { 0.08 } else { 0.30 };
                 self.estimate =
-                    (self.estimate * (1.0 + per_sec * dt) + 100.0 * dt).min(self.target as f64);
+                    (self.estimate * (1.0 + per_sec * dt) + 200.0 * dt).min(self.target as f64);
                 // 超过上次拥塞时的带宽不少了：网络变好了
                 if self.capacity.is_some_and(|c| self.estimate > c * 1.2) {
                     self.capacity = None;

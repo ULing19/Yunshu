@@ -10,6 +10,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.airhand.android.controller.Input
 import app.airhand.android.controller.KeyMap
+import app.airhand.android.data.KeyRemapRule
+import app.airhand.android.data.KeyRemaps
 
 /**
  * 键盘：软键盘打的字、快捷键栏的特殊键、外接键盘，都从这里发给远端。
@@ -18,14 +20,22 @@ import app.airhand.android.controller.KeyMap
  * 再点一下锁定（[Sticky.LOCK]），再点取消。比如点 Ctrl 再在软键盘上打 c，发出去的就是 Ctrl+C。
  *
  * 外接键盘（和输入法发来的按键事件）按物理键发（[key]）：
+ * * 优先匹配用户自定义的底层映射规则（硬件 `scanCode` 优先、`keyCode` 回退，支持 1:1 含按住/组合与一键组合键）；
+ * * 开启 [capturePhysicalEsc] 时，物理键盘的 `Esc` / `KEYCODE_BACK`（含 Linux `KEY_ESC` 扫描码 1）直接发给远端 `Escape`，
+ *   不触发本机返回退出；
  * * 修饰键的按下可能被输入法或者系统拿走了，只能从后面那个键的 `metaState` 看出按着：这时把它和那个键一起按一下；
- * * 控制 Mac、这台电脑打开了互换 Ctrl 和 ⌘ 时（[swapCtrlCommand]），键盘上的 Ctrl 发成 ⌘，⌘（Win 键）发成 Ctrl。
- *   快捷键栏和快捷键菜单不换，按钮上写的是什么就发什么（和桌面控制台一样）；
+ *   若该物理修饰键已被重映射（例如 `右 Alt → Win`），记录其原始修饰键侧以防 `metaState` 泄漏原修饰键；
+ * * 控制 Mac、这台电脑打开了互换 Ctrl 和 ⌘ 时（[swapCtrlCommand]），未重映射的键盘 Ctrl 发成 ⌘，⌘（Win 键）发成 Ctrl。
+ *   用户自定义映射、快捷键栏和快捷键菜单不换，写的是什么就发什么；
  * * 按着的键都记着（[held]）：松开时发按下时发的那个键（中途改了开关也不会卡住），窗口失去焦点时一起松开（[releaseKeys]）。
  */
 class KeyboardController(
     /** 外接键盘的 Ctrl 和 ⌘ 互换（控制 Mac、这台电脑打开了这个开关时） */
     private val swapCtrlCommand: () -> Boolean = { false },
+    /** 物理键盘按下 Esc / 返回键时拦截并发送远端 Escape */
+    private val capturePhysicalEsc: () -> Boolean = { true },
+    /** 外接物理键盘的底层映射规则 */
+    private val keyRemaps: () -> List<KeyRemapRule> = { emptyList() },
     private val send: (List<Any>) -> Unit,
 ) {
     /** `flag`：按键事件的 `metaState` 里表示这个修饰键按着的位 */
@@ -40,10 +50,13 @@ class KeyboardController(
 
     val mods = mutableStateMapOf<Mod, Sticky>()
 
-    /** 外接键盘按着的键 → 按下时发出去的键（Ctrl / ⌘ 互换时不一样），按按下的顺序 */
+    /** 外接键盘按着的键槽 → 按下时发出去的键（映射或 Ctrl / ⌘ 互换时不一样），按按下的顺序 */
     private val held = LinkedHashMap<String, String>()
 
-    /** 按下时和补上的修饰键一起按完了的键（见 [keyDown]）：它的抬起不用再发 */
+    /** 按着的物理键槽 → 原本对应的物理修饰键侧（Control/Alt/Shift/Meta），防止重映射修饰键时 metaState 泄漏原修饰键 */
+    private val heldOriginalMod = HashMap<String, String>()
+
+    /** 按下时已经整体按完的键槽（补修饰键或一键组合键）：它的抬起不再发，但仍消费事件 */
     private val tapped = HashSet<String>()
 
     /** 输入法正在组字（例如拼音）的内容，还没有发出去，界面上显示出来 */
@@ -96,11 +109,82 @@ class KeyboardController(
         }
     }
 
+    /** 这个外接键盘按键是否必须拦截发给远端（绕过本机返回键与输入法） */
+    fun shouldInterceptPhysical(e: KeyEvent): Boolean =
+        e.device?.isVirtual == false && shouldInterceptPhysicalKey(e.scanCode, e.keyCode)
+
+    internal fun shouldInterceptPhysicalKey(scanCode: Int, keyCode: Int): Boolean {
+        if (KeyRemaps.findMatch(keyRemaps(), scanCode, keyCode) != null) return true
+        return capturePhysicalEsc() && (
+            keyCode == KeyEvent.KEYCODE_ESCAPE ||
+                keyCode == KeyEvent.KEYCODE_BACK ||
+                scanCode == KeyRemaps.LINUX_KEY_ESC
+            )
+    }
+
+    /** 当前是否正按住远端的快捷键修饰键（Ctrl / Alt / Win，含重映射出来的如 CapsLock → Win）：有则后续键也绕过输入法 */
+    fun hasHeldShortcutModifier(): Boolean = held.values.any { it in SHORTCUT_MODIFIER_CODES }
+
     /** 外接键盘 / 输入法发来的按键事件。返回是否处理了 */
-    fun key(e: KeyEvent): Boolean {
-        val code = KeyMap.code(e.keyCode) ?: return false
-        when (e.action) {
-            KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState)
+    fun key(e: KeyEvent): Boolean = handleKey(
+        action = e.action,
+        keyCode = e.keyCode,
+        scanCode = e.scanCode,
+        metaState = e.metaState,
+        repeatCount = e.repeatCount,
+        isPhysical = e.device?.isVirtual == false,
+    )
+
+    internal fun handleKey(
+        action: Int,
+        keyCode: Int,
+        scanCode: Int = 0,
+        metaState: Int = 0,
+        repeatCount: Int = 0,
+        isPhysical: Boolean = true,
+    ): Boolean {
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
+        val origCode = KeyMap.code(keyCode)
+        val origModSide = origCode?.takeIf { it in MODIFIER_CODES }?.let(::side)
+
+        if (isPhysical) {
+            val rule = KeyRemaps.findMatch(keyRemaps(), scanCode, keyCode)
+            if (rule != null) {
+                val slotKey = if (scanCode > 0) "SC:$scanCode" else "KC:$keyCode"
+                if (rule.targets.size > 1) {
+                    if (action == KeyEvent.ACTION_DOWN) {
+                        if (repeatCount == 0) {
+                            tapped += slotKey
+                            send(Input.chord(rule.targets))
+                        }
+                    } else {
+                        tapped.remove(slotKey)
+                    }
+                } else {
+                    val target = rule.targets[0]
+                    if (action == KeyEvent.ACTION_DOWN) {
+                        keyDownSlot(slotKey, target, metaState, applySwap = false, suppressModSide = origModSide)
+                    } else {
+                        keyUpSlot(slotKey)
+                    }
+                }
+                return true
+            }
+
+            if (capturePhysicalEsc() && (keyCode == KeyEvent.KEYCODE_BACK || scanCode == KeyRemaps.LINUX_KEY_ESC)) {
+                val slotKey = if (scanCode > 0) "SC:$scanCode" else "KC:$keyCode"
+                if (action == KeyEvent.ACTION_DOWN) {
+                    keyDownSlot(slotKey, "Escape", metaState, applySwap = false, suppressModSide = null)
+                } else {
+                    keyUpSlot(slotKey)
+                }
+                return true
+            }
+        }
+
+        val code = origCode ?: return false
+        when (action) {
+            KeyEvent.ACTION_DOWN -> keyDown(code, metaState)
             KeyEvent.ACTION_UP -> keyUp(code)
             else -> return false
         }
@@ -108,15 +192,31 @@ class KeyboardController(
     }
 
     /** 外接键盘按下一个键。`metaState`：按键事件说这时按着哪些修饰键 */
-    internal fun keyDown(code: String, metaState: Int = 0) {
+    internal fun keyDown(code: String, metaState: Int = 0) =
+        keyDownSlot(code, code, metaState, applySwap = true, suppressModSide = null)
+
+    private fun keyDownSlot(
+        slotKey: String,
+        code: String,
+        metaState: Int,
+        applySwap: Boolean,
+        suppressModSide: String?,
+    ) {
         if (code in MODIFIER_CODES) {
             // 按住时的自动重复照样发，用第一次按下时的映射
-            send(listOf(Input.key(held.getOrPut(code) { mapped(code) }, true)))
+            val target = held.getOrPut(slotKey) { if (applySwap) mapped(code) else code }
+            if (applySwap) {
+                heldOriginalMod[slotKey] = side(code)
+            } else if (suppressModSide != null) {
+                heldOriginalMod[slotKey] = suppressModSide
+            }
+            send(listOf(Input.key(target, true)))
             return
         }
         // 要和这个键一起按的修饰键：快捷键栏上点了的（写的是什么就发什么），按键事件说按着、却没见到它按下的。
-        // 对方那边已经按着的（不分左右）不用再按
-        val physical = heldModifiers(held.keys)
+        // 对方那边已经按着的（不分左右）不用再按；已被重映射占用的物理修饰键也不再从 metaState 补发
+        val physical = HashSet<String>(heldOriginalMod.values)
+        if (suppressModSide != null) physical += suppressModSide
         val extra = LinkedHashSet<String>()
         for (m in Mod.entries) {
             if (state(m) != Sticky.OFF) extra += m.code
@@ -125,28 +225,33 @@ class KeyboardController(
         val remote = heldModifiers(held.values)
         extra.removeAll { side(it) in remote }
         if (extra.isEmpty()) {
-            held[code] = code
-            tapped -= code
+            held[slotKey] = code
+            tapped -= slotKey
             send(listOf(Input.key(code, true)))
         } else {
             // 一下按完：修饰键按下，这个键按下、松开，修饰键松开。它自己的抬起之后不再发
-            held -= code
-            tapped += code
+            held -= slotKey
+            heldOriginalMod -= slotKey
+            tapped += slotKey
             send(Input.chord(extra.toList() + code))
         }
         consumeOnce()
     }
 
     /** 外接键盘松开一个键：发按下时发的那个。没见到按下的（那时窗口没有焦点、或者已经一起松开了）不发 */
-    internal fun keyUp(code: String) {
-        if (tapped.remove(code)) return
-        val sent = held.remove(code) ?: return
+    internal fun keyUp(code: String) = keyUpSlot(code)
+
+    private fun keyUpSlot(slotKey: String) {
+        heldOriginalMod.remove(slotKey)
+        if (tapped.remove(slotKey)) return
+        val sent = held.remove(slotKey) ?: return
         send(listOf(Input.key(sent, false)))
     }
 
     /** 松开外接键盘按着的所有键，后按下的先松开。窗口失去焦点时：之后的抬起不一定送得到这里，对方那边会一直按着 */
     fun releaseKeys() {
         tapped.clear()
+        heldOriginalMod.clear()
         if (held.isEmpty()) return
         val ups = held.values.toList().asReversed().map { Input.key(it, false) }
         held.clear()
@@ -164,6 +269,9 @@ class KeyboardController(
     companion object {
         private val MODIFIER_CODES = setOf(
             "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight",
+        )
+        private val SHORTCUT_MODIFIER_CODES = setOf(
+            "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight",
         )
         private val CTRL_COMMAND_SWAP = mapOf(
             "ControlLeft" to "MetaLeft", "MetaLeft" to "ControlLeft",

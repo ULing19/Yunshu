@@ -153,4 +153,103 @@ class KeyboardControllerTest {
         kb.keyUp("ControlLeft")
         assertEquals(listOf("MetaLeft↓", "KeyW↓", "KeyW↑", "MetaLeft↑"), sent)
     }
+
+    // ───────────── 物理键盘 Esc 防误退 & 底层按键映射 ─────────────
+
+    @Test
+    fun physicalBackAndScanCodeEscMapToRemoteEscape() {
+        var captureEsc = true
+        val out = ArrayList<String>()
+        val controller = KeyboardController(
+            capturePhysicalEsc = { captureEsc },
+        ) { events -> events.forEach { out += describe(it) } }
+
+        assertEquals(true, controller.shouldInterceptPhysicalKey(1, KeyEvent.KEYCODE_BACK))
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, scanCode = 1))
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, scanCode = 1))
+        assertEquals(listOf("Escape↓", "Escape↑"), out)
+
+        // 关掉物理 Esc 拦截后不再截获返回键
+        captureEsc = false
+        out.clear()
+        assertEquals(false, controller.shouldInterceptPhysicalKey(1, KeyEvent.KEYCODE_BACK))
+        assertEquals(false, controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, scanCode = 1))
+        assertEquals(emptyList<String>(), out)
+    }
+
+    @Test
+    fun remapRightAltToWinDoesNotLeakAltInCombos() {
+        val out = ArrayList<String>()
+        val rules = listOf(
+            app.airhand.android.data.KeyRemapRule(
+                keyCode = KeyEvent.KEYCODE_ALT_RIGHT,
+                sourceLabel = "Right Alt",
+                targets = listOf("MetaLeft"),
+            ),
+        )
+        val controller = KeyboardController(
+            keyRemaps = { rules },
+        ) { events -> events.forEach { out += describe(it) } }
+
+        // 按住 Right Alt (→ Win) + E：Android 会带 META_ALT_ON，不能把 AltLeft 泄漏出去
+        assertEquals(
+            true,
+            controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_RIGHT, scanCode = 100, metaState = KeyEvent.META_ALT_ON),
+        )
+        assertEquals(true, controller.hasHeldShortcutModifier())
+        assertEquals(
+            true,
+            controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_E, scanCode = 18, metaState = KeyEvent.META_ALT_ON),
+        )
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_E, scanCode = 18))
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_RIGHT, scanCode = 100))
+        assertEquals(false, controller.hasHeldShortcutModifier())
+        assertEquals(listOf("MetaLeft↓", "KeyE↓", "KeyE↑", "MetaLeft↑"), out)
+    }
+
+    @Test
+    fun remapModifierToNonModifierSuppressesOwnMetaBit() {
+        val out = ArrayList<String>()
+        val rules = listOf(
+            app.airhand.android.data.KeyRemapRule(
+                keyCode = KeyEvent.KEYCODE_ALT_RIGHT,
+                targets = listOf("Escape"),
+            ),
+        )
+        val controller = KeyboardController(
+            keyRemaps = { rules },
+        ) { events -> events.forEach { out += describe(it) } }
+
+        assertEquals(
+            true,
+            controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_RIGHT, scanCode = 100, metaState = KeyEvent.META_ALT_ON),
+        )
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_RIGHT, scanCode = 100))
+        assertEquals(listOf("Escape↓", "Escape↑"), out)
+    }
+
+    @Test
+    fun scanCodeTakesPriorityOverKeyCodeAndSupportsOneKeyCombo() {
+        val out = ArrayList<String>()
+        val rules = listOf(
+            app.airhand.android.data.KeyRemapRule(
+                keyCode = KeyEvent.KEYCODE_BACK,
+                targets = listOf("Escape"),
+            ),
+            app.airhand.android.data.KeyRemapRule(
+                scanCode = 158,
+                keyCode = KeyEvent.KEYCODE_BACK,
+                targets = listOf("MetaLeft", "KeyD"),
+            ),
+        )
+        val controller = KeyboardController(
+            keyRemaps = { rules },
+        ) { events -> events.forEach { out += describe(it) } }
+
+        // scanCode=158 优先命中一键组合键 Win+D，长按重复不刷屏，抬起仍消费不退出
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, scanCode = 158, repeatCount = 0))
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, scanCode = 158, repeatCount = 1))
+        assertEquals(true, controller.handleKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, scanCode = 158))
+        assertEquals(listOf("MetaLeft↓", "KeyD↓", "KeyD↑", "MetaLeft↑"), out)
+    }
 }

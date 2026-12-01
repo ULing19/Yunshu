@@ -630,7 +630,10 @@ class RemoteSession(
         if (r.contains("\"err\"")) Log.w(TAG, "${cmd.optString("cmd")} failed: $r")
     }
 
-    fun setSurface(surface: Surface?) = decoder.setSurface(surface)
+    fun setSurface(surface: Surface?) {
+        decoder.setTargetFps(if (background) 0 else quality.value.fps)
+        decoder.setSurface(surface)
+    }
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
@@ -639,6 +642,7 @@ class RemoteSession(
 
     fun setQuality(q: Quality) {
         quality.value = q
+        decoder.setTargetFps(if (background) 0 else q.fps)
         sendSettings()
     }
 
@@ -771,6 +775,7 @@ class RemoteSession(
     }
 
     private fun applyBackground() {
+        decoder.setTargetFps(if (background) 0 else quality.value.fps)
         sendSettings()
         if (background) stopAudio() else if (audioOn.value) startAudio()
     }

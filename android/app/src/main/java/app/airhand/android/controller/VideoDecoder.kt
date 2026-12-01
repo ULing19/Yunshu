@@ -57,12 +57,13 @@ class VideoDecoder(
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
 ) {
-    private val thread = HandlerThread("airhand-decode").apply { start() }
+    private val thread = HandlerThread("airhand-decode", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
 
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var config: Triple<Codec, Int, Int>? = null
+    private var targetFps = 0
 
     /** 现在用的解码器（[onStats] 报的）和上次报的时刻（elapsedRealtime） */
     private var active: DecoderStats? = null
@@ -82,6 +83,32 @@ class VideoDecoder(
         handler.post { feed() }
     }
 
+    /** 告诉 Surface 目标帧率，让高刷屏（90/120/144Hz）切换到匹配刷新率，避免动态刷新率锁在 60Hz */
+    fun setTargetFps(fps: Int) {
+        handler.post {
+            if (targetFps == fps) return@post
+            targetFps = fps
+            surface?.let { applySurfaceFrameRate(it, fps) }
+        }
+    }
+
+    private fun applySurfaceFrameRate(s: Surface, fps: Int) {
+        if (fps <= 0) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                s.setFrameRate(
+                    fps.toFloat(),
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS,
+                )
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                s.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        }
+    }
+
     fun setSurface(s: Surface?) {
         handler.post {
             if (surface === s) return@post
@@ -90,7 +117,10 @@ class VideoDecoder(
             pending.clear()
             releaseCodec()
             needKey = true
-            if (s != null) askKeyframe(force = true)
+            if (s != null) {
+                applySurfaceFrameRate(s, targetFps)
+                askKeyframe(force = true)
+            }
         }
     }
 
@@ -235,6 +265,8 @@ class VideoDecoder(
         val lowLatency = basic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
+            // 提示硬件解码器拉满工作频率（高通 Venus / 联发科等芯片显著降低 90/120fps 单帧解码耗时）
+            setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
             // 各家芯片自己的低延迟开关（不认识的键会被忽略），与 Moonlight 相同
             setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
@@ -335,7 +367,7 @@ class VideoDecoder(
         private const val TAG = "airhand"
         private const val MAX_PENDING = 12
         private const val MAX_SYNC_PENDING = 120
-        private const val MAX_PENDING_BYTES = 32 * 1024 * 1024
+        private const val MAX_PENDING_BYTES = 64 * 1024 * 1024
 
         /** [onStats] 最多多久报一次 */
         private const val STATS_EVERY_MS = 500L
