@@ -22,6 +22,11 @@ on:
         required: true
         default: true
         type: boolean
+      reuse_run_id:
+        description: "Optional existing Actions run ID whose compiled artifacts to publish directly without rebuilding"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -65,6 +70,7 @@ jobs:
 
   windows:
     name: Windows x64 (P2P Edition)
+    if: ${{ inputs.reuse_run_id == '' }}
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 90
@@ -123,6 +129,7 @@ jobs:
 
   android:
     name: Android APK (P2P Edition)
+    if: ${{ inputs.reuse_run_id == '' }}
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -199,23 +206,35 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: ${{ inputs.publish_release }}
+    if: ${{ always() && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success')) }}
     needs: [prepare, windows, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v8
+      - name: Download artifacts from current run
+        if: ${{ inputs.reuse_run_id == '' }}
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      - name: Download compiled artifacts from existing run
+        if: ${{ inputs.reuse_run_id != '' }}
+        run: |
+          mkdir -p dist_raw dist
+          gh run download "$REUSE_RUN_ID" --repo "$GH_REPO" -D dist_raw
+          find dist_raw -type f -exec mv {} dist/ \;
+          ls -lh dist
 
       - name: Checksums
         working-directory: dist
@@ -228,32 +247,32 @@ jobs:
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
           cat > notes.md <<EOF
-          ## Airhand $v — P2P + Extreme Bitrate + Hardware Key Remap Build
+          ## Airhand $v — Ultra-Low-Latency + Native NVENC + HDR10 + macOS Trackpad + P2P Build
 
           ### New in $v
-          - **Campus WiFi / Enterprise Firewall QUIC Handshake Fix**:
-            - Strips outgoing IP ECN (\`ECT(0)\`) bits on both client and server UDP sockets to prevent legacy campus routers/firewalls from blackholing QUIC Initial packets.
-            - Adds automatic 500 ms Happy Eyeballs fallback to DPI-camouflaged QUIC Long Header handshakes (making Initial/Handshake datagrams look like opaque 1-RTT UDP, while keeping 1-RTT media frames zero-overhead and 100% compatible with official v0.4.1 clients/servers).
-            - Adds 5 s DNS lookup timeout and Android \`ConnectivityManager\` instant reconnect on network switch when disconnected.
-          - **Android Low-Level Physical Keyboard Remapping & Esc Protection**:
-            - Intercepts physical keyboard \`Esc\` / \`KEYCODE_BACK\` (including Linux evdev \`scanCode=1\`) at \`dispatchKeyEvent\` / \`onKeyPreIme\` before \`BackHandler\` or IME can exit the app (touch swipe-back unaffected).
-            - Hardware \`scanCode\`-first remapping (with \`keyCode\` fallback) supporting 1:1 keys with full hold/combo semantics (preventing source-modifier \`metaState\` leaks on e.g. \`Right Alt → Win\`) and 1-to-chord shortcuts (\`Win+D\`, \`Win+E\`, \`Win+Shift+S\`, \`Alt+Tab\`, etc.).
-            - One-tap presets (\`CapsLock → Esc\`, \`Right Alt → Win\`, \`Right Ctrl → Win\`, \`Backquote (~) → Esc\`, \`CapsLock → Win\`) + live low-level \`Window.Callback\` physical key recorder in both **Settings → Keyboard** and **Session Menu → Keyboard**.
-          - **Extreme Bitrate (up to 200 Mbps) & 90/120 fps Presets**:
-            - Protocol ceiling raised from 100 Mbps to **200 Mbps**; added **Ultra** (90 fps · 60 Mbps) and **Extreme Bitrate / 超级无敌高码率** (120 fps · 150 Mbps fixed bitrate) presets on both Desktop and Android, plus Android custom FPS (30/60/90/120), 1–200 Mbps bitrate slider, and adaptive bitrate toggle.
-          - **First-Principles Low-Latency & Smoothness Pipeline**:
-            - **Windows Host**: high-resolution \`CreateWaitableTimerExW\` (0.5 ms) pacing & Media Foundation pump sleep (eliminates Windows 11 15.6 ms background timer stalls) + \`QualityVsSpeed\` tuned \`60 → 45\`.
-            - **QUIC & Flow Control**: \`MAX_INFLIGHT_BYTES\` \`4 → 8 MiB\`, \`initial_rtt\` \`333/100ms → 50ms\`, 2× faster clean-link bitrate ramp.
-            - **Android Decoder & Input**: \`MediaFormat.KEY_OPERATING_RATE\` max-clock hint, \`Surface.setFrameRate\` (API 30+/31+) for 90/120/144Hz screens, \`MAX_PENDING_BYTES\` \`32 → 64 MiB\`, \`THREAD_PRIORITY_URGENT_DISPLAY\` on decode & input threads, and 4 ms mouse batching.
+          - **M1 — Zero-Blocking Input Fast Path**:
+            - Added \`datagram::INPUT\` (\`kind=2\`) binary input datagrams with \`MouseMove\` overwrite semantics, \`MouseDelta\`/\`Wheel\` RED-3, \`Key\`/\`MouseButton\`/\`ReleaseAll\` RED-4 + \`HostDatagram::InputAck\` and fast \`>50 ms\` retransmission.
+            - Android zero-JSON native JNI fast paths (\`ctlSendMouseMove/Delta/Button/Wheel\`), eliminated 4 ms batching, and consumed full \`MotionEvent.historySize\` samples.
+            - Windows single \`THREAD_PRIORITY_TIME_CRITICAL\` injection thread with direct \`SendInput\`, cached virtual screen bounds, and \`Express\` injection bypassing the host session main loop.
+          - **M2 — 100% macOS-Grade Trackpad Engine**:
+            - Physical mm/s velocity + 3-point EMA smoothing + Apple IOHID 3-segment S-curve acceleration + sub-pixel accumulation + sensitivity multiplier.
+            - Three-finger drag (default on, 300 ms relay window + instant 1-finger tap release, toggleable with 3-finger workspace swipe) & four-finger workspace gestures (\`Win+Tab\`, \`Win+D\`, \`Ctrl+Win+Left/Right\`, 4-finger tap keyboard).
+            - 120Hz \`Choreographer\` exponential decay inertia scroll (τ = 0.32s), 15° main-axis lock (unlocks > 30°), instant touch-to-stop (swallows click), toggleable remote pinch zoom (\`Ctrl + wheel\`), palm rejection & 250 ms post-typing suppression.
+          - **M3 — UDP RS-FEC & Zero-Readback Content-Adaptive Bitrate**:
+            - Added \`datagram::VIDEO_FEC\` (\`kind=3\`) GF(2⁸) Cauchy RS-FEC with interleaved multi-block splitting, adaptive parity ratio, Direct P2P micro-batch pacing, fast \`max(12 ms, 0.8×RTT)\` LTR loss recovery, and Android HUD telemetry (\`FEC\` recovered + \`Raw loss %\`).
+            - Zero-pixel-readback \`ContentRate\` lowers static desktop bitrate and restores full bitrate instantly on motion, high QP, or mouse/keyboard activity.
+          - **M4 — Windows Native NVENC Zero-Copy & End-to-End 10-bit HDR10**:
+            - Clean-Room MIT dynamic loader for \`nvEncodeAPI64.dll\` (\`P1 + ULTRA_LOW_LATENCY\`, single-frame VBV \`CBR\`, H.264/HEVC/AV1, native LTR + \`nvEncInvalidateRefFrames\`, \`frameAvgQP\` feedback) with automatic fallback to Media Foundation on non-NVIDIA GPUs.
+            - 10-bit BT.2020 ST.2084 PQ HDR10 pipeline (\`scrgb_to_p010.hlsl\` GPU P010 shader, \`EXT_COLOR_HDR\` TLV metadata, Android \`MediaCodec\` HDR10 + CTA-861.3 static info + \`COLOR_MODE_HDR\`).
 
           ### P2P Hole-Punching Engine (100% compatible with official airhand-server v0.4.1)
-          - Same-socket RFC 5389 Dual-Stack STUN, Sequential Symmetric NAT & \`/28\` pool prediction (\`MAX_DIRECT_ADDRS: 8 → 32\`), zero-dep UPnP IGD UDP mapping, simultaneous bidirectional punching + Wave-2 QUIC Initial, cross-ISP direct path preference, continuous capped exponential backoff, and domestic route probes + proxy/container NIC filtering.
+          - Same-socket RFC 5389 Dual-Stack STUN, Sequential Symmetric NAT & \`/28\` pool prediction, UPnP IGD UDP mapping, simultaneous bidirectional punching + DPI-camouflaged QUIC Initial fallback, and ECN stripping.
 
           ### Downloads
           | Platform | File |
           |---|---|
           | Windows 10 / 11 (x64) | [Airhand_${v}_windows-x64-setup.exe]($url/Airhand_${v}_windows-x64-setup.exe) |
-          | Android (arm64-v8a / armeabi-v7a) | [Airhand_${v}_android.apk]($url/Airhand_${v}_android.apk) |
+          | Android | [Airhand_${v}_android.apk]($url/Airhand_${v}_android.apk) |
 
           - **Windows**: installs in-place and preserves your existing \`config.toml\`.
           - **Android**: uninstall the official Airhand APK first (different signing key), install this APK, and enter your relay server address in Settings.
@@ -263,7 +282,7 @@ jobs:
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
-            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Airhand $TAG (P2P Enhanced)" \
+            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Airhand $TAG (Ultra-Low-Latency Edition)" \
               --notes-file notes.md "${pre[@]}"
           else
             gh release edit "$TAG" --notes-file notes.md
