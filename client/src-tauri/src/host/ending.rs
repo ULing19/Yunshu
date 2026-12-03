@@ -251,6 +251,8 @@ fn run(action: Action) {
             info!("the remote control ended");
             lock();
             virtual_display::release_privacy();
+            #[cfg(windows)]
+            virtual_display::finish_display_session();
         }),
     }
 }

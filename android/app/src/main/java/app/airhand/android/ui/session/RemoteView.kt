@@ -71,7 +71,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         fun onMouseDelta(dx: Int, dy: Int) = onInput(listOf(Input.delta(dx, dy)), false)
         fun onMouseButton(button: String, down: Boolean) = onInput(listOf(Input.button(button, down)), true)
         fun onWheel(dx: Int, dy: Int) = onInput(listOf(Input.wheel(dx, dy)), false)
-        fun onToggleKeyboard()
         val isLive: Boolean
         val keyboard: KeyboardController
     }
@@ -147,7 +146,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             }
 
             override fun ripple(x: Float, y: Float) = overlay.ripple(x, y)
-            override fun toggleKeyboard() = host.onToggleKeyboard()
             override fun key(code: String, down: Boolean) = host.onKey(code, down)
             override fun chord(codes: List<String>) {
                 for (c in codes) host.onKey(c, true)
@@ -163,11 +161,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         xdpi = metrics.xdpi.takeIf { it > 72f } ?: (density * 160f),
         ydpi = metrics.ydpi.takeIf { it > 72f } ?: (density * 160f),
         frameDriver = frameDriver,
-    ).apply {
-        // ~16.5mm 接触直径视为手掌误触（仅在触控板模式下生效）
-        val dpi = max(metrics.xdpi, metrics.ydpi).takeIf { it > 72f } ?: (density * 160f)
-        palmMajorPx = dpi * 0.65f
-    }
+    )
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
@@ -634,6 +628,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!interactive) return false
+        if (!host.isLive) {
+            gestures.cancel()
+            return false
+        }
         if (e.actionMasked == MotionEvent.ACTION_DOWN && !hasFocus()) requestFocus()
         editor?.let {
             edit(it, e)
@@ -648,7 +646,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private fun touch(e: MotionEvent) {
         val t = e.eventTime
-        fun pt(i: Int) = Gestures.P(e.getPointerId(i), e.getX(i), e.getY(i), e.getTouchMajor(i))
+        fun pt(i: Int) = Gestures.P(e.getPointerId(i), e.getX(i), e.getY(i))
         fun pts() = (0 until e.pointerCount).map { pt(it) }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -661,14 +659,19 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                 for (h in 0 until e.historySize) {
                     val ht = e.getHistoricalEventTime(h)
                     val hpts = (0 until e.pointerCount).map { i ->
-                        Gestures.P(e.getPointerId(i), e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalTouchMajor(i, h))
+                        Gestures.P(e.getPointerId(i), e.getHistoricalX(i, h), e.getHistoricalY(i, h))
                     }
                     gestures.move(hpts, ht)
                 }
                 gestures.move(pts(), t)
             }
-            MotionEvent.ACTION_POINTER_UP -> gestures.pointerUp(pt(e.actionIndex), e.pointerCount - 1, t)
-            MotionEvent.ACTION_UP -> gestures.up(pt(e.actionIndex), t)
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (touchCanceled(e)) gestures.cancel()
+                else gestures.pointerUp(pt(e.actionIndex), e.pointerCount - 1, t)
+            }
+            MotionEvent.ACTION_UP -> {
+                if (touchCanceled(e)) gestures.cancel() else gestures.up(pt(e.actionIndex), t)
+            }
             MotionEvent.ACTION_CANCEL -> gestures.cancel()
         }
     }
@@ -676,13 +679,16 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     /** 交给 [gestures] 的手指（没有落在游戏按钮上的），按落下的先后 */
     private val freeIds = ArrayList<Int>()
 
+    private fun touchCanceled(e: MotionEvent): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && e.flags and MotionEvent.FLAG_CANCELED != 0
+
     /**
      * 开着游戏按键时分手指：落在按钮上的从按下到抬起都归 [game]，其余的交给 [gestures]。
      * Gestures 只看得到它自己的手指：第一个是 `down`，之后的是 `pointerDown`，最后一个抬起是 `up`
      */
     private fun split(e: MotionEvent) {
         val t = e.eventTime
-        fun pt(i: Int) = Gestures.P(e.getPointerId(i), e.getX(i), e.getY(i), e.getTouchMajor(i))
+        fun pt(i: Int) = Gestures.P(e.getPointerId(i), e.getX(i), e.getY(i))
         fun free() = (0 until e.pointerCount).map(::pt).filter { it.id in freeIds }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -709,7 +715,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                     for (i in 0 until e.pointerCount) {
                         val id = e.getPointerId(i)
                         if (id in freeIds) {
-                            hfree += Gestures.P(id, e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalTouchMajor(i, h))
+                            hfree += Gestures.P(id, e.getHistoricalX(i, h), e.getHistoricalY(i, h))
                         }
                     }
                     if (hfree.isNotEmpty()) gestures.move(hfree, ht)
@@ -725,7 +731,13 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
                 val p = pt(e.actionIndex)
                 if (game.up(p.id)) return
                 if (freeIds.remove(p.id)) {
-                    if (freeIds.isEmpty()) gestures.up(p, t) else gestures.pointerUp(p, freeIds.size, t)
+                    if (touchCanceled(e)) {
+                        gestures.cancel()
+                    } else if (freeIds.isEmpty()) {
+                        gestures.up(p, t)
+                    } else {
+                        gestures.pointerUp(p, freeIds.size, t)
+                    }
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -941,6 +953,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         // 不然角色会一直走下去；外接键盘按着的键也一样
         if (!hasWindowFocus) {
             smooth.cancel()
+            gestures.cancel()
+            freeIds.clear()
             game.releaseAll()
             host.keyboard.releaseKeys()
             imeBypass.clear()

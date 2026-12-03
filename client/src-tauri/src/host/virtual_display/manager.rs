@@ -53,6 +53,7 @@ fn run() {
     let mut mode = Mode::default();
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
+    let mut restore_retry_at = None;
     loop {
         let now = Instant::now();
         let (wants, stopping) = {
@@ -83,7 +84,7 @@ fn run() {
                     warn!("can't look at the displays: {e:#}");
                 }
                 // 设备没了（例如刚在卸载时删掉了）：不再管了，下一个会话加入时重新看能不能用
-                if stopping || !device::usable() {
+                if !device::usable() {
                     break;
                 }
                 // 插拔显示器的那一下常常查不到（实测拔掉 HDMI 时 `ERROR_GEN_FAILURE`），马上就好：很快再看，
@@ -169,8 +170,9 @@ fn run() {
                 // 连着好几次都没改成（报错，或者改完了 Windows 又把本机的显示器放回了桌面）：算失败
                 failures += 1;
                 let r = topology::isolate();
+                // 即使 Windows 报错，也可能已经改了一部分显示设置。
+                plan.isolated = true;
                 if r.is_ok() {
-                    plan.isolated = true;
                     mode_set = false;
                     bump();
                 }
@@ -204,14 +206,21 @@ fn run() {
                 }
             }
             Step::Restore => {
-                info!("restoring the local displays");
-                if let Err(e) = topology::restore() {
-                    // 没关系：停用虚拟显示器的时候 Windows 已经把本机的显示器放回去了
-                    info!("{e:#}");
+                if restore_retry_at.is_none_or(|at| now >= at) {
+                    info!("restoring the local displays");
+                    match topology::restore() {
+                        Ok(()) => {
+                            plan.isolated = false;
+                            device::set_isolated(false);
+                            restore_retry_at = None;
+                            bump();
+                        }
+                        Err(e) => {
+                            warn!("{e:#}, trying again in a moment");
+                            restore_retry_at = Some(Instant::now() + super::plan::RETRY);
+                        }
+                    }
                 }
-                plan.isolated = false;
-                device::set_isolated(false);
-                bump();
             }
         }
         // 只留着虚拟显示器、本机的显示器都撤下了，才算开着
@@ -282,9 +291,9 @@ pub(super) fn recover() {
     }
     if device::was_isolated() {
         info!("the local displays were left off by privacy mode, restoring them");
-        if let Err(e) = topology::restore() {
-            warn!("{e:#}");
+        match topology::restore() {
+            Ok(()) => device::set_isolated(false),
+            Err(e) => warn!("{e:#}"),
         }
-        device::set_isolated(false);
     }
 }

@@ -85,7 +85,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private var manualLandscape: Boolean? = null
 
     override val isLive: Boolean
-        get() = session?.phase?.value == RemoteSession.Phase.Live
+        get() = session?.let { it.phase.value == RemoteSession.Phase.Live && it.frameReady.value } == true
 
     override val keyboard = KeyboardController(
         swapCtrlCommand = { session?.let { it.os == OsKind.MAC && it.swapCtrlCommand.value } == true },
@@ -252,7 +252,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
      */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::view.isInitialized && session?.phase?.value == RemoteSession.Phase.Live && view.hardwareKey(event)) return true
+        if (::view.isInitialized && isLive && view.hardwareKey(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -288,9 +288,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         session?.wheel(dx, dy)
     }
 
-    override fun onToggleKeyboard() {
-        keyboardOpen.value = !keyboardOpen.value
-    }
 }
 
 /**
@@ -301,7 +298,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boolean {
     val ctx = LocalContext.current
     val phase by session.phase.collectAsState()
-    val video by session.videoSize.collectAsState()
+    val frameReady by session.frameReady.collectAsState()
     val name by session.hostName.collectAsState()
     val who = name.ifBlank { Code.format(session.code) }
     LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onExit() }
@@ -310,7 +307,7 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
 
     val st: St? = when (val p = phase) {
         RemoteSession.Phase.Connecting -> St(true, ctx.getString(R.string.session_connecting, who), null, false, false, true)
-        RemoteSession.Phase.Live -> if (video == null) St(true, ctx.getString(R.string.session_waiting_video), null, false, false, false) else null
+        RemoteSession.Phase.Live -> if (!frameReady) St(true, ctx.getString(R.string.session_waiting_video), null, false, false, true) else null
         is RemoteSession.Phase.Reconnecting -> St(true, ctx.getString(R.string.session_reconnecting), Messages.problem(ctx, p.reason), false, false, true)
         is RemoteSession.Phase.WaitingHost -> St(true, ctx.getString(R.string.session_waiting_host, who), ctx.getString(R.string.session_waiting_host_detail), true, false, true)
         is RemoteSession.Phase.Ended -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, true)

@@ -173,7 +173,8 @@ impl Plan {
             self.plugged_since = None;
             self.probe_seen = None;
         }
-        if self.isolated {
+        // 没接实体显示器时不能恢复它，但新会话仍然需要补屏。
+        if self.isolated && !(wants.sessions && f.physical_connected.is_empty()) {
             return if f.enabled {
                 self.disable(now)
             } else {
@@ -485,13 +486,11 @@ mod tests {
         );
         p.isolated = true;
         assert_eq!(p.step(PRIVACY, &facts(true, true, false), t0), Step::Idle);
-        // 关掉防窥：显示器还关着、会话还在，恢复之后又会补屏
+        // 实体显示器还关着，会话继续用虚拟显示器。接回实体显示器后恢复。
+        assert_eq!(p.step(SESSION, &facts(true, true, false), t0), Step::Idle);
+        assert_eq!(p.step(SESSION, &facts(true, true, true), t0), Step::Disable);
         assert_eq!(
-            p.step(SESSION, &facts(true, true, false), t0),
-            Step::Disable
-        );
-        assert_eq!(
-            p.step(SESSION, &facts(false, false, false), t0),
+            p.step(SESSION, &facts(false, false, true), t0),
             Step::Restore
         );
         p.isolated = false;

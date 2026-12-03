@@ -42,7 +42,10 @@ Two **touch input modes** (two big buttons under Mouse & touch in the menu switc
 | Two-finger tap | Right-click | Right-click | 〃 |
 | Two-finger drag | Scroll (natural; speed and momentum after lifting are in Settings, momentum is off by default) | Scroll | 〃 |
 | Pinch | Zoom in, the view follows the pointer | Zoom / move the view | 〃 |
-| Three-finger tap | Show / hide the keyboard | Same | 〃 (the keyboard is in the menu) |
+| Three-finger drag | Hold the left button and drag. Lift and resume within 300 ms | — | 〃 |
+| Four-finger swipe | Up for Task View, down for the desktop, left or right to switch virtual desktops | — | 〃 |
+
+Open the keyboard from the session menu. If the tablet handles four-finger swipes itself, use Keyboard & input → Shortcuts for Windows Task View and virtual desktops.
 
 When the remote phone runs Android 7 (no continuous multi-finger gestures), only one finger is passed through and pinching zooms the local view.
 

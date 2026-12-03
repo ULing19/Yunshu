@@ -20,9 +20,9 @@ import kotlin.math.pow
  * * 单击 = 左键单击；双击 = 双击；长按 = 右键；双击不松 = 按住左键拖动
  * * 双指点击 = 右键；双指滑动 = 15° 主轴锁（>30° 自由二维）+ 120Hz 指数衰减惯性滚动（τ = 0.32s）+ 轻触即停（不误触发点击）
  * * 双指捏合 = 缩放本地画面，或可切换为远端 Ctrl + 精密滚轮缩放（[pinchRemoteZoom]）
- * * 三指轻点 = 打开 / 收起键盘；三指拖动 = 类 macOS 三指拖移（带 300ms 接力窗口 + 单指轻点即松，[threeFingerDrag] 关闭时切换为三指切窗口）
- * * 四指滑动 = 任务视图 / 显示桌面 / 切虚拟桌面；四指轻点 = 打开 / 收起键盘
- * * 掌托面积过滤（[palmMajorPx]）+ 外接键盘打字后 250ms 防误触抑制（[notifyKeyTyped]）
+ * * 三指拖动 = 类 macOS 三指拖移（带 300ms 接力窗口 + 单指轻点即松，[threeFingerDrag] 关闭时切换为三指切窗口）
+ * * 四指滑动 = 任务视图 / 显示桌面 / 切虚拟桌面
+ * * 外接键盘打字后 250ms 防误触抑制（[notifyKeyTyped]）
  *
  * **触屏**（电脑也可以选）：点哪里就是哪里
  * **多点触摸**（被控端是手机，能接收触摸）：每个手指原样传过去
@@ -59,7 +59,6 @@ class Gestures(
 
         /** 在视图的这个位置显示一下点击反馈 */
         fun ripple(x: Float, y: Float)
-        fun toggleKeyboard()
 
         /** 触摸点（多点触摸方式）。`phase` 是 [DOWN] / [MOVE] / [UP] / [CANCEL]，`id` 是 0..9 */
         fun touch(id: Int, phase: String, nx: Float, ny: Float)
@@ -87,7 +86,7 @@ class Gestures(
 
     enum class Mode { TRACKPAD, TOUCH, PASSTHROUGH, MULTITOUCH }
 
-    data class P(val id: Int, val x: Float, val y: Float, val major: Float = 0f)
+    data class P(val id: Int, val x: Float, val y: Float)
 
     var mode = Mode.TRACKPAD
 
@@ -118,9 +117,6 @@ class Gestures(
 
     /** 被控端是否为 macOS（用于三/四指系统手势快捷键选择） */
     var hostIsMac = false
-
-    /** 手掌防误触阈值（像素，0 表示不启用；RemoteView 按物理尺寸 ~16.5mm 初始化） */
-    var palmMajorPx = 0f
 
     /** 按着左键拖动着（触屏拖动、触控板双击拖动、三指拖移或接力窗口内） */
     val pressing: Boolean
@@ -166,17 +162,15 @@ class Gestures(
     private var subDeltaX = 0f
     private var subDeltaY = 0f
 
-    // 掌托抑制 & 打字防误触 & 轻触即停防误点
+    // 打字防误触 & 轻触即停防误点
     private var lastKeyTypedT = -10_000L
     private var stoppedFlingOnDown = false
-    private var ignoredPalmId = -1
 
     // 三指拖移 & 300ms 接力窗口
     private var threeStartCx = 0f
     private var threeStartCy = 0f
     private var threeLastCx = 0f
     private var threeLastCy = 0f
-    private var threeStartT = 0L
     private var threeMoved = false
     private var threeDragActive = false
     private var threeSwipeFired = false
@@ -187,8 +181,6 @@ class Gestures(
     // 四指手势
     private var fourStartCx = 0f
     private var fourStartCy = 0f
-    private var fourStartT = 0L
-    private var fourMoved = false
     private var fourSwipeFired = false
 
     // 直通模式：按下稍等一下再发，第二个手指很快落下就当作缩放，不点到对方
@@ -235,7 +227,6 @@ class Gestures(
         val wasFlinging = flingActive
         stopFling()
         stoppedFlingOnDown = wasFlinging
-        ignoredPalmId = -1
 
         if (mode == Mode.MULTITOUCH) {
             kind = Kind.MANY
@@ -243,13 +234,6 @@ class Gestures(
             touchPos.clear()
             touchDown(p)
             out.ripple(p.x, p.y)
-            return
-        }
-
-        // 触控板手掌面积过滤
-        if (mode == Mode.TRACKPAD && isPalm(p)) {
-            ignoredPalmId = p.id
-            kind = Kind.NONE
             return
         }
 
@@ -303,8 +287,6 @@ class Gestures(
         }
     }
 
-    private fun isPalm(p: P): Boolean = palmMajorPx > 0f && p.major >= palmMajorPx
-
     private fun commitDown() {
         if (!pendingDown || kind != Kind.ONE) return
         pendingDown = false
@@ -348,8 +330,6 @@ class Gestures(
             touchDown(p)
             return
         }
-        if (p.id == ignoredPalmId || (mode == Mode.TRACKPAD && isPalm(p))) return
-
         timers.cancel(longTimer)
         longTimer = null
         maxFingers = max(maxFingers, ps.size)
@@ -358,12 +338,10 @@ class Gestures(
             releaseRemotePinchCtrl()
             finishDragRelay(emitUp = true)
             endDrag()
-            if (mode == Mode.TRACKPAD) {
+            if (mode == Mode.TRACKPAD && ps.size == 4 && kind != Kind.DONE && kind != Kind.MANY) {
                 val (cx, cy) = multiCentroid(ps)
                 kind = Kind.FOUR
                 fourStartCx = cx; fourStartCy = cy
-                fourStartT = t
-                fourMoved = false
                 fourSwipeFired = false
                 lastT = t
             } else {
@@ -373,6 +351,7 @@ class Gestures(
         }
 
         if (ps.size == 3) {
+            if (kind == Kind.DONE || kind == Kind.MANY) return
             releaseRemotePinchCtrl()
             if (mode == Mode.TRACKPAD) {
                 val (cx, cy) = multiCentroid(ps)
@@ -393,7 +372,6 @@ class Gestures(
                 kind = Kind.THREE
                 threeStartCx = cx; threeStartCy = cy
                 threeLastCx = cx; threeLastCy = cy
-                threeStartT = t
                 threeSwipeFired = false
                 emaVelMmS = 0f
                 emaInitialized = false
@@ -438,13 +416,11 @@ class Gestures(
             }
             return
         }
-        val active = if (ignoredPalmId >= 0) ps.filter { it.id != ignoredPalmId } else ps
-        if (active.isEmpty()) return
         when (kind) {
-            Kind.ONE -> active.firstOrNull()?.let { moveOne(it, t) }
-            Kind.TWO -> if (active.size >= 2) moveTwo(active, t)
-            Kind.THREE -> if (active.size >= 3) moveThree(active, t)
-            Kind.FOUR -> if (active.size >= 4) moveFour(active, t)
+            Kind.ONE -> ps.firstOrNull()?.let { moveOne(it, t) }
+            Kind.TWO -> if (ps.size == 2) moveTwo(ps, t)
+            Kind.THREE -> if (ps.size == 3) moveThree(ps, t)
+            Kind.FOUR -> if (ps.size == 4) moveFour(ps)
             else -> {}
         }
     }
@@ -620,7 +596,8 @@ class Gestures(
         val dt = max(1L, t - lastT)
         val totalDx = cx - threeStartCx
         val totalDy = cy - threeStartCy
-        if (!threeMoved && hypot(totalDx, totalDy) > slop) {
+        val starting = !threeMoved && hypot(totalDx, totalDy) >= min(slop, 5f * density)
+        if (starting) {
             threeMoved = true
             if (threeFingerDrag && !threeDragActive) {
                 out.haptic()
@@ -632,7 +609,7 @@ class Gestures(
         }
         if (threeFingerDrag) {
             if (threeDragActive) {
-                applyTrackpadMove(dx, dy, dt)
+                applyTrackpadMove(if (starting) totalDx else dx, if (starting) totalDy else dy, dt)
             }
         } else if (!threeSwipeFired) {
             val thresh = SWIPE_THRESHOLD_DP * density
@@ -645,13 +622,10 @@ class Gestures(
         lastT = t
     }
 
-    private fun moveFour(ps: List<P>, t: Long) {
+    private fun moveFour(ps: List<P>) {
         val (cx, cy) = multiCentroid(ps)
         val totalDx = cx - fourStartCx
         val totalDy = cy - fourStartCy
-        if (!fourMoved && hypot(totalDx, totalDy) > slop) {
-            fourMoved = true
-        }
         if (!fourSwipeFired) {
             val thresh = SWIPE_THRESHOLD_DP * density
             if (hypot(totalDx, totalDy) >= thresh) {
@@ -659,7 +633,6 @@ class Gestures(
                 fireWorkspaceSwipe(totalDx, totalDy)
             }
         }
-        lastT = t
     }
 
     private fun fireWorkspaceSwipe(dx: Float, dy: Float) {
@@ -732,7 +705,6 @@ class Gestures(
             touchUp(p, UP)
             return
         }
-        if (p.id == ignoredPalmId) return
         when {
             kind == Kind.TWO && remaining == 1 -> {
                 releaseRemotePinchCtrl()
@@ -753,19 +725,10 @@ class Gestures(
                 if (threeDragActive) {
                     // 三指拖移抬起：进入 300ms 接力窗口，左键保持按下
                     startDragRelay()
-                } else if (!threeMoved && maxFingers == 3 && t - startT < THREE_TAP_MS) {
-                    out.toggleKeyboard()
                 }
                 kind = Kind.DONE
             }
-            kind == Kind.FOUR && remaining == 3 -> {
-                if (!fourMoved && !fourSwipeFired && maxFingers == 4 && t - fourStartT < THREE_TAP_MS) {
-                    out.toggleKeyboard()
-                }
-                kind = Kind.DONE
-            }
-            kind == Kind.MANY && remaining == 2 -> {
-                if (maxFingers == 3 && t - startT < THREE_TAP_MS) out.toggleKeyboard()
+            kind == Kind.FOUR || kind == Kind.MANY -> {
                 kind = Kind.DONE
             }
         }
@@ -775,11 +738,6 @@ class Gestures(
         if (mode == Mode.MULTITOUCH) {
             touchUp(p, UP)
             for (id in touchIds.keys.toList()) touchUp(P(id, touchPos[id]?.first ?: p.x, touchPos[id]?.second ?: p.y), CANCEL)
-            kind = Kind.NONE
-            return
-        }
-        if (p.id == ignoredPalmId) {
-            ignoredPalmId = -1
             kind = Kind.NONE
             return
         }
@@ -845,7 +803,6 @@ class Gestures(
         finishDragRelay(emitUp = false)
         looking = false
         stoppedFlingOnDown = false
-        ignoredPalmId = -1
         for (id in touchIds.keys.toList()) touchUp(P(id, touchPos[id]?.first ?: 0f, touchPos[id]?.second ?: 0f), CANCEL)
         timers.cancel(longTimer)
         timers.cancel(downTimer)
@@ -969,7 +926,6 @@ class Gestures(
         const val TAP_MS = 350L
         const val DOUBLE_TAP_MS = 300L
         const val TWO_TAP_MS = 300L
-        const val THREE_TAP_MS = 400L
         const val DRAG_RELAY_MS = 300L
         const val TYPING_SUPPRESS_MS = 250L
         const val PASSTHROUGH_DELAY_MS = 60L
@@ -993,7 +949,7 @@ class Gestures(
         private const val FLING_TAU_SEC = 0.32f // macOS NSScrollView exponential time constant
         private const val FLING_MIN_DP = 0.45f
         private const val FLING_STOP_DP = 0.04f
-        private const val SWIPE_THRESHOLD_DP = 44f
+        private const val SWIPE_THRESHOLD_DP = 28f
         private const val TAN_15 = 0.2679492f
         private const val TAN_30 = 0.57735026f
         private const val LN_2 = 0.6931472f

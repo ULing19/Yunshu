@@ -476,6 +476,9 @@
     <string name="combo_alt_tab">Alt + Tab switch windows</string>
     <string name="combo_win">Win Start menu</string>
     <string name="combo_win_d">Win + D show desktop</string>
+    <string name="combo_win_tab">Win + Tab task view</string>
+    <string name="combo_win_desktop_left">Ctrl + Win + ← switch to the desktop on the left</string>
+    <string name="combo_win_desktop_right">Ctrl + Win + → switch to the desktop on the right</string>
     <string name="combo_win_e">Win + E File Explorer</string>
     <string name="combo_win_l">Win + L lock</string>
     <string name="combo_alt_f4">Alt + F4 close window</string>
@@ -520,7 +523,6 @@
     <string name="g_two_tap">Two-finger tap</string>
     <string name="g_two_slide">Two-finger drag</string>
     <string name="g_pinch">Pinch</string>
-    <string name="g_three_tap">Three-finger tap</string>
     <string name="g_touch">Tap, hold, swipe</string>
     <string name="g_nav_keys">The three keys below</string>
     <string name="g_move_pointer">Move the pointer</string>
@@ -611,6 +613,4 @@
     <string name="g_three_drag_desc">Hold left button and drag (with 300ms relay)</string>
     <string name="g_four_swipe">4-finger swipe</string>
     <string name="g_four_swipe_desc">Up: Task View · Down: Desktop · Left/Right: Switch desktop</string>
-    <string name="g_four_tap">4-finger tap</string>
-    <string name="g_four_tap_desc">Toggle keyboard</string>
 </resources>

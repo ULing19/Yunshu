@@ -175,6 +175,7 @@ fun PhoneSession(
     val ctx = LocalContext.current
     val settings by app.settings.flow.collectAsState()
     val video by session.videoSize.collectAsState()
+    val frameReady by session.frameReady.collectAsState()
     val cursor by session.cursor.collectAsState()
     val hello by session.hello.collectAsState()
     val hostOs by session.hostOs.collectAsState()
@@ -198,7 +199,8 @@ fun PhoneSession(
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
-    val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
+    val live = phase == RemoteSession.Phase.Live && frameReady
+    val showTips = live && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
@@ -234,7 +236,7 @@ fun PhoneSession(
         view.showCursor = gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH
     }
 
-    // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态
+    // 键盘：由菜单打开；用系统的返回收起时同步状态
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen.value) { if (keyboardOpen.value) view.showKeyboard() else view.hideKeyboard() }
@@ -244,8 +246,8 @@ fun PhoneSession(
     }
 
     // 保持远程画面持有焦点，防止菜单关闭或浮层重组抢走焦点导致外接键盘事件绕行本机输入法 Binder IPC
-    LaunchedEffect(phase, menu, keyboardOpen.value, editor) {
-        if (phase == RemoteSession.Phase.Live && !menu && editor == null && !view.hasFocus()) {
+    LaunchedEffect(live, menu, keyboardOpen.value, editor) {
+        if (live && !menu && editor == null && !view.hasFocus()) {
             view.requestFocus()
         }
     }
@@ -255,7 +257,7 @@ fun PhoneSession(
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keysBar = if (imeVisible) (if (landscape) 36.dp else 44.dp) else 0.dp
     val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
-    val navBar = if (navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
+    val navBar = if (live && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
     val imeInsetPx = if (imeVisible) with(density) { (imeBottom + keysBar).toPx() } else 0f
@@ -272,7 +274,6 @@ fun PhoneSession(
         val covered = SessionStatus(session, big = false, onExit = onExit)
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val live = phase == RemoteSession.Phase.Live && video != null
         val showGame = gameOn && live && !covered && !imeVisible && editor == null
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
 
@@ -859,7 +860,10 @@ private fun combos(os: OsKind): List<Combo> = when (os) {
         Combo(R.string.combo_ctrl_alt_del, listOf("ControlLeft", "AltLeft", "Delete")),
         Combo(R.string.combo_alt_tab, listOf("AltLeft", "Tab")),
         Combo(R.string.combo_win, listOf("MetaLeft")),
+        Combo(R.string.combo_win_tab, listOf("MetaLeft", "Tab")),
         Combo(R.string.combo_win_d, listOf("MetaLeft", "KeyD")),
+        Combo(R.string.combo_win_desktop_left, listOf("ControlLeft", "MetaLeft", "ArrowLeft")),
+        Combo(R.string.combo_win_desktop_right, listOf("ControlLeft", "MetaLeft", "ArrowRight")),
         Combo(R.string.combo_win_e, listOf("MetaLeft", "KeyE")),
         Combo(R.string.combo_win_l, listOf("MetaLeft", "KeyL")),
         Combo(R.string.combo_alt_f4, listOf("AltLeft", "F4")),
@@ -1448,9 +1452,8 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom,
         R.string.g_three_drag to R.string.g_three_drag_desc,
-        R.string.g_three_tap to R.string.g_keyboard,
         R.string.g_four_swipe to R.string.g_four_swipe_desc,
-        R.string.g_four_tap to R.string.g_four_tap_desc,
+        R.string.g_menu_keyboard to R.string.g_keyboard,
     )
     Gestures.Mode.TOUCH -> listOf(
         R.string.g_tap to R.string.g_click_there,
@@ -1459,13 +1462,13 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom_pan,
         R.string.g_two_tap to R.string.g_right_click,
-        R.string.g_three_tap to R.string.g_keyboard,
+        R.string.g_menu_keyboard to R.string.g_keyboard,
     )
     Gestures.Mode.PASSTHROUGH -> listOf(
         R.string.g_touch to R.string.g_same_as_phone,
         R.string.g_pinch to R.string.g_zoom_pan_local,
         R.string.g_nav_keys to R.string.g_nav_keys_desc,
-        R.string.g_three_tap to R.string.g_keyboard,
+        R.string.g_menu_keyboard to R.string.g_keyboard,
     )
     Gestures.Mode.MULTITOUCH -> listOf(
         R.string.g_touch to R.string.g_same_as_phone,

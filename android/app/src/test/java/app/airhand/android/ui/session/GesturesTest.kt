@@ -40,10 +40,6 @@ class GesturesTest {
         override fun follow() {}
         override fun haptic() {}
         override fun ripple(x: Float, y: Float) {}
-        override fun toggleKeyboard() {
-            log += "keyboard"
-        }
-
         override fun touch(id: Int, phase: String, nx: Float, ny: Float) {
             log += "touch %d %s %.2f %.2f".format(id, phase, nx, ny)
         }
@@ -329,16 +325,17 @@ class GesturesTest {
     }
 
     @Test
-    fun threeFingerTapTogglesTheKeyboard() {
+    fun threeAndFourFingerTapsDoNotSendInput() {
         g.mode = Gestures.Mode.TRACKPAD
-        g.down(p(100f, 100f), 0)
-        g.pointerDown(p(200f, 100f, 1), listOf(p(100f, 100f), p(200f, 100f, 1)), 10)
-        g.pointerDown(p(300f, 100f, 2), listOf(p(100f, 100f), p(200f, 100f, 1), p(300f, 100f, 2)), 20)
-        g.pointerUp(p(0f, 0f, 2), 2, 100)
-        g.pointerUp(p(0f, 0f, 1), 1, 110)
-        g.up(p(100f, 100f), 120)
-        assertEquals(listOf("keyboard"), log.filter { it == "keyboard" })
-        assertTrue(buttons().isEmpty())
+        for (count in 3..4) {
+            val fingers = List(count) { i -> p(100f + 40f * i, 100f, i) }
+            val start = 1000L * count
+            g.down(fingers.first(), start)
+            for (i in 1 until count) g.pointerDown(fingers[i], fingers.take(i + 1), start + 10L * i)
+            for (i in count - 1 downTo 1) g.pointerUp(fingers[i], i, start + 100L)
+            g.up(fingers.first(), start + 120L)
+            assertTrue(log.toString(), log.isEmpty())
+        }
     }
 
     @Test
@@ -381,7 +378,6 @@ class GesturesTest {
         // 打断时还按着的三个点都松开（顺序不重要）
         assertEquals(setOf("touch 0 cancel", "touch 1 cancel", "touch 2 cancel"), events.drop(5).toSet())
         assertEquals(8, events.size)
-        assertTrue(log.none { it == "keyboard" })
         assertTrue(buttons().isEmpty())
     }
 
@@ -508,6 +504,21 @@ class GesturesTest {
     }
 
     @Test
+    fun shortThreeFingerDragMovesAndCancellationReleasesTheButton() {
+        val fingers = List(3) { i -> p(100f + 40f * i, 100f, i) }
+        g.down(fingers[0], 0)
+        g.pointerDown(fingers[1], fingers.take(2), 8)
+        g.pointerDown(fingers[2], fingers, 16)
+        g.move(fingers.map { it.copy(x = it.x + 3f) }, 24)
+        g.move(fingers.map { it.copy(x = it.x + 6f) }, 32)
+        assertTrue(g.cursorX > 0.5f)
+        assertEquals(listOf("left down"), buttons())
+        g.cancel()
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertFalse(g.pressing)
+    }
+
+    @Test
     fun threeFingerDragReleasesAfter300msTimeout() {
         g.mode = Gestures.Mode.TRACKPAD
         g.threeFingerDrag = true
@@ -594,13 +605,8 @@ class GesturesTest {
     }
 
     @Test
-    fun palmRejectionAndPostTypingSuppression() {
+    fun postTypingSuppression() {
         g.mode = Gestures.Mode.TRACKPAD
-        g.palmMajorPx = 80f
-        // 手掌误触（major >= palmMajorPx）被忽略
-        g.down(Gestures.P(0, 500f, 300f, major = 95f), 0)
-        g.up(Gestures.P(0, 500f, 300f, major = 95f), 40)
-        assertTrue(buttons().isEmpty())
 
         // 外接键盘打字后 250ms 内单指轻点被抑制
         g.notifyKeyTyped(1000L)

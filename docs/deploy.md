@@ -8,6 +8,8 @@ The server listens on **UDP 4433**. On first start it generates a self-signed ce
 
 Upgrade the clients, web console service and relay together. All use signaling v10 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)
 
+If a full-tunnel VPN or TUN proxy blocks the Windows host's relay connection, add a direct route for the relay address in the proxy client, or exclude `airhand.exe` with per-app split tunneling. If the connection must use the tunnel, confirm that it supports UDP to the relay.
+
 On its first start a newer server upgrades `airhand.db` to a new format (a table of retired control codes was added); older servers then refuse to open it and won't start. Back up the `data/` directory before upgrading, and restore the backup if you need to go back.
 
 Environment variables (see `docker-compose.yml`):

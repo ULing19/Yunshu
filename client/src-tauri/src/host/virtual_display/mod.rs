@@ -68,7 +68,7 @@ const PRIVACY_HOLD_MAX: Duration = Duration::from_secs(90);
 #[cfg(any(windows, target_os = "macos"))]
 const SESSION_LINGER: Duration = Duration::from_secs(30);
 /// 会话开始时没有显示器：最多等虚拟显示器这么久
-pub const APPEAR_WAIT: Duration = Duration::from_secs(15);
+pub const APPEAR_WAIT: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 15 });
 
 /// 一个显示模式：虚拟显示器用和本机主显示器一样的（控制端看到的画面大小不变）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,6 +327,15 @@ pub fn release_privacy() {
     tracing::info!("privacy mode ends with the remote control");
     publish(&w);
     w.poke();
+}
+
+/// 锁屏和断线重连等待都结束了，最后一个会话用的虚拟显示器可以停用。
+#[cfg(windows)]
+pub(super) fn finish_display_session() {
+    let mut w = HUB.wants.lock().unwrap();
+    if w.sessions.is_empty() && w.idle_since.take().is_some() {
+        w.poke();
+    }
 }
 
 /// 被控端在运行、开着"不自动睡眠"（macOS，见 `power`）：没有会话时也预备着镜像的虚拟显示器，合上盖子之后

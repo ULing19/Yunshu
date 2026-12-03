@@ -58,6 +58,7 @@ class VideoDecoder(
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
     private val onHdrChanged: (Boolean) -> Unit = {},
+    private val onFrameReady: (Boolean) -> Unit = {},
 ) {
     private val thread = HandlerThread("airhand-decode", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
@@ -76,6 +77,7 @@ class VideoDecoder(
     private var needKey = true
     private var lastKeyRequest = 0L
     private var released = false
+    private var frameReady = false
     private var pendingBytes = 0L
     private var decodeAvgNs = 0L
     private val decoding = LinkedHashMap<Long, Long>()
@@ -130,6 +132,7 @@ class VideoDecoder(
 
     private fun applySurface(s: Surface?) {
         if (surface === s) return
+        resetFrameReady()
         surface = s
         pending.forEach { it.ack() }
         pending.clear()
@@ -148,6 +151,7 @@ class VideoDecoder(
     /** 会话断了重连：之前排队的帧属于旧会话，丢掉（不再确认），从关键帧重新开始 */
     fun resetStream() {
         handler.post {
+            resetFrameReady()
             pending.clear()
             releaseCodec()
             needKey = true
@@ -157,11 +161,18 @@ class VideoDecoder(
     fun release() {
         handler.post {
             released = true
+            resetFrameReady()
             pending.forEach { it.ack() }
             pending.clear()
             releaseCodec()
             thread.quitSafely()
         }
+    }
+
+    private fun resetFrameReady() {
+        if (!frameReady) return
+        frameReady = false
+        onFrameReady(false)
     }
 
     private fun askKeyframe(force: Boolean = false) {
@@ -231,7 +242,7 @@ class VideoDecoder(
         val mc = codec ?: return
         while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < MAX_PENDING) {
             val first = pending.first()
-            if (sync.enabled) {
+            if (sync.enabled && frameReady) {
                 val now = System.nanoTime()
                 // 等待期间音频可能停了或重新缓冲，以最新播放时钟为准。
                 val dueNs = minOf(first.decodeDeadlineNs, sync.decodeTimeNs(first.ptsUs, now, decodeAvgNs))
@@ -350,6 +361,7 @@ class VideoDecoder(
             try {
                 mc.setCallback(Callback(mc), handler)
                 mc.configure(f, s, null, 0)
+                mc.setOnFrameRenderedListener({ rendered, _, _ -> frameRendered(rendered) }, handler)
                 mc.start()
                 codec = mc
                 config = Triple(p.codec, p.width, p.height)
@@ -395,7 +407,15 @@ class VideoDecoder(
         runCatching { mc.release() }
     }
 
+    private fun frameRendered(rendered: MediaCodec) {
+        if (rendered !== codec || frameReady) return
+        frameReady = true
+        onFrameReady(true)
+    }
+
     private inner class Callback(private val mc: MediaCodec) : MediaCodec.Callback() {
+        private var submittedFirstFrame = false
+
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
             if (codec !== this@VideoDecoder.codec) return
             freeInputs.addLast(index)
@@ -416,9 +436,20 @@ class VideoDecoder(
                         onStats(a.copy(decodeMs = decodeAvgNs / 1_000_000f))
                     }
                 }
-                val render = info.size > 0 || (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
-                if (render && sync.enabled) codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
-                else codec.releaseOutputBuffer(index, render)
+                val render = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
+                    (info.size > 0 || info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0)
+                if (render && sync.enabled && frameReady) {
+                    codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
+                } else {
+                    codec.releaseOutputBuffer(index, render)
+                }
+                if (render && !submittedFirstFrame) {
+                    submittedFirstFrame = true
+                    // Android 13 and older can omit the rendered-frame callback.
+                    if (!frameReady && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        handler.postDelayed({ frameRendered(codec) }, 300)
+                    }
+                }
                 feed()
             } catch (e: Exception) {
                 Log.w(TAG, "releaseOutputBuffer: $e")

@@ -469,6 +469,9 @@
     <string name="combo_alt_tab">Alt + Tab 切换窗口</string>
     <string name="combo_win">Win 开始菜单</string>
     <string name="combo_win_d">Win + D 显示桌面</string>
+    <string name="combo_win_tab">Win + Tab 任务视图</string>
+    <string name="combo_win_desktop_left">Ctrl + Win + ← 切到左侧桌面</string>
+    <string name="combo_win_desktop_right">Ctrl + Win + → 切到右侧桌面</string>
     <string name="combo_win_e">Win + E 文件资源管理器</string>
     <string name="combo_win_l">Win + L 锁屏</string>
     <string name="combo_alt_f4">Alt + F4 关闭窗口</string>
@@ -513,7 +516,6 @@
     <string name="g_two_tap">双指点击</string>
     <string name="g_two_slide">双指拖动</string>
     <string name="g_pinch">双指捏合</string>
-    <string name="g_three_tap">三指点击</string>
     <string name="g_touch">点按、长按、滑动</string>
     <string name="g_nav_keys">底部三个键</string>
     <string name="g_move_pointer">移动指针</string>
@@ -604,6 +606,4 @@
     <string name="g_three_drag_desc">按住左键拖移（支持 300ms 接力）</string>
     <string name="g_four_swipe">四指滑动</string>
     <string name="g_four_swipe_desc">上滑任务视图 · 下滑桌面 · 左右切虚拟桌面</string>
-    <string name="g_four_tap">四指轻点</string>
-    <string name="g_four_tap_desc">打开 / 收起键盘</string>
 </resources>
