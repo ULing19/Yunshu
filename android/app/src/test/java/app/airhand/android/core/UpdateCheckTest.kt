@@ -11,7 +11,7 @@ import org.junit.Test
 
 /** 自动更新选版本的规则（和桌面版 client/src-tauri/src/update/mod.rs 的测试是同一套） */
 class UpdateCheckTest {
-    private val repo = "sqlpxc/airhand"
+    private val repo = "learning-kai/airhand"
 
     private fun v(s: String) = AppVersion.parse(s)!!
 
@@ -122,8 +122,8 @@ class UpdateCheckTest {
 
     @Test
     fun repoNames() {
-        assertTrue(UpdateCheck.validRepo("sqlpxc/airhand"))
-        for (bad in listOf("", "airhand", "/airhand", "sqlpxc/", "a/b/c", "a b/c")) assertFalse(bad, UpdateCheck.validRepo(bad))
+        assertTrue(UpdateCheck.validRepo("learning-kai/airhand"))
+        for (bad in listOf("", "airhand", "/airhand", "learning-kai/", "a/b/c", "a b/c")) assertFalse(bad, UpdateCheck.validRepo(bad))
     }
 
     /** 更新的设置：默认正式版、自动检查，记得住；认不出来的通道当作正式版 */

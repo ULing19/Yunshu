@@ -1,9 +1,7 @@
 //! 自动更新（桌面版）：从 GitHub Releases 查新版本，下载安装包，校验之后安装。
 //!
-//! * **更新源**：构建时的环境变量 `AIRHAND_UPDATE_REPO`（`owner/repo`，见 [`REPO`]）。发布流程
-//!   （`.github/workflows/release.yml`）把它设成仓库自己（`sqlpxc/airhand`），发布的客户端就从这个仓库的 Releases 更新。
-//!   没有设置时（自己构建的）不检查更新：发布的安装包里编译进去的是发布者的中转服务器，自己部署了服务器的人
-//!   装上它就连到别人的服务器上去了；
+//! * **更新源**：构建时的环境变量 `AIRHAND_UPDATE_REPO`（`owner/repo`，见 [`REPO`]），默认指向
+//!   `learning-kai/airhand`（CI 构建也会设为 `${{ github.repository }}`）；显式设为空字符串时禁用更新检查；
 //! * **通道**（[`Channel`]）：正式版（默认）只看正式发布的版本（GitHub 上没有标成 Pre-release、版本号不带 `-rc.N`）；
 //!   预发布版也看 Pre-release，哪个版本号大就用哪个。只往新版本升级：从预发布版换回正式版不会降级，
 //!   等比现在新的正式版出来了再升级；
@@ -29,11 +27,15 @@ use crate::status::StatusHub;
 
 pub use install::{Target, open_url};
 
-/// 更新源：GitHub 仓库 `owner/repo`，构建时用环境变量 `AIRHAND_UPDATE_REPO` 指定（见模块说明）。
-/// 没有设置（或者是空的）时为 `None`：不检查更新
+/// 默认更新源（本项目的独立仓库）
+pub const DEFAULT_REPO: &str = "learning-kai/airhand";
+
+/// 更新源：GitHub 仓库 `owner/repo`，构建时可用环境变量 `AIRHAND_UPDATE_REPO` 覆盖；
+/// 未设置时默认使用 [`DEFAULT_REPO`]（`learning-kai/airhand`），显式设为空字符串时禁用自动更新。
 pub const REPO: Option<&str> = match option_env!("AIRHAND_UPDATE_REPO") {
-    Some(r) if !r.is_empty() => Some(r),
-    _ => None,
+    Some(r) if r.is_empty() => None,
+    Some(r) => Some(r),
+    None => Some(DEFAULT_REPO),
 };
 
 // 写错了在编译时就报错（拼进 URL 里，只允许 GitHub 用户名、仓库名里的字符）
@@ -42,7 +44,7 @@ const _: () = assert!(
         Some(r) => repo_is_valid(r),
         None => true,
     },
-    "AIRHAND_UPDATE_REPO must be a GitHub repository like sqlpxc/airhand"
+    "AIRHAND_UPDATE_REPO must be a GitHub repository like learning-kai/airhand"
 );
 
 const fn repo_is_valid(s: &str) -> bool {
@@ -633,7 +635,7 @@ impl Worker {
 mod tests {
     use super::*;
 
-    const REPO: &str = "sqlpxc/airhand";
+    const REPO: &str = "learning-kai/airhand";
     const SUFFIX: &str = "windows-x64-setup.exe";
 
     fn release(tag: &str, prerelease: bool, with_asset: bool) -> GhRelease {
@@ -762,10 +764,10 @@ mod tests {
     fn github_json() {
         // GitHub API 的回答（截取）
         let json = r#"[{"tag_name":"v0.4.1-rc.4","draft":false,"prerelease":true,
-            "html_url":"https://github.com/sqlpxc/airhand/releases/tag/v0.4.1-rc.4","published_at":"2026-11-28T10:09:12Z",
+            "html_url":"https://github.com/learning-kai/airhand/releases/tag/v0.4.1-rc.4","published_at":"2026-11-28T10:09:12Z",
             "assets":[{"name":"Airhand_0.4.1-rc.4_windows-x64-setup.exe","size":4331010,
             "digest":"sha256:eb9901c6be1e4a137095007aeeeb9d3d52a24fd02f3a6c13054db6291d13e714",
-            "browser_download_url":"https://github.com/sqlpxc/airhand/releases/download/v0.4.1-rc.4/Airhand_0.4.1-rc.4_windows-x64-setup.exe"}]}]"#;
+            "browser_download_url":"https://github.com/learning-kai/airhand/releases/download/v0.4.1-rc.4/Airhand_0.4.1-rc.4_windows-x64-setup.exe"}]}]"#;
         let list: Vec<GhRelease> = serde_json::from_str(json).unwrap();
         let r = pick(
             list,
@@ -801,10 +803,17 @@ mod tests {
 
     #[test]
     fn repo_names() {
-        assert!(repo_is_valid("sqlpxc/airhand"));
+        assert_eq!(DEFAULT_REPO, "learning-kai/airhand");
+        assert!(repo_is_valid(DEFAULT_REPO));
         assert!(repo_is_valid("a-b_c/d.e"));
         for bad in [
-            "", "airhand", "/airhand", "sqlpxc/", "a/b/c", "a/b?c", "a b/c",
+            "",
+            "airhand",
+            "/airhand",
+            "learning-kai/",
+            "a/b/c",
+            "a/b?c",
+            "a b/c",
         ] {
             assert!(!repo_is_valid(bad), "{bad}");
         }

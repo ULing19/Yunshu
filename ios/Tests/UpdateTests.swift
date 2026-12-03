@@ -3,7 +3,7 @@ import XCTest
 
 /// 检查更新选版本的规则（和桌面版 client/src-tauri/src/update/mod.rs、Android 的 UpdateCheckTest 是同一套）
 final class UpdateTests: XCTestCase {
-    private let repo = "sqlpxc/airhand"
+    private let repo = "learning-kai/airhand"
 
     private func v(_ s: String) -> AppVersion { AppVersion(s)! }
 
@@ -84,8 +84,8 @@ final class UpdateTests: XCTestCase {
     }
 
     func testRepoNames() {
-        XCTAssertTrue(UpdateCheck.validRepo("sqlpxc/airhand"))
-        for bad in ["", "airhand", "/airhand", "sqlpxc/", "a/b/c", "a b/c"] { XCTAssertFalse(UpdateCheck.validRepo(bad), bad) }
+        XCTAssertTrue(UpdateCheck.validRepo("learning-kai/airhand"))
+        for bad in ["", "airhand", "/airhand", "learning-kai/", "a/b/c", "a b/c"] { XCTAssertFalse(UpdateCheck.validRepo(bad), bad) }
     }
 
     /// 更新的设置：默认正式版、自动检查；旧的设置文件里没有也读得出；认不出来的通道当作正式版

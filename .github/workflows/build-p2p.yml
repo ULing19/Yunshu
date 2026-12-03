@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version string (X.Y.Z or X.Y.Z-rc.N for Android versionCode)"
+        description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.4.2-rc.1"
+        default: "0.5.0"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -29,7 +29,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-p2p-${{ github.ref_name }}
@@ -48,6 +48,8 @@ jobs:
     name: Validate Inputs
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -74,6 +76,8 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       OPT_SERVER: ${{ vars.AIRHAND_SERVER }}
@@ -133,6 +137,8 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       AIRHAND_ABIS: ${{ inputs.android_abis }}
@@ -179,8 +185,9 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Using repository release signing keystore."
           else
-            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set: APK uses debug signing (uninstall official APK first before installing)"
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set: APK uses ephemeral debug signing (cannot upgrade in-place)"
           fi
 
       - name: Run Android Unit Tests & Build Release APK
@@ -191,11 +198,12 @@ jobs:
           AIRHAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew testDebugUnitTest assembleRelease -Pkotlin.compiler.execution.strategy=in-process
 
-      - name: Collect Android artifact
+      - name: Collect & Verify Android artifact
         run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
           rm -f "$RUNNER_TEMP/release.jks"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "dist/Airhand_${VERSION}_android.apk"
           ls -lh dist
 
       - uses: actions/upload-artifact@v7
@@ -250,6 +258,9 @@ jobs:
           ## Airhand $v — Ultra-Low-Latency + Native NVENC + HDR10 + macOS Trackpad + P2P Build
 
           ### New in $v
+          - **Independent Auto-Update & Permanent Android Release Signing**:
+            - Both Windows and Android now check updates directly from \`$GH_REPO\` Releases (independent from upstream).
+            - Android APKs are now signed with a permanent repository release certificate so future manual installs and in-app auto-updates upgrade in-place without uninstalling.
           - **M1 — Zero-Blocking Input Fast Path**:
             - Added \`datagram::INPUT\` (\`kind=2\`) binary input datagrams with \`MouseMove\` overwrite semantics, \`MouseDelta\`/\`Wheel\` RED-3, \`Key\`/\`MouseButton\`/\`ReleaseAll\` RED-4 + \`HostDatagram::InputAck\` and fast \`>50 ms\` retransmission.
             - Android zero-JSON native JNI fast paths (\`ctlSendMouseMove/Delta/Button/Wheel\`), eliminated 4 ms batching, and consumed full \`MotionEvent.historySize\` samples.
@@ -274,8 +285,8 @@ jobs:
           | Windows 10 / 11 (x64) | [Airhand_${v}_windows-x64-setup.exe]($url/Airhand_${v}_windows-x64-setup.exe) |
           | Android | [Airhand_${v}_android.apk]($url/Airhand_${v}_android.apk) |
 
-          - **Windows**: installs in-place and preserves your existing \`config.toml\`.
-          - **Android**: uninstall the official Airhand APK first (different signing key), install this APK, and enter your relay server address in Settings.
+          - **Windows**: installs in-place, preserves your existing \`config.toml\`, and automatically checks \`$GH_REPO\` for future updates.
+          - **Android**: if upgrading from an older debug-signed or upstream APK, uninstall once before installing this release; **all future releases will install and auto-update in-place without uninstalling**.
           - Checksums: [SHA256SUMS.txt]($url/SHA256SUMS.txt)
           EOF
 
