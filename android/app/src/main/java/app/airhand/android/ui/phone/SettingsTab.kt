@@ -272,9 +272,6 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     }
                 }
                 SettingsCategory.KEYBOARD -> {
-                    Toggle(Icons.Outlined.Keyboard, stringResource(R.string.double_tap_keyboard), stringResource(R.string.double_tap_keyboard_desc), s.doubleTapKeyboard) { v ->
-                        app.updateSettings { it.copy(doubleTapKeyboard = v) }
-                    }
                     SectionTitle(stringResource(R.string.key_remap_section))
                     KeyRemapSection(
                         settings = s,

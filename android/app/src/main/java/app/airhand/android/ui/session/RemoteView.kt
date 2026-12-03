@@ -638,6 +638,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             return true
         }
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) return mouse(e)
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && gestures.mode == Gestures.Mode.TRACKPAD) {
+            requestUnbufferedDispatch(e)
+        }
         val wasPressing = gestures.pressing
         if (game.layout != null) split(e) else touch(e)
         if (gestures.pressing != wasPressing) updateRelative()
@@ -667,7 +670,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 if (touchCanceled(e)) gestures.cancel()
-                else gestures.pointerUp(pt(e.actionIndex), e.pointerCount - 1, t)
+                else {
+                    if (gestures.mode == Gestures.Mode.TRACKPAD && e.pointerCount in 3..4) gestures.move(pts(), t)
+                    gestures.pointerUp(pt(e.actionIndex), e.pointerCount - 1, t)
+                }
             }
             MotionEvent.ACTION_UP -> {
                 if (touchCanceled(e)) gestures.cancel() else gestures.up(pt(e.actionIndex), t)
@@ -730,6 +736,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 val p = pt(e.actionIndex)
                 if (game.up(p.id)) return
+                if (!touchCanceled(e) && p.id in freeIds && freeIds.size in 3..4 &&
+                    gestures.mode == Gestures.Mode.TRACKPAD
+                ) {
+                    gestures.move(free(), t)
+                }
                 if (freeIds.remove(p.id)) {
                     if (touchCanceled(e)) {
                         gestures.cancel()
@@ -958,6 +969,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             game.releaseAll()
             host.keyboard.releaseKeys()
             imeBypass.clear()
+            updateRelative()
         }
     }
 

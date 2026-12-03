@@ -238,7 +238,7 @@ async fn run(
     cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
-    let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
+    let _ = tokio::task::spawn_blocking(virtual_display::recover_on_start).await;
     // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
     let reclaim = code.current();
     let events = Arc::new(TrayStatus {

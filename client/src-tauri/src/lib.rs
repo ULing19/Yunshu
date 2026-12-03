@@ -457,6 +457,26 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了（被控端确认后）再刷新
             state.hub.send_modify(|_| {});
         }
+        #[cfg(windows)]
+        "windows_sign_in" => {
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            use windows::core::{PCWSTR, w};
+
+            let result = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    w!("ms-settings:signinoptions"),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if result.0 as usize <= 32 {
+                tracing::warn!("can't open Windows sign-in options ({})", result.0 as usize);
+            }
+        }
         "prevent_sleep" => {
             let state = app.state::<AppState>();
             let current = state.hub.borrow().host.prevent_sleep;

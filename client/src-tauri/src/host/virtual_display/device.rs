@@ -167,8 +167,8 @@ pub(super) fn was_isolated() -> bool {
         .is_ok_and(|v| v != 0)
 }
 
-pub(super) fn set_isolated(on: bool) {
-    let r = RegKey::predef(HKEY_LOCAL_MACHINE)
+pub(super) fn set_isolated(on: bool) -> Result<()> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(RECORD, KEY_WRITE)
         .and_then(|k| {
             if on {
@@ -179,10 +179,8 @@ pub(super) fn set_isolated(on: bool) {
                     r => r,
                 }
             }
-        });
-    if let Err(e) = r {
-        warn!("can't record the privacy mode state: {e}");
-    }
+        })
+        .context("recording the privacy mode state")
 }
 
 /// 常见的分辨率：想要的那个之外也给 Windows 几个可选的（控制端在显示设置里换分辨率）

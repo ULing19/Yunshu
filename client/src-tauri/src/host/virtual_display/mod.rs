@@ -406,8 +406,24 @@ pub fn filling_in() -> Option<String> {
 /// 进程启动时（还没有会话）、卸载时：上次意外退出没恢复的恢复掉（见模块说明）
 pub fn recover() {
     #[cfg(windows)]
-    if device::usable() {
-        manager::recover();
+    if device::usable()
+        && let Err(e) = manager::recover()
+    {
+        tracing::warn!("can't restore the displays: {e:#}");
+    }
+}
+
+/// 被控端启动后继续重试未完成的恢复，例如上次退出时实体屏还没接回。
+pub(super) fn recover_on_start() {
+    recover();
+    #[cfg(windows)]
+    if device::usable() && (device::was_isolated() || device::enabled().unwrap_or(true)) {
+        let mut w = HUB.wants.lock().unwrap();
+        if !w.running {
+            w.running = true;
+            w.stopping = false;
+            manager::spawn();
+        }
     }
 }
 

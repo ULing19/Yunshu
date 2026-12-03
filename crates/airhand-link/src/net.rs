@@ -42,6 +42,7 @@ use tracing::{info, warn};
 
 use crate::direct::Punch;
 use crate::problem::Problem;
+use crate::udp::InterfaceRoute;
 
 /// 连接中转服务器所需的配置：桌面客户端编译进程序，网页控制台从环境变量读取。
 #[derive(Clone)]
@@ -54,6 +55,9 @@ pub struct LinkConfig {
     pub name: String,
     /// 本机操作系统，仅用于展示
     pub os: String,
+    /// Windows 上用户为 Airhand 指定的网卡名称。
+    #[cfg(windows)]
+    pub network_interface: Option<String>,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -126,6 +130,8 @@ impl LinkConfig {
             trust,
             name: name.into(),
             os: os.into(),
+            #[cfg(windows)]
+            network_interface: None,
         })
     }
 
@@ -275,14 +281,12 @@ async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
     } else {
         host.to_string()
     };
-    let addrs: Vec<SocketAddr> = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::net::lookup_host(addr),
-    )
-    .await
-    .map_err(|_| anyhow!("DNS lookup timed out for {addr}"))?
-    .with_context(|| format!("can't resolve {addr}"))?
-    .collect();
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(addr))
+            .await
+            .map_err(|_| anyhow!("DNS lookup timed out for {addr}"))?
+            .with_context(|| format!("can't resolve {addr}"))?
+            .collect();
     if addrs.is_empty() {
         bail!("{addr} has no usable IP address");
     }
@@ -313,12 +317,40 @@ fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     out
 }
 
+type RelayAddress = (SocketAddr, Option<InterfaceRoute>);
+
+#[cfg(windows)]
+async fn interface_addresses(name: &str, addrs: Vec<SocketAddr>) -> Result<Vec<RelayAddress>> {
+    let ifaces = tokio::task::spawn_blocking(if_addrs::get_if_addrs).await??;
+    let mut routes = [None; 2];
+    for iface in ifaces
+        .iter()
+        .filter(|i| i.name.eq_ignore_ascii_case(name) && i.is_oper_up())
+    {
+        let ip = iface.ip();
+        if let Some(index) = iface.index
+            && crate::direct::usable_ip(ip)
+        {
+            routes[usize::from(ip.is_ipv6())].get_or_insert(InterfaceRoute { ip, index });
+        }
+    }
+    let addrs: Vec<_> = addrs
+        .into_iter()
+        .filter_map(|addr| routes[usize::from(addr.is_ipv6())].map(|route| (addr, Some(route))))
+        .collect();
+    anyhow::ensure!(
+        !addrs.is_empty(),
+        "network interface {name:?} has no usable address for the relay"
+    );
+    Ok(addrs)
+}
+
 /// 连上了的一个地址：endpoint、打洞用的句柄、连接、对方证书的指纹
 type Attempt = (Endpoint, Punch, Connection, [u8; 32]);
 
 /// 连上服务器的一个地址（QUIC + TLS）。`masked` 为 true 时对 Long Header 握手包启用无特征伪装以绕过校园网 DPI
 async fn attempt(
-    addr: SocketAddr,
+    (addr, route): RelayAddress,
     masked: bool,
     sni: Arc<str>,
     expected: Option<[u8; 32]>,
@@ -326,7 +358,10 @@ async fn attempt(
 ) -> Result<Attempt> {
     let seen = Arc::new(Seen::default());
     let (socket, punch, runtime) =
-        crate::direct::bind_with_mask(addr, masked).context("can't create a UDP socket")?;
+        crate::direct::bind_relay(addr, masked, route).with_context(|| match route {
+            Some(route) => format!("can't bind a UDP socket to {}", route.ip),
+            None => "can't create a UDP socket".into(),
+        })?;
     let mut endpoint =
         Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)
             .context("can't create a QUIC endpoint")?;
@@ -350,7 +385,7 @@ async fn attempt(
 /// 自动并发发起 Long Header 无特征伪装握手（绕过拦截 QUIC Initial 的校园网/企业网 DPI），先连上者胜出。
 async fn connect_any(
     server: &str,
-    addrs: Vec<SocketAddr>,
+    addrs: Vec<RelayAddress>,
     sni: String,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
@@ -359,7 +394,7 @@ async fn connect_any(
     const MASKED_STAGGER: Duration = Duration::from_millis(500);
     type Attempts = JoinSet<Result<Attempt>>;
     let sni: Arc<str> = sni.into();
-    let candidates: Vec<(SocketAddr, bool)> = addrs
+    let candidates: Vec<(RelayAddress, bool)> = addrs
         .iter()
         .map(|&a| (a, false))
         .chain(addrs.iter().map(|&a| (a, true)))
@@ -367,7 +402,7 @@ async fn connect_any(
     let mut next = candidates.into_iter().peekable();
     let mut tasks: Attempts = JoinSet::new();
     let mut last_err: Option<anyhow::Error> = None;
-    let spawn = |tasks: &mut Attempts, (addr, masked): (SocketAddr, bool)| {
+    let spawn = |tasks: &mut Attempts, (addr, masked): (RelayAddress, bool)| {
         tasks.spawn(attempt(
             addr,
             masked,
@@ -448,6 +483,15 @@ async fn handshake(
     mismatch: Arc<AtomicBool>,
 ) -> Result<Signal> {
     let (addrs, sni) = resolve(&cfg.server).await?;
+    let default_route =
+        |addrs: Vec<SocketAddr>| addrs.into_iter().map(|addr| (addr, None)).collect();
+    #[cfg(windows)]
+    let addrs = match cfg.network_interface.as_deref() {
+        Some(name) => interface_addresses(name, addrs).await?,
+        None => default_route(addrs),
+    };
+    #[cfg(not(windows))]
+    let addrs = default_route(addrs);
     let expected = cfg.expected();
     let (endpoint, punch, conn, fp) =
         connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;

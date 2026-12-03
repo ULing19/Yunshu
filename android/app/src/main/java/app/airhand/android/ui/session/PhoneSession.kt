@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -169,13 +168,55 @@ fun PhoneSession(
     keyboardOpen: MutableState<Boolean>,
     landscape: Boolean,
     onRotate: () -> Unit,
+    onPinScreen: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val app = AirhandApp.instance
+    val settings by app.settings.flow.collectAsState()
+    val video by session.videoSize.collectAsState()
+    val hello by session.hello.collectAsState()
+    val phase by session.phase.collectAsState()
+    val frameReady by session.frameReady.collectAsState()
+    val live = phase == RemoteSession.Phase.Live && frameReady
+    var controlsStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(live) { if (live) controlsStarted = true }
+    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
+
+    val navBar = if (live && settings.navKeys && !WindowInsets.isImeVisible &&
+        hello?.actions?.any { it in androidNavActions } == true
+    ) 48.dp else 0.dp
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        // 首帧需要已挂载的 Surface。菜单、提示和游戏控件在首帧之后才挂载。
+        AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().padding(bottom = navBar))
+        val covered = SessionStatus(session, big = false, onExit = onExit)
+        if (live || controlsStarted) {
+            PhoneSessionControls(session, view, kb, keyboardOpen, landscape, live, covered, onRotate, onPinScreen, onExit)
+        } else {
+            BackHandler(onBack = onExit)
+        }
+    }
+}
+
+private val androidNavActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS)
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun PhoneSessionControls(
+    session: RemoteSession,
+    view: RemoteView,
+    kb: KeyboardController,
+    keyboardOpen: MutableState<Boolean>,
+    landscape: Boolean,
+    live: Boolean,
+    covered: Boolean,
+    onRotate: () -> Unit,
+    onPinScreen: () -> Unit,
     onExit: () -> Unit,
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val settings by app.settings.flow.collectAsState()
-    val video by session.videoSize.collectAsState()
-    val frameReady by session.frameReady.collectAsState()
     val cursor by session.cursor.collectAsState()
     val hello by session.hello.collectAsState()
     val hostOs by session.hostOs.collectAsState()
@@ -184,7 +225,6 @@ fun PhoneSession(
     val audioError by session.audioError.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
-    val phase by session.phase.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
@@ -199,7 +239,6 @@ fun PhoneSession(
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
-    val live = phase == RemoteSession.Phase.Live && frameReady
     val showTips = live && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
@@ -213,7 +252,6 @@ fun PhoneSession(
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
-    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
     LaunchedEffect(cursor) { view.setCursor(cursor) }
     LaunchedEffect(mouseLock) { view.mouseLock = mouseLock }
     LaunchedEffect(settings.localCursor) { view.localCursor = settings.localCursor }
@@ -256,23 +294,14 @@ fun PhoneSession(
 
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keysBar = if (imeVisible) (if (landscape) 36.dp else 44.dp) else 0.dp
-    val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
+    val navActions = androidNavActions.filter { it in actions }
     val navBar = if (live && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
     val imeInsetPx = if (imeVisible) with(density) { (imeBottom + keysBar).toPx() } else 0f
     LaunchedEffect(imeInsetPx, landscape) { view.setKeyboardInset(imeInsetPx) }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { view },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = navBar),
-        )
-
-        val covered = SessionStatus(session, big = false, onExit = onExit)
-
+    Box(Modifier.fillMaxSize()) {
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val showGame = gameOn && live && !covered && !imeVisible && editor == null
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
@@ -339,12 +368,10 @@ fun PhoneSession(
         if (!covered && editor == null) {
             MenuHandle(
                 bottomInset = imeBottom + keysBar + navBar,
-                doubleTapKeyboard = settings.doubleTapKeyboard,
                 onClick = {
                     page = Page.MAIN
                     menu = true
                 },
-                onDoubleTap = { keyboardOpen.value = !keyboardOpen.value },
             )
         }
 
@@ -425,6 +452,10 @@ fun PhoneSession(
                             settings = settings,
                             onMode = { mode = it },
                             onUpdate = { update -> app.updateSettings(update) },
+                            onPinScreen = {
+                                menu = false
+                                onPinScreen()
+                            },
                         )
                     }
                     Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
@@ -496,17 +527,14 @@ private const val PRIVACY_NOTICE = "privacy"
 
 // ───────────────────────────── 浮动圆钮 ─────────────────────────────
 
-/** 可以拖动的菜单圆钮，松手后贴到最近的左 / 右边缘；开启 [doubleTapKeyboard] 时双击直接开关键盘 */
+/** 可以拖动的菜单圆钮，松手后贴到最近的左 / 右边缘 */
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
-    doubleTapKeyboard: Boolean,
     onClick: () -> Unit,
-    onDoubleTap: () -> Unit,
 ) {
     val density = LocalDensity.current
     val currentClick by rememberUpdatedState(onClick)
-    val currentDoubleTap by rememberUpdatedState(onDoubleTap)
     var side by rememberSaveable { mutableFloatStateOf(1f) } // 0 左 1 右
     var fy by rememberSaveable { mutableFloatStateOf(0.35f) } // 纵向位置（比例）
     var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
@@ -548,18 +576,7 @@ private fun MenuHandle(
                         drag = (cx + amount.x).coerceIn(0f, wPx - sPx) to (cy + amount.y).coerceIn(0f, hPx - sPx)
                     }
                 }
-                .then(
-                    if (doubleTapKeyboard) {
-                        Modifier.pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { currentClick() },
-                                onDoubleTap = { currentDoubleTap() },
-                            )
-                        }
-                    } else {
-                        Modifier.clickable(onClick = currentClick)
-                    },
-                ),
+                .clickable(onClick = currentClick),
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
@@ -1155,6 +1172,7 @@ private fun MouseTouchCategoryPage(
     settings: Settings,
     onMode: (UiMode) -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
+    onPinScreen: () -> Unit,
 ) {
     val mouseLock by session.mouseLock.collectAsState()
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
@@ -1186,6 +1204,11 @@ private fun MouseTouchCategoryPage(
     ) { v -> onUpdate { it.copy(localCursor = v) } }
 
     MenuSection(stringResource(R.string.trackpad_section))
+    MenuRow(
+        stringResource(R.string.screen_pin),
+        stringResource(R.string.screen_pin_desc),
+        onPinScreen,
+    )
     PercentSliderRow(
         label = stringResource(R.string.trackpad_sensitivity),
         value = settings.trackpadSensitivity,
@@ -1258,7 +1281,7 @@ private fun MouseTouchCategoryPage(
     ) { v -> onUpdate { it.copy(touchScrollFling = v) } }
 }
 
-/** 分类 4：键盘与输入（双击浮标开关键盘、物理键盘映射、剪贴板、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
+/** 分类 4：键盘与输入（物理键盘映射、剪贴板、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
 @Composable
 private fun KeyboardCategoryPage(
     session: RemoteSession,
@@ -1270,12 +1293,6 @@ private fun KeyboardCategoryPage(
     onSendAction: (SystemAction) -> Unit,
     onClose: () -> Unit,
 ) {
-    ToggleRow(
-        title = stringResource(R.string.double_tap_keyboard),
-        desc = stringResource(R.string.double_tap_keyboard_desc),
-        checked = settings.doubleTapKeyboard,
-    ) { v -> onUpdate { it.copy(doubleTapKeyboard = v) } }
-
     MenuSection(stringResource(R.string.key_remap_section))
     KeyRemapSection(settings = settings, onUpdate = onUpdate, horizontalPadding = 24)
 

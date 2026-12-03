@@ -103,6 +103,9 @@ pub struct Settings {
     pub server: String,
     /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）
     pub server_fp: String,
+    /// Windows 网卡名称。留空时由系统选路。
+    #[cfg(windows)]
+    pub network_interface: Option<String>,
     /// 开机自动启动（`autostart`，Windows 安装版）。macOS 上以系统设置为准，这一项只是记录（见 [`autostart_default_pending`]）
     pub autostart: bool,
     /// 界面语言（`language`）：托盘菜单、控制台里选过的。`None`：没选过，跟随系统语言
@@ -135,6 +138,8 @@ impl Default for Settings {
         Self {
             server: DEFAULT_SERVER.to_string(),
             server_fp: DEFAULT_SERVER_FP.to_string(),
+            #[cfg(windows)]
+            network_interface: None,
             autostart: true,
             language: None,
             privacy_mode: true,
@@ -247,6 +252,10 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("server_fp").and_then(|v| v.as_str()) {
         s.server_fp = v.to_string();
     }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("network_interface").and_then(|v| v.as_str()) {
+        s.network_interface = Some(v.trim().to_string()).filter(|name| !name.is_empty());
+    }
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
@@ -292,20 +301,26 @@ pub fn link() -> Arc<LinkConfig> {
     static LINK: LazyLock<Arc<LinkConfig>> = LazyLock::new(|| {
         let s = settings();
         let (name, os) = crate::sysinfo::host_identity();
-        Arc::new(
-            LinkConfig::new(s.server.clone(), &s.server_fp, name.clone(), os.clone())
-                .map(|l| l.with_store(Arc::new(FileTrust::default())))
-                .unwrap_or_else(|e| {
-                    // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
-                    error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
-                    LinkConfig {
-                        server: s.server.clone(),
-                        trust: Trust::Pinned([0; 32]),
-                        name,
-                        os,
-                    }
-                }),
-        )
+        let link = LinkConfig::new(s.server.clone(), &s.server_fp, name.clone(), os.clone())
+            .map(|l| l.with_store(Arc::new(FileTrust::default())))
+            .unwrap_or_else(|e| {
+                // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
+                error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
+                LinkConfig {
+                    #[cfg(windows)]
+                    network_interface: None,
+                    server: s.server.clone(),
+                    trust: Trust::Pinned([0; 32]),
+                    name,
+                    os,
+                }
+            });
+        #[cfg(windows)]
+        let link = LinkConfig {
+            network_interface: s.network_interface.clone(),
+            ..link
+        };
+        Arc::new(link)
     });
     LINK.clone()
 }
@@ -412,6 +427,9 @@ fn template_windows(server: &str, fp: &str) -> String {
 # 设为 "" 表示不固定指纹：第一次连接时记住服务器的证书（下面的 [server_trust]），之后证书变了就拒绝连接。不设置时使用编译进程序的指纹：{fp}
 # server_fp = ""
 
+# 指定 Airhand 远控使用的网卡，名称见 netsh interface show interface。
+# network_interface = "WLAN"
+
 # 开机自动启动。为所有用户安装时：开机后被控端服务自动运行（登录之前也能被控制），登录后显示托盘图标；
 # 仅为当前用户安装时：这个用户登录后自动打开 Airhand。托盘菜单里也可以切换
 autostart = true
@@ -431,6 +449,9 @@ autostart = true
 # SHA-256 fingerprint of the relay server certificate (the 64 hex digits printed in the server log, `:` and spaces are allowed).
 # "" means no fixed fingerprint: the server's certificate is remembered on the first connection ([server_trust] below) and a different one is refused later. Without it the built-in fingerprint is used: {fp}
 # server_fp = ""
+
+# Network adapter for Airhand remote sessions. List names with netsh interface show interface.
+# network_interface = "Wi-Fi"
 
 # Start with Windows. Installed for all users: the host service runs after boot (the computer can be controlled before anyone signs in),
 # and the tray icon shows up after signing in. Installed just for one user: Airhand opens when that user signs in. Can also be changed in the tray menu

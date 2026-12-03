@@ -6,8 +6,7 @@
 //!
 //! * **防窥**：启用虚拟显示器 → 等它出来 → 只留它在桌面上（撤下本机的显示器）。之后本机又有显示器回到桌面上
 //!   （有人重新插了显示器、Windows 按记着的设置放回去了）就再撤一次；
-//! * **防窥结束**：先停用虚拟显示器（它是桌面上唯一的显示器，没了之后 Windows 自己就把本机的显示器放回去），
-//!   再按 Windows 记着的设置恢复一遍；
+//! * **防窥结束**：接回实体显示器后先恢复到桌面，再停用虚拟显示器并复核显示配置；
 //! * **补屏**：有会话、本机却没有显示器在桌面上（显示器关了电源，线上的热插拔信号也断了，Windows 就把它移走了；
 //!   或者根本没接显示器）时启用虚拟显示器。本机的显示器回到桌面上一会儿之后停用。补着屏的时候接上了新的显示器
 //!   （例如重新打开了显示器的电源）也停用一下，让 Windows 把它放回桌面；先等一会儿（Windows 可能自己就放回去了，
@@ -173,9 +172,9 @@ impl Plan {
             self.plugged_since = None;
             self.probe_seen = None;
         }
-        // 没接实体显示器时不能恢复它，但新会话仍然需要补屏。
-        if self.isolated && !(wants.sessions && f.physical_connected.is_empty()) {
-            return if f.enabled {
+        if self.isolated && !f.physical_connected.is_empty() {
+            // 先使实体显示器可用，再撤掉虚拟显示器。停用后重新应用并复核拓扑。
+            return if f.enabled && f.physical_active {
                 self.disable(now)
             } else {
                 Step::Restore
@@ -388,7 +387,7 @@ mod tests {
         assert_eq!(p.step(SESSION, &off, t2 + SETTLE + RETRY), Step::Idle);
     }
 
-    /// 防窥：启用、等它出来、只留它；本机的显示器又回到桌面上就再撤；结束时先停用再恢复
+    /// 防窥：启用、等它出来、只留它；本机的显示器又回到桌面上就再撤；结束时先恢复实体屏，再停用并复查
     #[test]
     fn privacy_isolates_and_restores() {
         let mut p = Plan::default();
@@ -409,14 +408,35 @@ mod tests {
         assert_eq!(p.step(PRIVACY, &facts(true, true, false), t0), Step::Idle);
         // 有人插拔了显示器，Windows 把它放回了桌面
         assert_eq!(p.step(PRIVACY, &facts(true, true, true), t0), Step::Isolate);
-        // 结束：先停用，再恢复
-        assert_eq!(p.step(NOBODY, &facts(true, true, false), t0), Step::Disable);
+        let connected = Facts {
+            physical_connected: vec![MONITOR],
+            ..facts(true, true, false)
+        };
+        assert_eq!(p.step(NOBODY, &connected, t0), Step::Restore);
+        assert_eq!(p.step(NOBODY, &facts(true, false, true), t0), Step::Disable);
         assert_eq!(
             p.step(NOBODY, &facts(false, false, true), t0),
             Step::Restore
         );
         p.isolated = false;
         assert_eq!(p.step(NOBODY, &facts(false, false, true), t0), Step::Idle);
+    }
+
+    #[test]
+    fn headless_exit_keeps_recovery_pending_until_a_monitor_returns() {
+        let mut p = Plan::new(true);
+        let now = Instant::now();
+        assert_eq!(
+            p.step(NOBODY, &facts(true, true, false), now),
+            Step::Disable
+        );
+        assert_eq!(p.step(NOBODY, &facts(false, false, false), now), Step::Idle);
+        assert!(p.isolated);
+        let connected = Facts {
+            physical_connected: vec![MONITOR],
+            ..facts(false, false, false)
+        };
+        assert_eq!(p.step(NOBODY, &connected, now), Step::Restore);
     }
 
     /// 拔掉了最后一个显示器，Windows 却没把它撤下桌面（路径还在、画面不再动）：补屏，虚拟显示器出来之后把拔掉的撤下来；

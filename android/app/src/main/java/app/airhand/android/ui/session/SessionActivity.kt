@@ -1,6 +1,7 @@
 package app.airhand.android.ui.session
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
@@ -169,7 +170,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 if (tv) {
                     TvSession(s, view, onExit = ::exit)
                 } else {
-                    PhoneSession(s, view, keyboard, keyboardOpen, landscape.value, onRotate = ::rotate, onExit = ::exit)
+                    PhoneSession(
+                        s, view, keyboard, keyboardOpen, landscape.value,
+                        onRotate = ::rotate, onPinScreen = ::toggleScreenPin, onExit = ::exit,
+                    )
                 }
             }
         }
@@ -214,8 +218,30 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     /** 结束会话并离开 */
     fun exit() {
+        if (screenPinnedByUs && screenPinState() != ActivityManager.LOCK_TASK_MODE_NONE) {
+            runCatching { stopLockTask() }
+        }
         session?.let { app.endSession(it) }
         finish()
+    }
+
+    private var screenPinnedByUs = false
+
+    private fun screenPinState(): Int =
+        getSystemService(ActivityManager::class.java)?.lockTaskModeState ?: ActivityManager.LOCK_TASK_MODE_NONE
+
+    private fun toggleScreenPin() {
+        runCatching {
+            if (screenPinState() == ActivityManager.LOCK_TASK_MODE_NONE) {
+                startLockTask()
+                screenPinnedByUs = true
+            } else if (screenPinnedByUs) {
+                stopLockTask()
+                screenPinnedByUs = false
+            }
+        }.onFailure {
+            Toast.makeText(this, R.string.screen_pin_unavailable, Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onStart() {

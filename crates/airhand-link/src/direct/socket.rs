@@ -208,12 +208,11 @@ fn unmask_gro_slot(buf: &mut [u8], len: usize, stride: usize) -> Option<(usize, 
     while read_pos < len {
         let end = (read_pos + stride).min(len);
         let chunk_len = end - read_pos;
-        let plain_len =
-            if let Some(p) = crate::obfs::unmask_in_place(&mut buf[read_pos..end]) {
-                p
-            } else {
-                chunk_len
-            };
+        let plain_len = if let Some(p) = crate::obfs::unmask_in_place(&mut buf[read_pos..end]) {
+            p
+        } else {
+            chunk_len
+        };
         buf.copy_within(read_pos..read_pos + plain_len, write_pos);
         write_pos += plain_len;
         read_pos = end;
@@ -236,10 +235,7 @@ impl AsyncUdpSocket for PunchSocket {
             .segment_size
             .filter(|&s| s > 0 && s < transmit.contents.len());
         let has_long_header = match seg {
-            Some(s) => transmit
-                .contents
-                .chunks(s)
-                .any(crate::obfs::is_long_header),
+            Some(s) => transmit.contents.chunks(s).any(crate::obfs::is_long_header),
             None => crate::obfs::is_long_header(transmit.contents),
         };
 
@@ -576,15 +572,30 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
 
 /// 同 [`bind`]；`mask_relay` 为 true 时对发往 `peer` 的 QUIC Long Header 握手包启用无特征掩码以绕过校园网 DPI
 pub(crate) fn bind_with_mask(peer: SocketAddr, mask_relay: bool) -> io::Result<Bound> {
-    let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
-        let any: SocketAddr = if peer.is_ipv6() {
-            (Ipv6Addr::UNSPECIFIED, 0).into()
-        } else {
-            (Ipv4Addr::UNSPECIFIED, 0).into()
-        };
-        crate::udp::bind(any, false)
-    })?;
-    wrap_socket(socket, mask_relay.then(|| crate::obfs::canonical_addr(peer)), None)
+    bind_relay(peer, mask_relay, None)
+}
+
+pub(crate) fn bind_relay(
+    peer: SocketAddr,
+    mask_relay: bool,
+    route: Option<crate::udp::InterfaceRoute>,
+) -> io::Result<Bound> {
+    let socket = match route {
+        Some(route) => crate::udp::bind_interface(route)?,
+        None => crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
+            let any: SocketAddr = if peer.is_ipv6() {
+                (Ipv6Addr::UNSPECIFIED, 0).into()
+            } else {
+                (Ipv4Addr::UNSPECIFIED, 0).into()
+            };
+            crate::udp::bind(any, false)
+        })?,
+    };
+    wrap_socket(
+        socket,
+        mask_relay.then(|| crate::obfs::canonical_addr(peer)),
+        None,
+    )
 }
 
 /// 将已绑定好的标准 UDP socket（例如 Birthday Paradox 胜出的辅 socket）包装成带 ECN/DPI 伪装与 Disco 的 `quinn` socket

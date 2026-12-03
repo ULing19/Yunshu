@@ -192,7 +192,7 @@ class RemoteSession(
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = { decoderStats.value = it },
         onHdrChanged = { hdrActive.value = it },
-        onFrameReady = { _frameReady.value = it },
+        onFrameReady = ::onFrameReady,
     )
 
     /** 收到过本机解码器放不下的画面：按画面尺寸算出的短边上限（只对那种格式有效；对方换了屏幕 / 转了屏就作废） */
@@ -211,9 +211,6 @@ class RemoteSession(
     @Volatile
     private var sentSettings: Quality? = null
 
-    /** 这次连接在握手里让对方发声音了没有 */
-    @Volatile
-    private var sentAudio = false
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
     private val sender = InputSender(
@@ -263,11 +260,7 @@ class RemoteSession(
             client.hostOnline.collect { if (it == code) signal() }
         }
         scope.launch {
-            var was: ServerState? = null
-            client.server.collect {
-                if (it is ServerState.Connected && was !is ServerState.Connected) signal()
-                was = it
-            }
+            client.server.collect { signal() }
         }
         thread(name = "airhand-session") {
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
@@ -293,6 +286,7 @@ class RemoteSession(
         try {
             var attempts = 0
             while (!closed) {
+                connectStartedAt = SystemClock.elapsedRealtime()
                 val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
                 if (closed) break
                 if (serverProblem != null) {
@@ -302,11 +296,9 @@ class RemoteSession(
                 val h = client.handle()
                 val settings = currentSettings()
                 sentSettings = settings
-                // 开始时的画质和要不要声音在端到端握手里就告诉对方：它一开始就按这个建编码器
-                val withAudio = audioOn.value && !background
-                sentAudio = withAudio
+                // 按协商的画质建编码器，避免声音采集与首帧争用资源。
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, false, privacyWanted)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -319,6 +311,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    _frameReady.value = false
                     resetPrivacy()
                     decoder.resetStream()
                     hdrActive.value = false
@@ -382,16 +375,18 @@ class RemoteSession(
     private fun waitServer(limitMs: Long): Problem? {
         val start = SystemClock.elapsedRealtime()
         while (!closed) {
+            val remaining = limitMs - (SystemClock.elapsedRealtime() - start)
             when (val s = client.server.value) {
                 is ServerState.Connected -> if (client.handle() != 0L) return null
                 is ServerState.Disconnected -> {
                     // 版本不一致、证书不对、设置写错了：等下去也不会好
                     if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "failed")) return s.reason
-                    if (SystemClock.elapsedRealtime() - start > limitMs) return s.reason
+                    if (remaining <= 0) return s.reason
                 }
-                else -> if (SystemClock.elapsedRealtime() - start > limitMs) return Problem("serverTimeout")
+                else -> if (remaining <= 0) return Problem("serverTimeout")
             }
-            Thread.sleep(100)
+            if (remaining <= 0) return Problem("serverTimeout")
+            sleep(remaining)
         }
         return null
     }
@@ -399,6 +394,7 @@ class RemoteSession(
     /** 服务器给出的对方名称和系统，开始会话时记进"我的设备" */
     private var grantName = ""
     private var grantOs = ""
+    @Volatile private var connectStartedAt = 0L
 
     /** 连上了被控端（还没开始：对方可能要先问它的用户，见 [onHello]） */
     private fun onConnected(h: Long, ok: JSONObject) {
@@ -417,8 +413,6 @@ class RemoteSession(
         grantOs = ok.optString("hostOs")
         if (grantName.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = grantName
         hostOs.value = grantOs
-        // 开始时要不要声音已经在握手里告诉对方了；连接期间变了（例如切到了后台）再告诉它（对方同意之前只是记下来）
-        if (audioOn.value && !background) startAudio(tell = !sentAudio) else if (sentAudio) command { Commands.audio(it, false) }
         if (background) applyBackground()
         Log.i(TAG, "connected to $code ($grantName, $grantOs)")
     }
@@ -428,6 +422,19 @@ class RemoteSession(
         app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
         connectedOnce = true
         _phase.value = Phase.Live
+        if (frameReady.value) scheduleAudio()
+    }
+
+    private fun onFrameReady(ready: Boolean) {
+        _frameReady.value = ready && sid >= 0 && !closed
+        if (!_frameReady.value) return
+        Log.i(TAG, "video ready after ${SystemClock.elapsedRealtime() - connectStartedAt} ms")
+        scheduleAudio()
+    }
+
+    private fun scheduleAudio() {
+        val currentSid = sid
+        scope.launch(Dispatchers.IO) { startAudio(currentSid) }
     }
 
     /** 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 null */
@@ -522,13 +529,13 @@ class RemoteSession(
                     actions = e.optJSONArray("actions").strings().mapNotNull { SystemAction.fromWire(it) },
                 )
                 hello.value = h
-                onHello()
                 displays.value = h.displays
                 currentDisplay.value = h.current
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 val best = pickCodec(codecs)
                 if (quality.value.codec != best) setQuality(quality.value.copy(codec = best)) else refreshSettings()
+                onHello()
             }
             "encoder" -> encoder.value = EncoderInfo(
                 Codec.fromWire(e.optString("codec")) ?: Codec.H264,
@@ -793,7 +800,7 @@ class RemoteSession(
 
     fun setAudio(on: Boolean) {
         audioOn.value = on
-        if (on) startAudio() else stopAudio()
+        if (on) scheduleAudio() else stopAudio()
     }
 
     /**
@@ -819,28 +826,28 @@ class RemoteSession(
         decoder.refreshTiming()
     }
 
-    /** `tell`：告诉对方开始发声音（连上的时候对方已经按握手里说的开始了，不用） */
     @Synchronized
-    private fun startAudio(tell: Boolean = true) {
-        if (closed || background || !audioOn.value) return
-        if (audio == null) {
-            audioError.value = null
-            val token = sync.reset()
-            audioToken = token
-            sync.setEnabled(avSyncOn.value)
-            audio = AudioPlayer(sync, token) { error ->
-                synchronized(this) {
-                    if (audioToken == token) {
-                        audioError.value = error
-                        audio = null
-                        audioToken = sync.reset()
-                        sync.setEnabled(false)
-                        decoder.refreshTiming()
-                    }
+    private fun startAudio(forSid: Int) {
+        if (closed || background || !audioOn.value || forSid < 0 || forSid != sid ||
+            _phase.value != Phase.Live || !_frameReady.value
+        ) return
+        if (audio != null) return
+        audioError.value = null
+        val token = sync.reset()
+        audioToken = token
+        sync.setEnabled(avSyncOn.value)
+        audio = AudioPlayer(sync, token) { error ->
+            synchronized(this) {
+                if (audioToken == token) {
+                    audioError.value = error
+                    audio = null
+                    audioToken = sync.reset()
+                    sync.setEnabled(false)
+                    decoder.refreshTiming()
                 }
             }
         }
-        if (tell) command { Commands.audio(it, true) }
+        command { Commands.audio(it, true) }
     }
 
     @Synchronized
@@ -881,7 +888,7 @@ class RemoteSession(
     private fun applyBackground() {
         decoder.setTargetFps(if (background) 0 else quality.value.fps)
         sendSettings()
-        if (background) stopAudio() else if (audioOn.value) startAudio()
+        if (background) stopAudio() else if (audioOn.value) scheduleAudio()
     }
 
     fun close() {

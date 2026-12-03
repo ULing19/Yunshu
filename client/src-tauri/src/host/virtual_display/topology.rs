@@ -376,12 +376,51 @@ pub(super) fn isolate() -> Result<()> {
     Ok(())
 }
 
-/// 按 Windows 记着的设置（接着的这几个显示器上次的样子）恢复：防窥结束、意外退出之后
-pub(super) fn restore() -> Result<()> {
-    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
+/// 恢复 Windows 保存的布局。虚拟驱动还开着时，确认至少一块实体屏已经回到桌面。
+pub(super) fn restore(enabled: bool) -> Result<()> {
+    let saved = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
+    let f = facts(enabled)?;
+    if f.physical_active && (enabled || !f.virtual_active) {
+        if saved != 0 {
+            tracing::warn!(
+                "the local display is active but its saved layout could not be applied ({saved})"
+            );
+        }
+        return Ok(());
+    }
+
+    // 当前显示器组合没有可用的保存布局时，先点亮一块接着的实体屏，模式交给 Windows 选择。
+    let cfg = query(QDC_ALL_PATHS)?;
+    let mut displays = Displays::new();
+    let mut path = cfg
+        .paths
+        .into_iter()
+        .find(|p| {
+            p.targetInfo.targetAvailable.as_bool()
+                && !displays.is_virtual(p)
+                && displays.monitor(p) != Monitor::Missing
+        })
+        .context("no local display is connected")?;
+    path.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+    path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    path.targetInfo.refreshRate = Default::default();
+    path.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+    let fallback = unsafe {
+        SetDisplayConfig(
+            Some(&[path]),
+            None,
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+        )
+    };
     ensure!(
-        r == 0,
-        "SetDisplayConfig(SDC_USE_DATABASE_CURRENT) failed ({r})"
+        fallback == 0,
+        "restoring the displays failed ({saved}, then {fallback})"
+    );
+    let f = facts(enabled)?;
+    ensure!(
+        f.physical_active && (enabled || !f.virtual_active),
+        "the local display has not returned to the desktop"
     );
     Ok(())
 }

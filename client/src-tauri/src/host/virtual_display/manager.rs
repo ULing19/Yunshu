@@ -166,12 +166,17 @@ fn run() {
             Step::Isolate => {
                 info!("privacy mode: only the virtual display stays on the desktop");
                 // 先记下来：改到一半进程没了，下次启动按它恢复
-                device::set_isolated(true);
+                if !plan.isolated {
+                    if let Err(e) = device::set_isolated(true) {
+                        warn!("{e:#}");
+                        fail(crate::host::capture::wire_detail(&e));
+                        continue;
+                    }
+                    plan.isolated = true;
+                }
                 // 连着好几次都没改成（报错，或者改完了 Windows 又把本机的显示器放回了桌面）：算失败
                 failures += 1;
                 let r = topology::isolate();
-                // 即使 Windows 报错，也可能已经改了一部分显示设置。
-                plan.isolated = true;
                 if r.is_ok() {
                     mode_set = false;
                     bump();
@@ -208,10 +213,10 @@ fn run() {
             Step::Restore => {
                 if restore_retry_at.is_none_or(|at| now >= at) {
                     info!("restoring the local displays");
-                    match topology::restore() {
+                    match restore(facts.enabled) {
                         Ok(()) => {
-                            plan.isolated = false;
-                            device::set_isolated(false);
+                            // 停用虚拟设备之后再应用一次保存的布局并确认实体屏仍在。
+                            plan.isolated = facts.enabled;
                             restore_retry_at = None;
                             bump();
                         }
@@ -240,7 +245,7 @@ fn run() {
         }
         let period = if busy {
             BUSY
-        } else if wants.privacy || wants.sessions || facts.enabled {
+        } else if wants.privacy || wants.sessions || facts.enabled || plan.isolated {
             WATCH
         } else {
             IDLE
@@ -276,24 +281,31 @@ fn wait(period: Duration) {
     w.poked = false;
 }
 
-/// 进程启动时、卸载时：上次没恢复的恢复掉（停用虚拟显示器；撤下过本机的显示器的话按 Windows 记着的设置恢复）
-pub(super) fn recover() {
+fn restore(enabled: bool) -> anyhow::Result<()> {
+    topology::restore(enabled)?;
+    if !enabled {
+        device::set_isolated(false)?;
+    }
+    Ok(())
+}
+
+/// 进程启动时、卸载时按相同顺序恢复。设备状态变化后重新查询拓扑。
+pub(super) fn recover() -> anyhow::Result<()> {
     desktop::follow();
-    match device::enabled() {
-        Ok(true) => {
-            info!("the virtual display was left enabled, disabling it");
-            if let Err(e) = device::set_enabled(false) {
-                warn!("{e:#}");
-            }
-        }
-        Ok(false) => {}
-        Err(e) => warn!("{e:#}"),
-    }
-    if device::was_isolated() {
-        info!("the local displays were left off by privacy mode, restoring them");
-        match topology::restore() {
-            Ok(()) => device::set_isolated(false),
-            Err(e) => warn!("{e:#}"),
+    let enabled = device::enabled()?;
+    let isolated = device::was_isolated();
+    if isolated && enabled {
+        let f = topology::facts(enabled)?;
+        if !f.physical_active && !f.physical_connected.is_empty() {
+            restore(enabled)?;
         }
     }
+    if enabled {
+        info!("the virtual display was left enabled, disabling it");
+        device::set_enabled(false)?;
+    }
+    if isolated {
+        restore(device::enabled()?)?;
+    }
+    Ok(())
 }

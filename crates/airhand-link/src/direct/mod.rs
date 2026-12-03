@@ -38,7 +38,7 @@ pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
-pub(crate) use socket::bind_with_mask;
+pub(crate) use socket::bind_relay;
 
 /// 问路由用的国内公网地址（阿里 DNS，避免海外代理/TUN 分流污染；UDP connect 不发包）
 const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 53);
@@ -113,8 +113,16 @@ pub(crate) async fn candidates(
     let relay_addr = canonical(relay.remote_address());
     let is_loopback = relay_addr.ip().is_loopback() || observed.ip().is_loopback();
 
-    // 并发执行双栈 STUN 探测、UPnP IGD 端口映射、活动网卡枚举（本地回环测试跳过外部网络探测）
-    let (stun_res, upnp_addr, ifaces) = if is_loopback {
+    let bound = !local.ip().is_unspecified();
+    // 指定网卡时，STUN 与中转复用已绑定的 socket。UPnP 的独立 socket 走系统默认路由。
+    let (stun_res, upnp_addr, ifaces) = if bound {
+        let stun = if is_loopback {
+            stun::ProbeResult::default()
+        } else {
+            stun::probe(punch, endpoint, observed).await
+        };
+        (stun, None, None)
+    } else if is_loopback {
         (
             stun::ProbeResult::default(),
             None,
@@ -144,7 +152,8 @@ pub(crate) async fn candidates(
     for a in &stun_res.public_v6 {
         push_unique(*a);
     }
-    if local.is_ipv6()
+    if !bound
+        && local.is_ipv6()
         && let Some(IpAddr::V6(v6)) = route_ip(PUBLIC_V6)
         && stun::is_global_v6(v6)
     {
@@ -166,7 +175,7 @@ pub(crate) async fn candidates(
     }
 
     // 3. Tailscale Mesh 隧道地址（Android 11+ 无 getifaddrs 权限也能通过路由表零发包发现）
-    if !is_loopback {
+    if !bound && !is_loopback {
         if let Some(IpAddr::V4(v4)) = route_ip(TAILSCALE_V4) {
             let o = v4.octets();
             if o[0] == 100 && (64..=127).contains(&o[1]) {
@@ -184,12 +193,16 @@ pub(crate) async fn candidates(
     }
 
     // 4. 系统默认路由出口地址（避开海外目标，减少代理 TUN 干扰）
-    for to in [relay_addr, PUBLIC_V4, PUBLIC_V6] {
-        if to.is_ipv6() && local.is_ipv4() {
-            continue;
-        }
-        if let Some(ip) = route_ip(to) {
-            push_unique(SocketAddr::new(ip, local.port()));
+    if bound {
+        push_unique(local);
+    } else {
+        for to in [relay_addr, PUBLIC_V4, PUBLIC_V6] {
+            if to.is_ipv6() && local.is_ipv4() {
+                continue;
+            }
+            if let Some(ip) = route_ip(to) {
+                push_unique(SocketAddr::new(ip, local.port()));
+            }
         }
     }
 
@@ -232,7 +245,7 @@ fn route_ip(to: SocketAddr) -> Option<IpAddr> {
 }
 
 /// 可用的单播地址。排除未指定/组播/广播/IPv6 链路本地，以及代理 TUN 常用的 Fake-IP 网段（198.18.0.0/15）。
-fn usable_ip(ip: IpAddr) -> bool {
+pub(crate) fn usable_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let o = ip.octets();

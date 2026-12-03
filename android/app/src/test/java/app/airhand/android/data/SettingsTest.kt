@@ -42,18 +42,16 @@ class SettingsTest {
         assertEquals(600, Settings.parse(JSONObject().put("touchScrollSpeed", 600)).touchScrollSpeed)
     }
 
-    /** 顶部状态浮窗、自动旋转与双击浮标开关键盘：默认值与持久化 */
+    /** 顶部状态浮窗和自动旋转的默认值与持久化 */
     @Test
     fun displayAndInteractionPreferences() {
         val def = Settings()
         assertFalse(def.showStats)
         assertTrue(def.autoRotate)
-        assertFalse(def.doubleTapKeyboard)
         val parsedEmpty = Settings.parse(JSONObject())
         assertFalse(parsedEmpty.showStats)
         assertTrue(parsedEmpty.autoRotate)
-        assertFalse(parsedEmpty.doubleTapKeyboard)
-        val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
+        val custom = Settings(showStats = true, autoRotate = false)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
 

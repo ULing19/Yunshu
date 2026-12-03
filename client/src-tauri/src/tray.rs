@@ -226,6 +226,14 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
+    #[cfg(windows)]
+    if st.shows_host() {
+        menu.append(&item(
+            app,
+            "windows_sign_in",
+            tr!("Windows 登录选项", "Windows sign-in options"),
+        )?)?;
+    }
     // 不自动睡眠（macOS，见 host::power）：同上，只在被控端在运行、知道现在的设置时才有
     if st.shows_host()
         && let Some(on) = st.host.prevent_sleep

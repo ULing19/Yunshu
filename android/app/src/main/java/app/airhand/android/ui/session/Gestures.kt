@@ -140,7 +140,7 @@ class Gestures(
 
     // ───────────── 状态 ─────────────
 
-    private enum class Kind { NONE, ONE, TWO, THREE, FOUR, MANY, DONE }
+    private enum class Kind { NONE, ONE, TWO, THREE, THREE_PAUSED, FOUR, MANY, DONE }
 
     private var kind = Kind.NONE
     private var startX = 0f
@@ -169,6 +169,7 @@ class Gestures(
     // 三指拖移 & 300ms 接力窗口
     private var threeStartCx = 0f
     private var threeStartCy = 0f
+    private var threeStartT = 0L
     private var threeLastCx = 0f
     private var threeLastCy = 0f
     private var threeMoved = false
@@ -371,6 +372,7 @@ class Gestures(
                 }
                 kind = Kind.THREE
                 threeStartCx = cx; threeStartCy = cy
+                threeStartT = t
                 threeLastCx = cx; threeLastCy = cy
                 threeSwipeFired = false
                 emaVelMmS = 0f
@@ -596,7 +598,7 @@ class Gestures(
         val dt = max(1L, t - lastT)
         val totalDx = cx - threeStartCx
         val totalDy = cy - threeStartCy
-        val starting = !threeMoved && hypot(totalDx, totalDy) >= min(slop, 5f * density)
+        val starting = !threeMoved && hypot(totalDx, totalDy) >= min(slop, 3f * density)
         if (starting) {
             threeMoved = true
             if (threeFingerDrag && !threeDragActive) {
@@ -609,14 +611,14 @@ class Gestures(
         }
         if (threeFingerDrag) {
             if (threeDragActive) {
-                applyTrackpadMove(if (starting) totalDx else dx, if (starting) totalDy else dy, dt)
+                if (starting) {
+                    applyTrackpadMove(totalDx, totalDy, t - threeStartT)
+                } else if (dx != 0f || dy != 0f) {
+                    applyTrackpadMove(dx, dy, dt)
+                }
             }
         } else if (!threeSwipeFired) {
-            val thresh = SWIPE_THRESHOLD_DP * density
-            if (hypot(totalDx, totalDy) >= thresh) {
-                threeSwipeFired = true
-                fireWorkspaceSwipe(totalDx, totalDy)
-            }
+            threeSwipeFired = tryWorkspaceSwipe(totalDx, totalDy)
         }
         threeLastCx = cx; threeLastCy = cy
         lastT = t
@@ -627,12 +629,16 @@ class Gestures(
         val totalDx = cx - fourStartCx
         val totalDy = cy - fourStartCy
         if (!fourSwipeFired) {
-            val thresh = SWIPE_THRESHOLD_DP * density
-            if (hypot(totalDx, totalDy) >= thresh) {
-                fourSwipeFired = true
-                fireWorkspaceSwipe(totalDx, totalDy)
-            }
+            fourSwipeFired = tryWorkspaceSwipe(totalDx, totalDy)
         }
+    }
+
+    private fun tryWorkspaceSwipe(dx: Float, dy: Float): Boolean {
+        val major = max(abs(dx), abs(dy))
+        val minor = min(abs(dx), abs(dy))
+        if (major < SWIPE_THRESHOLD_DP * density || major < minor * 1.25f) return false
+        fireWorkspaceSwipe(dx, dy)
+        return true
     }
 
     private fun fireWorkspaceSwipe(dx: Float, dy: Float) {
@@ -725,8 +731,10 @@ class Gestures(
                 if (threeDragActive) {
                     // 三指拖移抬起：进入 300ms 接力窗口，左键保持按下
                     startDragRelay()
+                    kind = Kind.THREE_PAUSED
+                } else {
+                    kind = Kind.DONE
                 }
-                kind = Kind.DONE
             }
             kind == Kind.FOUR || kind == Kind.MANY -> {
                 kind = Kind.DONE
@@ -949,7 +957,7 @@ class Gestures(
         private const val FLING_TAU_SEC = 0.32f // macOS NSScrollView exponential time constant
         private const val FLING_MIN_DP = 0.45f
         private const val FLING_STOP_DP = 0.04f
-        private const val SWIPE_THRESHOLD_DP = 28f
+        private const val SWIPE_THRESHOLD_DP = 18f
         private const val TAN_15 = 0.2679492f
         private const val TAN_30 = 0.57735026f
         private const val LN_2 = 0.6931472f

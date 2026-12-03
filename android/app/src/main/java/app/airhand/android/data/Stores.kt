@@ -94,8 +94,6 @@ data class Settings(
     val showStats: Boolean = false,
     /** 手机上的远程画面跟着手机的方向（重力感应）横 / 竖；关掉时跟着对方的画面走。菜单里都可以手动换 */
     val autoRotate: Boolean = true,
-    /** 双击悬浮圆钮直接呼出或收起虚拟键盘（单击仍打开菜单） */
-    val doubleTapKeyboard: Boolean = false,
     /**
      * 对方把光标画进了画面里时（拖动、缩放窗口等）也画本机的光标：跟手，只是和画面里的那个一起有两个。
      * 关掉时只看画面里的（见 [app.airhand.android.ui.session.RemoteView]）
@@ -164,7 +162,6 @@ data class Settings(
         .put("navKeys", navKeys)
         .put("showStats", showStats)
         .put("autoRotate", autoRotate)
-        .put("doubleTapKeyboard", doubleTapKeyboard)
         .put("localCursor", localCursor)
         .put("reverseWheel", reverseWheel)
         .put("wheelSpeed", wheelSpeed)
@@ -223,7 +220,6 @@ data class Settings(
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),
                 autoRotate = o.optBoolean("autoRotate", d.autoRotate),
-                doubleTapKeyboard = o.optBoolean("doubleTapKeyboard", d.doubleTapKeyboard),
                 localCursor = o.optBoolean("localCursor", d.localCursor),
                 reverseWheel = o.optBoolean("reverseWheel", d.reverseWheel),
                 wheelSpeed = o.optInt("wheelSpeed", d.wheelSpeed).takeIf { it in WHEEL_SPEED_MIN..WHEEL_SPEED_MAX } ?: d.wheelSpeed,

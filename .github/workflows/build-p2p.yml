@@ -255,29 +255,12 @@ jobs:
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
           cat > notes.md <<EOF
-          ## Airhand $v — Ultra-Low-Latency + Native NVENC + HDR10 + macOS Trackpad + P2P Build
+          ## Airhand $v
 
-          ### New in $v
-          - **Independent Auto-Update & Permanent Android Release Signing**:
-            - Both Windows and Android now check updates directly from \`$GH_REPO\` Releases (independent from upstream).
-            - Android APKs are now signed with a permanent repository release certificate so future manual installs and in-app auto-updates upgrade in-place without uninstalling.
-          - **M1 — Zero-Blocking Input Fast Path**:
-            - Added \`datagram::INPUT\` (\`kind=2\`) binary input datagrams with \`MouseMove\` overwrite semantics, \`MouseDelta\`/\`Wheel\` RED-3, \`Key\`/\`MouseButton\`/\`ReleaseAll\` RED-4 + \`HostDatagram::InputAck\` and fast \`>50 ms\` retransmission.
-            - Android zero-JSON native JNI fast paths (\`ctlSendMouseMove/Delta/Button/Wheel\`), eliminated 4 ms batching, and consumed full \`MotionEvent.historySize\` samples.
-            - Windows single \`THREAD_PRIORITY_TIME_CRITICAL\` injection thread with direct \`SendInput\`, cached virtual screen bounds, and \`Express\` injection bypassing the host session main loop.
-          - **M2 — 100% macOS-Grade Trackpad Engine**:
-            - Physical mm/s velocity + 3-point EMA smoothing + Apple IOHID 3-segment S-curve acceleration + sub-pixel accumulation + sensitivity multiplier.
-            - Three-finger drag (default on, 300 ms relay window + instant 1-finger tap release, toggleable with 3-finger workspace swipe) & four-finger workspace gestures (\`Win+Tab\`, \`Win+D\`, \`Ctrl+Win+Left/Right\`, 4-finger tap keyboard).
-            - 120Hz \`Choreographer\` exponential decay inertia scroll (τ = 0.32s), 15° main-axis lock (unlocks > 30°), instant touch-to-stop (swallows click), toggleable remote pinch zoom (\`Ctrl + wheel\`), palm rejection & 250 ms post-typing suppression.
-          - **M3 — UDP RS-FEC & Zero-Readback Content-Adaptive Bitrate**:
-            - Added \`datagram::VIDEO_FEC\` (\`kind=3\`) GF(2⁸) Cauchy RS-FEC with interleaved multi-block splitting, adaptive parity ratio, Direct P2P micro-batch pacing, fast \`max(12 ms, 0.8×RTT)\` LTR loss recovery, and Android HUD telemetry (\`FEC\` recovered + \`Raw loss %\`).
-            - Zero-pixel-readback \`ContentRate\` lowers static desktop bitrate and restores full bitrate instantly on motion, high QP, or mouse/keyboard activity.
-          - **M4 — Windows Native NVENC Zero-Copy & End-to-End 10-bit HDR10**:
-            - Clean-Room MIT dynamic loader for \`nvEncodeAPI64.dll\` (\`P1 + ULTRA_LOW_LATENCY\`, single-frame VBV \`CBR\`, H.264/HEVC/AV1, native LTR + \`nvEncInvalidateRefFrames\`, \`frameAvgQP\` feedback) with automatic fallback to Media Foundation on non-NVIDIA GPUs.
-            - 10-bit BT.2020 ST.2084 PQ HDR10 pipeline (\`scrgb_to_p010.hlsl\` GPU P010 shader, \`EXT_COLOR_HDR\` TLV metadata, Android \`MediaCodec\` HDR10 + CTA-861.3 static info + \`COLOR_MODE_HDR\`).
-
-          ### P2P Hole-Punching Engine (100% compatible with official airhand-server v0.4.1)
-          - Same-socket RFC 5389 Dual-Stack STUN, Sequential Symmetric NAT & \`/28\` pool prediction, UPnP IGD UDP mapping, simultaneous bidirectional punching + DPI-camouflaged QUIC Initial fallback, and ECN stripping.
+          - **Android** adds system screen pinning during sessions and refines four-finger workspace swipes and three-finger dragging. Open the session menu to show the keyboard.
+          - **Startup** mounts the video surface first. Session controls and audio start once the first frame arrives.
+          - **Windows** checks that the physical display is active before disabling the virtual display after privacy mode. The tray opens Windows sign-in options for on-device Windows Hello.
+          - **Networking** supports choosing a Windows network adapter in \`config.toml\` with \`network_interface\`. See the [setup instructions](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/deploy.md#relay-server).
 
           ### Downloads
           | Platform | File |

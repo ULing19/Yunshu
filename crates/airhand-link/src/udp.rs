@@ -18,7 +18,58 @@ const MIN_BUFFER: usize = 256 << 10;
 
 /// 绑定一个 UDP socket，收发缓冲区尽量调大到 [`BUFFER`]。`dual`：IPv6 的 socket 同时收发 IPv4（关掉 `IPV6_V6ONLY`）
 pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
+    bind_configured(addr, dual, |_| Ok(()))
+}
+
+#[cfg(feature = "client")]
+#[derive(Clone, Copy)]
+pub(crate) struct InterfaceRoute {
+    pub ip: std::net::IpAddr,
+    #[cfg(windows)]
+    pub index: u32,
+}
+
+#[cfg(feature = "client")]
+pub(crate) fn bind_interface(route: InterfaceRoute) -> io::Result<UdpSocket> {
+    let addr = SocketAddr::new(route.ip, 0);
+    #[cfg(not(windows))]
+    return bind(addr, false);
+    #[cfg(windows)]
+    bind_configured(addr, false, |s| {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, WSAGetLastError, setsockopt,
+        };
+
+        // Winsock 接受 IPv4 网络字节序的接口索引，IPv6 则是主机字节序。
+        let (level, option, index) = if addr.is_ipv4() {
+            (IPPROTO_IP, IP_UNICAST_IF, route.index.to_be())
+        } else {
+            (IPPROTO_IPV6, IPV6_UNICAST_IF, route.index)
+        };
+        let result = unsafe {
+            setsockopt(
+                s.as_raw_socket() as _,
+                level,
+                option,
+                (&raw const index).cast(),
+                size_of::<u32>() as i32,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+        }
+        Ok(())
+    })
+}
+
+fn bind_configured(
+    addr: SocketAddr,
+    dual: bool,
+    configure: impl FnOnce(&Socket) -> io::Result<()>,
+) -> io::Result<UdpSocket> {
     let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    configure(&s)?;
     if dual {
         s.set_only_v6(false)?;
     }
@@ -61,6 +112,32 @@ fn enlarge(set: impl Fn(usize) -> io::Result<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "client"))]
+    #[test]
+    fn sends_on_the_selected_windows_interface() {
+        let iface = if_addrs::get_if_addrs()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.ip() == std::net::Ipv4Addr::LOCALHOST && i.index.is_some())
+            .unwrap();
+        let sender = bind_interface(InterfaceRoute {
+            ip: iface.ip(),
+            index: iface.index.unwrap(),
+        })
+        .unwrap();
+        let receiver = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receiver
+            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+            .unwrap();
+        sender
+            .send_to(b"airhand", receiver.local_addr().unwrap())
+            .unwrap();
+        let mut buf = [0; 7];
+        let (n, from) = receiver.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"airhand");
+        assert_eq!(from, sender.local_addr().unwrap());
+    }
 
     #[test]
     fn buffers_are_enlarged() {

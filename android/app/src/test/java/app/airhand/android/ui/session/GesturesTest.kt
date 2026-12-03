@@ -519,6 +519,27 @@ class GesturesTest {
     }
 
     @Test
+    fun threeFingerDragResumesWhenOneFingerReturns() {
+        val fingers = List(3) { i -> p(100f + 40f * i, 100f, i) }
+        g.down(fingers[0], 0)
+        g.pointerDown(fingers[1], fingers.take(2), 8)
+        g.pointerDown(fingers[2], fingers, 16)
+        val moved = fingers.map { it.copy(x = it.x + 10f) }
+        g.move(moved, 32)
+        val previousX = g.cursorX
+        g.pointerUp(moved[2], 2, 40)
+        timers.advance(100)
+
+        g.pointerDown(moved[2], moved, 140)
+        g.move(moved.map { it.copy(x = it.x + 10f) }, 155)
+        timers.advance(Gestures.DRAG_RELAY_MS)
+        assertEquals(listOf("left down"), buttons())
+        assertTrue(g.cursorX > previousX)
+        g.cancel()
+        assertEquals(listOf("left down", "left up"), buttons())
+    }
+
+    @Test
     fun threeFingerDragReleasesAfter300msTimeout() {
         g.mode = Gestures.Mode.TRACKPAD
         g.threeFingerDrag = true
