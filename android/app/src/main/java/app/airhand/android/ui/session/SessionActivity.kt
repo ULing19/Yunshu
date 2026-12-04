@@ -103,6 +103,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
+        applyMaxRefreshRate()
         reportDisplayPref()
         val tv = s.viewOnly || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -205,7 +206,27 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         if (!AirhandApp.isTv(this)) {
             landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
+        applyMaxRefreshRate()
         reportDisplayPref()
+    }
+
+    /** 锁定同物理分辨率下的最高屏幕刷新率（90/120/144Hz），防止 LTPO 屏幕回落 60Hz 增加 vsync 呈像延迟 */
+    private fun applyMaxRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+            val current = d?.mode ?: return
+            val best = d.supportedModes
+                .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != best.modeId) {
+                lp.preferredDisplayModeId = best.modeId
+                lp.preferredRefreshRate = best.refreshRate
+                window.attributes = lp
+            }
+        }
     }
 
     /** 上报当前窗口像素、DPI 与屏幕刷新率，用于横竖屏旋转/分屏时的热重协商（不销毁 Surface） */

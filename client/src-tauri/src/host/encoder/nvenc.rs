@@ -466,7 +466,10 @@ impl NvencEncoder {
         encode_cfg.write_u32(40 + 24, bps); // maxBitRate
         encode_cfg.write_u32(40 + 28, vbv); // vbvBufferSize (单帧 VBV)
         encode_cfg.write_u32(40 + 32, vbv); // vbvInitialDelay
-        encode_cfg.or_u32(40 + 36, 0x0000_0200); // zeroReorderDelay = 1
+        // 显式关闭 lookahead（bit 5 = enableLookahead），开启 zeroReorderDelay（bit 9），杜绝前瞻帧缓冲
+        let rc_flags = (encode_cfg.read_u32(40 + 36) & !(1u32 << 5)) | 0x0000_0200;
+        encode_cfg.write_u32(40 + 36, rc_flags);
+        encode_cfg.write_u32(40 + 52, 0); // lookaheadDepth = 0 (u16 at 40+52)
         encode_cfg.write_u32(40 + 92, 1); // lowDelayKeyFrameScale = 1
         encode_cfg.write_u32(40 + 100, NV_ENC_MULTI_PASS_DISABLED);
 

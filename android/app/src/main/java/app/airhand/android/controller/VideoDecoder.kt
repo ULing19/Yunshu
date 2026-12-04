@@ -276,7 +276,8 @@ class VideoDecoder(
             askKeyframe(force = true)
             return
         }
-        while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < DecoderQueueBudget.MAX_DECODING) {
+        val maxInCodec = if (sync.enabled) DecoderQueueBudget.MAX_DECODING else DecoderQueueBudget.MAX_LOW_LATENCY_DECODING
+        while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < maxInCodec) {
             val first = pending.first()
             if (sync.enabled && frameReady) {
                 val now = System.nanoTime()
@@ -367,6 +368,8 @@ class VideoDecoder(
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
             setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
             setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
+            setInteger("vendor.mtk.ext.vdec.waitkeyframeforplay", 0)
+            setInteger("vendor.sec-dec-output.buffers.usage.notsync", 1)
             setInteger("vendor.low-latency.enable", 1)
         }
         val hdrMeta = p.colorHdr?.takeIf { it.isHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N }
@@ -657,7 +660,7 @@ class VideoDecoder(
             runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.toList() }.getOrDefault(emptyList())
         }
 
-        /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的 */
+        /** 解码各种格式用的解码器：优先声明 FEATURE_LowLatency 的硬件解码器，其次任意硬件解码器，最后软件兜底 */
         private val decoders: Map<Codec, Pair<MediaCodecInfo, String>?> by lazy {
             Codec.entries.associateWith { c ->
                 val all = infos.mapNotNull { i ->
@@ -670,7 +673,15 @@ class VideoDecoder(
                     }.getOrDefault(false)
                     if (regular) i to type else null
                 }
-                all.firstOrNull { isHardware(it.first) } ?: all.firstOrNull()
+                val lowLatencyHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    all.firstOrNull { (info, type) ->
+                        isHardware(info) && runCatching {
+                            info.getCapabilitiesForType(type)
+                                .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+                        }.getOrDefault(false)
+                    }
+                } else null
+                lowLatencyHw ?: all.firstOrNull { isHardware(it.first) } ?: all.firstOrNull()
             }
         }
 
@@ -739,16 +750,21 @@ internal class PercentileWindow(private val cap: Int = 120) {
     }
 }
 
-/** 低延迟模式按时间和帧数约束积压。主动等待音频时保留原有同步窗口。 */
+/**
+ * 低延迟模式严格压缩解码端排队深度（总在途 <= 2 帧：1 帧硬件解码 + 最多 1 帧待送编，第 3 帧触发陈旧积压清理；
+ * 过期时间收敛到 2 帧周期 [25ms, 67ms]）。开启音画同步时保留原有同步等待窗口。
+ */
 internal object DecoderQueueBudget {
     const val MAX_DECODING = 12
+    const val MAX_LOW_LATENCY_DECODING = 2
+    private const val MAX_LOW_LATENCY_INFLIGHT = 3
     private const val MAX_SYNC_PENDING = 120
 
     fun isFull(pending: Int, decoding: Int, syncEnabled: Boolean): Boolean =
-        if (syncEnabled) pending >= MAX_SYNC_PENDING else pending + decoding >= MAX_DECODING
+        if (syncEnabled) pending >= MAX_SYNC_PENDING else pending + decoding >= MAX_LOW_LATENCY_INFLIGHT
 
     fun isExpired(ageNs: Long, targetFps: Int): Boolean =
-        ageNs >= (3_000_000_000L / targetFps.coerceAtLeast(1)).coerceIn(50_000_000L, 120_000_000L)
+        ageNs >= (2_000_000_000L / targetFps.coerceAtLeast(1)).coerceIn(25_000_000L, 67_000_000L)
 }
 
 /** Annex-B 码流（起始码分隔的 NAL 单元） */

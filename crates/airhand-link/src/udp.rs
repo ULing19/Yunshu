@@ -15,6 +15,8 @@ use tracing::{debug, warn};
 pub const BUFFER: usize = 8 << 20;
 /// 减到这么小还设不上就算了，用系统的
 const MIN_BUFFER: usize = 256 << 10;
+/// DiffServ Expedited Forwarding（DSCP 46 << 2 = 0xB8）：提示 Wi-Fi WMM（AC_VO/AC_VI）与路由器低延迟优先转发实时交互帧与输入包
+const DSCP_EF: u32 = 46 << 2;
 
 /// 绑定一个 UDP socket，收发缓冲区尽量调大到 [`BUFFER`]。`dual`：IPv6 的 socket 同时收发 IPv4（关掉 `IPV6_V6ONLY`）
 pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
@@ -98,6 +100,7 @@ fn bind_configured(
     }
     enlarge(|n| s.set_recv_buffer_size(n));
     enlarge(|n| s.set_send_buffer_size(n));
+    apply_dscp_ef(&s, addr.is_ipv6(), dual);
     s.bind(&addr.into())?;
     let (recv, send) = (
         s.recv_buffer_size().unwrap_or(0),
@@ -122,6 +125,20 @@ pub fn enlarge_socket(s: &UdpSocket) {
     let sock = socket2::SockRef::from(s);
     enlarge(|n| sock.set_recv_buffer_size(n));
     enlarge(|n| sock.set_send_buffer_size(n));
+    if let Ok(local) = s.local_addr() {
+        apply_dscp_ef(&sock, local.is_ipv6(), false);
+    }
+}
+
+/// 尽力标记 DSCP EF（0xB8）；受权限或平台限制失败时静默忽略，不阻断建连
+fn apply_dscp_ef(s: &Socket, is_v6: bool, dual: bool) {
+    if !is_v6 || dual {
+        let _ = s.set_tos_v4(DSCP_EF);
+    }
+    #[cfg(unix)]
+    if is_v6 {
+        let _ = s.set_tclass_v6(DSCP_EF);
+    }
 }
 
 /// 从 [`BUFFER`] 开始试，设不上就减半

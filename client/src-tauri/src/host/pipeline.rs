@@ -172,7 +172,7 @@ fn send_cancellable(out: &mpsc::Sender<Bytes>, stop: &AtomicBool, mut bytes: Byt
             Err(mpsc::error::TrySendError::Closed(_)) => return false,
             Err(mpsc::error::TrySendError::Full(b)) => {
                 bytes = b;
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
     }
@@ -401,7 +401,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         // 在途控制：网络跟不上时在这里等待（期间新的画面会覆盖旧画面，不会排队）
         while !ctrl
             .flow
-            .wait_window(settings.fps, &ctrl.stop, Duration::from_millis(50))
+            .wait_window(settings.fps, &ctrl.stop, Duration::from_millis(10))
         {
             if ctrl.stop.load(Ordering::Acquire) {
                 return;
@@ -515,7 +515,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 }
                 while !ctrl
                     .flow
-                    .wait_room(size, &ctrl.stop, Duration::from_millis(50))
+                    .wait_room(size, &ctrl.stop, Duration::from_millis(10))
                 {
                     if ctrl.stop.load(Ordering::Acquire) {
                         return;

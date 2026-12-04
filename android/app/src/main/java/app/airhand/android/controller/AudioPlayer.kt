@@ -141,13 +141,13 @@ class AudioPlayer(
     private fun createTrack(): AudioTrack {
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         check(min > 0) { "AudioTrack.getMinBufferSize: $min" }
-        // 抖动由软件缓冲处理，硬件缓冲只留够连续输出的空间。
-        val size = maxOf(min * 2, 40 * RATE / 1000 * FRAME_BYTES)
+        // 抖动由软件缓冲处理，硬件缓冲压缩到最小低延迟安全底线（>= 20ms）
+        val size = maxOf(min * 2, 20 * RATE / 1000 * FRAME_BYTES)
         val b = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
             .setAudioFormat(
