@@ -160,7 +160,6 @@ export function supportedDecoders(): Promise<Codec[]> {
           codec: PROBE[c],
           codedWidth: 1920,
           codedHeight: 1080,
-          framerate: 60,
           hardwareAcceleration: c === "h264" ? "no-preference" : "prefer-hardware",
           optimizeForLatency: true,
         });
