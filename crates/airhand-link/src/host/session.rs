@@ -179,6 +179,8 @@ pub enum Request {
         submit: bool,
         method: airhand_proto::session::UnlockMethod,
     },
+    /// 控制端请求在被控端桌面弹出双向 ScanDrop 浮窗
+    OpenScanDrop,
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：

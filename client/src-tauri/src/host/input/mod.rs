@@ -65,6 +65,50 @@ impl Drop for Injector {
     }
 }
 
+/// 注入单次系统粘贴快捷键（Windows/Linux 为 `Ctrl+V`，macOS 为 `Cmd+V`）。
+pub fn inject_paste() {
+    #[cfg(windows)]
+    {
+        windows::inject_paste();
+    }
+    #[cfg(not(windows))]
+    {
+        let mod_key = if cfg!(target_os = "macos") {
+            "MetaLeft"
+        } else {
+            "ControlLeft"
+        };
+        let mut inj = Injector::new();
+        let dummy = DisplayInfo {
+            name: String::new(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            primary: true,
+        };
+        let events = [
+            InputEvent::Key {
+                code: mod_key.to_string(),
+                down: true,
+            },
+            InputEvent::Key {
+                code: "KeyV".to_string(),
+                down: true,
+            },
+            InputEvent::Key {
+                code: "KeyV".to_string(),
+                down: false,
+            },
+            InputEvent::Key {
+                code: mod_key.to_string(),
+                down: false,
+            },
+        ];
+        inj.handle(&events, &dummy);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

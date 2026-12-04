@@ -58,6 +58,14 @@ enum Msg {
         key: u64,
         items: Vec<FileEntry>,
     },
+    /// 场景二直传落盘：不占剪贴板，由托盘独立流式拉取并交给 DropSink
+    PlaceDrop {
+        key: u64,
+        items: Vec<FileEntry>,
+        hint: airhand_proto::files::DropHint,
+    },
+    /// 控制端请求弹出桌面 ScanDrop 浮窗
+    OpenScanDrop,
     /// 剪贴板里还是它的话拿掉
     Withdraw {
         key: u64,
@@ -101,6 +109,10 @@ enum Msg {
     // ── 托盘 → 被控端 ──
     /// 放进剪贴板了（放不了也说）
     Ready {
+        key: u64,
+    },
+    /// 场景二直传拉流完成，释放被控端独立槽位
+    DropDone {
         key: u64,
     },
     Items {
@@ -299,6 +311,8 @@ struct AgentSide {
     conn: Mutex<Option<Arc<Conn>>>,
     /// 放进剪贴板的公告（托盘按 key 来取）
     offers: Mutex<Vec<(u64, RemoteOffer)>>,
+    /// 场景二独立直传拉流槽位（不与普通剪贴板争抢 KEEP_OFFERS = 4 槽位，拉完即移除）
+    drop_offers: Mutex<HashMap<u64, RemoteOffer>>,
     /// 托盘在读的对方的文件
     files: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<RemoteFile>>>>,
 }
@@ -330,6 +344,27 @@ pub fn place(offer: RemoteOffer) {
     }
     if !conn.send(Msg::Place { key, items }, Vec::new()) {
         offer.ready();
+    }
+}
+
+/// 场景二直传：走独立拉流槽位交由托盘流式拉取落盘（不抢占 KEEP_OFFERS，不阻断控制端按键）
+pub fn place_drop(offer: RemoteOffer, hint: airhand_proto::files::DropHint) {
+    let key = offer.key();
+    let Some(conn) = tray() else {
+        debug!("no tray to receive direct drop offer");
+        return;
+    };
+    let items = offer.items().to_vec();
+    agent().drop_offers.lock().unwrap().insert(key, offer);
+    if !conn.send(Msg::PlaceDrop { key, items, hint }, Vec::new()) {
+        agent().drop_offers.lock().unwrap().remove(&key);
+    }
+}
+
+/// 通知登录会话中的托盘弹出双向 ScanDrop 浮窗
+pub fn open_scandrop() {
+    if let Some(conn) = tray() {
+        conn.send(Msg::OpenScanDrop, Vec::new());
     }
 }
 
@@ -562,12 +597,16 @@ fn from_tray(conn: &Arc<Conn>, f: Frame) {
             .iter()
             .find(|(k, _)| *k == key)
             .map(|(_, o)| o.clone())
+            .or_else(|| agent().drop_offers.lock().unwrap().get(&key).cloned())
     };
     match f.msg {
         Msg::Ready { key } => {
             if let Some(o) = offer(key) {
                 o.ready();
             }
+        }
+        Msg::DropDone { key } => {
+            agent().drop_offers.lock().unwrap().remove(&key);
         }
         Msg::RemoteList {
             req,
@@ -690,6 +729,15 @@ fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
             key,
             items,
         })),
+        Msg::PlaceDrop { key, items, hint } => {
+            let conn = conn.clone();
+            tokio::task::spawn_blocking(move || {
+                pull_drop_offer(&conn, key, items, hint);
+            });
+        }
+        Msg::OpenScanDrop => {
+            crate::scandrop::open_from_remote();
+        }
         Msg::Withdraw { key } => clipfiles::withdraw_key(key),
         Msg::ReadCopied { req } => {
             let conn = conn.clone();
@@ -936,6 +984,94 @@ impl Drop for ProxyFile {
     fn drop(&mut self) {
         self.conn
             .send(Msg::RemoteClose { file: self.file }, Vec::new());
+    }
+}
+
+fn pull_drop_offer(
+    conn: &Arc<Conn>,
+    key: u64,
+    items: Vec<FileEntry>,
+    hint: airhand_proto::files::DropHint,
+) {
+    use std::io::Write;
+    let mut received = Vec::with_capacity(items.len());
+    for entry in items {
+        if entry.kind != airhand_proto::files::FileKind::File {
+            continue;
+        }
+        let name = entry.name().to_string();
+        let dir = crate::drop_sink::target_dir_for_item(&name, hint.batch_dir.as_deref(), false);
+        let Ok(dest) = crate::drop_sink::allocate_unique_path(&dir, &name) else {
+            continue;
+        };
+        let mut out = match std::fs::File::create(&dest) {
+            Ok(f) => f,
+            Err(e) => {
+                warn!(name, "DropSink failed to create {}: {e}", dest.display());
+                continue;
+            }
+        };
+        let file_id = conn.id();
+        let mut offset = 0u64;
+        let mut failed = false;
+        while offset < entry.size {
+            let chunk_len = ((entry.size - offset).min(READ_CHUNK as u64)) as u32;
+            let Some(f) = conn.call(
+                |req| Msg::RemoteRead {
+                    req,
+                    key,
+                    file: file_id,
+                    path: entry.path.clone(),
+                    size: entry.size,
+                    mtime: entry.mtime,
+                    offset,
+                    len: chunk_len,
+                },
+                READ_WAIT,
+            ) else {
+                failed = true;
+                break;
+            };
+            match f.msg {
+                Msg::Data { error: Some(e), .. } => {
+                    warn!(name, "DropSink remote read error: {e:?}");
+                    failed = true;
+                    break;
+                }
+                Msg::Data { eof, .. } => {
+                    if !f.data.is_empty() {
+                        if out.write_all(&f.data).is_err() {
+                            failed = true;
+                            break;
+                        }
+                        offset += f.data.len() as u64;
+                    }
+                    if eof || f.data.is_empty() {
+                        break;
+                    }
+                }
+                _ => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        conn.send(Msg::RemoteClose { file: file_id }, Vec::new());
+        if failed {
+            let _ = std::fs::remove_file(&dest);
+            continue;
+        }
+        received.push(crate::drop_sink::ReceivedFile {
+            name,
+            path: dest,
+            size: offset,
+        });
+    }
+    conn.send(Msg::DropDone { key }, Vec::new());
+    if !received.is_empty()
+        && let Err(e) = crate::drop_sink::ingest_saved_files(received, hint.auto_paste)
+    {
+        warn!("DropSink ingest_saved_files failed: {e:#}");
     }
 }
 

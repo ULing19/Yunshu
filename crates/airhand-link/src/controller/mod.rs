@@ -268,6 +268,10 @@ pub enum Command {
     Disconnect {
         sid: u32,
     },
+    /// 请被控端在桌面弹出双向 ScanDrop 浮窗
+    OpenScanDrop {
+        sid: u32,
+    },
 }
 
 impl Command {
@@ -288,7 +292,8 @@ impl Command {
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
             | Command::Ack { sid, .. }
-            | Command::Disconnect { sid } => *sid,
+            | Command::Disconnect { sid }
+            | Command::OpenScanDrop { sid } => *sid,
         }
     }
 }
@@ -688,6 +693,7 @@ impl ControllerService {
                     method,
                 },
             ),
+            Command::OpenScanDrop { sid } => (sid, ControllerMsg::OpenScanDrop),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -828,6 +834,19 @@ impl ControllerService {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
         s.files.offer(provider);
+        Ok(())
+    }
+
+    /// 场景二（移动端相机直传）：携带 `DropHint` 公告文件，被控端走 `DropSink` 独立通道直接落盘。
+    pub fn offer_drop_files(
+        &self,
+        sid: u32,
+        provider: Arc<dyn Provider>,
+        hint: airhand_proto::files::DropHint,
+    ) -> Result<(), Problem> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        s.files.offer_with_hint(provider, Some(hint));
         Ok(())
     }
 

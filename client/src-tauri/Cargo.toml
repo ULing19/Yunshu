@@ -26,8 +26,8 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
-# 控制台窗口连本机的 WebSocket（只监听 127.0.0.1，见 src/console.rs）
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# 控制台窗口连本机的 WebSocket（只监听 127.0.0.1，见 src/console.rs），以及 ScanDrop 原生端直连中继 WS
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake", "rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # config.toml：修改时保留用户的注释和格式
 toml_edit = "0.25"
@@ -37,7 +37,11 @@ rand = "0.9"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+aes-gcm = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+dirs = "7"
+tauri-plugin-global-shortcut = "2"
 # 编码：OpenH264（屏幕内容模式），YUV 转换与缩放均使用 SIMD
 bytes = "1"
 openh264 = "0.9"

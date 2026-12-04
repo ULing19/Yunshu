@@ -129,8 +129,22 @@ pub struct Settings {
     pub update_channel: crate::update::Channel,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
+    /// ScanDrop 服务地址（`scandrop_url`，默认空，首次开窗在浮窗填写并保存）
+    pub scandrop_url: String,
+    /// ScanDrop 浮窗全局快捷键（`scandrop_hotkey`，Windows/Linux 默认 Alt+Shift+Q，macOS 默认 Cmd+Shift+Y）
+    pub scandrop_hotkey: String,
+    /// DropSink 临时图保留天数（`drop_temp_days`，默认 7，0 表示不自动清理）
+    pub drop_temp_days: u32,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
+}
+
+pub fn default_scandrop_hotkey() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd+Shift+Y"
+    } else {
+        "Alt+Shift+Q"
+    }
 }
 
 impl Default for Settings {
@@ -148,6 +162,9 @@ impl Default for Settings {
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
+            scandrop_url: String::new(),
+            scandrop_hotkey: default_scandrop_hotkey().to_string(),
+            drop_temp_days: 7,
             saved_code: None,
         }
     }
@@ -279,6 +296,19 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("check_updates").and_then(|v| v.as_bool()) {
         s.check_updates = v;
+    }
+    if let Some(v) = doc.get("scandrop_url").and_then(|v| v.as_str()) {
+        s.scandrop_url = v.trim().to_string();
+    }
+    if let Some(v) = doc.get("scandrop_hotkey").and_then(|v| v.as_str())
+        && !v.trim().is_empty()
+    {
+        s.scandrop_hotkey = v.trim().to_string();
+    }
+    if let Some(v) = doc.get("drop_temp_days").and_then(|v| v.as_integer())
+        && let Ok(days) = u32::try_from(v)
+    {
+        s.drop_temp_days = days;
     }
     if let Some(v) = doc.get("language").and_then(|v| v.as_str()) {
         s.language = Lang::from_code(v);
@@ -1000,6 +1030,103 @@ pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
         put_check_updates(doc, check);
         Ok(())
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropSettings {
+    pub scandrop_url: String,
+    pub scandrop_hotkey: String,
+    pub drop_temp_days: u32,
+}
+
+fn drop_runtime() -> &'static std::sync::RwLock<DropSettings> {
+    static RT: OnceLock<std::sync::RwLock<DropSettings>> = OnceLock::new();
+    RT.get_or_init(|| {
+        let s = settings();
+        std::sync::RwLock::new(DropSettings {
+            scandrop_url: s.scandrop_url.clone(),
+            scandrop_hotkey: s.scandrop_hotkey.clone(),
+            drop_temp_days: s.drop_temp_days,
+        })
+    })
+}
+
+pub fn drop_settings() -> DropSettings {
+    drop_runtime()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub fn set_drop_settings_runtime(scandrop_url: &str, scandrop_hotkey: &str, drop_temp_days: u32) {
+    let url = scandrop_url.trim().to_string();
+    let hk = if scandrop_hotkey.trim().is_empty() {
+        default_scandrop_hotkey().to_string()
+    } else {
+        scandrop_hotkey.trim().to_string()
+    };
+    *drop_runtime().write().unwrap_or_else(|e| e.into_inner()) = DropSettings {
+        scandrop_url: url,
+        scandrop_hotkey: hk,
+        drop_temp_days,
+    };
+}
+
+pub fn save_drop_settings(
+    scandrop_url: &str,
+    scandrop_hotkey: &str,
+    drop_temp_days: u32,
+) -> Result<()> {
+    let url = scandrop_url.trim().to_string();
+    let hk = if scandrop_hotkey.trim().is_empty() {
+        default_scandrop_hotkey().to_string()
+    } else {
+        scandrop_hotkey.trim().to_string()
+    };
+    edit(|doc| {
+        put_setting(
+            doc,
+            "scandrop_url",
+            toml_edit::value(url.as_str()),
+            scandrop_url_note,
+        );
+        put_setting(
+            doc,
+            "scandrop_hotkey",
+            toml_edit::value(hk.as_str()),
+            scandrop_hotkey_note,
+        );
+        put_setting(
+            doc,
+            "drop_temp_days",
+            toml_edit::value(i64::from(drop_temp_days)),
+            drop_temp_days_note,
+        );
+        Ok(())
+    })?;
+    set_drop_settings_runtime(&url, &hk, drop_temp_days);
+    Ok(())
+}
+
+fn scandrop_url_note() -> String {
+    tr!(
+        "# ScanDrop 服务地址（可选）：用于二维码跨端快传，例如 https://drop.example.com/\n",
+        "# ScanDrop server URL (optional): used for QR code quick drop, e.g. https://drop.example.com/\n"
+    )
+}
+
+fn scandrop_hotkey_note() -> String {
+    tr!(
+        "# ScanDrop 浮窗全局快捷键（Windows/Linux 默认 Alt+Shift+Q，macOS 默认 Cmd+Shift+Y）\n",
+        "# Global shortcut for the ScanDrop floating window (Alt+Shift+Q on Windows/Linux, Cmd+Shift+Y on macOS)\n"
+    )
+}
+
+fn drop_temp_days_note() -> String {
+    tr!(
+        "# DropSink 临时图片保留天数（默认 7 天，0 表示不自动清理 Downloads/Airhand/tmp/）\n",
+        "# Retention days for temporary images in Downloads/Airhand/tmp/ (default 7, 0 disables cleanup)\n"
+    )
 }
 
 /// 写入 `update_channel`（模板里没有：默认正式版。加上时带一段说明）

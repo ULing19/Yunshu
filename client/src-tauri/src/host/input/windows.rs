@@ -174,6 +174,20 @@ fn key_input(k: Key, down: bool) -> INPUT {
     }
 }
 
+/// 注入单次 `Ctrl+V`（用于场景二可选自动粘贴；Windows 服务模式下由 `--agent` 在 SYSTEM 上下文统一注入，覆盖普通与管理员窗口）。
+pub fn inject_paste() {
+    crate::host::desktop::follow();
+    let inputs = [
+        keybd(0x11, 0, KEYBD_EVENT_FLAGS(0)), // VK_CONTROL down
+        keybd(0x56, 0, KEYBD_EVENT_FLAGS(0)), // 'V' down
+        keybd(0x56, 0, KEYEVENTF_KEYUP),      // 'V' up
+        keybd(0x11, 0, KEYEVENTF_KEYUP),      // VK_CONTROL up
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 fn button_flags(b: MouseButton, down: bool) -> (MOUSE_EVENT_FLAGS, u32) {
     match (b, down) {
         (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),

@@ -106,6 +106,18 @@ pub enum ToAgent {
         server: String,
         server_fp: String,
     },
+    /// ScanDrop / DropSink 设置：由托盘委托服务写入 config.toml
+    SetDropSettings {
+        scandrop_url: String,
+        scandrop_hotkey: String,
+        drop_temp_days: u32,
+    },
+    /// 托盘在场景二启用「自动粘贴」并写入剪贴板成功后，委托服务以 SYSTEM 身份注入单次 Ctrl+V
+    InjectPaste,
+    /// 托盘向系统剪贴板写入文本前，提前向服务登记防回环哈希，消除跨进程轮询竞态
+    MarkClipboardSynced {
+        hash: u64,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -336,6 +348,27 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't save the devices: {e}"),
             }
         }
+        ToAgent::SetDropSettings {
+            scandrop_url,
+            scandrop_hotkey,
+            drop_temp_days,
+        } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_drop_settings(&scandrop_url, &scandrop_hotkey, drop_temp_days)
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => debug!("saved drop settings"),
+                Ok(Err(e)) => warn!("can't save drop settings: {e:#}"),
+                Err(e) => warn!("can't save drop settings: {e}"),
+            }
+        }
+        ToAgent::InjectPaste => {
+            let _ = tokio::task::spawn_blocking(crate::host::input::inject_paste).await;
+        }
+        ToAgent::MarkClipboardSynced { hash } => {
+            crate::clipboard::mark_hash_synced(hash);
+        }
     }
 }
 
@@ -378,10 +411,11 @@ async fn run(
     let mut lang = None;
     let mut update = None;
     let mut server = None;
+    let mut drop_cfg = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
-                let first = [lang.take(), update.take(), server.take()];
+                let first = [lang.take(), update.take(), server.take(), drop_cfg.take()];
                 if let Err(e) = talk(pipe, &hub, &mut rx, &mut seen_running, first).await {
                     debug!("lost the connection to the host: {e:#}");
                 }
@@ -398,12 +432,13 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、更新、服务器设置除外（只留最后一次）
+        // 断开期间的命令作废，选的界面语言、更新、服务器、Drop 设置除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 ToAgent::SetServer { .. } => server = Some(msg),
+                ToAgent::SetDropSettings { .. } => drop_cfg = Some(msg),
                 _ => {}
             }
         }

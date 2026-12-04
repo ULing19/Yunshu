@@ -69,6 +69,172 @@ pub fn set_text(text: &str) -> Result<(), arboard::Error> {
     with_clipboard(|c| c.set_text(text))
 }
 
+pub fn text_hash(s: &str) -> u64 {
+    hash(s)
+}
+
+static SYNCED_DROP_TEXT_HASH: AtomicU64 = AtomicU64::new(0);
+
+pub fn mark_hash_synced(h: u64) {
+    SYNCED_DROP_TEXT_HASH.store(h, Ordering::Release);
+}
+
+pub fn read_image_rgba() -> Result<(usize, usize, Vec<u8>), arboard::Error> {
+    with_clipboard(|c| {
+        let img = c.get_image()?;
+        Ok((img.width, img.height, img.bytes.into_owned()))
+    })
+}
+
+pub fn set_image_rgba(width: usize, height: usize, bytes: Vec<u8>) -> Result<(), arboard::Error> {
+    with_clipboard(|c| {
+        c.set_image(arboard::ImageData {
+            width,
+            height,
+            bytes: std::borrow::Cow::Owned(bytes),
+        })
+    })
+}
+
+/// 将本机已落盘的真实文件路径写入系统剪贴板（Win32 `CF_HDROP` / macOS `NSURL` / Linux `text/uri-list`），
+/// 返回写入后的剪贴板序列号（供 `DropSink` 登记 `last_drop_seq` 防止回环）。
+pub fn set_local_files(paths: &[std::path::PathBuf]) -> anyhow::Result<u32> {
+    anyhow::ensure!(!paths.is_empty(), "empty file list");
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+            SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock,
+        };
+        use windows::Win32::System::Ole::CF_HDROP;
+        use windows::Win32::UI::Shell::DROPFILES;
+
+        let mut wide: Vec<u16> = Vec::new();
+        for p in paths {
+            wide.extend(p.as_os_str().encode_wide());
+            wide.push(0);
+        }
+        wide.push(0);
+
+        let header_size = std::mem::size_of::<DROPFILES>();
+        let total_bytes = header_size + wide.len() * 2;
+        unsafe {
+            let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes)?;
+            let ptr = GlobalLock(h) as *mut u8;
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(h));
+                anyhow::bail!("GlobalLock failed");
+            }
+            let df = ptr as *mut DROPFILES;
+            (*df).pFiles = header_size as u32;
+            (*df).fWide = true.into();
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr() as *const u8,
+                ptr.add(header_size),
+                wide.len() * 2,
+            );
+            let _ = GlobalUnlock(h);
+
+            let mut opened = false;
+            for _ in 0..5 {
+                if OpenClipboard(None).is_ok() {
+                    opened = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !opened {
+                let _ = GlobalFree(Some(h));
+                anyhow::bail!("OpenClipboard failed");
+            }
+            let res = (|| -> anyhow::Result<()> {
+                EmptyClipboard()?;
+                SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0)))?;
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            if res.is_err() {
+                let _ = GlobalFree(Some(h));
+                res?;
+            }
+            Ok(GetClipboardSequenceNumber())
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
+        use objc2_foundation::{NSArray, NSString, NSURL};
+
+        let count = objc2::rc::autoreleasepool(|_| -> anyhow::Result<u32> {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let urls: Vec<_> = paths
+                .iter()
+                .filter_map(|p| {
+                    let s = p.to_str()?;
+                    let ns = NSString::from_str(s);
+                    let url = NSURL::fileURLWithPath(&ns);
+                    Some(ProtocolObject::from_retained(url)
+                        as objc2::rc::Retained<ProtocolObject<dyn NSPasteboardWriting>>)
+                })
+                .collect();
+            let arr = NSArray::from_retained_slice(&urls);
+            pb.writeObjects(&arr);
+            Ok(pb.changeCount() as u32)
+        })?;
+        Ok(count)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let uri_list: String = paths
+            .iter()
+            .filter_map(|p| p.to_str())
+            .map(|s| format!("file://{}\r\n", s.replace(' ', "%20")))
+            .collect();
+        if let Ok(mut child) = Command::new("wl-copy")
+            .args(["--type", "text/uri-list"])
+            .stdin(Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(uri_list.as_bytes());
+            }
+            let _ = child.wait();
+        } else if let Ok(mut child) = Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", "text/uri-list"])
+            .stdin(Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(uri_list.as_bytes());
+            }
+            let _ = child.wait();
+        } else {
+            let joined = paths
+                .iter()
+                .filter_map(|p| p.to_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let _ = set_text(&joined);
+        }
+        Ok(sequence())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = paths;
+        Ok(0)
+    }
+}
+
 fn hash(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
@@ -103,7 +269,7 @@ fn get_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
 /// 托盘替服务里的被控端读：本机剪贴板里复制的文件，自己放进去的对方的文件不算（见模块说明）
 #[cfg(windows)]
 pub fn copied_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
-    if crate::clipfiles::is_ours() {
+    if crate::clipfiles::is_ours() || crate::drop_sink::is_last_drop_seq(sequence()) {
         return Ok(None);
     }
     local_files()
@@ -111,6 +277,9 @@ pub fn copied_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error>
 
 /// 本进程读剪贴板里复制的文件
 fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
+    if crate::drop_sink::is_last_drop_seq(sequence()) {
+        return Ok(None);
+    }
     match with_clipboard(|c| c.get().file_list()) {
         // 自己放进去的对方的文件（Linux：本程序挂的文件系统里的）不算本机复制的
         Ok(files)
@@ -417,6 +586,10 @@ impl ClipSync {
         self.last_seq = seq;
         let clip = clip?;
         let h = hash_clip(&clip);
+        if matches!(clip, Clip::Text(_)) && SYNCED_DROP_TEXT_HASH.load(Ordering::Acquire) == h {
+            self.synced.store(h, Ordering::Release);
+            return None;
+        }
         if self.synced.swap(h, Ordering::AcqRel) == h {
             return None;
         }

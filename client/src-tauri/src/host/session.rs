@@ -819,8 +819,22 @@ impl Platform for Desktop {
                 }
             }
             Request::Clipboard(text) => self.clip.apply(text),
-            // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
-            Request::ClipboardFiles(offer) => self.clip.apply_files(offer),
+            // 入口一刀切硬分流：携带 drop_hint 的场景二直传不进入普通虚拟剪贴板状态机，立即解除控制端等待并走独立通道
+            Request::ClipboardFiles(offer) => {
+                if let Some(hint) = offer.drop_hint().cloned() {
+                    offer.ready();
+                    #[cfg(windows)]
+                    if crate::winsvc::is_agent() {
+                        crate::winsvc::clip::place_drop(offer, hint);
+                    } else {
+                        crate::drop_sink::ingest_remote_offer(offer, hint);
+                    }
+                    #[cfg(not(windows))]
+                    crate::drop_sink::ingest_remote_offer(offer, hint);
+                } else {
+                    self.clip.apply_files(offer);
+                }
+            }
             Request::Audio(enabled) => {
                 if !enabled {
                     self.sound = None;
@@ -887,6 +901,16 @@ impl Platform for Desktop {
                 {
                     let _ = (secret, submit, method);
                 }
+            }
+            Request::OpenScanDrop => {
+                #[cfg(windows)]
+                if crate::winsvc::is_agent() {
+                    crate::winsvc::clip::open_scandrop();
+                } else {
+                    crate::scandrop::open_from_remote();
+                }
+                #[cfg(not(windows))]
+                crate::scandrop::open_from_remote();
             }
         }
         Ok(())

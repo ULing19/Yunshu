@@ -22,7 +22,7 @@ mod serve;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_proto::files::{FileEntry, FileError, FileMsg};
+use airhand_proto::files::{DropHint, FileEntry, FileError, FileMsg};
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
 
@@ -130,7 +130,12 @@ impl Files {
     /// 本机剪贴板里有了这些文件：公告给对方（之前的公告作废，正在取的照样给完）。返回公告的编号；
     /// 一项都没有时不公告（`None`）
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
-        serve::offer(&self.0, provider)
+        serve::offer(&self.0, provider, None)
+    }
+
+    /// 携带 [`DropHint`] 公告文件（场景二：移动端相机直传直接落盘，不进普通虚拟剪贴板）
+    pub fn offer_with_hint(&self, provider: Arc<dyn Provider>, hint: Option<DropHint>) -> Option<u32> {
+        serve::offer(&self.0, provider, hint)
     }
 
     /// 本机剪贴板换成了别的（文字、清空了）：之前的公告不再是最新的（正在取的照样给完）
@@ -151,7 +156,7 @@ impl Files {
         self.0.pending.borrow().is_some()
     }
 
-    /// 对方的剪贴板换成了文字：它之前的公告不再是最新的（[`RemoteOffer::is_current`]；正在读的照样读完）
+    /// 对方的剪贴板换成了文字：它之前的公告不再是最新的（[`RemoteOffer::is_current`]；正在读的照样读得完）
     pub fn remote_cleared(&self) {
         fetch::cleared(&self.0);
     }
@@ -162,7 +167,11 @@ impl Files {
             return None;
         }
         match msg {
-            FileMsg::Offer { clip, items } => return Some(fetch::offered(&self.0, clip, items)),
+            FileMsg::Offer {
+                clip,
+                items,
+                drop_hint,
+            } => return Some(fetch::offered(&self.0, clip, items, drop_hint)),
             FileMsg::Ready { clip } => {
                 self.0.pending.send_if_modified(|p| {
                     let done = *p == Some(clip);

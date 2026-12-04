@@ -827,6 +827,9 @@ pub enum ControllerMsg {
         #[cbor(n(2), default)]
         method: UnlockMethod,
     },
+    /// 控制端请求被控端在桌面弹出双向 ScanDrop 浮窗（若锁屏或无托盘则静默忽略）
+    #[n(16)]
+    OpenScanDrop,
 }
 
 impl ControllerMsg {
@@ -845,7 +848,8 @@ impl ControllerMsg {
             | Self::Mic { .. }
             | Self::Privacy { .. }
             | Self::DisplayPref(_)
-            | Self::Unlock { .. } => SessionLane::Control,
+            | Self::Unlock { .. }
+            | Self::OpenScanDrop => SessionLane::Control,
         }
     }
 }

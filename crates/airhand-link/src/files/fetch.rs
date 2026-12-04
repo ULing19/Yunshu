@@ -75,12 +75,15 @@ enum Delivery {
     Error(FileError),
 }
 
+use airhand_proto::files::DropHint;
+
 /// 对方的公告：平台把它放进本机剪贴板，本机有程序粘贴时从这里列目录、取文件。复制出来的是同一个
 #[derive(Clone)]
 pub struct RemoteOffer {
     inner: Arc<Inner>,
     clip: u32,
     items: Arc<Vec<FileEntry>>,
+    drop_hint: Option<DropHint>,
 }
 
 impl std::fmt::Debug for RemoteOffer {
@@ -88,6 +91,7 @@ impl std::fmt::Debug for RemoteOffer {
         f.debug_struct("RemoteOffer")
             .field("clip", &self.clip)
             .field("items", &self.items.len())
+            .field("drop_hint", &self.drop_hint)
             .finish()
     }
 }
@@ -99,7 +103,12 @@ impl PartialEq for RemoteOffer {
     }
 }
 
-pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> RemoteOffer {
+pub(super) fn offered(
+    inner: &Arc<Inner>,
+    clip: u32,
+    items: Vec<FileEntry>,
+    drop_hint: Option<DropHint>,
+) -> RemoteOffer {
     // 名称不合规矩的、重名的不要（给的一方不该发这样的）
     let mut seen = std::collections::HashSet::new();
     let items: Vec<_> = items
@@ -110,22 +119,25 @@ pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> R
                 && seen.insert(i.path[0].clone())
         })
         .collect();
-    let mut r = inner.remote.lock().unwrap();
-    r.offers.push_back(clip);
-    while r.offers.len() > KEEP_OFFERS {
-        r.offers.pop_front();
+    if drop_hint.is_none() {
+        let mut r = inner.remote.lock().unwrap();
+        r.offers.push_back(clip);
+        while r.offers.len() > KEEP_OFFERS {
+            r.offers.pop_front();
+        }
+        r.cleared = false;
     }
-    r.cleared = false;
-    drop(r);
     debug!(
         clip,
         items = items.len(),
+        drop = drop_hint.is_some(),
         "the peer offered clipboard files"
     );
     RemoteOffer {
         inner: inner.clone(),
         clip,
         items: Arc::new(items),
+        drop_hint,
     }
 }
 
@@ -178,6 +190,11 @@ impl RemoteOffer {
     /// 公告里的那几项（用户在对方那里选中的）：路径只有一段（名称），名称各不相同
     pub fn items(&self) -> &[FileEntry] {
         &self.items
+    }
+
+    /// 场景二直传落盘提示（若为 `Some`，由 `DropSink` 独立通道直接拉取落盘）
+    pub fn drop_hint(&self) -> Option<&DropHint> {
+        self.drop_hint.as_ref()
     }
 
     /// 还是对方剪贴板里最新的东西（对方之后又复制了别的就不是了；正在读的照样读得完）

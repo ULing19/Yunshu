@@ -165,6 +165,19 @@ impl FileEntry {
     }
 }
 
+/// 场景二（移动端相机直传等）直接落盘提示：携带此字段的 `Offer` 走 `DropSink` 独立拉流通道，
+/// 不进入普通虚拟剪贴板状态机。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DropHint {
+    #[n(0)]
+    #[serde(default)]
+    pub auto_paste: bool,
+    #[n(1)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_dir: Option<String>,
+}
+
 /// 剪贴板里的文件（见模块说明）。变体的编号是线上的类型，不能改、不能复用
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub enum FileMsg {
@@ -175,6 +188,8 @@ pub enum FileMsg {
         clip: u32,
         #[n(1)]
         items: Vec<FileEntry>,
+        #[cbor(n(2), default)]
+        drop_hint: Option<DropHint>,
     },
     /// 取的一方：公告放进本机剪贴板了（放不了也回答，别让对方一直等）
     #[n(1)]
@@ -366,6 +381,10 @@ mod tests {
             FileMsg::Offer {
                 clip: 3,
                 items: vec![entry.clone()],
+                drop_hint: Some(DropHint {
+                    auto_paste: true,
+                    batch_dir: Some("20261204_120000".into()),
+                }),
             },
             FileMsg::Ready { clip: 3 },
             FileMsg::List {
