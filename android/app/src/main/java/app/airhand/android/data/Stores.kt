@@ -152,6 +152,10 @@ data class Settings(
     val adaptiveResolution: Boolean = false,
     /** 手机/平板画面缩放方式（完整显示 / 铺满全屏 / 拉伸） */
     val phoneScale: ScaleMode = ScaleMode.FIT,
+    /** 外接鼠标与 POGO/蓝牙触控板用于控制远端电脑；关闭时完全留给平板本机系统使用 */
+    val externalPointerToRemote: Boolean = true,
+    /** 外接物理键盘用于控制远端电脑；关闭时完全留给平板本机输入法与快捷键使用 */
+    val externalKeyboardToRemote: Boolean = true,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -195,6 +199,8 @@ data class Settings(
         .put("hdr", hdr)
         .put("adaptiveResolution", adaptiveResolution)
         .put("phoneScale", phoneScale.id)
+        .put("externalPointerToRemote", externalPointerToRemote)
+        .put("externalKeyboardToRemote", externalKeyboardToRemote)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -257,6 +263,8 @@ data class Settings(
                 hdr = o.optBoolean("hdr", d.hdr),
                 adaptiveResolution = o.optBoolean("adaptiveResolution", d.adaptiveResolution),
                 phoneScale = ScaleMode.of(o.optStringOrNull("phoneScale")),
+                externalPointerToRemote = o.optBoolean("externalPointerToRemote", d.externalPointerToRemote),
+                externalKeyboardToRemote = o.optBoolean("externalKeyboardToRemote", d.externalKeyboardToRemote),
             )
         }
     }

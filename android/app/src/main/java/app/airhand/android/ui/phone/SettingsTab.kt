@@ -248,6 +248,17 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 }
                 SettingsCategory.MOUSE_TOUCH -> {
                     Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
+                    Toggle(
+                        Icons.Outlined.Mouse,
+                        stringResource(R.string.external_pointer_to_remote),
+                        stringResource(
+                            if (s.externalPointerToRemote) R.string.external_pointer_to_remote_on
+                            else R.string.external_pointer_to_remote_off,
+                        ),
+                        s.externalPointerToRemote,
+                    ) { v ->
+                        app.updateSettings { it.copy(externalPointerToRemote = v) }
+                    }
                     Toggle(Icons.Outlined.Mouse, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
                         app.updateSettings { it.copy(localCursor = v) }
                     }
@@ -275,6 +286,17 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     }
                 }
                 SettingsCategory.KEYBOARD -> {
+                    Toggle(
+                        Icons.Outlined.Keyboard,
+                        stringResource(R.string.external_keyboard_to_remote),
+                        stringResource(
+                            if (s.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
+                            else R.string.external_keyboard_to_remote_off,
+                        ),
+                        s.externalKeyboardToRemote,
+                    ) { v ->
+                        app.updateSettings { it.copy(externalKeyboardToRemote = v) }
+                    }
                     SectionTitle(stringResource(R.string.key_remap_section))
                     KeyRemapSection(
                         settings = s,

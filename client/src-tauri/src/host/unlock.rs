@@ -16,9 +16,11 @@
 //! - 同一时刻最多只有一个解锁流程在运行（单飞锁）；
 //! - 任一步检测到会话已解锁立即中止，绝不向已解锁桌面残留按键。
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_proto::session::{UnlockMethod, UnlockSecret};
 use tracing::{debug, info, warn};
@@ -57,8 +59,83 @@ const CHAR_PACE_MS: u64 = 20;
 const AUTO_SUBMIT_POLL_STEPS: usize = 7; // 700 ms: 给 Windows Hello PIN 自动提交留足时间
 const POST_ENTER_POLL_STEPS: usize = 15; // 1500 ms: 等待密码提交解锁完成
 const POLL_STEP_MS: u64 = 100;
+/// 防爆破/防 Windows 账户锁定冷却窗口（10 分钟）与窗口内允许的连续失败上限（达到 2 次即熔断，避免触发 Windows Hello 锁号）
+const FAILURE_WINDOW: Duration = Duration::from_secs(10 * 60);
+const MAX_CONSECUTIVE_FAILURES: usize = 2;
 
 static UNLOCKING: AtomicBool = AtomicBool::new(false);
+static UNLOCK_BREAKER: LazyLock<Mutex<UnlockBreaker>> =
+    LazyLock::new(|| Mutex::new(UnlockBreaker::default()));
+
+/// 锁屏自动解锁结果
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnlockOutcome {
+    /// 已成功解锁（同时清空失败计数）
+    Unlocked,
+    /// 本次未成功解锁，但尚未触发冷却熔断（或未实际尝试注入，如会话未锁屏/并发中）
+    Failed,
+    /// 短时间内连续失败达到上限，已暂停自动解锁以防触发 Windows 账户锁定，需人工介入或等待冷却
+    RateLimited { retry_after_secs: u64 },
+}
+
+#[derive(Default)]
+pub(crate) struct UnlockBreaker {
+    failures: VecDeque<Instant>,
+}
+
+impl UnlockBreaker {
+    fn prune(&mut self, now: Instant) {
+        while let Some(&front) = self.failures.front() {
+            if now.saturating_duration_since(front) >= FAILURE_WINDOW {
+                self.failures.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn retry_after(&self, now: Instant) -> Duration {
+        let Some(&oldest) = self.failures.front() else {
+            return Duration::ZERO;
+        };
+        let elapsed = now.saturating_duration_since(oldest);
+        FAILURE_WINDOW.saturating_sub(elapsed).max(Duration::from_secs(1))
+    }
+
+    /// 检查当前是否处于冷却熔断期；返回 `Err(剩余冷却时长)` 表示必须拒绝本次自动解锁。
+    pub(crate) fn check(&mut self, now: Instant) -> Result<(), Duration> {
+        self.prune(now);
+        if self.failures.len() >= MAX_CONSECUTIVE_FAILURES {
+            Err(self.retry_after(now))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// 记录一次实际注入后仍未解锁的失败；若刚达到熔断阈值则返回剩余冷却时长。
+    pub(crate) fn record_failure(&mut self, now: Instant) -> Option<Duration> {
+        self.prune(now);
+        self.failures.push_back(now);
+        if self.failures.len() >= MAX_CONSECUTIVE_FAILURES {
+            Some(self.retry_after(now))
+        } else {
+            None
+        }
+    }
+
+    /// 成功解锁（包括人工解锁）后清空连续失败计数。
+    pub(crate) fn record_success(&mut self) {
+        self.failures.clear();
+    }
+}
+
+/// 当检测到会话已解锁（自动解锁成功或本机人工解锁）时重置防锁定失败计数。
+pub(crate) fn reset_failures() {
+    UNLOCK_BREAKER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record_success();
+}
 
 struct UnlockGuard;
 
@@ -703,19 +780,37 @@ fn ensure_logon_credential_field(secret: &str, method: UnlockMethod) -> bool {
     false
 }
 
-/// 在独立 OS 线程上执行 Windows 锁屏解锁序列。返回最终是否已解锁。
-pub(crate) fn run_windows_unlock(secret: UnlockSecret, submit: bool, method: UnlockMethod) -> bool {
+/// 在独立 OS 线程上执行 Windows 锁屏解锁序列（带防账户锁定熔断器）。
+pub(crate) fn run_windows_unlock(
+    secret: UnlockSecret,
+    submit: bool,
+    method: UnlockMethod,
+) -> UnlockOutcome {
     let raw = secret.0.as_str();
     if raw.is_empty() || raw.len() > MAX_SECRET_BYTES {
-        return false;
+        return UnlockOutcome::Failed;
     }
     if !desktop::is_session_locked() {
         info!("skipping unlock: Windows session is not locked");
-        return false;
+        reset_failures();
+        return UnlockOutcome::Failed;
+    }
+    // 10 分钟内连续失败达到上限时直接熔断，防止继续向 Winlogon 注入错密把 Windows 账户打锁
+    if let Err(wait) = UNLOCK_BREAKER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .check(Instant::now())
+    {
+        let retry_after_secs = wait.as_secs().max(1);
+        warn!(
+            retry_after_secs,
+            "skipping auto-unlock: anti-lockout cooldown active, manual unlock required"
+        );
+        return UnlockOutcome::RateLimited { retry_after_secs };
     }
     let Some(_guard) = UnlockGuard::acquire() else {
         info!("skipping unlock: another unlock attempt is already in progress");
-        return false;
+        return UnlockOutcome::Failed;
     };
 
     power::wake_display();
@@ -724,9 +819,32 @@ pub(crate) fn run_windows_unlock(secret: UnlockSecret, submit: bool, method: Unl
         warn!(
             "unlock aborted: cannot attach to Winlogon desktop (is Airhand running as SYSTEM service?)"
         );
-        return false;
+        return UnlockOutcome::Failed;
     }
 
+    let unlocked = perform_unlock_sequence(raw, submit, method);
+    if unlocked {
+        reset_failures();
+        return UnlockOutcome::Unlocked;
+    }
+
+    let tripped = UNLOCK_BREAKER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record_failure(Instant::now());
+    if let Some(wait) = tripped {
+        let retry_after_secs = wait.as_secs().max(1);
+        warn!(
+            retry_after_secs,
+            "consecutive Windows unlock failures reached limit; pausing auto-unlock to prevent account lockout"
+        );
+        UnlockOutcome::RateLimited { retry_after_secs }
+    } else {
+        UnlockOutcome::Failed
+    }
+}
+
+fn perform_unlock_sequence(raw: &str, submit: bool, method: UnlockMethod) -> bool {
     // 1. 用左 Ctrl 收起锁屏幕布（不产生空格或可打印字符，即使输入框已聚焦也不会误输入）
     if !tap_key("ControlLeft") {
         warn!("unlock aborted: failed to dismiss lock curtain via SendInput");
@@ -880,10 +998,31 @@ mod tests {
 
     #[test]
     fn rejects_empty_secret_without_touching_input() {
-        assert!(!run_windows_unlock(
-            UnlockSecret(String::new()),
-            true,
-            UnlockMethod::Auto
-        ));
+        assert_eq!(
+            run_windows_unlock(UnlockSecret(String::new()), true, UnlockMethod::Auto),
+            UnlockOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn breaker_trips_after_two_failures_in_window_and_resets_on_success_or_expiry() {
+        let mut b = UnlockBreaker::default();
+        let t0 = Instant::now();
+        assert!(b.check(t0).is_ok());
+        // 第 1 次失败尚未熔断
+        assert!(b.record_failure(t0).is_none());
+        assert!(b.check(t0 + Duration::from_secs(10)).is_ok());
+        // 10 分钟内第 2 次连续失败立即触发熔断（距第 1 次失败已过 30s，剩余约 570s）
+        let wait = b
+            .record_failure(t0 + Duration::from_secs(30))
+            .expect("should trip breaker on 2nd failure");
+        assert_eq!(wait.as_secs(), 570);
+        assert!(b.check(t0 + Duration::from_secs(60)).is_err());
+        // 超过 10 分钟窗口后自动恢复
+        assert!(b.check(t0 + FAILURE_WINDOW + Duration::from_secs(1)).is_ok());
+        // 成功解锁（或人工介入解锁）立刻清空失败计数
+        assert!(b.record_failure(t0 + FAILURE_WINDOW + Duration::from_secs(2)).is_some());
+        b.record_success();
+        assert!(b.check(t0 + FAILURE_WINDOW + Duration::from_secs(3)).is_ok());
     }
 }

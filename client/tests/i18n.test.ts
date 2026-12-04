@@ -86,6 +86,7 @@ test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () =>
     "missingPermissions",
     "awdl",
     "windowsToGo",
+    "unlockCooldown",
   ]);
   const before = getLang();
   try {
@@ -94,7 +95,7 @@ test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () =>
       // xxxRecovered 只用来撤下对应的 xxxFailed，本身不显示（见 messages.ts 的 RECOVERS），不需要词条
       const shown = notices.filter((k) => !k.endsWith("Recovered"));
       for (const key of [...problems.map((k) => `problem.${k}`), ...shown.map((k) => `notice.${k}`)]) {
-        const text = t(key as MsgKey, { detail: "D", server: 3, client: 2 });
+        const text = t(key as MsgKey, { detail: "D", server: 3, client: 2, minutes: 10 });
         assert.notEqual(text, key, `${lang} 缺少词条 ${key}`);
       }
     }

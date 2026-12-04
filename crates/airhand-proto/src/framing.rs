@@ -175,6 +175,9 @@ mod tests {
             HostMsg::Notice(Some(Notice::Awdl { active: true })),
             HostMsg::Notice(Some(Notice::Awdl { active: false })),
             HostMsg::Notice(Some(Notice::WindowsToGo)),
+            HostMsg::Notice(Some(Notice::UnlockCooldown {
+                retry_after_secs: 600,
+            })),
             HostMsg::Bye(ByeReason::CodeChanged),
             HostMsg::Cursor {
                 visibility: CursorVisibility::Hidden,

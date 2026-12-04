@@ -395,6 +395,11 @@ pub enum NoticeView {
     },
     /// 对方电脑（Windows）被标记成了 Windows To Go，系统不给用硬件编码器，画面只能软件编码
     WindowsToGo,
+    /// 锁屏自动解锁连续失败已触发防账户锁定冷却；`retry_after_secs == 0` 表示撤下提示
+    UnlockCooldown {
+        #[serde(rename = "retryAfterSecs")]
+        retry_after_secs: u64,
+    },
 }
 
 impl From<Notice> for NoticeView {
@@ -411,6 +416,9 @@ impl From<Notice> for NoticeView {
             }
             Notice::Awdl { active } => NoticeView::Awdl { active },
             Notice::WindowsToGo => NoticeView::WindowsToGo,
+            Notice::UnlockCooldown { retry_after_secs } => {
+                NoticeView::UnlockCooldown { retry_after_secs }
+            }
         }
     }
 }

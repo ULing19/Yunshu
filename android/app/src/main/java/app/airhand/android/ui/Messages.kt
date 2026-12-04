@@ -85,6 +85,7 @@ object Messages {
         }
         "awdl" -> R.string.notice_mac_awdl
         "windowsToGo" -> R.string.notice_windows_to_go
+        "unlockCooldown" -> R.string.notice_unlock_cooldown
         else -> null
     }
 
@@ -102,6 +103,10 @@ object Messages {
 
     fun notice(ctx: Context, n: Notice, os: OsKind): String {
         val res = noticeRes(n, os) ?: return n.kind
+        if (n.kind == "unlockCooldown") {
+            val mins = ((n.retryAfterSecs + 59L) / 60L).coerceAtLeast(1L)
+            return ctx.getString(res, mins)
+        }
         return ctx.getString(res, n.detail ?: "")
     }
 

@@ -131,7 +131,9 @@ export type RemoteNotice =
   /** 对方 Mac 走 Wi-Fi、AWDL（隔空投送等用的 Wi-Fi 直连）开着，画面可能周期性地卡顿；active 为 false 时撤下 */
   | { kind: "awdl"; active: boolean }
   /** 对方电脑（Windows）被标记成了 Windows To Go，系统不给用硬件编码器，画面只能软件编码 */
-  | { kind: "windowsToGo" };
+  | { kind: "windowsToGo" }
+  /** 锁屏自动解锁连续失败已触发防账户锁定冷却；retryAfterSecs == 0 表示撤下提示 */
+  | { kind: "unlockCooldown"; retryAfterSecs: number };
 
 export interface AppInfo {
   version: string;

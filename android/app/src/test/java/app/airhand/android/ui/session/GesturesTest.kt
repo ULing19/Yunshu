@@ -626,6 +626,22 @@ class GesturesTest {
     }
 
     @Test
+    fun pinchRemoteZoomOnMacUsesMetaWheelAndReleasesMeta() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.pinchRemoteZoom = true
+        g.hostIsMac = true
+        g.down(p(400f, 200f, 0), 0)
+        g.pointerDown(p(500f, 200f, 1), listOf(p(400f, 200f, 0), p(500f, 200f, 1)), 10)
+        g.move(listOf(p(350f, 200f, 0), p(550f, 200f, 1)), 40)
+        g.pointerUp(p(550f, 200f, 1), 1, 60)
+        g.up(p(350f, 200f, 0), 70)
+        assertTrue(log.contains("key MetaLeft down"))
+        assertTrue(log.any { it.startsWith("wheel 0 ") })
+        assertTrue(log.contains("key MetaLeft up"))
+        assertFalse(log.contains("key ControlLeft down"))
+    }
+
+    @Test
     fun postTypingSuppression() {
         g.mode = Gestures.Mode.TRACKPAD
 

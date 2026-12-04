@@ -278,6 +278,12 @@ private fun PhoneSessionControls(
     LaunchedEffect(settings.threeFingerDrag, settings.pinchRemoteZoom, settings.trackpadSensitivity, os) {
         view.setTrackpad(settings.threeFingerDrag, settings.pinchRemoteZoom, settings.trackpadSensitivity, os == OsKind.MAC)
     }
+    LaunchedEffect(settings.externalPointerToRemote) {
+        view.externalPointerToRemote = settings.externalPointerToRemote
+    }
+    LaunchedEffect(settings.externalKeyboardToRemote) {
+        view.externalKeyboardToRemote = settings.externalKeyboardToRemote
+    }
     // 相对移动按对方屏幕的像素换算
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
@@ -1368,6 +1374,14 @@ private fun MouseTouchCategoryPage(
         ) { v -> session.mouseLock.value = v }
     }
     ToggleRow(
+        title = stringResource(R.string.external_pointer_to_remote),
+        desc = stringResource(
+            if (settings.externalPointerToRemote) R.string.external_pointer_to_remote_on
+            else R.string.external_pointer_to_remote_off,
+        ),
+        checked = settings.externalPointerToRemote,
+    ) { v -> onUpdate { it.copy(externalPointerToRemote = v) } }
+    ToggleRow(
         title = stringResource(R.string.local_cursor),
         desc = stringResource(R.string.local_cursor_desc),
         checked = settings.localCursor,
@@ -1482,6 +1496,14 @@ private fun KeyboardCategoryPage(
     }
 
     MenuSection(stringResource(R.string.key_remap_section))
+    ToggleRow(
+        title = stringResource(R.string.external_keyboard_to_remote),
+        desc = stringResource(
+            if (settings.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
+            else R.string.external_keyboard_to_remote_off,
+        ),
+        checked = settings.externalKeyboardToRemote,
+    ) { v -> onUpdate { it.copy(externalKeyboardToRemote = v) } }
     KeyRemapSection(settings = settings, onUpdate = onUpdate, horizontalPadding = 24)
 
     MenuSection(stringResource(R.string.menu_clipboard))

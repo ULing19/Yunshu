@@ -97,7 +97,16 @@ class SettingsTest {
             hdr = true,
             adaptiveResolution = true,
             phoneScale = ScaleMode.FILL,
+            externalPointerToRemote = false,
+            externalKeyboardToRemote = false,
         )
+        assertTrue(def.externalPointerToRemote)
+        assertTrue(def.externalKeyboardToRemote)
+        assertTrue(parsedEmpty.externalPointerToRemote)
+        assertTrue(parsedEmpty.externalKeyboardToRemote)
+        val parsedCustom = Settings.parse(custom.toJson())
+        assertFalse(parsedCustom.externalPointerToRemote)
+        assertFalse(parsedCustom.externalKeyboardToRemote)
         assertEquals(custom, Settings.parse(custom.toJson()))
         assertFalse(Settings().adaptiveResolution)
         assertEquals(ScaleMode.FIT, Settings().phoneScale)

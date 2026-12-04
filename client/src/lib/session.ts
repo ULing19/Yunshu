@@ -744,6 +744,12 @@ export class RemoteSession {
         } else if (n.kind === "windowsToGo") {
           // 同上：只是建议（改对方的注册表、重启），不盖住别的提示，关掉过就不再提示
           if (!this.notice && !this.dismissedTips.has(n.kind)) this.notice = n;
+        } else if (n.kind === "unlockCooldown") {
+          if (n.retryAfterSecs <= 0) {
+            if (this.notice?.kind === "unlockCooldown") this.notice = null;
+          } else {
+            this.notice = n;
+          }
         } else if (n.kind === "audioFailed") {
           this.audioError = n.detail;
           // 声音的问题不盖住正在显示的其它提示（例如缺少权限、Wayland），原因在声音菜单里一直能看到

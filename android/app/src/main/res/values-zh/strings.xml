@@ -194,6 +194,12 @@
     <string name="nav_keys_desc">在画面下方显示返回、主页、最近任务</string>
     <string name="local_cursor">拖动窗口时显示本地光标</string>
     <string name="local_cursor_desc">对方拖动、缩放窗口时会把光标画进画面里。打开时照样画本机的光标，跟手不延迟；关闭时只看画面里的那个</string>
+    <string name="external_pointer_to_remote">外接鼠标 / 触控板控制远端</string>
+    <string name="external_pointer_to_remote_on">已开启：外接鼠标与 POGO / 蓝牙触控板直接操作被控端电脑</string>
+    <string name="external_pointer_to_remote_off">已关闭：外接鼠标与触控板留给平板本机使用（手指触屏仍可操作远端）</string>
+    <string name="external_keyboard_to_remote">外接物理键盘控制远端</string>
+    <string name="external_keyboard_to_remote_on">已开启：外接物理键盘绕过本机输入法直通被控端，避免系统冲突</string>
+    <string name="external_keyboard_to_remote_off">已关闭：外接物理键盘留给平板本机输入与系统快捷键使用</string>
     <string name="reverse_wheel">反转鼠标滚轮</string>
     <string name="reverse_wheel_desc">外接鼠标的滚轮往反方向滚，屏幕上的双指滑动不变</string>
     <string name="wheel_speed">鼠标滚轮速度</string>
@@ -392,7 +398,7 @@
     <string name="auto_privacy">自动开启防窥模式</string>
     <string name="auto_privacy_desc">连接到支持的 Windows 或 Mac 电脑时自动打开防窥模式，无需每次手动开启</string>
     <string name="adaptive_resolution">自适应分辨率（控制端全屏）</string>
-    <string name="adaptive_resolution_desc">将 Windows 被控端画面分辨率自动匹配到本机屏幕比例实现无黑边全屏，断开连接后自动恢复原显示器</string>
+    <string name="adaptive_resolution_desc">在 Windows 物理显示器原生支持的分辨率中自动切换最贴合本机比例的高清模式（不关闭物理屏，不拉伸），断开后自动恢复原分辨率</string>
     <string name="p2p_diag_copied">已复制 P2P 诊断信息</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
@@ -560,6 +566,7 @@
     <string name="notice_mac_no_input">对方 Mac 没有允许 Airhand 使用“辅助功能”，不能操作键盘和鼠标</string>
     <string name="notice_mac_awdl">对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand 菜单里打开“远程控制时暂停隔空投送”</string>
     <string name="notice_windows_to_go">对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码，帧率低。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启</string>
+    <string name="notice_unlock_cooldown">远程自动解锁已暂停：短时间内连续失败，为防止触发 Windows 账户锁定，请在锁屏界面手动输入凭据，或约 %1$d 分钟后再试</string>
     <string name="notice_mac_no_screen">对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”，看不到画面，也听不到声音</string>
 
     <!-- 问题（类型，见 Rust 的 problem.rs） -->

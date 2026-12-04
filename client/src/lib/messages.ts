@@ -45,6 +45,10 @@ export function updateProblemText(p: UpdateProblem): string {
 
 export function noticeText(n: SessionNotice): string {
   if (n.kind === "fileError") return t("notice.fileError", { name: n.name, reason: t(`fileError.${n.error}` as const) });
+  if (n.kind === "unlockCooldown") {
+    const minutes = Math.max(1, Math.ceil(n.retryAfterSecs / 60));
+    return t("notice.unlockCooldown", { minutes });
+  }
   const { kind, ...params } = n;
   return t(`notice.${kind}` as const, params);
 }

@@ -639,7 +639,7 @@ class RemoteSession(
                 val o = e.optJSONObject("notice") ?: return
                 val n = Notice(
                     o.optString("kind"), o.optStringOrNull("detail"), o.optBoolean("screen"), o.optBoolean("input"),
-                    o.optBoolean("active"),
+                    o.optBoolean("active"), o.optLong("retryAfterSecs", 0L),
                 )
                 val m = notices.value.toMutableMap()
                 when (n.kind) {
@@ -650,6 +650,15 @@ class RemoteSession(
                     "missingPermissions" -> if (!n.screen && !n.input) m.remove("permissions") else m["permissions"] = n
                     // 对方 Mac 走 Wi-Fi、AWDL 开着：插上网线、暂停了 AWDL 时撤下
                     "awdl" -> if (n.active) m["awdl"] = n else m.remove("awdl")
+                    // 锁屏自动解锁防爆破冷却：retryAfterSecs == 0 时撤下，> 0 时同时结束解锁忙碌态
+                    "unlockCooldown" -> {
+                        if (n.retryAfterSecs > 0L) {
+                            m["unlockCooldown"] = n
+                            _unlockBusy.value = false
+                        } else {
+                            m.remove("unlockCooldown")
+                        }
+                    }
                     else -> m[n.kind] = n
                 }
                 notices.value = m

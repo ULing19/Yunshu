@@ -419,6 +419,13 @@ pub enum Notice {
     /// 会话开始时是这样就发一次（重启之前不会变）
     #[n(8)]
     WindowsToGo,
+    /// 锁屏自动解锁短时间内连续失败，已触发防账户锁定冷却（需人工在锁屏界面手动输入凭据或等待冷却结束）。
+    /// `retry_after_secs == 0` 表示冷却已解除或已成功解锁，控制端撤下提示。
+    #[n(9)]
+    UnlockCooldown {
+        #[n(0)]
+        retry_after_secs: u64,
+    },
 }
 
 open_enum! {

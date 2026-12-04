@@ -109,7 +109,6 @@ fn run() {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
-                adaptive: w.adaptive(),
                 sessions: w.sessions(now),
             };
             (wants, w.stopping, !w.sessions.is_empty(), w.preferred_mode)
@@ -130,12 +129,12 @@ fn run() {
             {
                 let mut w = HUB.wants.lock().unwrap();
                 w.holders.clear();
-                w.adaptive_holders.clear();
-                w.adaptive_ready = false;
+                w.physical_adaptive.clear();
                 w.linger = None;
                 w.idle_since = None;
                 super::publish(&w);
             }
+            super::physical::restore();
             if let Err(e) = restore_transaction(&mut blocker) {
                 warn!("watchdog restore transaction failed: {e:#}");
             } else {
@@ -216,19 +215,18 @@ fn run() {
             Step::Wait => {
                 // 不是这里启用的（进程启动之前就启用着）：从现在算起
                 let since = *enabled_at.get_or_insert(now);
-                if wants.isolate() && now.duration_since(since) > APPEAR {
+                if wants.privacy && now.duration_since(since) > APPEAR {
                     // 看得出是没出来，还是出来了没认出来（#50）
                     info!("displays: {}", topology::describe());
-                    if wants.privacy {
-                        fail("the virtual display didn't show up".into());
-                    } else {
-                        warn!("adaptive resolution: virtual display didn't show up, falling back to physical display");
-                        HUB.wants.lock().unwrap().adaptive_holders.clear();
-                    }
+                    fail("the virtual display didn't show up".into());
                 }
             }
             Step::Enable => {
                 info!(?mode, "enabling the virtual display");
+                // 防窥隔离前先还原物理屏临时自适应分辨率，确保拓扑快照记录原始分辨率
+                if wants.privacy {
+                    super::physical::restore();
+                }
                 persist_pre_change_snapshot(wants.privacy);
                 if let Err(e) = device::write_settings(mode) {
                     warn!("{e:#}");
@@ -244,8 +242,6 @@ fn run() {
                         warn!("{e:#}");
                         if wants.privacy {
                             fail(crate::host::capture::wire_detail(&e));
-                        } else if wants.adaptive {
-                            HUB.wants.lock().unwrap().adaptive_holders.clear();
                         }
                     }
                 }
@@ -267,21 +263,14 @@ fn run() {
             // 停用刚失败过：等着再试（要退出了也等：不然虚拟显示器就留在桌面上了）
             Step::Backoff => {}
             Step::Isolate => {
-                info!(
-                    privacy = wants.privacy,
-                    adaptive = wants.adaptive,
-                    "virtual display isolate: only the virtual display stays on the desktop"
-                );
+                info!("privacy mode: only the virtual display stays on the desktop");
+                super::physical::restore();
                 persist_pre_change_snapshot(wants.privacy);
                 // 先记下来：改到一半进程没了，下次启动按它恢复
                 if !plan.isolated {
                     if let Err(e) = device::set_isolated(true) {
                         warn!("{e:#}");
-                        if wants.privacy {
-                            fail(crate::host::capture::wire_detail(&e));
-                        } else {
-                            HUB.wants.lock().unwrap().adaptive_holders.clear();
-                        }
+                        fail(crate::host::capture::wire_detail(&e));
                         continue;
                     }
                     plan.isolated = true;
@@ -304,15 +293,10 @@ fn run() {
                 };
                 if give_up {
                     info!("displays: {}", topology::describe());
-                    if wants.privacy {
-                        fail(match r {
-                            Err(e) => crate::host::capture::wire_detail(&e),
-                            Ok(()) => "Windows keeps putting the local displays back".into(),
-                        });
-                    } else {
-                        warn!("adaptive resolution: unable to isolate virtual display, falling back");
-                        HUB.wants.lock().unwrap().adaptive_holders.clear();
-                    }
+                    fail(match r {
+                        Err(e) => crate::host::capture::wire_detail(&e),
+                        Ok(()) => "Windows keeps putting the local displays back".into(),
+                    });
                 }
             }
             Step::Prune => {
@@ -338,6 +322,11 @@ fn run() {
                             enabled_at = None;
                             applied_mode = None;
                             restore_retry_at = None;
+                            // 若退出防窥后仍有会话勾选了自适应分辨率，按物理屏原生模式接续生效
+                            let pref = HUB.wants.lock().unwrap().active_physical_adaptive();
+                            if pref.is_some() {
+                                super::physical::sync(pref);
+                            }
                             bump();
                         }
                         Err(e) => {
@@ -358,14 +347,6 @@ fn run() {
                     info!("privacy mode is on");
                 }
             }
-            let adaptive_ready = plan.isolated && step == Step::Idle && w.adaptive() && mode_set;
-            if w.adaptive_ready != adaptive_ready {
-                w.adaptive_ready = adaptive_ready;
-                if adaptive_ready {
-                    info!(?mode, "adaptive resolution virtual display is ready");
-                    bump();
-                }
-            }
             super::publish(&w);
             if stopping && step == Step::Idle {
                 break;
@@ -373,7 +354,7 @@ fn run() {
         }
         let period = if busy {
             BUSY
-        } else if wants.isolate() || wants.sessions || facts.enabled || plan.isolated {
+        } else if wants.privacy || wants.sessions || facts.enabled || plan.isolated {
             WATCH
         } else {
             IDLE
@@ -473,6 +454,7 @@ fn restore_transaction(blocker: &mut Option<Blocker>) -> anyhow::Result<()> {
 
 /// panic hook / Drop 兜底同步恢复：不依赖异步运行时与 manager 线程，直接按固定顺序恢复物理主屏并移除虚拟屏。
 pub(super) fn emergency_restore() {
+    super::physical::restore();
     if !device::usable() {
         return;
     }

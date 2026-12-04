@@ -171,6 +171,7 @@ data class Notice(
     val screen: Boolean = false,
     val input: Boolean = false,
     val active: Boolean = false,
+    val retryAfterSecs: Long = 0L,
 )
 
 /** 单个管线阶段的 P50 / P95 耗时（毫秒） */

@@ -44,19 +44,10 @@ pub(super) struct Facts {
 /// 想要什么
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Wants {
-    /// 防窥模式
+    /// 防窥模式（只有显式开启防窥模式才隔离物理显示器）
     pub privacy: bool,
-    /// 自适应分辨率（匹配控制端全屏比例与分辨率，不锁本地键鼠）
-    pub adaptive: bool,
     /// 有会话（或者最后一个会话刚结束不久）：要有显示器可看
     pub sessions: bool,
-}
-
-impl Wants {
-    /// 需要把桌面切换到虚拟显示器（防窥模式或自适应分辨率全屏）
-    pub(super) fn isolate(self) -> bool {
-        self.privacy || self.adaptive
-    }
 }
 
 /// 下一步
@@ -144,8 +135,8 @@ impl Plan {
     pub fn step(&mut self, wants: Wants, f: &Facts, now: Instant) -> Step {
         if f.physical_stale && !f.physical_active {
             let since = *self.stale_since.get_or_insert(now);
-            // 刚看到拔掉：等它稳定下来（防窥/自适应分辨率、撤下过本机显示器的照常处理）
-            if !wants.isolate()
+            // 刚看到拔掉：等它稳定下来（防窥、撤下过本机显示器的照常处理）
+            if !wants.privacy
                 && !self.isolated
                 && now.saturating_duration_since(since) < STALE_SETTLE
             {
@@ -162,7 +153,7 @@ impl Plan {
         if !f.physical_stale {
             self.pruned_at = None;
         }
-        if wants.isolate() {
+        if wants.privacy {
             self.headless = None;
             self.probing = None;
             if !f.enabled {
@@ -274,22 +265,14 @@ mod tests {
 
     const SESSION: Wants = Wants {
         privacy: false,
-        adaptive: false,
         sessions: true,
     };
     const PRIVACY: Wants = Wants {
         privacy: true,
-        adaptive: false,
-        sessions: true,
-    };
-    const ADAPTIVE: Wants = Wants {
-        privacy: false,
-        adaptive: true,
         sessions: true,
     };
     const NOBODY: Wants = Wants {
         privacy: false,
-        adaptive: false,
         sessions: false,
     };
 
@@ -534,61 +517,6 @@ mod tests {
         assert_eq!(
             p.step(SESSION, &facts(false, false, false), t0),
             Step::Enable
-        );
-    }
-
-    /// 自适应分辨率（控制端全屏）：启用并切到虚拟显示器匹配比例，关闭或断开后自动恢复实体显示器
-    #[test]
-    fn adaptive_resolution_isolates_and_restores() {
-        let mut p = Plan::default();
-        let t0 = Instant::now();
-        assert_eq!(p.step(ADAPTIVE, &facts(false, false, true), t0), Step::Enable);
-        assert_eq!(
-            p.step(
-                ADAPTIVE,
-                &Facts {
-                    enabled: true,
-                    virtual_connected: false,
-                    physical_active: true,
-                    physical_connected: vec![MONITOR],
-                    ..Default::default()
-                },
-                t0,
-            ),
-            Step::Wait
-        );
-        assert_eq!(p.step(ADAPTIVE, &facts(true, true, true), t0), Step::Isolate);
-        p.isolated = true;
-        assert_eq!(
-            p.step(
-                ADAPTIVE,
-                &Facts {
-                    enabled: true,
-                    virtual_connected: true,
-                    virtual_active: true,
-                    physical_active: false,
-                    physical_connected: vec![MONITOR],
-                    ..Default::default()
-                },
-                t0,
-            ),
-            Step::Idle
-        );
-        // 关闭自适应分辨率后恢复实体显示器并停用虚拟显示器
-        assert_eq!(
-            p.step(
-                SESSION,
-                &Facts {
-                    enabled: true,
-                    virtual_connected: true,
-                    virtual_active: true,
-                    physical_active: false,
-                    physical_connected: vec![MONITOR],
-                    ..Default::default()
-                },
-                t0,
-            ),
-            Step::Restore
         );
     }
 }

@@ -199,6 +199,12 @@
     <string name="nav_keys_desc">Back, Home and Recents below the screen when controlling a phone</string>
     <string name="local_cursor">Local cursor while dragging windows</string>
     <string name="local_cursor_desc">The other computer draws its cursor into the picture while a window is dragged or resized. On: still draw this device\'s cursor, which follows your finger with no delay. Off: show only the one in the picture</string>
+    <string name="external_pointer_to_remote">External mouse / touchpad controls remote</string>
+    <string name="external_pointer_to_remote_on">Send external mouse and POGO/Bluetooth touchpad actions to the remote computer</string>
+    <string name="external_pointer_to_remote_off">Keep external mouse and touchpad for this tablet (touchscreen still controls remote)</string>
+    <string name="external_keyboard_to_remote">Physical keyboard controls remote</string>
+    <string name="external_keyboard_to_remote_on">Send external physical keyboard directly to the remote computer (bypassing local IME)</string>
+    <string name="external_keyboard_to_remote_off">Keep external physical keyboard for this tablet\'s system input and shortcuts</string>
     <string name="reverse_wheel">Reverse mouse wheel</string>
     <string name="reverse_wheel_desc">A connected mouse\'s wheel scrolls the other way. Two-finger scrolling on the screen doesn\'t change</string>
     <string name="wheel_speed">Mouse wheel speed</string>
@@ -399,7 +405,7 @@
     <string name="auto_privacy">Auto-enable privacy mode</string>
     <string name="auto_privacy_desc">Automatically turn on privacy mode when connecting to a supported Windows or Mac host</string>
     <string name="adaptive_resolution">Adaptive resolution (fullscreen)</string>
-    <string name="adaptive_resolution_desc">Match the Windows host display to this screen\'s aspect ratio and resolution for full-screen viewing; automatically restores when disconnected</string>
+    <string name="adaptive_resolution_desc">Switch the Windows host display to the closest native aspect-ratio mode without blanking the physical screen; automatically restores when disconnected</string>
     <string name="p2p_diag_copied">P2P diagnostic copied</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
@@ -567,6 +573,7 @@
     <string name="notice_mac_no_input">The other Mac hasn\'t allowed Airhand “Accessibility”, so the keyboard and mouse can\'t be controlled</string>
     <string name="notice_mac_awdl">The other Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand\'s menu bar menu on that Mac</string>
     <string name="notice_windows_to_go">The other computer\'s Windows is marked as Windows To Go, so Windows won\'t let apps use the graphics card to encode: the picture is software-encoded, with a low frame rate. If it doesn\'t boot from a USB drive (setup tools and cloned systems often leave this mark), set PortableOperatingSystem under HKLM\\SYSTEM\\CurrentControlSet\\Control to 0 in its registry, then restart it</string>
+    <string name="notice_unlock_cooldown">Auto-unlock is paused after consecutive failures to prevent Windows account lockout. Please enter your PIN or password manually on the lock screen, or retry in about %1$d min</string>
     <string name="notice_mac_no_screen">The other Mac hasn\'t allowed Airhand “Screen &amp; System Audio Recording”: no picture and no sound</string>
 
     <!-- Problems (types, see problem.rs in Rust) -->

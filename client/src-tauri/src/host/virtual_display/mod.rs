@@ -46,6 +46,7 @@ pub(crate) mod device;
 mod mac;
 #[cfg(windows)]
 mod manager;
+mod physical;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plan;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -53,7 +54,7 @@ pub(crate) mod snapshot;
 #[cfg(windows)]
 mod topology;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -145,9 +146,8 @@ struct Wanted {
     sessions: HashSet<u64>,
     /// 打开了防窥的会话
     holders: HashSet<u64>,
-    /// 打开了自适应分辨率（匹配控制端全屏）的会话（仅 Windows 虚拟显示器可用时生效）
-    #[cfg_attr(not(windows), allow(dead_code))]
-    adaptive_holders: HashSet<u64>,
+    /// 打开了自适应分辨率的会话及最新控制端屏幕参数（仅在物理主屏原生模式切换，绝不触发防窥黑屏）
+    physical_adaptive: HashMap<u64, ClientDisplayPref>,
     /// 打开防窥的会话都结束了：接着开着，直到 [`release_privacy`]（最多到这个时刻，见模块说明）
     linger: Option<Instant>,
     /// 最后一个会话结束的时刻
@@ -170,12 +170,9 @@ struct Wanted {
     running: bool,
     /// 进程要退出了：管理线程恢复原样之后结束
     stopping: bool,
-    /// 控制端预协商或运行中更新的目标虚拟显示模式（优先于物理主屏模式）
+    /// 控制端预协商或运行中更新的目标虚拟显示模式（供防窥/补屏虚拟显示器使用）
     #[cfg_attr(not(windows), allow(dead_code))]
     preferred_mode: Option<Mode>,
-    /// 自适应分辨率虚拟显示器已就绪（切到虚拟显示器且已应用目标分辨率）
-    #[cfg_attr(not(windows), allow(dead_code))]
-    adaptive_ready: bool,
 }
 
 impl Wanted {
@@ -183,9 +180,12 @@ impl Wanted {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
     }
 
-    #[cfg(windows)]
-    fn adaptive(&self) -> bool {
-        self.usable && !self.adaptive_holders.is_empty()
+    /// 任一会话正在请求物理屏原生自适应分辨率时，返回最新参数（按最大会话 ID 取最近连入的控制端）
+    fn active_physical_adaptive(&self) -> Option<ClientDisplayPref> {
+        self.physical_adaptive
+            .iter()
+            .max_by_key(|(sid, _)| **sid)
+            .map(|(_, pref)| *pref)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -352,79 +352,91 @@ impl Lease {
         cfg!(windows) && allowed() && HUB.wants.lock().unwrap().usable
     }
 
-    /// 打开自适应分辨率（匹配控制端全屏）时本机是否会切到虚拟显示器
-    pub fn will_isolate_for_adaptive(&self) -> bool {
-        cfg!(windows) && HUB.wants.lock().unwrap().usable
-    }
-
-    /// 当前是否已经处于虚拟显示器就绪状态（供自适应分辨率首帧等待判断）
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn adaptive_ready(&self) -> bool {
-        #[cfg(windows)]
-        {
-            HUB.wants.lock().unwrap().adaptive_ready
-        }
-        #[cfg(not(windows))]
-        {
-            true
-        }
-    }
-
-    /// 设置控制端期望的虚拟显示参数（握手预协商或运行中旋转/分屏重协商）。
-    /// `apply_adaptive` 为 true 时同步生效 `pref.match_client`（握手确认之后调用，防止未确认重放切屏）。
+    /// 设置控制端期望的显示参数（握手预协商或运行中旋转/分屏重协商）。
+    /// * 防窥/补屏场景：同步更新虚拟显示器目标分辨率；
+    /// * 常规物理屏场景（`apply_adaptive == true` 且未开启防窥）：仅在物理主显示器原生支持的模式内临时切换，
+    ///   绝不关闭或隔离物理显示器。
     pub fn set_preferred_display(&self, pref: ClientDisplayPref, apply_adaptive: bool) {
-        let mut w = HUB.wants.lock().unwrap();
-        if !w.sessions.contains(&self.session_id) {
-            return;
-        }
-        let mut changed = false;
-        let next = negotiate_virtual_mode(pref, w.preferred_mode.unwrap_or_default());
-        if w.preferred_mode != Some(next) {
-            tracing::info!(
-                session_id = self.session_id,
-                mode = ?next,
-                dpi = pref.dpi,
-                match_client = pref.match_client,
-                "updated negotiated virtual display mode"
-            );
-            w.preferred_mode = Some(next);
-            changed = true;
-        }
-        if apply_adaptive {
-            let want = cfg!(windows) && w.usable && pref.match_client;
-            let had = w.adaptive_holders.contains(&self.session_id);
-            if want && !had {
-                tracing::info!(session_id = self.session_id, mode = ?next, "enabling adaptive resolution virtual display");
-                w.adaptive_holders.insert(self.session_id);
-                changed = true;
-            } else if !want && had {
-                tracing::info!(session_id = self.session_id, "disabling adaptive resolution virtual display");
-                w.adaptive_holders.remove(&self.session_id);
+        let sync_target = {
+            let mut w = HUB.wants.lock().unwrap();
+            if !w.sessions.contains(&self.session_id) {
+                return;
+            }
+            let mut changed = false;
+            let next = negotiate_virtual_mode(pref, w.preferred_mode.unwrap_or_default());
+            if w.preferred_mode != Some(next) {
+                tracing::info!(
+                    session_id = self.session_id,
+                    mode = ?next,
+                    dpi = pref.dpi,
+                    match_client = pref.match_client,
+                    "updated negotiated virtual display mode"
+                );
+                w.preferred_mode = Some(next);
                 changed = true;
             }
-        }
-        if changed {
-            w.poke();
+            let mut sync_physical = None;
+            if apply_adaptive {
+                if pref.match_client {
+                    let prev = w.physical_adaptive.insert(self.session_id, pref);
+                    if prev != Some(pref) && !w.privacy(Instant::now()) {
+                        sync_physical = Some(w.active_physical_adaptive());
+                    }
+                } else if w.physical_adaptive.remove(&self.session_id).is_some()
+                    && !w.privacy(Instant::now())
+                {
+                    sync_physical = Some(w.active_physical_adaptive());
+                }
+            }
+            if changed {
+                w.poke();
+            }
+            sync_physical
+        };
+        if let Some(target) = sync_target {
+            spawn_physical_sync(target);
         }
     }
+}
+
+/// 在独立后台线程执行物理屏原生模式切换/还原，避免阻塞 tokio 异步事件循环；变更后立即通知会话刷新显示器。
+fn spawn_physical_sync(target: Option<ClientDisplayPref>) {
+    let _ = std::thread::Builder::new()
+        .name("airhand-physical-mode".into())
+        .spawn(move || {
+            if physical::sync(target) {
+                HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
+            }
+        });
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
         let now = Instant::now();
-        let mut w = HUB.wants.lock().unwrap();
-        w.sessions.remove(&self.session_id);
-        w.adaptive_holders.remove(&self.session_id);
-        if w.holders.remove(&self.session_id) && w.holders.is_empty() {
-            // 打开防窥的都走了：接着开着，远程控制结束了才关（先锁屏，或者给断线的重连的时间，见 host::ending）
-            w.linger = Some(now + PRIVACY_HOLD_MAX);
+        let sync_target = {
+            let mut w = HUB.wants.lock().unwrap();
+            w.sessions.remove(&self.session_id);
+            let removed_adaptive = w.physical_adaptive.remove(&self.session_id).is_some();
+            if w.holders.remove(&self.session_id) && w.holders.is_empty() {
+                // 打开防窥的都走了：接着开着，远程控制结束了才关（先锁屏，或者给断线的重连的时间，见 host::ending）
+                w.linger = Some(now + PRIVACY_HOLD_MAX);
+            }
+            if w.sessions.is_empty() {
+                w.idle_since = Some(now);
+                w.preferred_mode = None;
+            }
+            let target = if removed_adaptive && !w.privacy(now) {
+                Some(w.active_physical_adaptive())
+            } else {
+                None
+            };
+            publish(&w);
+            w.poke();
+            target
+        };
+        if let Some(target) = sync_target {
+            spawn_physical_sync(target);
         }
-        if w.sessions.is_empty() {
-            w.idle_since = Some(now);
-            w.preferred_mode = None;
-        }
-        publish(&w);
-        w.poke();
     }
 }
 
@@ -557,8 +569,9 @@ pub(super) fn recover_on_start() {
     }
 }
 
-/// 进程退出：恢复原样（停用虚拟显示器、放回本机的显示器、放开键盘鼠标；macOS 撤掉补屏的虚拟显示器），最多等几秒
+/// 进程退出：恢复原样（还原物理屏临时自适应分辨率、停用虚拟显示器、放回本机的显示器、放开键盘鼠标），最多等几秒
 pub fn shutdown() {
+    physical::restore();
     let mut w = HUB.wants.lock().unwrap();
     if !w.running {
         return;

@@ -417,8 +417,16 @@ impl Desktop {
         if self.lock_sent == Some(locked) {
             return Ok(());
         }
+        let unlocked_now = self.lock_sent == Some(true) && !locked;
         self.out.send(&HostMsg::LockState { locked })?;
         self.lock_sent = Some(locked);
+        if unlocked_now {
+            // 人工或自动解锁成功后立即重置防爆破失败计数，并通知控制端撤下冷却提示
+            super::unlock::reset_failures();
+            let _ = self
+                .out
+                .send(&notice(Notice::UnlockCooldown { retry_after_secs: 0 }));
+        }
         Ok(())
     }
 
@@ -578,26 +586,22 @@ impl Desktop {
         Ok(())
     }
 
-    /// 首帧前若因防窥或自适应分辨率虚拟显示器隔离而暂缓了初始采集，在虚拟显示器就绪（或失败/超时）后拉起最终分辨率的采集与编码管线。
+    /// 首帧前若因防窥隔离而暂缓了初始采集，在虚拟显示器就绪（或失败/超时）后拉起最终分辨率的采集与编码管线。
     async fn maybe_start_deferred_view(&mut self, force: bool) -> Result<()> {
         if self.pending_privacy_view.is_none() {
             return Ok(());
         }
         let state = self.screens.privacy().map(|p| p.state);
         let ready = force
-            || if self.privacy_at_start {
-                matches!(
-                    state,
-                    Some(
-                        PrivacyState::On
-                            | PrivacyState::Failed
-                            | PrivacyState::Unavailable
-                            | PrivacyState::NotAllowed
-                    ) | None
-                )
-            } else {
-                self.screens.adaptive_ready()
-            };
+            || matches!(
+                state,
+                Some(
+                    PrivacyState::On
+                        | PrivacyState::Failed
+                        | PrivacyState::Unavailable
+                        | PrivacyState::NotAllowed
+                ) | None
+            );
         if !ready {
             return Ok(());
         }
@@ -735,15 +739,10 @@ impl Platform for Desktop {
         let defer_for_privacy = start.privacy
             && self.screens.will_isolate_for_privacy()
             && self.screens.privacy().map(|p| p.state) != Some(PrivacyState::On);
-        let defer_for_adaptive = start.display.is_some_and(|d| d.match_client)
-            && self.screens.will_isolate_for_adaptive()
-            && !self.screens.adaptive_ready();
-        if defer_for_privacy || defer_for_adaptive {
+        if defer_for_privacy {
             info!(
                 session_id = self.session_id,
-                defer_for_privacy,
-                defer_for_adaptive,
-                "deferring initial capture until virtual display stabilizes"
+                "deferring initial capture until privacy virtual display stabilizes"
             );
             self.pending_privacy_view = Some(view);
             self.privacy_defer_deadline =
@@ -841,9 +840,6 @@ impl Platform for Desktop {
             Request::DisplayPref(pref) => {
                 self.presence.confirmed(self.session_id);
                 self.screens.set_preferred_display(pref, true);
-                if !pref.match_client && !self.privacy_at_start {
-                    self.maybe_start_deferred_view(true).await?;
-                }
             }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
@@ -866,11 +862,25 @@ impl Platform for Desktop {
                 #[cfg(windows)]
                 {
                     let session_id = self.session_id;
+                    let out = self.out.clone();
                     let _ = std::thread::Builder::new()
                         .name("airhand-unlock".into())
                         .spawn(move || {
-                            let unlocked = super::unlock::run_windows_unlock(secret, submit, method);
-                            info!(session_id, unlocked, ?method, "windows unlock finished");
+                            let outcome = super::unlock::run_windows_unlock(secret, submit, method);
+                            info!(session_id, ?outcome, ?method, "windows unlock finished");
+                            match outcome {
+                                super::unlock::UnlockOutcome::Unlocked => {
+                                    let _ = out.send(&notice(Notice::UnlockCooldown {
+                                        retry_after_secs: 0,
+                                    }));
+                                }
+                                super::unlock::UnlockOutcome::RateLimited { retry_after_secs } => {
+                                    let _ = out.send(&notice(Notice::UnlockCooldown {
+                                        retry_after_secs,
+                                    }));
+                                }
+                                super::unlock::UnlockOutcome::Failed => {}
+                            }
                         });
                 }
                 #[cfg(not(windows))]

@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
@@ -326,6 +327,11 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (::view.isInitialized && isLive && view.hardwareKey(event)) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (super.dispatchGenericMotionEvent(ev)) return true
+        return ::view.isInitialized && isLive && view.handleWindowGenericMotionEvent(ev)
     }
 
     override fun onSurface(surface: Surface?) {

@@ -214,7 +214,7 @@ class Gestures(
     private var scrollLock = 0 // 0 未锁 1 纵轴锁 2 横轴锁
     private var scrollCumX = 0f
     private var scrollCumY = 0f
-    private var remotePinchCtrlDown = false
+    private var remotePinchMod: String? = null
     private var remotePinchAcc = 0f
     private var maxFingers = 0
     private var wheelAccX = 0f
@@ -651,9 +651,11 @@ class Gestures(
                             remotePinchAcc += (ln(ratio) / LN_2) * REMOTE_PINCH_WHEEL_PER_OCTAVE
                             val step = remotePinchAcc.toInt()
                             if (step != 0) {
-                                if (!remotePinchCtrlDown) {
-                                    out.key("ControlLeft", true)
-                                    remotePinchCtrlDown = true
+                                if (remotePinchMod == null) {
+                                    // macOS 使用 ⌘+滚轮，Windows/Linux 使用 Ctrl+滚轮
+                                    val mod = if (hostIsMac) "MetaLeft" else "ControlLeft"
+                                    out.key(mod, true)
+                                    remotePinchMod = mod
                                 }
                                 out.wheel(0, step)
                                 remotePinchAcc -= step
@@ -756,9 +758,9 @@ class Gestures(
     }
 
     private fun releaseRemotePinchCtrl() {
-        if (remotePinchCtrlDown) {
-            out.key("ControlLeft", false)
-            remotePinchCtrlDown = false
+        remotePinchMod?.let { mod ->
+            out.key(mod, false)
+            remotePinchMod = null
         }
         remotePinchAcc = 0f
     }

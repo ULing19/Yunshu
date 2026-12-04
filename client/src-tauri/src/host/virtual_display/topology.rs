@@ -292,6 +292,22 @@ pub(super) fn primary_mode() -> Option<Mode> {
     })
 }
 
+/// 本机物理主显示器（非虚拟显示器，坐标 `(0, 0)`）的 GDI 名称，例如 `\\.\DISPLAY1`。
+pub(super) fn primary_physical_gdi() -> Option<String> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
+    let mut displays = Displays::new();
+    cfg.paths.iter().find_map(|p| {
+        if !active(p) || displays.is_virtual(p) {
+            return None;
+        }
+        let m = source_mode(&cfg, p)?;
+        if (m.position.x, m.position.y) != (0, 0) {
+            return None;
+        }
+        source_name(p.sourceInfo.adapterId, p.sourceInfo.id)
+    })
+}
+
 /// 只留虚拟显示器在桌面上（防窥）：它已经在桌面上的接着用，不在的接上一个空着的输出，本机的显示器都撤下；
 /// 虚拟显示器从 (0, 0) 起往右排，第一个是主显示器。新接上的输出不指定分辨率，由 Windows 选（驱动的首选）
 pub(super) fn isolate() -> Result<()> {
