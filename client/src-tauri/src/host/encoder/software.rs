@@ -110,19 +110,25 @@ impl VideoEncoder for OpenH264Encoder {
             return;
         }
         self.kbps = kbps;
-        let mut info = openh264_sys2::SBitrateInfo {
+        let bps = kbps.saturating_mul(1000).min(i32::MAX as u32) as i32;
+        let max_bps = (kbps.saturating_mul(1500)).min(i32::MAX as u32) as i32;
+        let mut target_info = openh264_sys2::SBitrateInfo {
             iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
-            iBitrate: kbps.saturating_mul(1000).min(i32::MAX as u32) as i32,
+            iBitrate: bps,
+        };
+        let mut max_info = openh264_sys2::SBitrateInfo {
+            iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
+            iBitrate: max_bps,
         };
         unsafe {
             let api = self.enc.raw_api();
             api.set_option(
                 openh264_sys2::ENCODER_OPTION_BITRATE,
-                (&raw mut info).cast(),
+                (&raw mut target_info).cast(),
             );
             api.set_option(
                 openh264_sys2::ENCODER_OPTION_MAX_BITRATE,
-                (&raw mut info).cast(),
+                (&raw mut max_info).cast(),
             );
         }
     }

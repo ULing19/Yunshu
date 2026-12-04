@@ -559,6 +559,9 @@ impl MfEncoder {
                     &CODECAPI_AVEncCommonMaxBitRate,
                     VARIANT::from(bps.saturating_mul(3) / 2),
                 );
+                // 紧缩 VBV 缓冲（约 1-2 帧大小）：保证实时码率更新即时生效且无多帧突发抖动
+                let vbv_bytes = (bps / 8 / fps.max(1) as u32).saturating_mul(2).max(65_536);
+                set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(vbv_bytes));
                 set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
                 // 超长 GOP：画面静止时不编码，关键帧只在控制端请求或分辨率变化时产生
                 set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps as u32 * 600));
@@ -998,12 +1001,16 @@ impl VideoEncoder for MfEncoder {
         self.kbps = kbps;
         if let Some(api) = &self.codec_api {
             let bps = kbps.saturating_mul(1000);
+            let vbv_bytes = (bps / 8 / self.fps.max(1) as u32)
+                .saturating_mul(2)
+                .max(65_536);
             unsafe {
                 let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bps));
                 let _ = api.SetValue(
                     &CODECAPI_AVEncCommonMaxBitRate,
                     &VARIANT::from(bps.saturating_mul(3) / 2),
                 );
+                let _ = api.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(vbv_bytes));
             }
         }
     }

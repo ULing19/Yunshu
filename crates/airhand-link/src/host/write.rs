@@ -158,7 +158,23 @@ struct Target {
 /// 单个 FEC 分片等待发送缓冲的最长时间
 const FEC_WAIT: Duration = Duration::from_millis(8);
 
-/// 尝试在直连 P2P 路径上以 `datagram::VIDEO_FEC` + 微步均匀发包（Pacing）发送一帧。
+/// 根据帧分片数与链路丢包率决定 FEC 发送的突发平滑参数 `(batch_size, pace_step)`。
+///
+/// * 零丢包且中小帧（<= 32 分片，约 40 KB）：0 延迟直出，避免 Windows 定时器粒度在每帧引入 8-15ms 隐性停顿；
+/// * 大帧（关键帧/高码率帧 > 32 分片）或丢包链路（`raw_loss >= 0.5%` 且 `n > 12`）：最多拆成 2-3 个大步突发
+///   （每帧累计让出 <= 1.2ms），既平滑 Wi-Fi AP 缓冲队列，又不拉垮 60-120fps 高码率吞吐。
+fn fec_pacing_plan(shards: usize, raw_loss: f64) -> (usize, Duration) {
+    let lossy = raw_loss >= 0.005;
+    if shards <= 12 || (!lossy && shards <= 32) {
+        return (shards.max(1), Duration::ZERO);
+    }
+    let batches = if shards > 48 { 3usize } else { 2usize };
+    let batch_size = shards.div_ceil(batches).max(8);
+    let step_us = if lossy { 600u64 } else { 400u64 };
+    (batch_size, Duration::from_micros(step_us))
+}
+
+/// 尝试在直连 P2P 路径上以 `datagram::VIDEO_FEC` + 条件突发平滑（Pacing）发送一帧。
 /// 返回 `Ok(true)` 表示已发完；`Ok(false)` 表示不适用 FEC（如超过分块上限或直连不支持数据报），应回退帧流；
 /// `Err` 表示直连已断。
 async fn try_write_fec(
@@ -187,15 +203,7 @@ async fn try_write_fec(
     };
 
     let n = shards.len();
-    // 均匀 Pacing：避免一帧 30+ 个分片在 0.1ms 内灌爆校园网 Wi-Fi AP 缓冲队列造成整串连丢击穿 FEC。
-    // 把 n 个分片按每批 4 片微步均匀摊开在最多 3ms 内（单帧预算 <= 3ms，且小帧 <= 4 片 0 延迟直出）。
-    let batch_size = 4usize;
-    let batches = n.div_ceil(batch_size);
-    let pace_step = if batches > 1 {
-        Duration::from_micros(((3_000 / (batches - 1)) as u64).clamp(250, 1_000))
-    } else {
-        Duration::ZERO
-    };
+    let (batch_size, pace_step) = fec_pacing_plan(n, raw_loss);
 
     for (i, shard_plain) in shards.into_iter().enumerate() {
         let sealed = {
@@ -710,5 +718,17 @@ mod tests {
         assert_eq!(streams.abandon(1), 1);
         assert_eq!(left(&streams), [1]);
         assert_eq!(streams.abandon(1), 0);
+    }
+
+    #[test]
+    fn fec_pacing_plan_avoids_stalling_clean_lan_frames() {
+        // 零丢包 LAN 的常规帧（<= 32 分片）：0 延迟直出，不阻塞高帧率
+        assert_eq!(fec_pacing_plan(24, 0.0).1, Duration::ZERO);
+        assert_eq!(fec_pacing_plan(32, 0.0).1, Duration::ZERO);
+        // 超大关键帧或丢包链路才启用最多 2-3 批微步突发平滑
+        let (batch, step) = fec_pacing_plan(60, 0.0);
+        assert!(batch >= 16 && step <= Duration::from_micros(600));
+        let (batch_loss, step_loss) = fec_pacing_plan(24, 0.02);
+        assert!(batch_loss >= 8 && step_loss > Duration::ZERO && step_loss <= Duration::from_micros(600));
     }
 }

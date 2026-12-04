@@ -133,10 +133,6 @@ impl<const N: usize> RawBuf<N> {
         Self([0u8; N])
     }
 
-    fn as_ptr(&self) -> *const c_void {
-        self.0.as_ptr().cast()
-    }
-
     fn as_mut_ptr(&mut self) -> *mut c_void {
         self.0.as_mut_ptr().cast()
     }
@@ -787,7 +783,10 @@ impl VideoEncoder for NvencEncoder {
         reconf.write_u32(0, NV_ENC_RECONFIGURE_PARAMS_VER);
         reconf.0[8..8 + 1808].copy_from_slice(&self.init_params.0);
         // 平滑调整码率：不强制 resetEncoder / forceIDR，零画面跳变
-        let _ = unsafe { (self.api.reconfigure)(self.encoder, reconf.as_mut_ptr()) };
+        let st = unsafe { (self.api.reconfigure)(self.encoder, reconf.as_mut_ptr()) };
+        if st != NV_ENC_SUCCESS {
+            tracing::warn!(kbps, status = st, "nvEncReconfigureEncoder failed");
+        }
     }
 
     fn ltr_slots(&self) -> u8 {

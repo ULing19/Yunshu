@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use airhand_link::content_rate::ContentRate;
 use airhand_link::flow::Flow;
 use airhand_link::host::{Outbox, SendError};
+use airhand_link::rate_control::RateController;
 use airhand_link::refs::Plan;
 use airhand_proto::media::{self, FrameTiming, VideoHeader};
 use airhand_proto::session::{HostMsg, HostStats, Notice, QualitySettings};
@@ -225,11 +225,9 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut cursor_pending = false;
     let mut last_frame: Option<Arc<Frame>> = None;
     let mut pacer = Pacer::new(settings.fps);
-    // 码率估计属于会话（换显示器重建管线时接着用），画质设置里的码率是上限
-    ctrl.flow
-        .set_target(settings.bitrate_kbps, settings.adaptive);
-    // 零像素回读内容感知码率控制（静态文档/代码降码率省电省带宽，运动/输入立即满血拉起）
-    let mut content_rate = ContentRate::new(settings.bitrate_kbps);
+    // 统一码率与帧率决策器（单一真相源）：输出 { encoder_kbps, pacer_kbps, fps, adaptive }
+    let mut rate_ctrl = RateController::new(settings);
+    let mut decision = rate_ctrl.update_settings(settings, &ctrl.flow);
     let mut last_input_seq = ctrl.activity.seq();
     let mut reported_error: Option<String> = None;
     // 补画质：还要补几次、最早什么时候补、上一帧是否是静态补画质帧
@@ -241,8 +239,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut stats_since = Instant::now();
     let mut stats_frames = 0u32;
     let mut stats_capture_drops = 0u32;
-    let mut last_effective_kbps = settings.bitrate_kbps;
-    info!(stream, screen, ?settings, hdr_allowed, "encoding pipeline started");
+    info!(stream, screen, ?settings, ?decision, hdr_allowed, "encoding pipeline started");
 
     // 控制通道的队列满了（网络跟不上）就等着，直到管线被停下
     let send = |msg: &HostMsg| send_msg_cancellable(&out, &ctrl.stop, msg);
@@ -255,8 +252,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             let _ = out.send(&HostMsg::Stats(HostStats {
                 stream,
                 target_kbps: settings.bitrate_kbps,
-                encoder_kbps: last_effective_kbps,
-                target_fps: settings.fps,
+                encoder_kbps: decision.encoder_kbps,
+                target_fps: decision.fps,
                 actual_fps,
                 capture_drops: stats_capture_drops,
                 nic: ctrl.nic.clone(),
@@ -268,7 +265,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         let cur_input_seq = ctrl.activity.seq();
         if cur_input_seq != last_input_seq {
             last_input_seq = cur_input_seq;
-            content_rate.on_input_activity(Instant::now());
+            rate_ctrl.on_input_activity(Instant::now());
         }
         let v = ctrl.settings_ver.load(Ordering::Acquire);
         if v != ver {
@@ -306,16 +303,9 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             }
             sub.set_fps(settings.fps);
             pacer.set_fps(settings.fps);
-            ctrl.flow
-                .set_target(settings.bitrate_kbps, settings.adaptive);
-            content_rate.set_ceiling(settings.bitrate_kbps);
+            decision = rate_ctrl.update_settings(settings, &ctrl.flow);
             if let Some(e) = &mut enc {
-                let effective_kbps = if settings.adaptive {
-                    content_rate.effective_kbps(ctrl.flow.bitrate_kbps())
-                } else {
-                    ctrl.flow.bitrate_kbps()
-                };
-                e.set_bitrate(effective_kbps);
+                e.set_bitrate(decision.encoder_kbps);
                 // 需要重建编码器（例如换了编码格式或 HDR 开关）：用上一帧马上重建，画面静止时也立即生效，
                 // 控制端也能马上收到新的 HostMsg::Encoder（界面上显示的是实际在用的格式）
                 if let Some(f) = &last_frame
@@ -324,7 +314,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     ctrl.force_key.store(true, Ordering::Release);
                 }
             }
-            info!(?settings, "quality settings updated");
+            info!(?settings, ?decision, "quality settings updated");
         }
 
         let wait = if refine_left > 0 {
@@ -436,6 +426,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         pacer.done(if fresh { frame.captured } else { started });
 
         let mut force = ctrl.force_key.swap(false, Ordering::AcqRel);
+        decision = rate_ctrl.decide(ctrl.flow.bitrate_kbps());
         if !enc
             .as_ref()
             .is_some_and(|e| e.compatible(&frame, &settings, hdr_allowed))
@@ -444,7 +435,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             match Encoder::new(
                 &frame,
                 &settings,
-                ctrl.flow.bitrate_kbps(),
+                decision.encoder_kbps,
                 hw_failures < 3,
                 gpu_failures < 2,
                 hdr_allowed,
@@ -467,14 +458,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             }
         }
         let e = enc.as_mut().unwrap();
-        // 综合网络拥塞估计（Flow）与内容复杂度估计（ContentRate）决定当前编码码率
-        let effective_kbps = if settings.adaptive {
-            content_rate.effective_kbps(ctrl.flow.bitrate_kbps())
-        } else {
-            ctrl.flow.bitrate_kbps()
-        };
-        last_effective_kbps = effective_kbps;
-        e.set_bitrate(effective_kbps);
+        // 单一真相源（RateController）：自适应开启取 min(net, content, cap)；关闭则锁定用户目标码率
+        e.set_bitrate(decision.encoder_kbps);
         // 参考帧：控制端等不到帧时从它有的长期参考帧恢复（做不到就编关键帧），平时隔一阵标一个长期参考帧
         let plan = ctrl.flow.plan(e.ltr_slots());
         force |= plan.key;
@@ -514,12 +499,11 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     break;
                 }
                 stats_frames = stats_frames.saturating_add(1);
-                content_rate.on_frame(
+                rate_ctrl.on_encoded_frame(
                     ef.data.len(),
                     ef.avg_qp,
                     ef.key,
                     ctrl.flow.bitrate_kbps(),
-                    settings.fps,
                     encode_end,
                 );
                 let size = media::MAX_HEADER_LEN + ef.data.len();

@@ -62,6 +62,8 @@ mod problem;
 #[cfg(feature = "client")]
 mod queue;
 #[cfg(feature = "client")]
+pub mod rate_control;
+#[cfg(feature = "client")]
 pub mod refs;
 #[cfg(feature = "client")]
 pub mod secure;

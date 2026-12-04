@@ -514,6 +514,7 @@ mod tests {
             view: Vec::new(),
             privacy: false,
             caps: 0,
+            display: None,
         }
     }
 
@@ -688,6 +689,7 @@ mod tests {
                     view: Vec::new(),
                     privacy: false,
                     caps: 0,
+                    display: None,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

@@ -404,11 +404,19 @@ impl FlowState {
             .is_some_and(|f| f.at.elapsed() > ACK_TIMEOUT)
     }
 
-    /// 在途字节的上限：码率 × (基础 RTT + [`QUEUE_ALLOWANCE_MS`])
+    /// 在途字节的上限：码率 × (基础 RTT + [`QUEUE_ALLOWANCE_MS`])。
+    ///
+    /// 关闭自适应时严格以用户设定的 `rate.target` 计算预算，避免短暂抖动或丢包把估测码率压低后
+    /// 通过 `wait_window` 反向限流、拉垮固定码率与帧率。
     pub fn window_bytes(&self) -> usize {
         let rtt = self.min_rtt.get().unwrap_or(DEFAULT_RTT_MS);
+        let budget_kbps = if self.adaptive {
+            self.rate.estimate
+        } else {
+            self.rate.target as f64
+        };
         // kbps × ms / 8 = 字节
-        let bytes = self.rate.estimate * (rtt + QUEUE_ALLOWANCE_MS) / 8.0;
+        let bytes = budget_kbps * (rtt + QUEUE_ALLOWANCE_MS) / 8.0;
         (bytes as usize).clamp(MIN_WINDOW_BYTES, MAX_INFLIGHT_BYTES)
     }
 
@@ -747,6 +755,16 @@ impl Flow {
     /// 见 [`FlowState::bitrate_kbps`]
     pub fn bitrate_kbps(&self) -> u32 {
         self.state.lock().unwrap().bitrate_kbps()
+    }
+
+    /// 用户设定的目标码率（kbps）
+    pub fn target_kbps(&self) -> u32 {
+        self.state.lock().unwrap().rate.target
+    }
+
+    /// 当前是否开启自适应码率
+    pub fn is_adaptive(&self) -> bool {
+        self.state.lock().unwrap().adaptive
     }
 
     /// 见 [`FlowState::feedback`]
@@ -1300,20 +1318,51 @@ mod tests {
         assert!(r.applied > 2500, "{}", r.applied);
     }
 
-    /// 不自适应：编码器一直用画质设置里的码率，在途字节照样按估计值限：少发几帧，排队不会越积越多。
-    /// 码率变了从新的码率开始估计；只打开 / 关掉自适应时接着用现在的估计
+    /// 关闭自适应：编码器与在途窗口均严格按用户设定的目标码率工作，短暂抖动/丢包绝不限流降帧；
+    /// 重新打开自适应后立即切回网络估测；码率目标变化时重置估测。
     #[test]
     fn fixed_bitrate() {
         let mut s = Sim::new(8000, Link::new(2000.0, 20.0));
         s.f.set_target(8000, false);
         s.run(5.0);
         assert_eq!(s.f.bitrate_kbps(), 8000);
-        // 一帧要传 67 ms：最多排在一帧后面
-        assert!(s.worst_queue() < 70.0, "{}", s.worst_queue());
+        // 在途窗口按用户目标 8000 kbps 计算，不被降速后的网络估测（< 3000 kbps）压扁
+        let fixed_window = s.f.window_bytes();
         s.f.set_target(8000, true);
         assert!(s.f.bitrate_kbps() < 3000, "{}", s.f.bitrate_kbps());
+        let adaptive_window = s.f.window_bytes();
+        assert!(
+            fixed_window > adaptive_window * 2,
+            "fixed window {fixed_window} should not be throttled down to adaptive window {adaptive_window}"
+        );
         s.f.set_target(1000, true);
         assert_eq!(s.f.bitrate_kbps(), 1000);
+    }
+
+    /// 关闭自适应 + 足够带宽 + 丢包/抖动冲击：保持稳定目标码率与满帧率不掉帧
+    #[test]
+    fn fixed_bitrate_holds_target_and_fps_under_jitter_and_loss() {
+        let mut s = Sim::new(30_000, Link::new(100_000.0, 10.0));
+        s.f.set_target(30_000, false);
+        s.run(1.0);
+        // 注入高丢包报告（若是自适应会直接砍码率）
+        let t = s.at(s.now);
+        s.f.feedback(
+            VideoReport {
+                frames: 60,
+                stalled: 20,
+                fec_recovered: 0,
+                raw_shards_recv: 100,
+                raw_shards_lost: 25,
+            },
+            t,
+        );
+        let before = s.seq;
+        s.run(2.0);
+        let sent = s.seq - before;
+        assert_eq!(s.f.bitrate_kbps(), 30_000);
+        // 2 秒 @ 60fps 应稳定发出约 120 帧，不被窗口限流砍半
+        assert!(sent >= 115, "fixed bitrate dropped fps under loss: sent={sent}");
     }
 
     /// 往上加的时候不是每一点变化都交给编码器
