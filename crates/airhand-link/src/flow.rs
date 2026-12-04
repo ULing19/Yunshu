@@ -425,6 +425,38 @@ impl FlowState {
         self.blocked = true;
     }
 
+    /// 单帧在途租约上限：远大于正常 RTT 抖动，但远小于 20s 的会话级 ACK_TIMEOUT
+    fn pending_lease(&self) -> Duration {
+        let srtt_ms = if self.srtt_ms > 0.0 {
+            self.srtt_ms
+        } else {
+            DEFAULT_RTT_MS
+        };
+        let ms = (srtt_ms * 4.0).clamp(600.0, 2000.0) as u64;
+        Duration::from_millis(ms)
+    }
+
+    /// 驱逐超过租约仍未收到 ACK 的僵尸在途帧，打破 wait_window / wait_room 死锁。
+    /// 返回 true 表示发生过驱逐（调用方应触发关键帧恢复）。
+    pub fn prune_expired(&mut self, now: Instant) -> bool {
+        let lease = self.pending_lease();
+        let mut pruned = false;
+        while self
+            .pending
+            .front()
+            .is_some_and(|f| now.saturating_duration_since(f.at) > lease)
+        {
+            if let Some(f) = self.pending.pop_front() {
+                self.pending_bytes = self.pending_bytes.saturating_sub(f.bytes);
+                pruned = true;
+            }
+        }
+        if pruned {
+            self.note_blocked();
+        }
+        pruned
+    }
+
     /// 能不能再发编码器出的 `bytes` 字节的一帧。没有在途的帧时总能发
     pub fn can_send(&self, bytes: usize) -> bool {
         self.pending.is_empty()
@@ -725,6 +757,15 @@ impl Flow {
     pub fn wait_room(&self, bytes: usize, stop: &AtomicBool, timeout: Duration) -> bool {
         self.wait_until(stop, timeout, |s| s.can_send(bytes))
     }
+    /// 驱逐超时僵尸帧并唤醒等待线程；返回 true 表示需要强制关键帧恢复
+    pub fn prune_expired(&self) -> bool {
+        let pruned = self.state.lock().unwrap().prune_expired(Instant::now());
+        if pruned {
+            self.cv.notify_all();
+        }
+        pruned
+    }
+
     fn wait_until(
         &self,
         stop: &AtomicBool,
@@ -732,15 +773,19 @@ impl Flow {
         ready: impl Fn(&FlowState) -> bool,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
+        state.prune_expired(Instant::now());
         if !ready(&state) {
             state.note_blocked();
         }
-        let (state, _) = self
+        let (mut state, _) = self
             .cv
             .wait_timeout_while(state, timeout, |s| {
                 !ready(s) && !stop.load(Ordering::Acquire)
             })
             .unwrap();
+        if !ready(&state) {
+            state.prune_expired(Instant::now());
+        }
         !stop.load(Ordering::Acquire) && ready(&state)
     }
     pub fn ack_stalled(&self) -> bool {

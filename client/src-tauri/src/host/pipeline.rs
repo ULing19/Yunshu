@@ -406,6 +406,30 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             if ctrl.stop.load(Ordering::Acquire) {
                 return;
             }
+            if ctrl.flow.prune_expired() {
+                ctrl.force_key.store(true, Ordering::Release);
+            }
+            if stats_since.elapsed() >= Duration::from_secs(1) {
+                let actual_fps = stats_frames as f32 / stats_since.elapsed().as_secs_f32().max(0.001);
+                let _ = out.send(&HostMsg::Stats(HostStats {
+                    stream,
+                    target_kbps: settings.bitrate_kbps,
+                    encoder_kbps: decision.encoder_kbps,
+                    target_fps: decision.fps,
+                    actual_fps,
+                    capture_drops: stats_capture_drops,
+                    nic: ctrl.nic.clone(),
+                }));
+                stats_since = Instant::now();
+                stats_frames = 0;
+                stats_capture_drops = 0;
+            }
+            if ctrl.settings_ver.load(Ordering::Acquire) != ver {
+                break;
+            }
+        }
+        if ctrl.settings_ver.load(Ordering::Acquire) != ver {
+            continue;
         }
         // 取等待期间到达的最新一帧；没有的话重新编码上一帧（关键帧、补画质）
         let (frame, fresh) = match slot.try_newer(frame_seq, draw) {
@@ -519,6 +543,24 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 {
                     if ctrl.stop.load(Ordering::Acquire) {
                         return;
+                    }
+                    if ctrl.flow.prune_expired() {
+                        ctrl.force_key.store(true, Ordering::Release);
+                    }
+                    if stats_since.elapsed() >= Duration::from_secs(1) {
+                        let actual_fps = stats_frames as f32 / stats_since.elapsed().as_secs_f32().max(0.001);
+                        let _ = out.send(&HostMsg::Stats(HostStats {
+                            stream,
+                            target_kbps: settings.bitrate_kbps,
+                            encoder_kbps: decision.encoder_kbps,
+                            target_fps: decision.fps,
+                            actual_fps,
+                            capture_drops: stats_capture_drops,
+                            nic: ctrl.nic.clone(),
+                        }));
+                        stats_since = Instant::now();
+                        stats_frames = 0;
+                        stats_capture_drops = 0;
                     }
                 }
                 let (seq, reference) = ctrl.flow.sent_frame(size, ef.key, plan, ef.ltr);

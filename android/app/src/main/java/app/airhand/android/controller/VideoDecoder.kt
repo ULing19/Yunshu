@@ -252,8 +252,8 @@ class VideoDecoder(
         pendingBytes += p.length
         if (sync.enabled) {
             sync.onVideo(p.ptsUs, now, decodeAvgNs)
-            p.ack()
         }
+        p.ack()
         feed()
     }
 
