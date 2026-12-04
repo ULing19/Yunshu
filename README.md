@@ -183,6 +183,16 @@ See [Security](docs/security.md) for details.
 
 How to run the tests, the debugging tools and the project conventions (protocol versions, UI strings…) are in [Development](docs/development.md).
 
+## Contributors
+
+Thanks to everyone who has contributed to this project:
+
+- [@sqlpxc](https://github.com/sqlpxc) — Upstream Airhand author
+- [@learning-kai](https://github.com/learning-kai) — P2P edition maintainer
+- [@ULing19](https://github.com/ULing19) — P2P / Android tablet touchpad & keyboard routing, AV1 stability, native adaptive resolution, Windows lock-screen unlock & security hardening
+
+See the full [Contributors](https://github.com/learning-kai/airhand/graphs/contributors) list on GitHub.
+
 ## License
 
 [MIT](LICENSE)

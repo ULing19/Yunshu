@@ -183,6 +183,16 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose 
 
 怎么跑测试、调试工具和项目约定（协议版本、界面文案等）见[开发](docs/development.zh-CN.md)。
 
+## 贡献者
+
+感谢所有参与本项目的贡献者：
+
+- [@sqlpxc](https://github.com/sqlpxc) — Airhand 上游原作者
+- [@learning-kai](https://github.com/learning-kai) — P2P 版维护者
+- [@ULing19](https://github.com/ULing19) — Android 平板触控板与外接键鼠适配、AV1 稳定性修复、物理屏原生自适应分辨率、Windows 锁屏远程解锁与安全防爆破加固
+
+完整列表见 GitHub [Contributors](https://github.com/learning-kai/airhand/graphs/contributors)。
+
 ## 许可证
 
 [MIT](LICENSE)
