@@ -831,7 +831,8 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
             let mut guard = active_room().lock().unwrap();
             if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
                 r.ws_connected = false;
-                r.out_tx = None;
+                r.ctrl_tx = None;
+                r.data_tx = None;
                 r.status_text = "正在重连中继…".into();
             }
             emit_snapshot();
