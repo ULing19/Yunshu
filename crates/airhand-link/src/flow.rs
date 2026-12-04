@@ -486,6 +486,16 @@ impl FlowState {
             self.acked = self.sent;
         }
     }
+
+    /// 画面换路并注入新路径已测得的基准 RTT（毫秒），避免切换瞬间因无样本退回 `DEFAULT_RTT_MS` 造成在途窗口震荡
+    pub fn path_changed_with_rtt(&mut self, lost: bool, initial_rtt_ms: Option<f64>) {
+        self.path_changed(lost);
+        if let Some(rtt) = initial_rtt_ms.filter(|r| r.is_finite() && *r > 0.0) {
+            let clamped = rtt.clamp(1.0, 2000.0);
+            self.min_rtt.push(clamped, Instant::now());
+            self.srtt_ms = clamped;
+        }
+    }
 }
 
 /// 码率控制收到的信号（见模块说明）
@@ -745,6 +755,15 @@ impl Flow {
     /// 见 [`FlowState::path_changed`]
     pub fn path_changed(&self, lost: bool) {
         self.state.lock().unwrap().path_changed(lost);
+        self.cv.notify_all();
+    }
+
+    /// 见 [`FlowState::path_changed_with_rtt`]
+    pub fn path_changed_with_rtt(&self, lost: bool, initial_rtt_ms: Option<f64>) {
+        self.state
+            .lock()
+            .unwrap()
+            .path_changed_with_rtt(lost, initial_rtt_ms);
         self.cv.notify_all();
     }
     /// 见 [`FlowState::set_target`]

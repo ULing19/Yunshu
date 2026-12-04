@@ -47,6 +47,12 @@ pub trait Acks: Send + Sync + 'static {
         let _ = lost;
     }
 
+    /// 画面换路并附带新路径已测得的基准 RTT（毫秒）
+    fn path_changed_with_rtt(&self, lost: bool, initial_rtt_ms: Option<f64>) {
+        let _ = initial_rtt_ms;
+        self.path_changed(lost);
+    }
+
     /// 控制端等不到第 `stream` 路的帧了（`ControllerDatagram::Lost`，见 `airhand_proto::session` 的"帧流"）：
     /// 它交给解码器的最后一帧是 `decoded`。返回 `true`：这一路这之后在途的帧作废了（下一帧从控制端有的帧恢复），
     /// 它们的帧流放弃掉；`false`：什么也不做（恢复帧已经在路上了；恢复只能编关键帧、等不到的帧还会重传、
@@ -98,6 +104,12 @@ impl Acks for Flows {
     fn path_changed(&self, lost: bool) {
         for f in self.iter() {
             f.path_changed(lost);
+        }
+    }
+
+    fn path_changed_with_rtt(&self, lost: bool, initial_rtt_ms: Option<f64>) {
+        for f in self.iter() {
+            f.path_changed_with_rtt(lost, initial_rtt_ms);
         }
     }
 

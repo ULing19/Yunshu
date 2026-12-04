@@ -551,7 +551,14 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 direct_ms = ?sel.rtt(Via::Direct),
                 "video and audio switch paths"
             );
-            apply(s, sw);
+            // 主动切往直连前发送短促预热探测，提前激活直连 QUIC pacing 与 RTT 估计
+            if sw.to == Via::Direct && !sw.lost {
+                for _ in 0..3 {
+                    s.datagrams
+                        .send_on(Via::Direct, &HostDatagram::Probe { t: now_us() });
+                }
+            }
+            apply(s, sw, sel.rtt(sw.to));
         }
     }
     if sel.media() == Via::Direct {
@@ -561,6 +568,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 to: Via::Relay,
                 lost: true,
             },
+            sel.rtt(Via::Relay),
         );
     }
     s.paths.detach();
@@ -568,12 +576,21 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     true
 }
 
-/// 换路：画面、声音的写任务下一帧走新的路，告诉平台的码率控制（新的路时延不一样；断了的话在途的帧不会确认了），
-/// 断了的话要一个关键帧（接收端不再等断在直连上的帧）
-fn apply(s: &Session, sw: Switch) {
-    s.paths.set_media(sw.to);
+/// 主动软切换的双路重叠窗口时长：消除跨路径时延差导致的乱序憋帧与冷启动微顿
+const OVERLAP_DURATION: Duration = Duration::from_millis(300);
+
+/// 换路：
+/// * 计划内平滑换路（`!sw.lost`）进入 300ms 软切换重叠期（双路同发、接收端去重）；
+/// * 直连异常断开（`sw.lost`）立即切回中转并触发关键帧兜底；
+/// * 同时把新路径已测得的基准 RTT 注入 `Acks`，避免在途窗口瞬时震荡。
+fn apply(s: &Session, sw: Switch, target_rtt_ms: Option<f64>) {
+    if sw.lost {
+        s.paths.set_media(sw.to);
+    } else {
+        s.paths.start_overlap(sw.to, OVERLAP_DURATION);
+    }
     if let Some(acks) = s.acks.get() {
-        acks.path_changed(sw.lost);
+        acks.path_changed_with_rtt(sw.lost, target_rtt_ms);
     }
     if sw.lost
         && let Some(tx) = s.keyframe.upgrade()

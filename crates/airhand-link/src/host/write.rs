@@ -266,11 +266,13 @@ async fn write_frames(
             frame
         };
         let seq = h.seq;
-        if let Some(conn) = paths.media() {
+        let (direct, also_relay) = paths.media_plan();
+        // 非重叠期的纯直连模式：优先走 RS-FEC 无重传数据报
+        if let Some(conn) = direct.as_ref().filter(|_| !also_relay) {
             if fec_enabled {
                 let loss = f32::from_bits(raw_loss.load(Ordering::Relaxed)) as f64;
                 match try_write_fec(
-                    &conn,
+                    conn,
                     session_id,
                     stream,
                     seq,
@@ -285,13 +287,14 @@ async fn write_frames(
                     Ok(false) => {}
                     Err(e) => {
                         debug!(stream, "writing VIDEO_FEC to the direct path failed: {e:#}");
-                        paths.report_broken(&conn);
+                        paths.report_broken(conn);
                     }
                 }
             }
         }
         let sealed = seal(frame, &mut sealer)?;
-        if let Some(conn) = paths.media() {
+        let mut sent_direct = false;
+        if let Some(conn) = direct {
             // 开流、写这一帧加起来最多等这么久：直连卡住了就改从中转发，不先在开流上等好几秒
             let deadline = Instant::now() + DIRECT_WRITE_TIMEOUT;
             let written = async {
@@ -306,7 +309,10 @@ async fn write_frames(
             match written.await {
                 Ok(s) => {
                     streams.add(seq, s);
-                    continue;
+                    sent_direct = true;
+                    if !also_relay {
+                        continue;
+                    }
                 }
                 Err(e) => {
                     debug!(stream, "writing video to the direct path failed: {e:#}");
@@ -314,11 +320,14 @@ async fn write_frames(
                 }
             }
         }
-        let mut s = open_lane(paths.relay(), session_id, lane).await?;
-        match write_frame(&mut s, sealed, Instant::now() + WRITE_TIMEOUT).await {
-            Ok(()) => streams.add(seq, s),
-            Err(e) if paths.relay().close_reason().is_some() => return Err(e),
-            Err(e) => debug!(stream, seq, "a video frame couldn't be written: {e:#}"),
+        // 纯中转、直连写入失败回退、或 300ms 软切换重叠期：同时向中转发一份（同一密文计数，接收端去重）
+        if !sent_direct || also_relay {
+            let mut s = open_lane(paths.relay(), session_id, lane).await?;
+            match write_frame(&mut s, sealed, Instant::now() + WRITE_TIMEOUT).await {
+                Ok(()) => streams.add(seq, s),
+                Err(e) if paths.relay().close_reason().is_some() => return Err(e),
+                Err(e) => debug!(stream, seq, "a video frame couldn't be written: {e:#}"),
+            }
         }
     }
     Ok(())
@@ -358,14 +367,18 @@ async fn write_audio(
             debug!(len, "dropped an audio packet too large for a datagram");
             continue;
         };
-        let direct = paths.media();
-        let conn = direct.as_ref().unwrap_or(paths.relay());
-        let d = sealer.seal_datagram(session_id, datagram::AUDIO, &plain)?;
-        match send_datagram(conn, Bytes::from(d), AUDIO_WAIT).await {
+        // 声音带宽极小：直连通着时双路镜像发送（同一密文计数，接收端防重放窗口自动去重），
+        // 避免中转 ⇄ 直连切换或直连瞬断时出现音频爆音/断层。
+        let d = Bytes::from(sealer.seal_datagram(session_id, datagram::AUDIO, &plain)?);
+        if let Some(direct) = paths.direct() {
+            if let Err(e) = send_datagram(&direct, d.clone(), AUDIO_WAIT).await {
+                debug!("dropped an audio packet on direct path: {e}");
+            }
+        }
+        match send_datagram(paths.relay(), d, AUDIO_WAIT).await {
             Ok(()) => {}
-            Err(SendDatagramError::ConnectionLost(e)) if direct.is_none() => return Err(e.into()),
-            // 直连断了（直连任务会把路改回中转）、发送缓冲满了：这一包丢了就丢了
-            Err(e) => debug!("dropped an audio packet: {e}"),
+            Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
+            Err(e) => debug!("dropped an audio packet on relay path: {e}"),
         }
     }
     Ok(())

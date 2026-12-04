@@ -12,7 +12,7 @@
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_proto::minicbor::Encode;
 use bytes::Bytes;
@@ -56,11 +56,23 @@ struct Shared {
     broken: watch::Sender<u64>,
 }
 
+/// 媒体（画面、声音）发送路径计划
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaPlan {
+    /// 仅走中转
+    #[default]
+    RelayOnly,
+    /// 软切换重叠期：在 `until` 之前同时发直连和中转（接收端去重），到期后切至 `target`
+    Overlap { until: Instant, target: Via },
+    /// 仅走直连
+    Direct,
+}
+
 #[derive(Default)]
 struct State {
     direct: Option<Direct>,
-    /// 画面、声音走直连
-    media_direct: bool,
+    /// 画面、声音发送计划
+    plan: MediaPlan,
 }
 
 struct Direct {
@@ -91,9 +103,39 @@ impl Paths {
 
     /// 画面、声音现在走的直连；`None`：走中转
     pub fn media(&self) -> Option<Connection> {
-        let st = self.0.state.lock().unwrap();
-        let direct = st.direct.as_ref().filter(|_| st.media_direct);
-        direct.map(|d| d.conn.clone())
+        self.media_plan().0
+    }
+
+    /// 画面、声音当前的双路发送计划：`(直连连接, 是否同时发中转)`。
+    /// * `RelayOnly` -> `(None, true)`
+    /// * `Overlap`（未过期）-> `(Some(direct), true)`，到期后自动收敛到 `target`
+    /// * `Direct` -> `(Some(direct), false)`
+    pub(crate) fn media_plan(&self) -> (Option<Connection>, bool) {
+        let mut st = self.0.state.lock().unwrap();
+        let Some(direct) = st.direct.as_ref().map(|d| d.conn.clone()) else {
+            st.plan = MediaPlan::RelayOnly;
+            return (None, true);
+        };
+        match st.plan {
+            MediaPlan::RelayOnly => (None, true),
+            MediaPlan::Direct => (Some(direct), false),
+            MediaPlan::Overlap { until, target } => {
+                if Instant::now() < until {
+                    (Some(direct), true)
+                } else {
+                    st.plan = if target == Via::Direct {
+                        MediaPlan::Direct
+                    } else {
+                        MediaPlan::RelayOnly
+                    };
+                    if target == Via::Direct {
+                        (Some(direct), false)
+                    } else {
+                        (None, true)
+                    }
+                }
+            }
+        }
     }
 
     /// 直连通了：从现在起控制通道的每一帧也写进 `control`（本端在直连上开的控制通道），控制数据报也从 `conn` 发；
@@ -109,7 +151,7 @@ impl Paths {
                 conn,
                 control: Some(tx),
             }),
-            media_direct: false,
+            plan: MediaPlan::RelayOnly,
         };
         async move {
             while let Some(b) = rx.recv().await {
@@ -126,10 +168,31 @@ impl Paths {
         *self.0.state.lock().unwrap() = State::default();
     }
 
-    /// 画面、声音换到 `via` 上（直连没通时只能是中转）
+    /// 画面、声音立即换到 `via` 上（直连没通时只能是中转）
     pub(crate) fn set_media(&self, via: Via) {
         let mut st = self.0.state.lock().unwrap();
-        st.media_direct = via == Via::Direct && st.direct.is_some();
+        st.plan = if via == Via::Direct && st.direct.is_some() {
+            MediaPlan::Direct
+        } else {
+            MediaPlan::RelayOnly
+        };
+    }
+
+    /// 进入软切换重叠期：在 `duration` 内同时发直连和中转，结束后自动收敛到 `target`
+    pub(crate) fn start_overlap(&self, target: Via, duration: Duration) {
+        let mut st = self.0.state.lock().unwrap();
+        if st.direct.is_some() && !duration.is_zero() {
+            st.plan = MediaPlan::Overlap {
+                until: Instant::now() + duration,
+                target,
+            };
+        } else {
+            st.plan = if target == Via::Direct && st.direct.is_some() {
+                MediaPlan::Direct
+            } else {
+                MediaPlan::RelayOnly
+            };
+        }
     }
 
     /// 控制通道的写任务每加密一帧就调用一次（`sealed`：带长度前缀的密文）：直连通着的话也从直连发一份。
@@ -219,5 +282,39 @@ impl DatagramSender {
             .inspect_err(|e| debug!("can't seal a control datagram: {e:#}"))
             .ok()
             .map(Bytes::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::quic_pair;
+
+    #[tokio::test]
+    async fn overlap_mirrors_then_converges_to_target() {
+        let (relay, _) = quic_pair().await;
+        let (direct, _) = quic_pair().await;
+        let ctl = direct.open_uni().await.unwrap();
+        let paths = Paths::new(relay);
+        let _task = paths.attach(direct, ctl);
+
+        assert!(paths.media_plan().0.is_none());
+        assert!(paths.media_plan().1);
+
+        paths.start_overlap(Via::Direct, Duration::from_millis(40));
+        let (d, r) = paths.media_plan();
+        assert!(d.is_some() && r, "during overlap both direct and relay should be active");
+
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        let (d, r) = paths.media_plan();
+        assert!(d.is_some() && !r, "after overlap expires should converge to Direct only");
+
+        paths.start_overlap(Via::Relay, Duration::from_millis(40));
+        let (d, r) = paths.media_plan();
+        assert!(d.is_some() && r);
+
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        let (d, r) = paths.media_plan();
+        assert!(d.is_none() && r, "after overlap expires should converge to Relay only");
     }
 }
