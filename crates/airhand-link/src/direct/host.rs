@@ -525,7 +525,10 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 let probe = HostDatagram::Probe { t: now_us() };
                 s.datagrams.send_on(Via::Relay, &probe);
                 s.datagrams.send_on(Via::Direct, &probe);
-                if let (Some(d_rtt), Some(r_rtt)) = (sel.rtt(Via::Direct), sel.rtt(Via::Relay)) {
+                if let (Some(d_rtt), Some(r_rtt)) = (
+                    sel.latest_rtt(Via::Direct).or_else(|| sel.rtt(Via::Direct)),
+                    sel.latest_rtt(Via::Relay).or_else(|| sel.rtt(Via::Relay)),
+                ) {
                     let bd = *base_direct_ms.get_or_insert(d_rtt);
                     let br = *base_relay_ms.get_or_insert(r_rtt);
                     if d_rtt < bd {

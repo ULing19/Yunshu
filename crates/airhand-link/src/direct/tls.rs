@@ -29,7 +29,7 @@ pub(crate) fn transport() -> TransportConfig {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(256));
-    t.max_idle_timeout(Some(Duration::from_secs(10).try_into().unwrap()));
+    t.max_idle_timeout(Some(Duration::from_secs(15).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(1)));
     t.initial_rtt(Duration::from_millis(50));
     t.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));

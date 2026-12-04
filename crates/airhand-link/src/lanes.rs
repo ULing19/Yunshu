@@ -43,8 +43,8 @@ pub type LaneStreams = mpsc::UnboundedReceiver<LaneStream>;
 
 /// 每个会话最多排着这么多个还没交出去的声音数据报。再多就丢：本来就可能丢
 const AUDIO_QUEUE: usize = 16;
-/// 控制数据报（确认每秒可能有上百个，直连通着时每个来两份，还有两条路上的探测和回声）
-const CONTROL_QUEUE: usize = 64;
+/// 控制数据报（120fps 双路确认每秒可达 240+ 个，再加上探测和回声，留足队列防挤丢 Echo）
+const CONTROL_QUEUE: usize = 256;
 /// 键鼠高优数据报信箱（120/240Hz 触控/外接鼠标高频采样 + 双路竞速）
 const INPUT_QUEUE: usize = 256;
 /// 视频 FEC 分片数据报信箱（120fps 高码率突发分片）

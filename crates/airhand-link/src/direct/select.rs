@@ -28,16 +28,25 @@ const MIN_SAMPLES: usize = 3;
 /// 直连比中转慢不超过这么多（毫秒）也走直连（跨运营商直连虽可能比同城 BGP 中转多 30–70ms，但带宽远大于小水管自建中转）
 pub const PREFER_DIRECT_MS: f64 = 80.0;
 /// 直连一直不比中转慢这么久才换过去（第一次除外）
-pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
+pub const SWITCH_AFTER: Duration = Duration::from_secs(3);
 /// 中转一直明显更快这么久才换回中转
-pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(3);
-/// 直连出过问题之后这么久不换回去
+pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(5);
+/// 直连首次出问题之后这么久不换回去；若短时间内连续掉直连，则按 [`HOLD_BACKOFF`] 指数退避防抖
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
+const HOLD_BACKOFF: [Duration; 4] = [
+    HOLD_AFTER_LOSS,
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+/// 在直连上连续稳定运行超过这么久，重置连续掉线退避计数
+const STABLE_DIRECT_RESET: Duration = Duration::from_secs(30);
 
-/// 一条路这么久没有回声就算断了：至少 1 秒，往返时延长的路按 4 个往返算
+/// 一条路这么久没有回声就算断了：至少 2.5 秒（约 10 轮探测，过滤 Wi-Fi 信道扫描与突发抖动），
+/// 往返时延长的路按 6 个往返算，上限 6 秒保证故障时及时切回中转
 pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     let rtt = Duration::from_secs_f64(rtt_ms.unwrap_or(0.0) / 1000.0);
-    (rtt * 4).max(Duration::from_secs(1))
+    (rtt * 6).clamp(Duration::from_millis(2500), Duration::from_secs(6))
 }
 
 /// 中转要比直连快这么多（毫秒）才换回去：至少 120 ms，或者中转往返时延的 50%
@@ -76,6 +85,11 @@ impl Path {
         self.rtts.iter().copied().reduce(f64::min)
     }
 
+    /// 最近一次探测的瞬时往返时延（毫秒），用于实时感知单路拥塞劣化（如中转被打满）
+    fn latest_rtt(&self) -> Option<f64> {
+        self.rtts.back().copied()
+    }
+
     /// 最近有回声
     fn alive(&self, now: Instant) -> bool {
         self.last
@@ -94,6 +108,10 @@ pub struct Selector {
     hold_until: Option<Instant>,
     /// 走过直连了（第一次换过去不用等）
     used_direct: bool,
+    /// 当前这次切入直连的时刻（稳定满 [`STABLE_DIRECT_RESET`] 后复位退避）
+    direct_since: Option<Instant>,
+    /// 连续非正常掉直连次数（用于指数退避防抖，防止每 5 秒反复横跳）
+    loss_streak: usize,
 }
 
 impl Default for Selector {
@@ -105,6 +123,8 @@ impl Default for Selector {
             better_since: None,
             hold_until: None,
             used_direct: false,
+            direct_since: None,
+            loss_streak: 0,
         }
     }
 }
@@ -120,11 +140,29 @@ impl Selector {
         self.path(via).rtt()
     }
 
+    /// 一条路最近一次探测的瞬时往返时延（毫秒），供 SBD 熔断器实时感知劣化
+    pub fn latest_rtt(&self, via: Via) -> Option<f64> {
+        self.path(via).latest_rtt()
+    }
+
     fn path(&self, via: Via) -> &Path {
         match via {
             Via::Relay => &self.relay,
             Via::Direct => &self.direct,
         }
+    }
+
+    fn note_loss(&mut self, now: Instant) {
+        if self
+            .direct_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= STABLE_DIRECT_RESET)
+        {
+            self.loss_streak = 0;
+        }
+        let hold = HOLD_BACKOFF[self.loss_streak.min(HOLD_BACKOFF.len() - 1)];
+        self.loss_streak = self.loss_streak.saturating_add(1);
+        self.direct_since = None;
+        self.hold_until = Some(now + hold);
     }
 
     /// `via` 上的探测弹回来了，用了 `rtt_ms`
@@ -141,7 +179,7 @@ impl Selector {
         self.direct.last = None;
         self.media = Via::Relay;
         self.better_since = None;
-        self.hold_until = Some(now + HOLD_AFTER_LOSS);
+        self.note_loss(now);
         Switch {
             to: Via::Relay,
             lost: true,
@@ -154,6 +192,12 @@ impl Selector {
         let (to, lost) = match self.media {
             Via::Direct if !direct_alive => (Via::Relay, true),
             Via::Direct => {
+                if self
+                    .direct_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= STABLE_DIRECT_RESET)
+                {
+                    self.loss_streak = 0;
+                }
                 let (Some(d), Some(r)) = (self.direct.rtt(), self.relay.rtt()) else {
                     self.better_since = None;
                     return None;
@@ -193,8 +237,12 @@ impl Selector {
         };
         self.media = to;
         self.better_since = None;
-        if lost {
-            self.hold_until = Some(now + HOLD_AFTER_LOSS);
+        if to == Via::Direct {
+            self.direct_since = Some(now);
+        } else if lost {
+            self.note_loss(now);
+        } else {
+            self.direct_since = None;
         }
         Some(Switch { to, lost })
     }
@@ -293,18 +341,21 @@ mod tests {
         // 又快回来了：不会马上换回去，过一会儿才换
         let quick = run(&mut s, &mut now, 4, Some(50.0), Some(20.0));
         assert!(quick.is_empty(), "{quick:?}");
-        let later = run(&mut s, &mut now, 12, Some(50.0), Some(20.0));
+        let later = run(&mut s, &mut now, 16, Some(50.0), Some(20.0));
         assert_eq!(later, [to(Via::Direct, false)]);
     }
 
-    /// 直连没有回声了：马上换回中转（在途的帧丢了），之后一阵子不换回去
+    /// 直连没有回声了：短暂丢 3 个探针不误切，连续超 dead_after 才换回中转，之后先等 HOLD_AFTER_LOSS
     #[test]
     fn a_dead_direct_path_fails_over_immediately() {
         let mut s = Selector::default();
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        let switches = run(&mut s, &mut now, 4, Some(50.0), None);
+        // 偶发丢 4 个探针（1s）不应误杀直连
+        assert!(run(&mut s, &mut now, 4, Some(50.0), None).is_empty());
+        // 持续失联达到 2.5s（共 10 个周期）后立即切回中转
+        let switches = run(&mut s, &mut now, 6, Some(50.0), None);
         assert_eq!(switches, [to(Via::Relay, true)]);
         // 很快又通了：先等 HOLD_AFTER_LOSS
         let ticks = (HOLD_AFTER_LOSS.as_millis() / PROBE_EVERY.as_millis()) as usize;
@@ -317,6 +368,24 @@ mod tests {
         assert_eq!(s.media(), Via::Relay);
         assert_eq!(s.broken(now), to(Via::Relay, true));
         assert!(run(&mut s, &mut now, 4, Some(50.0), Some(20.0)).is_empty());
+    }
+
+    /// 短时间内连续掉直连时触发指数退避（5s -> 15s -> 30s），杜绝反复横跳
+    #[test]
+    fn repeated_direct_losses_back_off_exponentially() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
+        assert_eq!(s.media(), Via::Direct);
+        // 第 1 次掉直连：保持 5s
+        assert_eq!(run(&mut s, &mut now, 10, Some(50.0), None), [to(Via::Relay, true)]);
+        let back1 = run(&mut s, &mut now, 36, Some(50.0), Some(20.0));
+        assert_eq!(back1, [to(Via::Direct, false)]);
+        // 未稳定满 30s 再次掉直连：退避升至 15s（前 14s 绝不切回直连）
+        assert_eq!(run(&mut s, &mut now, 10, Some(50.0), None), [to(Via::Relay, true)]);
+        assert!(run(&mut s, &mut now, 56, Some(50.0), Some(20.0)).is_empty());
+        let back2 = run(&mut s, &mut now, 20, Some(50.0), Some(20.0));
+        assert_eq!(back2, [to(Via::Direct, false)]);
     }
 
     /// 中转上的探测没有回声：直连通着就走直连，不会因为量不出中转而一直等
@@ -332,9 +401,10 @@ mod tests {
 
     #[test]
     fn timeouts_scale_with_the_path() {
-        assert_eq!(dead_after(None), Duration::from_secs(1));
-        assert_eq!(dead_after(Some(20.0)), Duration::from_secs(1));
-        assert_eq!(dead_after(Some(500.0)), Duration::from_secs(2));
+        assert_eq!(dead_after(None), Duration::from_millis(2500));
+        assert_eq!(dead_after(Some(20.0)), Duration::from_millis(2500));
+        assert_eq!(dead_after(Some(500.0)), Duration::from_secs(3));
+        assert_eq!(dead_after(Some(2000.0)), Duration::from_secs(6));
         assert_eq!(back_margin(20.0), 120.0);
         assert_eq!(back_margin(300.0), 150.0);
     }

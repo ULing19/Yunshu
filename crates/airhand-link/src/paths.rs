@@ -55,25 +55,87 @@ pub(crate) async fn send_datagram_checked(
     }
 }
 
+/// 为高优数据报（`CONTROL` / `INPUT` / `AUDIO`）保留的本地发送缓冲安全余量（32 KB）。
+/// 发送低优 `VIDEO_FEC` 分片前必须确认剩余空间充足，防止视频突发挤丢 `Probe` / `Echo` / `Ping` / `Ack`。
+pub(crate) const VIDEO_FEC_HEADROOM: usize = 32 * 1024;
+
+/// 发一个低优数据报（如 `VIDEO_FEC`），强制为控制面保留 `headroom` 字节余量。
+/// 返回 `Ok(true)` 表示触发了本地发送缓冲拥塞/丢弃（供共享瓶颈熔断器感知）。
+pub(crate) async fn send_datagram_with_headroom(
+    conn: &Connection,
+    d: Bytes,
+    headroom: usize,
+    wait: Duration,
+) -> Result<bool, SendDatagramError> {
+    let need = d.len().saturating_add(headroom);
+    if conn.datagram_send_buffer_space() >= need {
+        conn.send_datagram(d)?;
+        return Ok(false);
+    }
+    if wait.is_zero() {
+        return Ok(true);
+    }
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(reason) = conn.close_reason() {
+            return Err(SendDatagramError::ConnectionLost(reason));
+        }
+        if conn.datagram_send_buffer_space() >= need {
+            conn.send_datagram(d)?;
+            return Ok(true);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            debug!("datagram buffer headroom exhausted, shed a VIDEO_FEC shard to protect control plane");
+            return Ok(true);
+        }
+        tokio::time::sleep(Duration::from_millis(1).min(deadline - now)).await;
+    }
+}
+
 /// 一个会话的两条路（见模块说明）。复制出来的是同一个
 #[derive(Clone)]
 pub struct Paths(Arc<Shared>);
 
 /// 共享瓶颈熔断器（Shared Bottleneck Detection Fuse）：
-/// 当本地 Wi-Fi / 上行宽带饱和时，自动熔断跨路径 FEC 冗余，防止双路互踩反噬延迟。
+/// 当本地 Wi-Fi / 上行宽带饱和或中转自身劣化时，自动熔断跨路径 FEC 冗余并指数退避，防止反噬控制面与延迟。
 const SBD_STALL_WINDOW: Duration = Duration::from_millis(200);
 const SBD_STALL_LIMIT: u32 = 3;
-const SBD_COOLDOWN: Duration = Duration::from_secs(5);
+const SBD_COOLDOWN_STEPS: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+const SBD_STREAK_RESET: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct SbdFuse {
     window_start: Option<Instant>,
     wait_stalls: u32,
-    both_degraded_ticks: u8,
+    degraded_ticks: u8,
     cool_down_until: Option<Instant>,
+    trip_streak: usize,
+    last_trip: Option<Instant>,
 }
 
 impl SbdFuse {
+    fn trip(&mut self, now: Instant) {
+        if self
+            .last_trip
+            .is_some_and(|t| now.saturating_duration_since(t) >= SBD_STREAK_RESET)
+        {
+            self.trip_streak = 0;
+        }
+        let cooldown = SBD_COOLDOWN_STEPS[self.trip_streak.min(SBD_COOLDOWN_STEPS.len() - 1)];
+        self.trip_streak = self.trip_streak.saturating_add(1);
+        self.last_trip = Some(now);
+        self.cool_down_until = Some(now + cooldown);
+        self.wait_stalls = 0;
+        self.window_start = None;
+        self.degraded_ticks = 0;
+    }
+
     fn record_stall(&mut self, now: Instant) {
         if self
             .window_start
@@ -84,21 +146,19 @@ impl SbdFuse {
         }
         self.wait_stalls += 1;
         if self.wait_stalls >= SBD_STALL_LIMIT {
-            self.cool_down_until = Some(now + SBD_COOLDOWN);
-            self.wait_stalls = 0;
-            self.window_start = None;
+            self.trip(now);
         }
     }
 
     fn record_path_health(&mut self, direct_degraded: bool, relay_degraded: bool, now: Instant) {
-        if direct_degraded && relay_degraded {
-            self.both_degraded_ticks = self.both_degraded_ticks.saturating_add(1);
-            if self.both_degraded_ticks >= 2 {
-                self.cool_down_until = Some(now + SBD_COOLDOWN);
-                self.both_degraded_ticks = 0;
+        // 中转自身出现明显劣化（例如小带宽 VPS 被跨路校验片灌满）或双路同步劣化时，均触发跨路冗余熔断
+        if relay_degraded || (direct_degraded && relay_degraded) {
+            self.degraded_ticks = self.degraded_ticks.saturating_add(1);
+            if self.degraded_ticks >= 2 {
+                self.trip(now);
             }
         } else {
-            self.both_degraded_ticks = 0;
+            self.degraded_ticks = 0;
         }
     }
 
@@ -423,5 +483,15 @@ mod tests {
         assert!(!fuse.is_tripped(t1 + Duration::from_millis(100)));
         fuse.record_path_health(true, true, t1 + Duration::from_millis(200));
         assert!(fuse.is_tripped(t1 + Duration::from_millis(200)));
+        // 连续第二次熔断应指数退避至 15s（t1 + 10s 仍在冷却期）
+        assert!(fuse.is_tripped(t1 + Duration::from_secs(10)));
+        assert!(!fuse.is_tripped(t1 + Duration::from_secs(16)));
+
+        // 单侧中转劣化（如小水管 VPS 被跨路校验片打慢，直连仍正常）也必须触发熔断
+        let t2 = t1 + Duration::from_secs(20);
+        fuse.record_path_health(false, true, t2);
+        assert!(!fuse.is_tripped(t2));
+        fuse.record_path_health(false, true, t2 + Duration::from_millis(100));
+        assert!(fuse.is_tripped(t2 + Duration::from_millis(100)));
     }
 }

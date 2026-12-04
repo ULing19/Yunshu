@@ -437,8 +437,10 @@ struct Stats {
     raw_shards_lost: u32,
     raw_loss_pct: f32,
     last_msg: Instant,
-    /// 最近一帧画面是从直连来的
+    /// 最近画面稳定来自直连
     direct: bool,
+    /// 路径翻转防抖：连续 2 帧来自另一路径才切换展示/麦克风路由，避免重叠期单帧先到引起 HUD 闪跳
+    direct_pending: Option<(bool, u8)>,
     /// RTT/2 时钟偏移校准
     clock_sync: ClockSync,
     /// 各阶段耗时分位数统计（capture / encode / send / net）
@@ -476,6 +478,7 @@ impl Default for Stats {
             raw_loss_pct: 0.0,
             last_msg: Instant::now(),
             direct: false,
+            direct_pending: None,
             clock_sync: ClockSync::default(),
             pipeline: PipelineTracker::default(),
             target_kbps: None,
@@ -714,9 +717,25 @@ pub(super) async fn run(
                                 s.pipeline.record(h.capture_us, timing, recv_complete_us, off);
                             }
                         }
-                        s.direct = direct;
+                        if s.total == 1 {
+                            s.direct = direct;
+                            s.direct_pending = None;
+                        } else if direct == s.direct {
+                            s.direct_pending = None;
+                        } else {
+                            let count = match s.direct_pending {
+                                Some((v, n)) if v == direct => n.saturating_add(1),
+                                _ => 1,
+                            };
+                            if count >= 2 {
+                                s.direct = direct;
+                                s.direct_pending = None;
+                            } else {
+                                s.direct_pending = Some((direct, count));
+                            }
+                        }
+                        on_direct.store(s.direct, Ordering::Relaxed);
                     }
-                    on_direct.store(direct, Ordering::Relaxed);
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
                     out.packet(p).map_err(|_| ui_closed())?;
                     continue;

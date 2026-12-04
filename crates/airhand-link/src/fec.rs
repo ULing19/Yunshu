@@ -484,6 +484,8 @@ impl FecReassembler {
             first_at: now,
             direct,
         });
+        // 跨路径 RS 校验片走中转时可能先于直连数据片到达：只要该帧有任一分片来自直连，仍判定为直连帧，避免 HUD 假闪跳
+        asm.direct |= direct;
         if asm.total_blocks != h.total_blocks as usize {
             return None;
         }
@@ -648,5 +650,25 @@ mod tests {
         assert_eq!(adaptive_parity_ratio(0.001), 0.10);
         assert!((adaptive_parity_ratio(0.03) - 0.195).abs() < 1e-6);
         assert_eq!(adaptive_parity_ratio(0.20), 0.35);
+    }
+
+    #[test]
+    fn cross_path_relay_parity_first_preserves_direct_flag() {
+        let frame: Vec<u8> = (0..6000).map(|i| (i & 0xff) as u8).collect();
+        let pkts = split_frame(0, 42, &frame, 1000, 0.25, false).unwrap();
+        let mut rx = FecReassembler::default();
+        let now = Instant::now();
+        // 先推入来自中转的末片（校验片），再推入来自直连的数据片
+        assert!(rx.push(pkts.last().unwrap(), 100, now, false).is_none());
+        let mut got = None;
+        for (i, pkt) in pkts[..pkts.len() - 1].iter().enumerate() {
+            if let Some(f) = rx.push(pkt, 101 + i as u64, now, true) {
+                got = Some(f);
+                break;
+            }
+        }
+        let got = got.expect("frame should reassemble");
+        assert!(got.direct, "direct frame must not flip to relay when parity arrives first");
+        assert_eq!(got.data, frame);
     }
 }

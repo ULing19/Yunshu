@@ -376,10 +376,17 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 }
                 reported_error = Some(err);
             }
+            // 画面静止时，若最后一帧（如直连不可靠 VIDEO_FEC 尾帧）超过租约仍未收到 ACK，
+            // 立即驱逐并补发关键帧恢复，避免静态画面卡死并在 20s 后误触发 ack_stalled 断开会话。
+            let pruned = ctrl.flow.prune_expired();
+            let tail_lost = ctrl.flow.take_pruned_key() || pruned;
+            if tail_lost {
+                ctrl.force_key.store(true, Ordering::Release);
+            }
             // 画面静止但控制端需要关键帧（例如解码器重置）、等不到帧了要恢复，或者该补画质了：重新编码上一帧
             let refine = refine_left > 0 && Instant::now() >= refine_due;
             let recover = ctrl.flow.recovering();
-            if !((force || refine || recover) && last_frame.is_some()) {
+            if !((force || tail_lost || refine || recover) && last_frame.is_some()) {
                 continue;
             }
         } else if reported_error.take().is_some() {

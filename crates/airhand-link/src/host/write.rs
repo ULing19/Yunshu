@@ -26,7 +26,9 @@ use super::queue::LaneReceiver;
 use crate::audio::Bundler;
 use crate::fec;
 use crate::lanes::open_lane;
-use crate::paths::{Paths, send_datagram, send_datagram_checked};
+use crate::paths::{
+    Paths, VIDEO_FEC_HEADROOM, send_datagram, send_datagram_with_headroom,
+};
 use crate::secure::Sealer;
 use crate::tasks::try_join_all;
 use crate::transport::{WRITE_TIMEOUT, seal, write_lane};
@@ -91,7 +93,9 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
 }
 
 /// 直连上一帧画面这么久写不进去，就当它断了（这一帧改从中转发）
-const DIRECT_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+const DIRECT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// 300ms 重叠期直连已发出时，中转冗余副本的开流/写入上限：中转慢时直接放弃副本，绝不阻塞主循环或杀会话
+const RELAY_MIRROR_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// 忘掉确认丢失的旧流句柄后 QUIC 仍会送完它。
 const MAX_FRAME_STREAMS: usize = 4 * crate::flow::MAX_WINDOW as usize;
@@ -189,9 +193,10 @@ async fn try_write_fec(
     raw_loss: f64,
 ) -> Result<bool> {
     let relay = paths.relay();
-    // 当原始丢包率已经偏高（>= 8%）时，中继可能正因 Phase 3 缓冲压力静默丢弃 VIDEO_FEC：
-    // 停止盲目向中继加倍发校验片，改回直连内联冗余。
+    // 第一性原理：仅在直连确实存在明显丢包（1.5% <= raw_loss < 8%）且未触发熔断时，才按需走中转跨路径 RS 校验；
+    // 干净直连（局域网/优质公网 < 1.5% 丢包）全走直连内联冗余与 1200B MTU，绝不无故往小水管中转狂灌 15-25% 视频码率。
     let cross_path = paths.cross_path_parity_enabled()
+        && raw_loss >= 0.015
         && raw_loss < 0.08
         && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
     // 跨路径 RS 协同时强制按中转保守 MTU (1000B) 对齐所有数据片与校验片；单直连态保持 DIRECT_MAX (1200B)
@@ -232,19 +237,24 @@ async fn try_write_fec(
         };
         let payload = Bytes::from(sealed);
         if cross_path && is_parity {
-            // 校验片走中转形成跨路径空间冗余；若中转瞬时写失败则优雅退回直连
-            match send_datagram_checked(relay, payload.clone(), FEC_WAIT).await {
+            // 校验片走中转时严格预留 32KB 控制面余量，避免挤丢中转 Ping/Pong/Probe/Control 流；
+            // 若中转瞬时写失败则优雅退回直连（同样预留控制面余量）。
+            match send_datagram_with_headroom(relay, payload.clone(), VIDEO_FEC_HEADROOM, FEC_WAIT)
+                .await
+            {
                 Ok(stalled) => {
                     if stalled {
                         paths.record_datagram_stall();
                     }
                 }
                 Err(_) => {
-                    let _ = send_datagram(conn, payload, FEC_WAIT).await;
+                    let _ =
+                        send_datagram_with_headroom(conn, payload, VIDEO_FEC_HEADROOM, FEC_WAIT)
+                            .await;
                 }
             }
         } else {
-            match send_datagram_checked(conn, payload, FEC_WAIT).await {
+            match send_datagram_with_headroom(conn, payload, VIDEO_FEC_HEADROOM, FEC_WAIT).await {
                 Ok(stalled) => {
                     if stalled {
                         paths.record_datagram_stall();
@@ -360,13 +370,33 @@ async fn write_frames(
                 }
             }
         }
-        // 纯中转、直连写入失败回退、或 300ms 软切换重叠期：同时向中转发一份（同一密文计数，接收端去重）
+        // 纯中转、直连写入失败回退、或 300ms 软切换重叠期：同时向中转发一份（同一密文计数，接收端去重）。
+        // 绝不因中转瞬时开流超时而终止整个会话（仅当中转连接确实已关闭时才向上报错）。
         if !sent_direct || also_relay {
-            let mut s = open_lane(paths.relay(), session_id, lane).await?;
-            match write_frame(&mut s, sealed, Instant::now() + WRITE_TIMEOUT).await {
-                Ok(()) => streams.add(seq, s),
-                Err(e) if paths.relay().close_reason().is_some() => return Err(e),
-                Err(e) => debug!(stream, seq, "a video frame couldn't be written: {e:#}"),
+            let timeout = if sent_direct {
+                RELAY_MIRROR_TIMEOUT
+            } else {
+                WRITE_TIMEOUT
+            };
+            let deadline = Instant::now() + timeout;
+            let opened =
+                tokio::time::timeout_at(deadline, open_lane(paths.relay(), session_id, lane)).await;
+            match opened {
+                Ok(Ok(mut s)) => match write_frame(&mut s, sealed, deadline).await {
+                    Ok(()) => streams.add(seq, s),
+                    Err(e) if paths.relay().close_reason().is_some() => return Err(e),
+                    Err(e) => debug!(stream, seq, "a video frame couldn't be written: {e:#}"),
+                },
+                Ok(Err(e)) if paths.relay().close_reason().is_some() => return Err(e),
+                Ok(Err(e)) => {
+                    debug!(stream, seq, "couldn't open relay video lane: {e:#}");
+                }
+                Err(_) => {
+                    if let Some(reason) = paths.relay().close_reason() {
+                        return Err(reason.into());
+                    }
+                    debug!(stream, seq, sent_direct, "timed out opening relay video lane");
+                }
             }
         }
     }

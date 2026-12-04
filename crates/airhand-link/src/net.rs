@@ -218,8 +218,10 @@ pub struct Signal {
     pub tun_proxy: Option<crate::nic::TunProxyInfo>,
 }
 
-/// 数据报的发送缓冲（见 [`transport_config`]），直连也一样
-pub(crate) const DATAGRAM_SEND_BUFFER: usize = 16 * 1024;
+/// 数据报的发送缓冲（见 [`transport_config`]），直连也一样。
+/// 留足空间容纳单帧 `VIDEO_FEC` 突发，同时由发送端预留 [`crate::paths::VIDEO_FEC_HEADROOM`] 给高优控制/心跳/音频数据报，
+/// 避免 16 KB 小缓冲被视频分片顶满后静默驱逐 `Probe`/`Ping`/`Ack`。
+pub(crate) const DATAGRAM_SEND_BUFFER: usize = 128 * 1024;
 
 pub fn transport_config() -> TransportConfig {
     let mut t = TransportConfig::default();
@@ -227,8 +229,8 @@ pub fn transport_config() -> TransportConfig {
     // 画面每帧一条（见 airhand_proto::session 的"帧流"），控制台同时开着好几个会话
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(1024));
-    // 短保活间隔：既能防止 NAT 映射过期，也能让掉线在 10 秒内被发现并重连
-    t.max_idle_timeout(Some(Duration::from_secs(10).try_into().unwrap()));
+    // 与服务端 20s 空闲超时对齐：每 2 秒保活刷新 NAT 映射，容忍 Wi-Fi 漫游/路由瞬时抖动不断线
+    t.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(2)));
     t.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));
     t.receive_window(VarInt::from_u32(64 * 1024 * 1024));

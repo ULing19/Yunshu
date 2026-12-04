@@ -46,8 +46,8 @@ impl Frames for mpsc::Receiver<Bytes> {
     }
 }
 
-/// 十秒钟写不进去一帧算对方失联
-pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 二十秒钟写不进去一帧算对方失联（与 HOST_TIMEOUT 和中转空闲超时对齐，避免瞬时抖动提前杀会话）
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 往中转上的一条流写一帧密文：写不进去是错误（会话结束）
 pub(crate) async fn write_sealed(send: &mut SendStream, sealed: Bytes) -> Result<()> {
