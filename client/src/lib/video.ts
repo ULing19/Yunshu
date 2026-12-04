@@ -5,7 +5,7 @@
 // 在显卡上放大、锐化之后画上去（见 enhance.ts）。最后一帧留着：显示区域变了、开关增强时画面静止也能马上重画。
 import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
-import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
+import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc, paramSetHash } from "./codec.ts";
 import { enhance as enhanceFrame, renderPlan, type Area, type EnhanceLevel } from "./enhance.ts";
 import type { VideoHeader } from "./media.ts";
 
@@ -154,7 +154,8 @@ export class VideoPlayer {
         description = avcC(conv.sps, conv.pps);
         data = conv.data;
       }
-      const key = `${codec}/${v.width}x${v.height}/${description?.join(",") ?? "annexb"}`;
+      const psHash = paramSetHash(v.codec, v.data);
+      const key = `${codec}/${v.width}x${v.height}/${psHash}/${description?.join(",") ?? "annexb"}`;
       if (!this.decoder || this.decoder.state === "closed" || key !== this.configKey) {
         if (!this.configure(v.codec, codec, v.width, v.height, key, description)) return;
       }
@@ -168,10 +169,10 @@ export class VideoPlayer {
       this.unsupported(this.codec);
       return;
     }
-    if (decoder.decodeQueueSize > 8) { this.reset(); this.options.requestKeyframe(); return; }
+    if (decoder.decodeQueueSize > 16) { this.reset(); this.options.requestKeyframe(); return; }
     if (this.avc && !v.key) data = annexBToAvc(data).data;
     this.chunks++;
-    const timestamp = v.seq * 1000;
+    const timestamp = v.hostUs > 0 ? v.hostUs : v.seq * 1000;
     this.pending.set(timestamp, performance.now());
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));

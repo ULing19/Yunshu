@@ -285,10 +285,32 @@ impl VideoHub {
         if was_active && st.sessions.is_empty() {
             self.report_active(false);
         }
+        let now = Instant::now();
+        let mut any_pruned = false;
+        for o in st.sessions.values_mut() {
+            if o.flow.prune_expired(now) {
+                o.need_key = true;
+                any_pruned = true;
+            }
+        }
+        if any_pruned {
+            st.force_key = true;
+        }
         let (mut st, _) = self
             .cv
             .wait_timeout_while(st, timeout, |s| !s.window_open())
             .unwrap();
+        let now = Instant::now();
+        let mut pruned_after = false;
+        for o in st.sessions.values_mut() {
+            if o.flow.prune_expired(now) {
+                o.need_key = true;
+                pruned_after = true;
+            }
+        }
+        if pruned_after {
+            st.force_key = true;
+        }
         let open = st.window_open();
         if !open {
             // 编码器要等：每个会话的码率控制都把它算作拥塞的迹象（见 airhand_link::flow）

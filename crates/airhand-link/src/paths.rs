@@ -289,7 +289,6 @@ impl Paths {
     }
 
     /// 记录双路健康度（连续 2 个周期双路同步劣化则判定共享瓶颈并熔断跨路冗余）
-    #[allow(dead_code)]
     pub(crate) fn record_path_health(&self, direct_degraded: bool, relay_degraded: bool) {
         self.0
             .sbd

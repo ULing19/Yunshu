@@ -24,10 +24,27 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
       return "avc1.640033"; // High@5.1
     }
     case "h265":
-      return "hvc1.1.6.L153.B0"; // Main@5.1
+      return "hvc1.1.6.L156.B0"; // Main@5.2（覆盖 4K@60fps）
     case "av1":
-      return "av01.0.13M.08"; // Main@5.1, 8bit
+      return "av01.0.14M.08"; // Main@5.2, 8bit（覆盖 4K@60fps）
   }
+}
+
+/** 对关键帧里的参数集（SPS/PPS/VPS）做轻量哈希，确保切帧率重建编码器时触发重配 */
+export function paramSetHash(codec: Codec, keyframe: Uint8Array): number {
+  if (codec === "av1") return 0; // AV1 带内 Sequence Header OBU 由解码器原生处理，避免误哈希帧体导致每帧重配
+  let h = 1;
+  for (const nal of splitAnnexB(keyframe)) {
+    const t = nal[0];
+    const isParam =
+      codec === "h264"
+        ? (t & 0x1f) === 7 || (t & 0x1f) === 8
+        : ((t >>> 1) & 0x3f) >= 32 && ((t >>> 1) & 0x3f) <= 34;
+    if (isParam) {
+      for (let i = 0; i < nal.length; i++) h = (Math.imul(h, 31) + nal[i]) | 0;
+    }
+  }
+  return h;
 }
 
 const PROBE: Record<Codec, string> = {
@@ -143,6 +160,7 @@ export function supportedDecoders(): Promise<Codec[]> {
           codec: PROBE[c],
           codedWidth: 1920,
           codedHeight: 1080,
+          framerate: 60,
           hardwareAcceleration: c === "h264" ? "no-preference" : "prefer-hardware",
           optimizeForLatency: true,
         });

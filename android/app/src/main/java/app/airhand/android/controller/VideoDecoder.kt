@@ -305,11 +305,19 @@ class VideoDecoder(
                     return
                 }
             }
+            val idx = freeInputs.removeFirst()
+            val buf: ByteBuffer? = try {
+                mc.getInputBuffer(idx)
+            } catch (_: IllegalStateException) {
+                null
+            }
+            if (buf == null) {
+                // flush() 后 Binder 队列里可能仍残留旧的 input buffer index：跳过即可，不要误判为解码器致命故障
+                continue
+            }
             val p = pending.removeFirst()
             pendingBytes -= p.length
-            val idx = freeInputs.removeFirst()
             try {
-                val buf: ByteBuffer = mc.getInputBuffer(idx) ?: throw IllegalStateException("no input buffer")
                 buf.clear()
                 if (buf.capacity() < p.length) {
                     throw IllegalStateException("frame of ${p.length} bytes doesn't fit the ${buf.capacity()} byte input buffer")
@@ -627,6 +635,16 @@ class VideoDecoder(
                         decodeWindow.push(decNs / 1_000_000f)
                         recvToDecodeWindow.push(r2dNs / 1_000_000f)
                         publishDecoderStats()
+                    }
+                    // 无 B 帧实时流按 PTS 单调输出：回收因硬解内部丢帧或 PTS 微调滞留的旧槽位，防止 decoding 泄漏占满上限
+                    if (decoding.isNotEmpty()) {
+                        val it = decoding.entries.iterator()
+                        while (it.hasNext()) {
+                            val e = it.next()
+                            if (e.key <= info.presentationTimeUs || now - e.value.queuedNs > 500_000_000L) {
+                                it.remove()
+                            }
+                        }
                     }
                     val previous = nextOutput
                     if (previous != null) {

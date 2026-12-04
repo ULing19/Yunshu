@@ -189,7 +189,10 @@ async fn try_write_fec(
     raw_loss: f64,
 ) -> Result<bool> {
     let relay = paths.relay();
+    // 当原始丢包率已经偏高（>= 8%）时，中继可能正因 Phase 3 缓冲压力静默丢弃 VIDEO_FEC：
+    // 停止盲目向中继加倍发校验片，改回直连内联冗余。
     let cross_path = paths.cross_path_parity_enabled()
+        && raw_loss < 0.08
         && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
     // 跨路径 RS 协同时强制按中转保守 MTU (1000B) 对齐所有数据片与校验片；单直连态保持 DIRECT_MAX (1200B)
     let max_dgram = if cross_path {

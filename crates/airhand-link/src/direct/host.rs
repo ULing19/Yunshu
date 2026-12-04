@@ -512,6 +512,8 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
         }
     }
     let mut sel = Selector::default();
+    let mut base_direct_ms: Option<f64> = None;
+    let mut base_relay_ms: Option<f64> = None;
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
     let mut tick = tokio::time::interval(PROBE_EVERY);
@@ -523,6 +525,19 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 let probe = HostDatagram::Probe { t: now_us() };
                 s.datagrams.send_on(Via::Relay, &probe);
                 s.datagrams.send_on(Via::Direct, &probe);
+                if let (Some(d_rtt), Some(r_rtt)) = (sel.rtt(Via::Direct), sel.rtt(Via::Relay)) {
+                    let bd = *base_direct_ms.get_or_insert(d_rtt);
+                    let br = *base_relay_ms.get_or_insert(r_rtt);
+                    if d_rtt < bd {
+                        base_direct_ms = Some(d_rtt);
+                    }
+                    if r_rtt < br {
+                        base_relay_ms = Some(r_rtt);
+                    }
+                    let direct_degraded = d_rtt > bd * 1.5 + 25.0;
+                    let relay_degraded = r_rtt > br * 1.5 + 25.0;
+                    s.paths.record_path_health(direct_degraded, relay_degraded);
+                }
                 sel.decide(Instant::now())
             }
             e = s.echoes.recv() => {

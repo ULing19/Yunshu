@@ -406,9 +406,6 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             if ctrl.stop.load(Ordering::Acquire) {
                 return;
             }
-            if ctrl.flow.prune_expired() {
-                ctrl.force_key.store(true, Ordering::Release);
-            }
             if stats_since.elapsed() >= Duration::from_secs(1) {
                 let actual_fps = stats_frames as f32 / stats_since.elapsed().as_secs_f32().max(0.001);
                 let _ = out.send(&HostMsg::Stats(HostStats {
@@ -427,6 +424,9 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             if ctrl.settings_ver.load(Ordering::Acquire) != ver {
                 break;
             }
+        }
+        if ctrl.flow.take_pruned_key() {
+            ctrl.force_key.store(true, Ordering::Release);
         }
         if ctrl.settings_ver.load(Ordering::Acquire) != ver {
             continue;
@@ -544,9 +544,6 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     if ctrl.stop.load(Ordering::Acquire) {
                         return;
                     }
-                    if ctrl.flow.prune_expired() {
-                        ctrl.force_key.store(true, Ordering::Release);
-                    }
                     if stats_since.elapsed() >= Duration::from_secs(1) {
                         let actual_fps = stats_frames as f32 / stats_since.elapsed().as_secs_f32().max(0.001);
                         let _ = out.send(&HostMsg::Stats(HostStats {
@@ -562,6 +559,9 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                         stats_frames = 0;
                         stats_capture_drops = 0;
                     }
+                }
+                if ctrl.flow.take_pruned_key() {
+                    ctrl.force_key.store(true, Ordering::Release);
                 }
                 let (seq, reference) = ctrl.flow.sent_frame(size, ef.key, plan, ef.ltr);
                 if ef.key {

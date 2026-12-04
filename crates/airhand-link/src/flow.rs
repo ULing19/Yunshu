@@ -176,6 +176,10 @@ pub struct FlowState {
     last_report: Option<(Instant, VideoReport)>,
     /// `datagram::VIDEO_FEC` 平滑原始分片丢包率（供发送端自适应 FEC 冗余率使用）
     raw_loss_rate: f64,
+    /// 最近一次发生超时驱逐后尚未消费的关键帧恢复标记
+    pruned_need_key: bool,
+    /// 连续未收到真实 ACK 的起始时刻（独立于单帧租约驱逐，保证 20s 会话级 ack_stalled 兜底有效）
+    stalled_since: Option<Instant>,
 }
 
 impl Default for FlowState {
@@ -199,6 +203,8 @@ impl Default for FlowState {
             packets_per_frame: 1.0,
             last_report: None,
             raw_loss_rate: 0.0,
+            pruned_need_key: false,
+            stalled_since: None,
         }
     }
 }
@@ -226,6 +232,9 @@ impl FlowState {
         });
         self.pending_bytes += bytes;
         self.total += bytes as u64;
+        if self.stalled_since.is_none() {
+            self.stalled_since = Some(now);
+        }
     }
 
     /// 控制端确认到了第 `seq` 帧（累积）。`arrived`：这一帧的到达时刻（控制端的时钟，微秒，见模块说明）
@@ -250,6 +259,11 @@ impl FlowState {
                 acked = Some(f);
             }
         }
+        self.stalled_since = if self.pending.is_empty() {
+            None
+        } else {
+            Some(now)
+        };
         let Some(f) = acked else { return };
         // 旧路上发的帧：时延是旧路的，不能拿来当新路的基准
         if let Some(last) = self.old_path {
@@ -402,6 +416,9 @@ impl FlowState {
         self.pending
             .front()
             .is_some_and(|f| f.at.elapsed() > ACK_TIMEOUT)
+            || self
+                .stalled_since
+                .is_some_and(|t| t.elapsed() > ACK_TIMEOUT)
     }
 
     /// 在途字节的上限：码率 × (基础 RTT + [`QUEUE_ALLOWANCE_MS`])。
@@ -452,9 +469,15 @@ impl FlowState {
             }
         }
         if pruned {
+            self.pruned_need_key = true;
             self.note_blocked();
         }
         pruned
+    }
+
+    /// 消费“因超时驱逐需要补关键帧”的标记
+    pub fn take_pruned_key(&mut self) -> bool {
+        std::mem::take(&mut self.pruned_need_key)
     }
 
     /// 能不能再发编码器出的 `bytes` 字节的一帧。没有在途的帧时总能发
@@ -471,6 +494,9 @@ impl FlowState {
             .retain(|f| f.seq.wrapping_sub(after) as i32 <= 0);
         if self.pending.len() != before {
             self.pending_bytes = self.pending.iter().map(|f| f.bytes).sum();
+            if self.pending.is_empty() {
+                self.stalled_since = None;
+            }
         }
     }
 
@@ -501,6 +527,8 @@ impl FlowState {
         self.pending.clear();
         self.pending_bytes = 0;
         self.acked = self.sent;
+        self.stalled_since = None;
+        self.pruned_need_key = false;
     }
 
     /// 画面换了一条路（见模块说明的"换路"）。`lost`：旧路断了，在途的帧不会确认了
@@ -516,6 +544,7 @@ impl FlowState {
             self.pending.clear();
             self.pending_bytes = 0;
             self.acked = self.sent;
+            self.stalled_since = None;
         }
     }
 
@@ -738,6 +767,9 @@ impl Flow {
             let f = state.pending.remove(index).unwrap();
             state.pending_bytes -= f.bytes;
             state.total -= f.bytes as u64;
+            if state.pending.is_empty() {
+                state.stalled_since = None;
+            }
         }
         drop(state);
         self.cv.notify_all();
@@ -764,6 +796,11 @@ impl Flow {
             self.cv.notify_all();
         }
         pruned
+    }
+
+    /// 消费此前 wait_window/wait_room 中由超时驱逐触发的关键帧恢复标记
+    pub fn take_pruned_key(&self) -> bool {
+        self.state.lock().unwrap().take_pruned_key()
     }
 
     fn wait_until(

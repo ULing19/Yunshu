@@ -177,7 +177,7 @@ final class VideoDecoder {
         p.deadlineNs = arrival + 500_000_000
         pending.append(p)
         pendingBytes += p.length
-        if pending.count > (sync.enabled ? 120 : 12) || pendingBytes > 32 << 20 {
+        if pending.count > (sync.enabled ? 120 : 24) || pendingBytes > 32 << 20 {
             Log.warn("decoder is not keeping up (\(pending.count) frames queued), waiting for a keyframe")
             dropPending()
             releaseSession()
@@ -185,7 +185,8 @@ final class VideoDecoder {
             askKeyframe(force: true)
             return
         }
-        if sync.enabled { p.ack() }
+        // 入队即确认网络到达，避免低延迟解码排队污染 Host 拥塞窗口
+        p.ack()
         feed()
     }
 
