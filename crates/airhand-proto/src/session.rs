@@ -659,6 +659,33 @@ impl Codec {
     }
 }
 
+/// 控制端期望的显示参数（像素分辨率、DPI、刷新率），用于在首帧前预协商虚拟屏/分辨率，
+/// 并在横竖屏旋转/分屏时无重建 Surface 平滑重协商。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientDisplayPref {
+    /// 控制端视口/屏幕物理宽度（像素，0 表示不指定）
+    #[n(0)]
+    pub width: u16,
+    /// 控制端视口/屏幕物理高度（像素，0 表示不指定）
+    #[n(1)]
+    pub height: u16,
+    /// 屏幕 DPI（0 表示未知）
+    #[cbor(n(2), default)]
+    #[serde(default)]
+    pub dpi: u16,
+    /// 屏幕刷新率 Hz（0 表示未知）
+    #[cbor(n(3), default)]
+    #[serde(default)]
+    pub refresh_hz: u16,
+}
+
+impl ClientDisplayPref {
+    pub fn is_valid(&self) -> bool {
+        self.width >= 320 && self.height >= 240
+    }
+}
+
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ControllerMsg {
@@ -729,6 +756,9 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 运行中重协商客户端显示参数（旋转/分屏），不销毁 Surface
+    #[n(14)]
+    DisplayPref(#[n(0)] ClientDisplayPref),
 }
 
 impl ControllerMsg {
@@ -745,7 +775,8 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::DisplayPref(_) => SessionLane::Control,
         }
     }
 }

@@ -57,7 +57,7 @@ use std::collections::HashSet;
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use airhand_proto::session::PrivacyState;
+use airhand_proto::session::{ClientDisplayPref, PrivacyState};
 use tokio::sync::watch;
 
 /// 这个平台有防窥模式（告诉控制端它的状态，控制端才显示这个开关）
@@ -88,6 +88,39 @@ impl Default for Mode {
             hz: 60,
         }
     }
+}
+
+/// 将控制端上报的屏幕参数（像素、DPI、刷新率）安全归一化为虚拟显示器可用的显示模式。
+///
+/// * 保持原始纵横比，长边上限 3840、短边下限 360，避免编解码器不支持的极端尺寸；
+/// * 宽高强制对齐为偶数，满足 H.264/HEVC/AV1 4:2:0 编码要求；
+/// * 刷新率夹在 30..=120Hz，未指定时沿用 `fallback.hz`。
+pub fn negotiate_virtual_mode(pref: ClientDisplayPref, fallback: Mode) -> Mode {
+    if pref.width == 0 || pref.height == 0 {
+        return fallback;
+    }
+    let mut w = pref.width as f64;
+    let mut h = pref.height as f64;
+    let long = w.max(h);
+    if long > 3840.0 {
+        let scale = 3840.0 / long;
+        w *= scale;
+        h *= scale;
+    }
+    let short = w.min(h);
+    if short < 360.0 {
+        let scale = 360.0 / short;
+        w *= scale;
+        h *= scale;
+    }
+    let width = ((w.round() as u32).clamp(360, 3840)) & !1;
+    let height = ((h.round() as u32).clamp(360, 3840)) & !1;
+    let hz = if pref.refresh_hz == 0 {
+        fallback.hz.clamp(30, 120)
+    } else {
+        (pref.refresh_hz as u32).clamp(30, 120)
+    };
+    Mode { width, height, hz }
 }
 
 /// 防窥模式现在怎么样（整台被控端一份，发给每个控制端：`HostMsg::Privacy`）
@@ -134,6 +167,9 @@ struct Wanted {
     running: bool,
     /// 进程要退出了：管理线程恢复原样之后结束
     stopping: bool,
+    /// 控制端预协商或运行中更新的目标虚拟显示模式（优先于物理主屏模式）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    preferred_mode: Option<Mode>,
 }
 
 impl Wanted {
@@ -299,6 +335,30 @@ impl Lease {
     pub fn can_fill_in(&self) -> bool {
         HUB.wants.lock().unwrap().usable
     }
+
+    /// 打开防窥模式时本机是否会走虚拟显示器隔离（Windows 且驱动可用且配置允许）
+    pub fn will_isolate_for_privacy(&self) -> bool {
+        cfg!(windows) && allowed() && HUB.wants.lock().unwrap().usable
+    }
+
+    /// 设置控制端期望的虚拟显示参数（握手预协商或运行中旋转/分屏重协商）
+    pub fn set_preferred_display(&self, pref: ClientDisplayPref) {
+        let mut w = HUB.wants.lock().unwrap();
+        if !w.sessions.contains(&self.session_id) {
+            return;
+        }
+        let next = negotiate_virtual_mode(pref, w.preferred_mode.unwrap_or_default());
+        if w.preferred_mode != Some(next) {
+            tracing::info!(
+                session_id = self.session_id,
+                mode = ?next,
+                dpi = pref.dpi,
+                "updated negotiated virtual display mode"
+            );
+            w.preferred_mode = Some(next);
+            w.poke();
+        }
+    }
 }
 
 impl Drop for Lease {
@@ -312,6 +372,7 @@ impl Drop for Lease {
         }
         if w.sessions.is_empty() {
             w.idle_since = Some(now);
+            w.preferred_mode = None;
         }
         publish(&w);
         w.poke();
@@ -494,5 +555,68 @@ mod tests {
         assert!(!sessions().contains_key(&9001));
         assert!(sessions().contains_key(&9002));
         drop(b);
+    }
+
+    #[test]
+    fn negotiate_virtual_mode_aligns_and_clamps() {
+        let fb = Mode {
+            width: 1920,
+            height: 1080,
+            hz: 60,
+        };
+        // 0 宽高退回默认
+        assert_eq!(
+            negotiate_virtual_mode(
+                ClientDisplayPref {
+                    width: 0,
+                    height: 1080,
+                    dpi: 420,
+                    refresh_hz: 120
+                },
+                fb
+            ),
+            fb
+        );
+        // 常见手机横屏 + 120Hz，奇数对齐到偶数
+        assert_eq!(
+            negotiate_virtual_mode(
+                ClientDisplayPref {
+                    width: 2401,
+                    height: 1081,
+                    dpi: 440,
+                    refresh_hz: 120
+                },
+                fb
+            ),
+            Mode {
+                width: 2400,
+                height: 1080,
+                hz: 120
+            }
+        );
+        // 超 4K 保持纵横比缩放并对齐偶数
+        let ultra = negotiate_virtual_mode(
+            ClientDisplayPref {
+                width: 5120,
+                height: 2880,
+                dpi: 320,
+                refresh_hz: 144,
+            },
+            fb,
+        );
+        assert_eq!(ultra.width, 3840);
+        assert_eq!(ultra.height, 2160);
+        assert_eq!(ultra.hz, 120);
+        // 未指定刷新率沿用 fallback
+        let portrait = negotiate_virtual_mode(
+            ClientDisplayPref {
+                width: 1080,
+                height: 2340,
+                dpi: 420,
+                refresh_hz: 0,
+            },
+            fb,
+        );
+        assert_eq!(portrait, Mode { width: 1080, height: 2340, hz: 60 });
     }
 }

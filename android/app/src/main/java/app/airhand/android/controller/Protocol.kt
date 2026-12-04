@@ -188,10 +188,19 @@ object Commands {
         pairing: String? = null,
         audio: Boolean = false,
         privacy: Boolean = false,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
+        display: JSONObject? = null,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display).put("cmd", "connect").put("code", code)
 
     /** 连接选项（`ConnectOptions`） */
-    fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =
+    fun options(
+        resume: String?,
+        settings: Quality,
+        hostKey: String?,
+        pairing: String?,
+        audio: Boolean,
+        privacy: Boolean,
+        display: JSONObject? = null,
+    ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
             .put("hostKey", hostKey ?: JSONObject.NULL)
@@ -199,6 +208,19 @@ object Commands {
             .put("settings", settings.toJson())
             .put("audio", audio)
             .put("privacy", privacy)
+            .apply { if (display != null) put("display", display) }
+
+    /** 客户端显示参数（像素、DPI、刷新率），随握手预协商或运行中旋转/分屏重协商发送 */
+    fun displaySpec(width: Int, height: Int, dpi: Int, refreshHz: Int): JSONObject =
+        JSONObject()
+            .put("width", width.coerceAtLeast(0))
+            .put("height", height.coerceAtLeast(0))
+            .put("dpi", dpi.coerceAtLeast(0))
+            .put("refreshHz", refreshHz.coerceAtLeast(0))
+
+    /** 运行中重协商客户端显示参数（旋转/分屏），不销毁 Surface */
+    fun displayPref(sid: Int, width: Int, height: Int, dpi: Int, refreshHz: Int): JSONObject =
+        cmd("displayPref", sid).put("display", displaySpec(width, height, dpi, refreshHz))
 
     fun input(sid: Int, events: JSONArray): JSONObject = cmd("input", sid).put("events", events)
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())

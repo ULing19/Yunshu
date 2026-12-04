@@ -86,11 +86,22 @@ class RemoteSession(
         data object Closed : Phase
     }
 
+    /** 首帧前的分阶段连接状态（不透明遮罩层展示：连接中 → 协商参数 → 准备显示器 → 等待首帧） */
+    enum class ConnectStage {
+        CONNECTING,
+        NEGOTIATING,
+        PREPARING_DISPLAY,
+        WAITING_FIRST_FRAME,
+    }
+
     private val client = app.controller
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _phase = MutableStateFlow<Phase>(Phase.Connecting)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
+
+    private val _connectStage = MutableStateFlow(ConnectStage.CONNECTING)
+    val connectStage: StateFlow<ConnectStage> = _connectStage.asStateFlow()
 
     private val saved = app.devices.get(code)
     val hostName = MutableStateFlow(saved?.title() ?: "")
@@ -209,6 +220,11 @@ class RemoteSession(
     private var zoomWanted: Pair<Float, Float>? = null
     private var zoomJob: Job? = null
 
+    /** 最近上报的显示参数（宽度/高度/DPI/刷新率），用于握手预协商及运行中防抖重协商 */
+    @Volatile
+    private var lastDisplayPref: IntArray? = null
+    private var displayPrefJob: Job? = null
+
     /** 最近发给对方的画质设置 */
     @Volatile
     private var sentSettings: Quality? = null
@@ -298,9 +314,10 @@ class RemoteSession(
                 val h = client.handle()
                 val settings = currentSettings()
                 sentSettings = settings
-                // 按协商的画质建编码器，避免声音采集与首帧争用资源。
+                _connectStage.value = ConnectStage.CONNECTING
+                // 按协商的画质与本机显示参数建编码器/虚拟屏，避免声音采集与首帧争用资源，并让第 1 帧直接按最终分辨率出帧。
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, false, privacyWanted)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, false, privacyWanted, currentDisplayPrefJson())
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -415,6 +432,7 @@ class RemoteSession(
         grantOs = ok.optString("hostOs")
         if (grantName.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = grantName
         hostOs.value = grantOs
+        _connectStage.value = ConnectStage.NEGOTIATING
         if (background) applyBackground()
         Log.i(TAG, "connected to $code ($grantName, $grantOs)")
     }
@@ -423,6 +441,13 @@ class RemoteSession(
     private fun onHello() {
         app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
         connectedOnce = true
+        if (!_frameReady.value) {
+            _connectStage.value = if (privacyWanted || privacyState.value == PrivacyState.STARTING) {
+                ConnectStage.PREPARING_DISPLAY
+            } else {
+                ConnectStage.WAITING_FIRST_FRAME
+            }
+        }
         _phase.value = Phase.Live
         if (frameReady.value) scheduleAudio()
     }
@@ -636,6 +661,13 @@ class RemoteSession(
                 privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
+                if (!_frameReady.value) {
+                    _connectStage.value = if (s == PrivacyState.STARTING) {
+                        ConnectStage.PREPARING_DISPLAY
+                    } else {
+                        ConnectStage.WAITING_FIRST_FRAME
+                    }
+                }
             }
             "directDiag" -> directDiag.value = DirectDiag(
                 round = e.optInt("round"),
@@ -706,6 +738,32 @@ class RemoteSession(
         frameLimit = c to VideoFit.stricter(prev, limit)
         Log.i(TAG, "${w}x$h doesn't fit the ${c.label} decoder, asking for a short side of at most ${frameLimit?.second}")
         refreshSettings()
+    }
+
+    /** 读取当前设备屏幕像素、DPI 与刷新率，用于握手前分辨率预协商 */
+    private fun currentDisplayPrefJson(): JSONObject {
+        val pref = lastDisplayPref
+        if (pref != null && pref[0] > 0 && pref[1] > 0) {
+            return Commands.displaySpec(pref[0], pref[1], pref[2], pref[3])
+        }
+        val dm = app.resources.displayMetrics
+        val hz = quality.value.fps.coerceIn(30, 120)
+        return Commands.displaySpec(dm.widthPixels, dm.heightPixels, dm.densityDpi, hz)
+    }
+
+    /** 运行中屏幕旋转或分屏尺寸变化时防抖重协商（不销毁 Surface，不中断会话） */
+    fun updateDisplayPref(width: Int, height: Int, dpi: Int, refreshHz: Int) {
+        if (width <= 0 || height <= 0) return
+        val hz = refreshHz.coerceIn(30, 120)
+        val prev = lastDisplayPref
+        if (prev != null && prev[0] == width && prev[1] == height && prev[2] == dpi && prev[3] == hz) return
+        lastDisplayPref = intArrayOf(width, height, dpi, hz)
+        if (_phase.value != Phase.Live || sid < 0 || closed) return
+        displayPrefJob?.cancel()
+        displayPrefJob = scope.launch {
+            delay(250)
+            command { Commands.displayPref(it, width, height, dpi, hz) }
+        }
     }
 
     /** 实际要发的设置变了（对方屏幕变了、解码器放不下）就发给对方 */

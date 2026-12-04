@@ -260,4 +260,25 @@ class ProtocolTest {
         assertTrue(kotlin.math.abs(s.p50 - 50f) <= 1f)
         assertTrue(kotlin.math.abs(s.p95 - 95f) <= 1f)
     }
+
+    @Test
+    fun displayPrefCommandAndConnectOptions() {
+        val spec = Commands.displaySpec(2400, 1080, 440, 120)
+        assertEquals(2400, spec.getInt("width"))
+        assertEquals(1080, spec.getInt("height"))
+        assertEquals(440, spec.getInt("dpi"))
+        assertEquals(120, spec.getInt("refreshHz"))
+
+        val cmd = Commands.displayPref(7, 1080, 2400, 440, 90)
+        assertEquals("displayPref", cmd.getString("cmd"))
+        assertEquals(7, cmd.getInt("sid"))
+        assertEquals(1080, cmd.getJSONObject("display").getInt("width"))
+        assertEquals(2400, cmd.getJSONObject("display").getInt("height"))
+
+        // 不传 display 时不写入该键（向后兼容旧协议样例）
+        val without = Commands.options(null, Quality(60, 8000, 1080, true, Codec.H265), null, null, audio = false, privacy = false)
+        assertTrue(!without.has("display"))
+        val withDisplay = Commands.options(null, Quality(60, 8000, 1080, true, Codec.H265), null, null, audio = false, privacy = false, display = spec)
+        assertEquals(2400, withDisplay.getJSONObject("display").getInt("width"))
+    }
 }

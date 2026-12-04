@@ -314,6 +314,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
+        ControllerMsg::DisplayPref(pref) => Request::DisplayPref(pref),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
     })
@@ -370,6 +371,8 @@ pub struct Admitted {
     pub privacy: bool,
     /// 控制端声明的增量能力位（[`airhand_proto::session::CAP_INPUT_DATAGRAM`] 等）
     pub caps: u32,
+    /// 控制端首帧前预协商的显示参数（像素/DPI/刷新率）
+    pub display: Option<airhand_proto::session::ClientDisplayPref>,
 }
 
 impl HostStreams {
@@ -413,6 +416,7 @@ impl HostStreams {
                 .collect(),
             privacy: r.intro.privacy,
             caps: r.intro.caps,
+            display: r.intro.display.filter(|d| d.is_valid()),
         };
         info!(
             session_id,

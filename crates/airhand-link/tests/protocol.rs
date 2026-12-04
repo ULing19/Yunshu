@@ -183,6 +183,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             audio: true,
             view: Vec::new(),
             privacy: true,
+            display: None,
         },
     )
 }

@@ -82,7 +82,7 @@ use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    ClientDisplayPref, ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
@@ -223,6 +223,11 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// 运行中重协商客户端显示参数（旋转/分屏，不销毁 Surface）
+    DisplayPref {
+        sid: u32,
+        display: ClientDisplayPref,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -264,6 +269,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
+            | Command::DisplayPref { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -302,6 +308,9 @@ pub struct ConnectOptions {
     /// 开始时要不要防窥模式（见模块说明的"防窥模式"）：重连时带上界面现在的开关
     #[serde(default)]
     pub privacy: bool,
+    /// 首帧前预协商的客户端显示参数（像素/DPI/刷新率）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<ClientDisplayPref>,
 }
 
 #[derive(Clone)]
@@ -430,13 +439,14 @@ impl ControllerService {
         };
         // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
         // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
-        let intro = secure::controller_intro(
+        let intro = secure::controller_intro_with_display(
             &self.inner.cfg.name,
             &self.inner.cfg.os,
             opts.settings,
             opts.audio,
             opts.view,
             opts.privacy,
+            opts.display,
         );
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
@@ -650,6 +660,7 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::DisplayPref { sid, display } => (sid, ControllerMsg::DisplayPref(display)),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

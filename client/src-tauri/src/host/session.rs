@@ -23,7 +23,8 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     CAP_CONTENT_ADAPTIVE, CAP_HDR10, CAP_HIGH_RES_WHEEL, CAP_INPUT_DATAGRAM, CAP_VIDEO_FEC,
-    DisplayInfo, HostHello, HostMsg, MicState, Notice, QualitySettings, StreamView, stricter_short,
+    DisplayInfo, HostHello, HostMsg, MicState, Notice, PrivacyState, QualitySettings, StreamView,
+    stricter_short,
 };
 
 const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
@@ -71,6 +72,8 @@ const MIC_CHECK: Duration = Duration::from_secs(5);
 const WAKE_WAIT: Duration = Duration::from_secs(3);
 /// macOS：多久看一次是不是走 Wi-Fi、AWDL 开着（第一次在会话开始这么久之后：打开了暂停的话，先等它暂停上）
 const AWDL_CHECK: Duration = Duration::from_secs(5);
+/// 首帧前等待防窥虚拟显示器隔离并稳定目标分辨率的最长时限
+const PRIVACY_STABILIZE_WAIT: Duration = Duration::from_secs(6);
 
 /// 显示器列表变了之后，每一路画面看的显示器在新列表里的序号：按名字找（插拔别的显示器时序号可能变），
 /// 找不到（被拔掉了）的那一路不要了；一路都不剩就改看主显示器（新列表的第一个，见 [`resolve_view`]）。
@@ -119,6 +122,14 @@ async fn awdl_due(tick: &mut Option<Interval>) {
         Some(t) => {
             t.tick().await;
         }
+        None => std::future::pending().await,
+    }
+}
+
+/// 等防窥虚拟显示器首帧前稳定超时；未在等待时一直等下去
+async fn deadline_due(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }
@@ -261,6 +272,10 @@ struct Desktop {
     hdr_allowed: bool,
     /// 本机当前用于传输的物理网卡名称
     nic: Option<String>,
+    /// 首帧前等待防窥虚拟显示器隔离与分辨率稳定期间暂存的初始视图
+    pending_privacy_view: Option<Vec<StreamView>>,
+    /// 首帧前等待防窥虚拟显示器稳定的超时截止时刻
+    privacy_defer_deadline: Option<tokio::time::Instant>,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -314,6 +329,8 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
+    /// 首帧前防窥虚拟显示器稳定超时（兜底启动采集）
+    PrivacyDeferTimeout,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
 }
@@ -372,6 +389,8 @@ impl Desktop {
             presence,
             hdr_allowed: false,
             nic,
+            pending_privacy_view: None,
+            privacy_defer_deadline: None,
         }
     }
 
@@ -530,6 +549,49 @@ impl Desktop {
         self.sound = Some(s);
         Ok(())
     }
+
+    /// 首帧前若因防窥虚拟显示器隔离而暂缓了初始采集，在虚拟显示器就绪（或失败/超时）后拉起最终分辨率的采集与编码管线。
+    async fn maybe_start_deferred_view(&mut self, force: bool) -> Result<()> {
+        if self.pending_privacy_view.is_none() {
+            return Ok(());
+        }
+        let state = self.screens.privacy().map(|p| p.state);
+        let ready = force
+            || matches!(
+                state,
+                Some(
+                    PrivacyState::On
+                        | PrivacyState::Failed
+                        | PrivacyState::Unavailable
+                        | PrivacyState::NotAllowed
+                ) | None
+            );
+        if !ready {
+            return Ok(());
+        }
+        let Some(requested) = self.pending_privacy_view.take() else {
+            return Ok(());
+        };
+        self.privacy_defer_deadline = None;
+        let now = tokio::task::spawn_blocking(capture::displays)
+            .await
+            .unwrap_or_default();
+        if !now.is_empty() && now != self.displays {
+            self.displays = now;
+        }
+        let view = resolve_view(&requested, self.displays.len(), MAX_STREAMS);
+        info!(
+            session_id = self.session_id,
+            privacy_state = ?state,
+            displays = self.displays.len(),
+            ?view,
+            force,
+            "starting capture/encode pipeline after display stabilization"
+        );
+        self.apply_view(view).await;
+        self.out.send(&self.displays_msg())?;
+        Ok(())
+    }
 }
 
 impl Platform for Desktop {
@@ -560,6 +622,9 @@ impl Platform for Desktop {
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy;
         self.hdr_allowed = start.caps & CAP_HDR10 != 0;
+        if let Some(pref) = start.display {
+            self.screens.set_preferred_display(pref);
+        }
         let dark = start.privacy && cfg!(windows);
         if !dark {
             power::wake_display();
@@ -629,9 +694,24 @@ impl Platform for Desktop {
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
-        // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
+        // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建。
+        // 若 Windows 端启用防窥模式且虚拟显示器可用，暂缓采集与编码直至隔离并切到协商分辨率完成，
+        // 保证发出的第一帧即最终分辨率 IDR，消除首帧闪烁与拉伸跳变。
         self.settings = start.settings;
-        self.apply_view(view).await;
+        let defer_for_privacy = start.privacy
+            && self.screens.will_isolate_for_privacy()
+            && self.screens.privacy().map(|p| p.state) != Some(PrivacyState::On);
+        if defer_for_privacy {
+            info!(
+                session_id = self.session_id,
+                "deferring initial capture until privacy virtual display stabilizes"
+            );
+            self.pending_privacy_view = Some(view);
+            self.privacy_defer_deadline =
+                Some(tokio::time::Instant::now() + PRIVACY_STABILIZE_WAIT);
+        } else {
+            self.apply_view(view).await;
+        }
         if start.audio {
             self.subscribe_audio()?;
         }
@@ -705,6 +785,12 @@ impl Platform for Desktop {
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
+                if !on {
+                    self.maybe_start_deferred_view(true).await?;
+                }
+            }
+            Request::DisplayPref(pref) => {
+                self.screens.set_preferred_display(pref);
             }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
@@ -733,6 +819,7 @@ impl Platform for Desktop {
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             _ = self.privacy_changes.changed() => Tick::Privacy,
+            () = deadline_due(self.privacy_defer_deadline) => Tick::PrivacyDeferTimeout,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -793,17 +880,30 @@ impl Platform for Desktop {
                 .unwrap_or_default();
                 // 列不出来（例如切换显示模式的瞬间）时保留原来的列表
                 if !now.is_empty() && now != self.displays {
-                    let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
-                    info!(session_id, ?now, view = ?next, "displays changed");
-                    self.displays = now;
-                    // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
-                    self.apply_view(next).await;
-                    // 只留最新的一个（见 airhand_link::host::queue）
-                    self.out.send(&self.displays_msg())?;
+                    if self.pending_privacy_view.is_some() {
+                        // 首帧前等待防窥虚拟显示器稳定中：只更新显示器列表，待稳定完成后统一拉起采集
+                        self.displays = now;
+                        self.maybe_start_deferred_view(false).await?;
+                    } else {
+                        let next =
+                            follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
+                        info!(session_id, ?now, view = ?next, "displays changed");
+                        self.displays = now;
+                        // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
+                        self.apply_view(next).await;
+                        // 只留最新的一个（见 airhand_link::host::queue）
+                        self.out.send(&self.displays_msg())?;
+                    }
                 }
             }
             Tick::Mic(status) => self.send_mic(status)?,
-            Tick::Privacy => self.send_privacy()?,
+            Tick::Privacy => {
+                self.send_privacy()?;
+                self.maybe_start_deferred_view(false).await?;
+            }
+            Tick::PrivacyDeferTimeout => {
+                self.maybe_start_deferred_view(true).await?;
+            }
             // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)

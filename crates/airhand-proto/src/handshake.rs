@@ -101,7 +101,7 @@
 use minicbor::{Decode, Encode};
 
 use crate::cbor::open_enum;
-use crate::session::QualitySettings;
+use crate::session::{ClientDisplayPref, QualitySettings};
 
 /// AEAD 认证标签的长度
 pub const TAG_LEN: usize = 16;
@@ -221,6 +221,8 @@ pub struct ControllerIntro {
     pub privacy: bool,
     /// 控制端声明的增量能力位（[`crate::session::CAP_INPUT_DATAGRAM`] 等）；旧版缺省为 0。
     pub caps: u32,
+    /// 控制端首帧前预协商的显示参数（像素/DPI/刷新率）；省略时保持旧版 6~8 元素数组编码。
+    pub display: Option<ClientDisplayPref>,
 }
 
 impl<C> Encode<C> for ControllerIntro {
@@ -229,7 +231,9 @@ impl<C> Encode<C> for ControllerIntro {
         e: &mut minicbor::Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        let len = if self.caps != 0 {
+        let len = if self.display.is_some() {
+            9
+        } else if self.caps != 0 {
             8
         } else if self.privacy {
             7
@@ -248,6 +252,9 @@ impl<C> Encode<C> for ControllerIntro {
         }
         if len >= 8 {
             self.caps.encode(e, ctx)?;
+        }
+        if len >= 9 {
+            self.display.encode(e, ctx)?;
         }
         Ok(())
     }
@@ -297,6 +304,17 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
         } else {
             0
         };
+        let display = if more(d, idx)? {
+            idx += 1;
+            if d.datatype()? == minicbor::data::Type::Null {
+                d.null()?;
+                None
+            } else {
+                Some(ClientDisplayPref::decode(d, ctx)?)
+            }
+        } else {
+            None
+        };
         while more(d, idx)? {
             d.skip()?;
             idx += 1;
@@ -313,6 +331,7 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
             view,
             privacy,
             caps,
+            display,
         })
     }
 }

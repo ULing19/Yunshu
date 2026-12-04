@@ -94,22 +94,24 @@ fn run() {
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
-    // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
-    let mut mode = Mode::default();
-    // 这次启用之后已经把虚拟显示器换成了 `mode`
+    // 最近看到的本机主显示器的分辨率：无控制端预协商时虚拟显示器用一样的
+    let mut physical_mode = Mode::default();
+    // 上一次已成功应用到虚拟显示器的模式（控制端旋转/分屏变更时触发重设）
+    let mut applied_mode: Option<Mode> = None;
+    // 这次启用之后已经把虚拟显示器换成了目标模式
     let mut mode_set = false;
     let mut restore_retry_at = None;
     // Watchdog：记录无任何活跃会话的起始时刻
     let mut no_session_since: Option<Instant> = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping, has_live_sessions) = {
+        let (wants, stopping, has_live_sessions, preferred_mode) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
                 sessions: w.sessions(now),
             };
-            (wants, w.stopping, !w.sessions.is_empty())
+            (wants, w.stopping, !w.sessions.is_empty(), w.preferred_mode)
         };
         if has_live_sessions {
             no_session_since = None;
@@ -180,7 +182,11 @@ fn run() {
             && !plan.isolated
             && let Some(m) = topology::primary_mode()
         {
-            mode = m;
+            physical_mode = m;
+        }
+        let mode = preferred_mode.unwrap_or(physical_mode);
+        if applied_mode.is_some_and(|prev| prev != mode) {
+            mode_set = false;
         }
         let step = plan.step(wants, &facts, now);
         let mut busy = true;
@@ -190,11 +196,16 @@ fn run() {
                 failures = 0;
                 if facts.virtual_active && !mode_set {
                     match topology::apply_mode(mode) {
-                        Ok(true) => mode_set = true,
+                        Ok(true) => {
+                            mode_set = true;
+                            applied_mode = Some(mode);
+                            bump();
+                        }
                         Ok(false) => {}
                         Err(e) => {
                             info!("{e:#}");
                             mode_set = true;
+                            applied_mode = Some(mode);
                         }
                     }
                 }
@@ -218,6 +229,7 @@ fn run() {
                     Ok(()) => {
                         enabled_at = Some(now);
                         mode_set = false;
+                        applied_mode = None;
                         bump();
                     }
                     Err(e) => {
@@ -233,6 +245,7 @@ fn run() {
                 match device::set_enabled(false) {
                     Ok(()) => {
                         enabled_at = None;
+                        applied_mode = None;
                         bump();
                     }
                     Err(e) => {
@@ -260,6 +273,7 @@ fn run() {
                 let r = topology::isolate();
                 if r.is_ok() {
                     mode_set = false;
+                    applied_mode = None;
                     bump();
                 }
                 if let Err(e) = &r {
@@ -286,6 +300,7 @@ fn run() {
                 match topology::isolate() {
                     Ok(()) => {
                         mode_set = false;
+                        applied_mode = None;
                         bump();
                     }
                     Err(e) => warn!("{e:#}"),
@@ -298,6 +313,7 @@ fn run() {
                         Ok(()) => {
                             plan.isolated = false;
                             enabled_at = None;
+                            applied_mode = None;
                             restore_retry_at = None;
                             bump();
                         }

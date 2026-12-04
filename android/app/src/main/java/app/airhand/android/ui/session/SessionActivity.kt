@@ -103,6 +103,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
+        reportDisplayPref()
         val tv = s.viewOnly || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -204,6 +205,17 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         if (!AirhandApp.isTv(this)) {
             landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
+        reportDisplayPref()
+    }
+
+    /** 上报当前窗口像素、DPI 与屏幕刷新率，用于横竖屏旋转/分屏时的热重协商（不销毁 Surface） */
+    private fun reportDisplayPref() {
+        val dm = resources.displayMetrics
+        val refreshHz = runCatching {
+            val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+            d?.refreshRate?.toInt() ?: 60
+        }.getOrDefault(60)
+        session?.updateDisplayPref(dm.widthPixels, dm.heightPixels, dm.densityDpi, refreshHz)
     }
 
     /** 菜单里的“切到竖屏 / 切到横屏”：手动切到另一个方向 */
@@ -324,20 +336,36 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boolean {
     val ctx = LocalContext.current
     val phase by session.phase.collectAsState()
+    val stage by session.connectStage.collectAsState()
     val frameReady by session.frameReady.collectAsState()
     val name by session.hostName.collectAsState()
     val who = name.ifBlank { Code.format(session.code) }
     LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onExit() }
 
-    data class St(val busy: Boolean, val title: String, val detail: String?, val icon: Boolean, val ended: Boolean, val scrim: Boolean)
+    data class St(
+        val busy: Boolean,
+        val title: String,
+        val detail: String?,
+        val icon: Boolean,
+        val ended: Boolean,
+        val scrim: Boolean,
+        val opaque: Boolean,
+    )
+
+    val stageTitle = when (stage) {
+        RemoteSession.ConnectStage.CONNECTING -> ctx.getString(R.string.session_connecting, who)
+        RemoteSession.ConnectStage.NEGOTIATING -> ctx.getString(R.string.session_stage_negotiating)
+        RemoteSession.ConnectStage.PREPARING_DISPLAY -> ctx.getString(R.string.session_stage_preparing_display)
+        RemoteSession.ConnectStage.WAITING_FIRST_FRAME -> ctx.getString(R.string.session_waiting_video)
+    }
 
     val st: St? = when (val p = phase) {
-        RemoteSession.Phase.Connecting -> St(true, ctx.getString(R.string.session_connecting, who), null, false, false, true)
-        RemoteSession.Phase.Live -> if (!frameReady) St(true, ctx.getString(R.string.session_waiting_video), null, false, false, true) else null
-        is RemoteSession.Phase.Reconnecting -> St(true, ctx.getString(R.string.session_reconnecting), Messages.problem(ctx, p.reason), false, false, true)
-        is RemoteSession.Phase.WaitingHost -> St(true, ctx.getString(R.string.session_waiting_host, who), ctx.getString(R.string.session_waiting_host_detail), true, false, true)
-        is RemoteSession.Phase.Ended -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, true)
-        is RemoteSession.Phase.Failed -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, true)
+        RemoteSession.Phase.Connecting -> St(true, stageTitle, null, false, false, scrim = true, opaque = true)
+        RemoteSession.Phase.Live -> if (!frameReady) St(true, stageTitle, null, false, false, scrim = true, opaque = true) else null
+        is RemoteSession.Phase.Reconnecting -> St(true, ctx.getString(R.string.session_reconnecting), Messages.problem(ctx, p.reason), false, false, scrim = true, opaque = !frameReady)
+        is RemoteSession.Phase.WaitingHost -> St(true, ctx.getString(R.string.session_waiting_host, who), ctx.getString(R.string.session_waiting_host_detail), true, false, scrim = true, opaque = !frameReady)
+        is RemoteSession.Phase.Ended -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, scrim = true, opaque = !frameReady)
+        is RemoteSession.Phase.Failed -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, scrim = true, opaque = !frameReady)
         RemoteSession.Phase.Closed -> null
     }
     AnimatedVisibility(st != null, enter = fadeIn(), exit = fadeOut()) {
@@ -346,7 +374,13 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
         Box(
             Modifier
                 .fillMaxSize()
-                .background(if (s.scrim) Color.Black.copy(alpha = 0.72f) else Color.Transparent),
+                .background(
+                    when {
+                        !s.scrim -> Color.Transparent
+                        s.opaque -> Color.Black
+                        else -> Color.Black.copy(alpha = 0.72f)
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Column(

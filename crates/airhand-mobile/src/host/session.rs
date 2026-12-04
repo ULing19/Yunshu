@@ -211,6 +211,8 @@ impl Platform for Phone {
             Request::Mic(_) => {}
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
             Request::Privacy(_) => {}
+            // 手机不支持按控制端重设显示模式
+            Request::DisplayPref(_) => {}
         }
         Ok(())
     }
@@ -291,6 +293,7 @@ mod tests {
                     view: Vec::new(),
                     privacy: false,
                     caps: 0,
+                    display: None,
                 })
                 .await
                 .unwrap();
@@ -365,6 +368,7 @@ mod tests {
                 view: Vec::new(),
                 privacy: false,
                 caps: 0,
+                display: None,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {

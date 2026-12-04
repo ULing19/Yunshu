@@ -971,7 +971,7 @@ pub const CONTROLLER_CAPS: u32 = airhand_proto::session::CAP_INPUT_DATAGRAM
     | airhand_proto::session::CAP_CONTENT_ADAPTIVE
     | airhand_proto::session::CAP_HIGH_RES_WHEEL;
 
-/// 本端的介绍（控制端）：名称、系统，开始时的画质、要不要声音、看哪几个显示器、要不要防窥模式
+/// 本端的介绍（控制端）：名称、系统，开始时的画质、要不要声音、看哪几个显示器、要不要防窥模式、显示参数预协商
 pub fn controller_intro(
     name: &str,
     os: &str,
@@ -979,6 +979,19 @@ pub fn controller_intro(
     audio: bool,
     view: Vec<StreamView>,
     privacy: bool,
+) -> ControllerIntro {
+    controller_intro_with_display(name, os, settings, audio, view, privacy, None)
+}
+
+/// 同 [`controller_intro`]，附带首帧前预协商的客户端显示参数（像素/DPI/刷新率）
+pub fn controller_intro_with_display(
+    name: &str,
+    os: &str,
+    settings: QualitySettings,
+    audio: bool,
+    view: Vec<StreamView>,
+    privacy: bool,
+    display: Option<airhand_proto::session::ClientDisplayPref>,
 ) -> ControllerIntro {
     ControllerIntro {
         version: SESSION_VERSION,
@@ -989,6 +1002,7 @@ pub fn controller_intro(
         view,
         privacy,
         caps: CONTROLLER_CAPS,
+        display: display.filter(|d| d.is_valid()),
     }
 }
 

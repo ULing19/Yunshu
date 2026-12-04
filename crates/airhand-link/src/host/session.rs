@@ -159,6 +159,8 @@ pub enum Request {
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
+    /// 运行中重协商客户端显示参数（旋转/分屏），不销毁 Surface
+    DisplayPref(airhand_proto::session::ClientDisplayPref),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -192,6 +194,8 @@ pub struct Start {
     pub privacy: bool,
     /// 控制端声明的增量能力位（[`airhand_proto::session::CAP_HDR10`] 等）
     pub caps: u32,
+    /// 控制端首帧前预协商的显示参数（像素/DPI/刷新率）
+    pub display: Option<airhand_proto::session::ClientDisplayPref>,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -346,6 +350,7 @@ async fn drive<P: Platform>(
             view: admitted.view.clone(),
             privacy: admitted.privacy,
             caps: admitted.caps,
+            display: admitted.display,
         })
         .await?;
     info!(session_id, "session started");
