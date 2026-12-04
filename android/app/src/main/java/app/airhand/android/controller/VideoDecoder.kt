@@ -72,6 +72,10 @@ class VideoDecoder(
     private var config: Triple<Codec, Int, Int>? = null
     private var activeHdr = false
     private var targetFps = 0
+    private var activeCallback: Callback? = null
+    private var activeCsdHash = 0
+    private var activeLowLatency = false
+    private var lowLatencyBroken = false
 
     /** 现在用的解码器（[onStats] 报的）和上次报的时刻（elapsedRealtime） */
     private var active: DecoderStats? = null
@@ -208,8 +212,8 @@ class VideoDecoder(
         val c = config
         val wantHdr = p.colorHdr?.isHdr10 == true
         val changed = c == null || codec == null || c.first != p.codec ||
-            (p.key && (c.second != p.width || c.third != p.height || wantHdr != activeHdr))
-        if (!changed && (backlogExpired(now) || DecoderQueueBudget.isFull(pending.size, decoding.size, sync.enabled) ||
+            (p.key && (c.second != p.width || c.third != p.height || wantHdr != activeHdr || csdHash(p) != activeCsdHash))
+        if (!changed && (backlogExpired(now) || DecoderQueueBudget.isFull(pending.size, decoding.size, sync.enabled, targetFps) ||
                 pendingBytes + p.length > MAX_PENDING_BYTES)
         ) {
             discardBacklog()
@@ -259,13 +263,25 @@ class VideoDecoder(
         } == true
 
     private fun discardBacklog() {
-        // 帧间编码有依赖，清空积压后必须从关键帧继续。
-        Log.w(TAG, "dropping stale video backlog: ${pending.size} waiting, ${decoding.size} in codec")
+        Log.w(TAG, "flushing stale video backlog: ${pending.size} waiting, ${decoding.size} in codec")
         dropDecodeCount += pending.size + decoding.size
         pending.forEach { it.ack() }
         pending.clear()
-        releaseCodec()
+        pendingBytes = 0
+        decoding.clear()
+        freeInputs.clear()
+        pendingPresent.clear()
         needKey = true
+
+        val mc = codec ?: return
+        try {
+            activeCallback?.resetOutput()
+            mc.flush()
+            mc.start()
+        } catch (e: Exception) {
+            Log.w(TAG, "flush failed, falling back to releaseCodec: $e")
+            releaseCodec()
+        }
     }
 
     private fun feed() {
@@ -373,18 +389,22 @@ class VideoDecoder(
             setInteger("vendor.low-latency.enable", 1)
         }
         val hdrMeta = p.colorHdr?.takeIf { it.isHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N }
-        val candidates: List<Triple<MediaFormat, Boolean, Boolean>> = if (hdrMeta != null) {
-            listOf(
+        val candidates: List<Triple<MediaFormat, Boolean, Boolean>> = when {
+            hdrMeta != null && !lowLatencyBroken -> listOf(
                 Triple(lowLatency(hdrMeta), true, true),
                 Triple(basic(hdrMeta), false, true),
                 Triple(lowLatency(null), true, false),
                 Triple(basic(null), false, false),
             )
-        } else {
-            listOf(
+            hdrMeta != null -> listOf(
+                Triple(basic(hdrMeta), false, true),
+                Triple(basic(null), false, false),
+            )
+            !lowLatencyBroken -> listOf(
                 Triple(lowLatency(null), true, false),
                 Triple(basic(null), false, false),
             )
+            else -> listOf(Triple(basic(null), false, false))
         }
         val name = decoderInfo(p.codec)?.name
         for ((f, isLowLat, isHdr) in candidates) {
@@ -398,7 +418,8 @@ class VideoDecoder(
                 return false
             }
             try {
-                mc.setCallback(Callback(mc), handler)
+                val cb = Callback(mc)
+                mc.setCallback(cb, handler)
                 mc.configure(f, s, null, 0)
                 mc.setOnFrameRenderedListener(
                     { rendered, presentationTimeUs, nanoTime ->
@@ -411,6 +432,9 @@ class VideoDecoder(
                 }
                 mc.start()
                 codec = mc
+                activeCallback = cb
+                activeLowLatency = isLowLat
+                activeCsdHash = csdHash(p)
                 config = Triple(p.codec, p.width, p.height)
                 activeHdr = isHdr
                 onHdrChanged(isHdr)
@@ -433,8 +457,28 @@ class VideoDecoder(
         return false
     }
 
+    private fun csdHash(p: VideoPacket): Int {
+        var h = 1
+        for (r in AnnexB.split(p.data, p.offset, p.length)) {
+            val t = p.data[r.first].toInt()
+            val isParam = when (p.codec) {
+                Codec.H264 -> (t and 0x1F) == 7 || (t and 0x1F) == 8
+                Codec.H265 -> { val nt = (t ushr 1) and 0x3F; nt == 32 || nt == 33 || nt == 34 }
+                Codec.AV1 -> false
+            }
+            if (isParam) {
+                for (i in r) h = 31 * h + p.data[i].toInt()
+            }
+        }
+        return h
+    }
+
     private fun releaseCodec() {
         handler.removeCallbacks(feedTask)
+        activeCallback?.resetOutput()
+        activeCallback = null
+        activeCsdHash = 0
+        activeLowLatency = false
         pendingBytes = 0
         decoding.clear()
         pendingPresent.clear()
@@ -534,6 +578,19 @@ class VideoDecoder(
             releaseLatest(frameTimeNanos)
         }
 
+        fun resetOutput() {
+            handler.removeCallbacks(renderLatest)
+            if (vsyncPosted) {
+                choreographer?.removeFrameCallback(vsyncCallback)
+                vsyncPosted = false
+            }
+            val index = nextOutput ?: return
+            nextOutput = null
+            if (mc === codec) {
+                runCatching { mc.releaseOutputBuffer(index, false) }
+            }
+        }
+
         private fun releaseLatest(presentTimestampNs: Long) {
             val index = nextOutput ?: return
             val ptsUs = nextOutputPtsUs
@@ -620,6 +677,9 @@ class VideoDecoder(
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
             if (codec !== this@VideoDecoder.codec) return
+            if (activeLowLatency) {
+                lowLatencyBroken = true
+            }
             Log.w(TAG, "decoder error: ${e.diagnosticInfo}")
             fail("decoder error ${e.diagnosticInfo}")
         }
@@ -757,14 +817,22 @@ internal class PercentileWindow(private val cap: Int = 120) {
 internal object DecoderQueueBudget {
     const val MAX_DECODING = 12
     const val MAX_LOW_LATENCY_DECODING = 6
-    private const val MAX_LOW_LATENCY_INFLIGHT = 3
     private const val MAX_SYNC_PENDING = 120
 
-    fun isFull(pending: Int, decoding: Int, syncEnabled: Boolean): Boolean =
-        if (syncEnabled) pending >= MAX_SYNC_PENDING else pending + decoding >= MAX_LOW_LATENCY_INFLIGHT
+    fun maxLowLatencyInflight(targetFps: Int): Int {
+        val fps = targetFps.coerceAtLeast(30)
+        return ((fps * 180L + 999L) / 1000L).toInt().coerceIn(6, 30)
+    }
 
-    fun isExpired(ageNs: Long, targetFps: Int): Boolean =
-        ageNs >= (2_000_000_000L / targetFps.coerceAtLeast(1)).coerceIn(25_000_000L, 67_000_000L)
+    fun isFull(pending: Int, decoding: Int, syncEnabled: Boolean, targetFps: Int): Boolean =
+        if (syncEnabled) pending >= MAX_SYNC_PENDING
+        else pending + decoding >= maxLowLatencyInflight(targetFps)
+
+    fun isExpired(ageNs: Long, targetFps: Int): Boolean {
+        val fps = targetFps.coerceAtLeast(1)
+        val budgetNs = (4_000_000_000L / fps).coerceIn(150_000_000L, 250_000_000L)
+        return ageNs >= budgetNs
+    }
 }
 
 /** Annex-B 码流（起始码分隔的 NAL 单元） */
