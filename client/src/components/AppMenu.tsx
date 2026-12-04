@@ -4,12 +4,12 @@
 //   找到了新版本时齿轮上有个小点。
 //
 // 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import { api, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { api, toProblem, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { focusActive, requestToHost } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
-import { serverStatus, useStore } from "../lib/store";
+import { serverStatus, store, useStore } from "../lib/store";
 import { IconCheck, IconChevron, IconCopy, IconKeyboard, IconRefresh, IconServer, IconSettings, IconSwap, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
@@ -338,7 +338,27 @@ export function ServerIndicator() {
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const app = useStore((s) => s.app);
-  const { open, close, toggle } = useMenu();
+  const [open, setOpen] = useState(false);
+  const [startEditing, setStartEditing] = useState(false);
+  const close = useCallback(() => {
+    setOpen(false);
+    setStartEditing(false);
+    focusActive();
+  }, []);
+  const toggle = useCallback(() => {
+    setStartEditing(false);
+    setOpen((o) => !o);
+  }, []);
+  useEffect(() => {
+    const openForEdit = () => {
+      setStartEditing(true);
+      setOpen(true);
+    };
+    void api.takeOpenServerPanel?.().then((yes) => {
+      if (yes) openForEdit();
+    });
+    return api.onOpenServerPanel?.(openForEdit);
+  }, []);
   const label = t(`server.${server.state}`);
   return (
     <div className="menu-anchor">
@@ -351,17 +371,56 @@ export function ServerIndicator() {
         <span className="dot" />
         <span className="server-ind-text">{t(`server.short.${status}`)}</span>
       </button>
-      {open && <ServerPanel onClose={close} />}
+      {open && <ServerPanel onClose={close} initialEditing={startEditing} />}
     </div>
   );
 }
 
-function ServerPanel({ onClose }: { onClose: () => void }) {
+function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initialEditing: boolean }) {
   const t = useT();
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const problem = useStore((s) => s.serverProblem);
   const app = useStore((s) => s.app);
+  const canEdit = !!api.saveServer;
+  const [editing, setEditing] = useState(initialEditing && canEdit);
+  const [addr, setAddr] = useState(app?.server ?? "");
+  const [fp, setFp] = useState(app?.serverFp ?? "");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const addrId = useId();
+  const fpId = useId();
+
+  useEffect(() => {
+    if (!editing && app) {
+      setAddr(app.server);
+      setFp(app.serverFp ?? "");
+    }
+  }, [app, editing]);
+
+  const startEdit = () => {
+    setAddr(app?.server ?? "");
+    setFp(app?.serverFp ?? "");
+    setErr(null);
+    setEditing(true);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!api.saveServer || saving) return;
+    setSaving(true);
+    setErr(null);
+    try {
+      const next = await api.saveServer(addr.trim(), fp.trim());
+      store.setApp(next);
+      setEditing(false);
+    } catch (ex) {
+      setErr(problemText(toProblem(ex)));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <Popover className="server-panel" onClose={onClose}>
       <div className="sp-head">
@@ -377,7 +436,7 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
         </div>
       </div>
 
-      {problem && status !== "connected" && (
+      {problem && status !== "connected" && !editing && (
         <div className="error-box left" role="alert">
           <IconWarn size={15} />
           <span>
@@ -387,21 +446,74 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
         </div>
       )}
 
-      {app && (
-        <div className="sp-field">
-          <div className="am-row-line">
+      {editing ? (
+        <form className="sp-form" onSubmit={(e) => void submit(e)}>
+          <label className="sp-input-group" htmlFor={addrId}>
             <span className="am-label">{t("server.address")}</span>
-            {!app.pinned && (
-              <span className="badge warn" title={t("server.unpinnedHint")}>
-                {t("server.unpinned")}
-              </span>
-            )}
+            <input
+              id={addrId}
+              className="sp-input mono"
+              type="text"
+              value={addr}
+              onChange={(e) => setAddr(e.target.value)}
+              placeholder={t("server.addressPlaceholder")}
+              spellCheck={false}
+              autoFocus
+              disabled={saving}
+            />
+          </label>
+          <label className="sp-input-group" htmlFor={fpId}>
+            <span className="am-label">{t("server.fingerprint")}</span>
+            <input
+              id={fpId}
+              className="sp-input mono"
+              type="text"
+              value={fp}
+              onChange={(e) => setFp(e.target.value)}
+              placeholder={t("server.fingerprintPlaceholder")}
+              spellCheck={false}
+              disabled={saving}
+            />
+          </label>
+          {err && (
+            <div className="error-box left" role="alert">
+              <IconWarn size={15} />
+              <span>{err}</span>
+            </div>
+          )}
+          <div className="sp-actions">
+            <button type="button" className="chip-btn" disabled={saving} onClick={() => setEditing(false)}>
+              {t("confirm.cancel")}
+            </button>
+            <button type="submit" className="chip-btn accent" disabled={saving || !addr.trim()}>
+              {t(saving ? "server.saving" : "server.save")}
+            </button>
           </div>
-          <div className="sp-addr mono">{app.server}</div>
-        </div>
+        </form>
+      ) : (
+        app && (
+          <div className="sp-field">
+            <div className="am-row-line">
+              <span className="am-label">{t("server.address")}</span>
+              <div className="sp-field-tools">
+                {!app.pinned && (
+                  <span className="badge warn" title={t("server.unpinnedHint")}>
+                    {t("server.unpinned")}
+                  </span>
+                )}
+                {canEdit && (
+                  <button className="chip-btn" onClick={startEdit}>
+                    {t("server.edit")}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="sp-addr mono">{app.server}</div>
+          </div>
+        )
       )}
 
-      <p className="sp-hint">{t("server.hint")}</p>
+      <p className="sp-hint">{t(editing ? "server.editHint" : "server.hint")}</p>
     </Popover>
   );
 }

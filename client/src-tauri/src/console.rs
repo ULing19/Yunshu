@@ -115,6 +115,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         return;
     };
     let mut mode = state.hub.subscribe();
+    let mut server_gen = state.server_gen.subscribe();
     let setup = Setup {
         link: config::link(),
         identity,
@@ -134,6 +135,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         },
         // 切回被控端：控制端服务和它的会话马上停下
         _ = mode.wait_for(|s| s.mode != Mode::Controller) => {}
+        // 中转服务器配置修改：断开旧控制端连接，前端自动重连到新服务器
+        _ = server_gen.changed() => {
+            info!("relay server changed, restarting console link");
+        }
     }
 }
 

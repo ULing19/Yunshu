@@ -6,7 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, UpdateStatus, Updates, WindowFrame } from "../api";
+import type { AppInfo, Backend, PopoutFrames, SavedDevice, UpdateStatus, Updates, WindowFrame } from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -88,6 +88,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
   onLangChanged(cb: (lang: Lang) => void) {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
   }
+
+  readonly saveServer = (server: string, serverFp: string) =>
+    invoke<AppInfo>("save_server", { server, serverFp });
+
+  readonly onOpenServerPanel = (cb: () => void) =>
+    unlistenLater(listen("open-server-panel", () => cb()));
+
+  readonly takeOpenServerPanel = () => invoke<boolean>("take_open_server_panel");
 
   // 换成物理像素交给 Rust：各系统怎么移、移不了时报错，见 src-tauri/src/pointer.rs
   readonly warpPointer = (x: number, y: number) => {

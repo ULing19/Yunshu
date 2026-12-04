@@ -38,6 +38,13 @@ export default {
   "server.retryLater": "稍后会自动重试",
   "server.unpinned": "首次连接时信任",
   "server.unpinnedHint": "未配置证书指纹：第一次连接时记住了服务器的证书，之后证书变了就拒绝连接",
+  "server.edit": "修改",
+  "server.addressPlaceholder": "例如 121.43.180.198:4433",
+  "server.fingerprint": "证书指纹（可选）",
+  "server.fingerprintPlaceholder": "64 位 SHA-256 指纹，留空则首次连接自动信任",
+  "server.save": "保存并重连",
+  "server.saving": "正在保存…",
+  "server.editHint": "保存后会写入 config.toml，并立即让被控端与控制台重新连接到新服务器（无需重启）",
 
   // 设置（标签栏右侧的齿轮）
   "menu.title": "设置",

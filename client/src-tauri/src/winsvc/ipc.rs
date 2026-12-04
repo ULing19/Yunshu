@@ -101,6 +101,11 @@ pub enum ToAgent {
         channel: crate::update::Channel,
         check: bool,
     },
+    /// 控制台里修改的中转服务器地址与证书指纹：由服务写入 config.toml 并立即热重连被控端
+    SetServer {
+        server: String,
+        server_fp: String,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -153,12 +158,13 @@ pub(super) fn create(name: &str, first: bool) -> Result<NamedPipeServer> {
     Ok(server)
 }
 
-/// 被控端那一侧：发给被控端的命令、开机自动启动的设置、配对
+/// 被控端那一侧：发给被控端的命令、开机自动启动的设置、配对、热重连信号
 #[derive(Clone)]
 pub struct Agent {
     pub cmds: mpsc::UnboundedSender<HostCmd>,
     pub autostart: Arc<watch::Sender<bool>>,
     pub gate: Arc<DesktopGate>,
+    pub reload: Arc<tokio::sync::Notify>,
 }
 
 /// 在本会话的管道上接受托盘的连接
@@ -290,6 +296,20 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't save the update settings: {e}"),
             }
         }
+        ToAgent::SetServer { server, server_fp } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_server(&server, &server_fp)
+            })
+            .await;
+            match r {
+                Ok(Ok((srv, _))) => {
+                    info!(server = %srv, "relay server saved by host service, reconnecting");
+                    agent.reload.notify_one();
+                }
+                Ok(Err(e)) => warn!("can't save the relay server: {e:#}"),
+                Err(e) => warn!("can't save the relay server: {e}"),
+            }
+        }
         ToAgent::SetAutostart { on } => {
             let r = tokio::task::spawn_blocking(move || {
                 super::choose_autostart(on)?;
@@ -354,13 +374,14 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、更新的设置：连上之后先发，不然就没记进配置文件
+    // 断开期间选的界面语言、更新、服务器设置：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut update = None;
+    let mut server = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
-                let first = [lang.take(), update.take()];
+                let first = [lang.take(), update.take(), server.take()];
                 if let Err(e) = talk(pipe, &hub, &mut rx, &mut seen_running, first).await {
                     debug!("lost the connection to the host: {e:#}");
                 }
@@ -377,11 +398,12 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、更新的设置除外（只留最后一次）
+        // 断开期间的命令作废，选的界面语言、更新、服务器设置除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
+                ToAgent::SetServer { .. } => server = Some(msg),
                 _ => {}
             }
         }
@@ -469,7 +491,7 @@ async fn talk(
     hub: &StatusHub,
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 2],
+    first: [Option<ToAgent>; 3],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
@@ -516,6 +538,7 @@ mod tests {
             cmds: cmd_tx,
             autostart,
             gate: DesktopGate::load(hub.clone()),
+            reload: Arc::new(tokio::sync::Notify::new()),
         };
         tokio::spawn(serve_on(name.clone(), hub.clone(), agent));
 

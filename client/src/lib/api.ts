@@ -137,6 +137,8 @@ export interface AppInfo {
   version: string;
   /** 中转服务器地址 */
   server: string;
+  /** 中转服务器证书指纹（空字符串表示首次连接时自动信任） */
+  serverFp?: string;
   pinned: boolean;
   /** 被控端看到的本控制端名称（桌面版是计算机名） */
   hostname: string;
@@ -513,6 +515,12 @@ export interface Backend {
   readonly frame: WindowFrame | null;
   /** 自动更新（只有桌面版；网页控制台随 Docker 镜像更新） */
   readonly updates?: Updates;
+  /** 修改中转服务器地址与证书指纹并立即热重连（只有桌面版） */
+  readonly saveServer?: (server: string, serverFp: string) => Promise<AppInfo>;
+  /** 托盘菜单点击"中转服务器设置…"时通知界面展开服务器编辑面板（只有桌面版） */
+  readonly onOpenServerPanel?: (cb: () => void) => () => void;
+  /** 读取并消费打开控制台前是否从托盘请求了展开服务器编辑面板 */
+  readonly takeOpenServerPanel?: () => Promise<boolean>;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

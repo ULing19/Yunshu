@@ -78,6 +78,10 @@ pub struct AppState {
     console: tokio::sync::OnceCell<String>,
     /// 自动更新（启动时开始；这个构建没有更新源时没有，见 [`update`]）
     updater: std::sync::OnceLock<update::Updater>,
+    /// 中转服务器配置代数：每次在控制台里保存新服务器时加 1，触发控制台 WebSocket 热重连
+    server_gen: tokio::sync::watch::Sender<u64>,
+    /// 从托盘菜单点击"中转服务器设置…"打开控制台时自动展开服务器面板
+    open_server_panel: AtomicBool,
 }
 
 #[derive(Default)]
@@ -420,6 +424,13 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     match id {
         // Windows 安装版从被控端模式打开控制台时，也要启动控制端服务，不能只创建窗口。
         "to_controller" | "console" => set_mode(app, Mode::Controller),
+        "server_settings" => {
+            app.state::<AppState>()
+                .open_server_panel
+                .store(true, Ordering::Release);
+            set_mode(app, Mode::Controller);
+            let _ = app.emit_to(CONSOLE, "open-server-panel", ());
+        }
         "to_host" => set_mode(app, Mode::Host),
         "lang_zh" => set_lang(app, Lang::Zh),
         "lang_en" => set_lang(app, Lang::En),
@@ -631,6 +642,7 @@ pub(crate) fn on_tray_left_click(app: &AppHandle) {
 struct AppInfo {
     version: &'static str,
     server: String,
+    server_fp: String,
     pinned: bool,
     hostname: String,
     lang: Lang,
@@ -639,14 +651,71 @@ struct AppInfo {
 }
 
 fn app_info() -> AppInfo {
+    let (server, server_fp) = config::server_config();
     AppInfo {
         version: config::VERSION,
-        server: config::settings().server.clone(),
+        server,
+        server_fp,
         pinned: config::pinned(),
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
     }
+}
+
+/// 修改中转服务器地址与证书指纹：校验后写入 config.toml，并立即热重连被控端与控制台（无需重启）
+#[tauri::command]
+async fn save_server(
+    state: tauri::State<'_, AppState>,
+    server: String,
+    server_fp: String,
+) -> Result<AppInfo, Problem> {
+    let (norm_server, norm_fp) = config::apply_server_in_memory(&server, &server_fp)
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        let sent = {
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) if connected => {
+                    link.send(winsvc::ipc::ToAgent::SetServer {
+                        server: norm_server.clone(),
+                        server_fp: norm_fp.clone(),
+                    });
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !sent {
+            return Err(Problem::failed(
+                "the Airhand service isn't reachable from this session",
+            ));
+        }
+        state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+        return Ok(app_info());
+    }
+
+    let s = norm_server.clone();
+    let f = norm_fp.clone();
+    tauri::async_runtime::spawn_blocking(move || config::save_server(&s, &f))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+
+    if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
+        h.reload_server();
+    }
+    state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+    Ok(app_info())
+}
+
+/// 读取并消费"从托盘菜单请求打开中转服务器设置面板"的标记
+#[tauri::command]
+fn take_open_server_panel(state: tauri::State<'_, AppState>) -> bool {
+    state.open_server_panel.swap(false, Ordering::AcqRel)
 }
 
 /// 我的设备（配置文件里本账户的）
@@ -913,6 +982,8 @@ pub fn run() {
             service_mode,
             console: Default::default(),
             updater: Default::default(),
+            server_gen: tokio::sync::watch::Sender::new(0),
+            open_server_panel: AtomicBool::new(false),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -934,6 +1005,8 @@ pub fn run() {
             switch_to_host,
             devices_load,
             devices_save,
+            save_server,
+            take_open_server_panel,
             update_status,
             update_check,
             update_install,

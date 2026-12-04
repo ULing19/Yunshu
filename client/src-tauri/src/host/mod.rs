@@ -180,6 +180,8 @@ pub struct HostService {
     task: JoinHandle<()>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
+    /// 通知被控端使用最新 `config::link()` 重新连接中转服务器（无需重启进程）
+    reload: Arc<tokio::sync::Notify>,
     /// 被控端运行期间按"不自动睡眠"不让电脑空闲睡眠（macOS，见 [`power`]）
     _hosting: power::Hosting,
 }
@@ -202,17 +204,29 @@ impl HostService {
         });
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
+        let reload = Arc::new(tokio::sync::Notify::new());
+        let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx, reload.clone()));
         Self {
             task,
             cmd,
             gate,
+            reload,
             _hosting: power::hosting(),
         }
     }
 
     pub fn send(&self, c: HostCmd) {
         let _ = self.cmd.send(c);
+    }
+
+    /// 切换中转服务器后热重连（断开旧连接并用新 `config::link()` 立即重连）
+    pub fn reload_server(&self) {
+        self.reload.notify_one();
+    }
+
+    #[cfg(windows)]
+    pub fn reloader(&self) -> Arc<tokio::sync::Notify> {
+        self.reload.clone()
     }
 
     /// 本机的身份、配对码、配对过的控制端（托盘菜单里换配对码、忘掉配对过的控制端）
@@ -238,31 +252,62 @@ async fn run(
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
-    cmds: mpsc::UnboundedReceiver<HostCmd>,
+    mut cmds: mpsc::UnboundedReceiver<HostCmd>,
+    reload: Arc<tokio::sync::Notify>,
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover_on_start).await;
-    // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
-    let reclaim = code.current();
     let events = Arc::new(TrayStatus {
-        hub,
+        hub: hub.clone(),
         gate: gate.clone(),
-        code,
+        code: code.clone(),
     });
-    airhand_link::host::run(
-        config::link(),
-        config::persistent(),
-        reclaim,
-        events,
-        move |inc| {
-            let gate = gate.clone();
-            async move {
-                let _ = session::run(inc, gate).await;
+    loop {
+        let reclaim = code.current();
+        let (inner_tx, inner_rx) = mpsc::unbounded_channel();
+        let host_fut = airhand_link::host::run(
+            config::link(),
+            config::persistent(),
+            reclaim,
+            events.clone(),
+            {
+                let gate = gate.clone();
+                move |inc| {
+                    let gate = gate.clone();
+                    async move {
+                        let _ = session::run(inc, gate).await;
+                    }
+                }
+            },
+            inner_rx,
+        );
+        tokio::pin!(host_fut);
+        let mut reloaded = false;
+        loop {
+            tokio::select! {
+                _ = &mut host_fut => break,
+                _ = reload.notified() => {
+                    info!("relay server changed, reconnecting host");
+                    reloaded = true;
+                    break;
+                }
+                cmd = cmds.recv() => {
+                    match cmd {
+                        Some(c) => { let _ = inner_tx.send(c); }
+                        None => return,
+                    }
+                }
             }
-        },
-        cmds,
-    )
-    .await;
+        }
+        if !reloaded {
+            break;
+        }
+        hub.send_modify(|s| {
+            s.host.server = ServerState::Connecting;
+            s.host.code = None;
+            s.host.controllers.clear();
+        });
+    }
 }
 
 /// 被控端的状态写进托盘的 [`StatusHub`]，控制码记在 [`HostCode`] 里，并保存在 config.toml 里

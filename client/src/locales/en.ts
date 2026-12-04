@@ -35,6 +35,13 @@ const en: Record<MsgKey, Msg> = {
   "server.retryLater": "Will retry automatically",
   "server.unpinned": "Trust on first use",
   "server.unpinnedHint": "No certificate fingerprint configured: the server's certificate was remembered on the first connection, and a different one is refused.",
+  "server.edit": "Edit",
+  "server.addressPlaceholder": "e.g. relay.example.com:4433",
+  "server.fingerprint": "Certificate fingerprint (optional)",
+  "server.fingerprintPlaceholder": "64-hex SHA-256; leave blank to trust on first use",
+  "server.save": "Save & reconnect",
+  "server.saving": "Saving…",
+  "server.editHint": "Saves to config.toml and reconnects both host and console immediately without restarting.",
 
   "menu.title": "Settings",
   "menu.version": "v{version} · Controller mode",

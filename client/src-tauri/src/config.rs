@@ -27,7 +27,7 @@
 //!   密钥和配对码加密保存（见 [`secret`]）。
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use airhand_link::LinkConfig;
@@ -296,33 +296,135 @@ fn parse(text: &str) -> Result<Settings> {
     Ok(s)
 }
 
-/// 连接中转服务器用的配置：服务器地址与指纹，加上本机名称（被控端和控制端共用）
-pub fn link() -> Arc<LinkConfig> {
-    static LINK: LazyLock<Arc<LinkConfig>> = LazyLock::new(|| {
+struct ServerRuntime {
+    server: String,
+    server_fp: String,
+    link: Arc<LinkConfig>,
+}
+
+fn validate_server_addr(addr: &str) -> Result<String> {
+    let trimmed = addr.trim();
+    anyhow::ensure!(
+        !trimmed.is_empty() && !trimmed.chars().any(char::is_whitespace),
+        "server address must be host:port"
+    );
+    let (host, port) = trimmed
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow::anyhow!("server address must be host:port"))?;
+    anyhow::ensure!(!host.is_empty(), "server host cannot be empty");
+    let port: u16 = port
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid server port"))?;
+    anyhow::ensure!(port > 0, "server port must be between 1 and 65535");
+    Ok(trimmed.to_string())
+}
+
+fn build_server_runtime(server: &str, server_fp: &str) -> Result<ServerRuntime> {
+    let server = validate_server_addr(server)?;
+    let fp = server_fp.trim().to_string();
+    let (name, os) = crate::sysinfo::host_identity();
+    let link = LinkConfig::new(server.clone(), &fp, name, os)?
+        .with_store(Arc::new(FileTrust::default()));
+    #[cfg(windows)]
+    let link = LinkConfig {
+        network_interface: settings().network_interface.clone(),
+        ..link
+    };
+    Ok(ServerRuntime {
+        server,
+        server_fp: fp,
+        link: Arc::new(link),
+    })
+}
+
+fn server_runtime() -> &'static RwLock<ServerRuntime> {
+    static RUNTIME: OnceLock<RwLock<ServerRuntime>> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
         let s = settings();
-        let (name, os) = crate::sysinfo::host_identity();
-        let link = LinkConfig::new(s.server.clone(), &s.server_fp, name.clone(), os.clone())
-            .map(|l| l.with_store(Arc::new(FileTrust::default())))
-            .unwrap_or_else(|e| {
-                // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
-                error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
-                LinkConfig {
+        let rt = build_server_runtime(&s.server, &s.server_fp).unwrap_or_else(|e| {
+            // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
+            error!("config.toml: invalid server settings ({e:#}), refusing to connect");
+            let (name, os) = crate::sysinfo::host_identity();
+            ServerRuntime {
+                server: s.server.clone(),
+                server_fp: s.server_fp.clone(),
+                link: Arc::new(LinkConfig {
                     #[cfg(windows)]
-                    network_interface: None,
+                    network_interface: s.network_interface.clone(),
                     server: s.server.clone(),
                     trust: Trust::Pinned([0; 32]),
                     name,
                     os,
-                }
-            });
-        #[cfg(windows)]
-        let link = LinkConfig {
-            network_interface: s.network_interface.clone(),
-            ..link
-        };
-        Arc::new(link)
-    });
-    LINK.clone()
+                }),
+            }
+        });
+        RwLock::new(rt)
+    })
+}
+
+/// 当前生效的中转服务器地址和指纹（修改后立即更新，无需重启）
+pub fn server_config() -> (String, String) {
+    let rt = server_runtime().read().unwrap_or_else(|e| e.into_inner());
+    (rt.server.clone(), rt.server_fp.clone())
+}
+
+/// 校验并仅在内存中更新中转服务器配置（Windows 安装版由托盘先校验并刷新控制端，写文件交给 SYSTEM 服务）
+pub fn apply_server_in_memory(server: &str, server_fp: &str) -> Result<(String, String)> {
+    let rt = build_server_runtime(server, server_fp)?;
+    let out = (rt.server.clone(), rt.server_fp.clone());
+    *server_runtime().write().unwrap_or_else(|e| e.into_inner()) = rt;
+    Ok(out)
+}
+
+/// 校验、写入 config.toml 并立即更新内存中的中转服务器配置。
+/// 服务器地址变更或改为固定指纹时清理旧的 `[server_trust]`，避免旧信任拦截新服务器。
+pub fn save_server(server: &str, server_fp: &str) -> Result<(String, String)> {
+    let rt = build_server_runtime(server, server_fp)?;
+    let out = (rt.server.clone(), rt.server_fp.clone());
+    let server_val = rt.server.clone();
+    let fp_val = rt.server_fp.clone();
+    edit(|doc| {
+        let prev_server = doc
+            .get("server")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string());
+        put_setting(doc, "server", toml_edit::value(server_val.as_str()), server_note);
+        put_setting(
+            doc,
+            "server_fp",
+            toml_edit::value(fp_val.as_str()),
+            server_fp_note,
+        );
+        if prev_server.as_deref() != Some(server_val.as_str()) || !fp_val.is_empty() {
+            doc.remove("server_trust");
+        }
+        Ok(())
+    })?;
+    *server_runtime().write().unwrap_or_else(|e| e.into_inner()) = rt;
+    Ok(out)
+}
+
+fn server_note() -> String {
+    tr!(
+        "# 中转服务器地址 host:port（UDP），在控制台里修改时记下\n",
+        "# Relay server address host:port (UDP), saved when edited in the console\n"
+    )
+}
+
+fn server_fp_note() -> String {
+    tr!(
+        "# 中转服务器证书 SHA-256 指纹（留空则首次连接自动信任），在控制台里修改时记下\n",
+        "# Relay server certificate SHA-256 fingerprint (blank = trust on first use), saved when edited in the console\n"
+    )
+}
+
+/// 连接中转服务器用的配置：服务器地址与指纹，加上本机名称（被控端和控制端共用）
+pub fn link() -> Arc<LinkConfig> {
+    server_runtime()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .link
+        .clone()
 }
 
 /// 是否配置了固定的服务器证书指纹（否则第一次连接时记下，控制台据此说明）
@@ -1952,5 +2054,39 @@ mod tests {
     fn bundle_id_matches_tauri_conf() {
         let conf = include_str!("../tauri.conf.json");
         assert!(conf.contains(&format!("\"identifier\": \"{BUNDLE_ID}\"")));
+    }
+
+    #[test]
+    fn save_server_validates_and_persists() {
+        assert!(validate_server_addr("").is_err());
+        assert!(validate_server_addr("example.com").is_err());
+        assert!(validate_server_addr("example.com:0").is_err());
+        assert!(validate_server_addr("example.com:70000").is_err());
+        assert!(validate_server_addr("has space:4433").is_err());
+        assert_eq!(
+            validate_server_addr(" 121.43.180.198:4433 ").unwrap(),
+            "121.43.180.198:4433"
+        );
+        assert_eq!(validate_server_addr("[::1]:4433").unwrap(), "[::1]:4433");
+
+        let root = std::env::temp_dir().join(format!("airhand-srv-{}", rand::random::<u64>()));
+        let file = root.join(FILE_NAME);
+        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
+        let fp = "55eb6103075a55d9cf97e3ca91bfcca36094dbdb4aee5ba070c2552541f94b47";
+        assert!(save_server("121.43.180.198:4433", "not-a-fp").is_err());
+        save_server("121.43.180.198:4433", fp).unwrap();
+        let text = read_text().unwrap();
+        let parsed = parse(&text).unwrap();
+        assert_eq!(parsed.server, "121.43.180.198:4433");
+        assert_eq!(parsed.server_fp, fp);
+        assert_eq!(server_config(), ("121.43.180.198:4433".into(), fp.into()));
+        // 换服务器且清空指纹时，旧的 [server_trust] 不会残留
+        save_server("relay.example.com:4433", "").unwrap();
+        let text2 = read_text().unwrap();
+        let parsed2 = parse(&text2).unwrap();
+        assert_eq!(parsed2.server, "relay.example.com:4433");
+        assert_eq!(parsed2.server_fp, "");
+        TEST_PATH.with(|p| *p.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -165,6 +165,11 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             host_items(app, &menu, st)?;
             menu.append(&PredefinedMenuItem::separator(app)?)?;
             menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+            menu.append(&item(
+                app,
+                "server_settings",
+                tr!("中转服务器设置…", "Relay server settings…"),
+            )?)?;
             #[cfg(windows)]
             if let Some(on) = st.user_autostart {
                 menu.append(&CheckMenuItem::with_id(
@@ -197,9 +202,19 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                         "to_controller",
                         tr!("切换为控制端", "Switch to controller"),
                     )?)?;
+                    menu.append(&item(
+                        app,
+                        "server_settings",
+                        tr!("中转服务器设置…", "Relay server settings…"),
+                    )?)?;
                 }
                 Mode::Controller => {
                     menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+                    menu.append(&item(
+                        app,
+                        "server_settings",
+                        tr!("中转服务器设置…", "Relay server settings…"),
+                    )?)?;
                     menu.append(&item(
                         app,
                         "to_host",
@@ -308,6 +323,11 @@ fn service_items(
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+    menu.append(&item(
+        app,
+        "server_settings",
+        tr!("中转服务器设置…", "Relay server settings…"),
+    )?)?;
     menu.append(&CheckMenuItem::with_id(
         app,
         "autostart",
