@@ -640,4 +640,96 @@ class GesturesTest {
         g.up(p(500f, 300f), 1350L)
         assertEquals(listOf("left down", "left up"), buttons())
     }
+
+    @Test
+    fun fingerStabilizationWindowPreventsCursorJumpAndPreservesTwoFingerTap() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.setCursor(0.5f, 0.5f)
+        // 首指落地后 15ms 内轻微抖动 14px (> slop=10, < 2.5*slop)，随后第二指在 25ms 落下
+        g.down(p(400f, 200f, 0), 0)
+        g.move(listOf(p(414f, 200f, 0)), 15)
+        // 40ms 稳定窗口内不得提前移动光标
+        assertTrue("cursor should not jump during 40ms stabilization: $log", log.none { it.startsWith("move") })
+        assertEquals(0.5f, g.cursorX, 0.0001f)
+        g.pointerDown(p(500f, 200f, 1), listOf(p(414f, 200f, 0), p(500f, 200f, 1)), 25)
+        g.pointerUp(p(500f, 200f, 1), 1, 80)
+        g.up(p(414f, 200f, 0), 90)
+        // 完整保留双指右键点击
+        assertEquals(listOf("right down", "right up"), buttons())
+    }
+
+    @Test
+    fun gestureLockProtectsActiveScrollAndDragsFromStrayFingerBrush() {
+        g.mode = Gestures.Mode.TRACKPAD
+        // 1. 活跃双指滚动期间误碰第 3 根手指：锁定双指滚动，不切三指拖移、不中断滚轮
+        g.down(p(300f, 200f, 0), 0)
+        g.pointerDown(p(400f, 200f, 1), listOf(p(300f, 200f, 0), p(400f, 200f, 1)), 10)
+        g.move(listOf(p(300f, 240f, 0), p(400f, 240f, 1)), 40)
+        assertTrue(log.any { it.startsWith("wheel") })
+        val wheelBeforeBrush = log.count { it.startsWith("wheel") }
+        // 第 3 根手指误触落下并抬起
+        g.pointerDown(p(600f, 240f, 2), listOf(p(300f, 240f, 0), p(400f, 240f, 1), p(600f, 240f, 2)), 50)
+        g.move(listOf(p(300f, 280f, 0), p(400f, 280f, 1), p(600f, 240f, 2)), 70)
+        g.pointerUp(p(600f, 240f, 2), 2, 80)
+        assertTrue("scroll should continue despite stray 3rd finger", log.count { it.startsWith("wheel") } > wheelBeforeBrush)
+        assertTrue("stray 3rd finger must not press left button: $log", buttons().isEmpty())
+        g.pointerUp(p(400f, 280f, 1), 1, 90)
+        g.up(p(300f, 280f, 0), 100)
+
+        // 2. 双击按住拖动期间误碰第 2 根手指：保持左键按下，不意外松开
+        log.clear()
+        g.down(p(300f, 200f, 0), 200)
+        g.up(p(300f, 200f, 0), 250)
+        g.down(p(302f, 200f, 0), 330)
+        g.move(listOf(p(360f, 200f, 0)), 380)
+        assertTrue(g.pressing)
+        g.pointerDown(p(500f, 200f, 1), listOf(p(360f, 200f, 0), p(500f, 200f, 1)), 400)
+        g.pointerUp(p(500f, 200f, 1), 1, 420)
+        assertTrue("stray 2nd finger must not drop double-tap drag", g.pressing)
+        g.up(p(360f, 200f, 0), 450)
+        assertFalse(g.pressing)
+        assertEquals(listOf("left down", "left up", "left down", "left up"), buttons())
+    }
+
+    @Test
+    fun edgePalmRejectionIgnoresBezelTouchAndAllowsCenterTrackpad() {
+        val dg = Gestures(out, timers, slop = 10f, density = 3f)
+        dg.mode = Gestures.Mode.TRACKPAD
+        dg.viewWidth = 1000f
+        dg.edgePalmGuardDp = 16f // 48px 边缘防误触区
+
+        // 1. 单独掌缘触碰左边框：不产生点击或移动
+        dg.down(p(12f, 250f, 0), 0)
+        dg.up(p(12f, 250f, 0), 60)
+        assertTrue("edge palm tap ignored: $log", log.isEmpty())
+
+        // 2. 左掌缘持续搭在边框，同时右手单指在屏幕中央轻点：正常触发左键点击
+        dg.down(p(10f, 250f, 0), 100)
+        dg.pointerDown(p(500f, 250f, 1), listOf(p(10f, 250f, 0), p(500f, 250f, 1)), 120)
+        dg.pointerUp(p(500f, 250f, 1), 1, 180)
+        dg.up(p(10f, 250f, 0), 220)
+        assertEquals(listOf("left down", "left up"), buttons())
+
+        // 3. 中心手指正常滑动期间，右掌缘触碰右边框（x=985）：绝不中断滑动或触发双指滚动
+        log.clear()
+        val beforeX = dg.cursorX
+        dg.down(p(400f, 250f, 0), 300)
+        dg.move(listOf(p(460f, 250f, 0)), 360)
+        dg.pointerDown(p(985f, 250f, 1), listOf(p(460f, 250f, 0), p(985f, 250f, 1)), 370)
+        dg.move(listOf(p(520f, 250f, 0), p(985f, 250f, 1)), 420)
+        dg.pointerUp(p(985f, 250f, 1), 1, 440)
+        dg.up(p(520f, 250f, 0), 460)
+        assertTrue("cursor continued moving despite right bezel palm", dg.cursorX > beforeX + 0.05f)
+        assertTrue("no stray wheel from palm: $log", log.none { it.startsWith("wheel") })
+    }
+
+    @Test
+    fun macAccelCurveIsStrictlyMonotonicAndBounded() {
+        val samples = listOf(0f, 5f, 18f, 40f, 80f, 110f, 200f, 500f, 5_000f)
+        val gains = samples.map { Gestures.macAccel(it) }
+        for (i in 1 until gains.size) {
+            assertTrue("gain[${samples[i]}] (${gains[i]}) >= gain[${samples[i - 1]}] (${gains[i - 1]})", gains[i] >= gains[i - 1])
+        }
+        assertTrue(gains.first() >= 0.42f && gains.last() <= 3.60f)
+    }
 }

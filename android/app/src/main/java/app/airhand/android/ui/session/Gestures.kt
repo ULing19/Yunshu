@@ -118,6 +118,12 @@ class Gestures(
     /** 被控端是否为 macOS（用于三/四指系统手势快捷键选择） */
     var hostIsMac = false
 
+    /** 视图宽度（像素）；> 0 时启用触控板左右边缘防误触（手持横屏掌缘抑制） */
+    var viewWidth: Float = 0f
+
+    /** 触控板左右边缘掌缘防误触宽度（dp，默认 16dp） */
+    var edgePalmGuardDp: Float = 16f
+
     /** 按着左键拖动着（触屏拖动、触控板双击拖动、三指拖移或接力窗口内） */
     val pressing: Boolean
         get() = dragging || dragRelay
@@ -155,6 +161,13 @@ class Gestures(
     private var looking = false
     private var doubleTapDrag = false
     private var longTimer: Any? = null
+
+    // 40ms 指数量稳定窗口、手势锁定与边缘掌缘防误触
+    private var gestureLocked = false
+    private var oneId = -1
+    private var twoId0 = -1
+    private var twoId1 = -1
+    private val palmRejectedIds = HashSet<Int>()
 
     // 触控板物理速度 EMA 平滑 & 亚像素残差累加
     private var emaVelMmS = 0f
@@ -224,7 +237,22 @@ class Gestures(
 
     // ───────────── 事件 ─────────────
 
+    private fun isEdgePalm(x: Float): Boolean {
+        if (mode != Mode.TRACKPAD || turning || viewWidth <= 0f || edgePalmGuardDp <= 0f) return false
+        val margin = edgePalmGuardDp * density
+        return x < margin || x > viewWidth - margin
+    }
+
     fun down(p: P, t: Long) {
+        palmRejectedIds.clear()
+        if (isEdgePalm(p.x)) {
+            palmRejectedIds.add(p.id)
+            return
+        }
+        downInternal(p, t)
+    }
+
+    private fun downInternal(p: P, t: Long) {
         val wasFlinging = flingActive
         stopFling()
         stoppedFlingOnDown = wasFlinging
@@ -239,6 +267,10 @@ class Gestures(
         }
 
         kind = Kind.ONE
+        oneId = p.id
+        twoId0 = -1
+        twoId1 = -1
+        gestureLocked = false
         maxFingers = 1
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
@@ -331,16 +363,30 @@ class Gestures(
             touchDown(p)
             return
         }
+        if (isEdgePalm(p.x)) {
+            palmRejectedIds.add(p.id)
+            return
+        }
+        val active = if (palmRejectedIds.isEmpty()) ps else ps.filter { it.id !in palmRejectedIds }
+        if (active.isEmpty()) return
+        if (kind == Kind.NONE && active.size == 1) {
+            // 第一根落在边缘防误触区被过滤后，真正的中心手指落下：无缝开启单指触控板操作
+            downInternal(active[0], t)
+            return
+        }
+        // 已锁定进入具体手势（双击拖动、双指滚屏/捏合、三指拖移、四指切屏）：忽略误碰的额外手指，避免中途打断
+        if (gestureLocked && mode == Mode.TRACKPAD) return
+
         timers.cancel(longTimer)
         longTimer = null
-        maxFingers = max(maxFingers, ps.size)
+        maxFingers = max(maxFingers, active.size)
 
-        if (ps.size >= 4) {
+        if (active.size >= 4) {
             releaseRemotePinchCtrl()
             finishDragRelay(emitUp = true)
             endDrag()
-            if (mode == Mode.TRACKPAD && ps.size == 4 && kind != Kind.DONE && kind != Kind.MANY) {
-                val (cx, cy) = multiCentroid(ps)
+            if (mode == Mode.TRACKPAD && active.size == 4 && kind != Kind.DONE && kind != Kind.MANY) {
+                val (cx, cy) = multiCentroid(active)
                 kind = Kind.FOUR
                 fourStartCx = cx; fourStartCy = cy
                 fourSwipeFired = false
@@ -351,11 +397,11 @@ class Gestures(
             return
         }
 
-        if (ps.size == 3) {
+        if (active.size == 3) {
             if (kind == Kind.DONE || kind == Kind.MANY) return
             releaseRemotePinchCtrl()
             if (mode == Mode.TRACKPAD) {
-                val (cx, cy) = multiCentroid(ps)
+                val (cx, cy) = multiCentroid(active)
                 if (dragRelay) {
                     // 300ms 窗口内三指再次落下：无缝接力继续拖移，全程不释放左键！
                     timers.cancel(dragRelayTimer)
@@ -365,6 +411,7 @@ class Gestures(
                     threeDragActive = true
                     threeMoved = true
                     dragging = true
+                    gestureLocked = true
                 } else {
                     endDrag()
                     threeDragActive = false
@@ -385,15 +432,17 @@ class Gestures(
             return
         }
 
-        if (kind == Kind.ONE) {
+        if (kind == Kind.ONE && active.size == 2) {
             if (pendingDown) {
                 pendingDown = false
                 timers.cancel(downTimer)
             }
             if (!dragRelay) endDrag()
             kind = Kind.TWO
+            twoId0 = active[0].id
+            twoId1 = active[1].id
             twoStartT = t
-            val (cx, cy, span) = centroid(ps)
+            val (cx, cy, span) = centroid(active)
             twoStartCx = cx; twoStartCy = cy; twoStartSpan = span
             twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
             twoKind = if (mode == Mode.PASSTHROUGH) 2 else 0
@@ -418,11 +467,25 @@ class Gestures(
             }
             return
         }
+        val active = if (palmRejectedIds.isEmpty()) ps else ps.filter { it.id !in palmRejectedIds }
+        if (active.isEmpty()) return
         when (kind) {
-            Kind.ONE -> ps.firstOrNull()?.let { moveOne(it, t) }
-            Kind.TWO -> if (ps.size == 2) moveTwo(ps, t)
-            Kind.THREE -> if (ps.size == 3) moveThree(ps, t)
-            Kind.FOUR -> if (ps.size == 4) moveFour(ps)
+            Kind.ONE -> {
+                val target = active.firstOrNull { it.id == oneId } ?: active.first()
+                moveOne(target, t)
+            }
+            Kind.TWO -> {
+                val pair = if (active.size == 2) {
+                    active
+                } else {
+                    val a = active.firstOrNull { it.id == twoId0 }
+                    val b = active.firstOrNull { it.id == twoId1 }
+                    if (a != null && b != null) listOf(a, b) else null
+                }
+                if (pair != null) moveTwo(pair, t)
+            }
+            Kind.THREE -> if (active.size >= 3) moveThree(active.take(3), t)
+            Kind.FOUR -> if (active.size >= 4) moveFour(active.take(4))
             else -> {}
         }
     }
@@ -467,7 +530,20 @@ class Gestures(
         val dx = p.x - lastX
         val dy = p.y - lastY
         val dt = max(1L, t - lastT)
-        if (!moved && hypot(p.x - startX, p.y - startY) > slop) {
+        val distFromStart = hypot(p.x - startX, p.y - startY)
+        // 40ms 指数量稳定窗口：多指落下初期首指会有 10-35ms 轻微位移，暂缓判定为单指滑动，
+        // 避免光标先跳动且确保双指点击右键与三指手势不被首指微抖破坏（游戏转视角和双击拖动不延迟）
+        val inStabilizeWindow = !moved &&
+            mode == Mode.TRACKPAD &&
+            !turning &&
+            !doubleTapDrag &&
+            !dragRelay &&
+            t - startT < FINGER_STABILIZE_MS &&
+            distFromStart < slop * 2.5f
+        if (inStabilizeWindow) return
+
+        val justCommitted = !moved && distFromStart > slop
+        if (justCommitted) {
             moved = true
             timers.cancel(longTimer)
             longTimer = null
@@ -482,6 +558,7 @@ class Gestures(
                     if (!relative) out.move(cursorX, cursorY)
                     out.button(LEFT, true)
                     dragging = true
+                    gestureLocked = true
                 }
                 Mode.TOUCH -> if (!longFired) {
                     if (relative && lookGain != null) {
@@ -529,10 +606,12 @@ class Gestures(
             if (abs(span - twoStartSpan) > slop * 2.5f) {
                 twoKind = 2
                 twoMoved = true
+                gestureLocked = true
                 if (dragRelay) finishDragRelay(emitUp = true)
             } else if (hypot(cx - twoStartCx, cy - twoStartCy) > slop) {
                 twoKind = 1
                 twoMoved = true
+                gestureLocked = true
                 if (dragRelay) finishDragRelay(emitUp = true)
             }
         }
@@ -607,6 +686,7 @@ class Gestures(
                 out.button(LEFT, true)
                 dragging = true
                 threeDragActive = true
+                gestureLocked = true
             }
         }
         if (threeFingerDrag) {
@@ -619,6 +699,7 @@ class Gestures(
             }
         } else if (!threeSwipeFired) {
             threeSwipeFired = tryWorkspaceSwipe(totalDx, totalDy)
+            if (threeSwipeFired) gestureLocked = true
         }
         threeLastCx = cx; threeLastCy = cy
         lastT = t
@@ -630,6 +711,7 @@ class Gestures(
         val totalDy = cy - fourStartCy
         if (!fourSwipeFired) {
             fourSwipeFired = tryWorkspaceSwipe(totalDx, totalDy)
+            if (fourSwipeFired) gestureLocked = true
         }
     }
 
@@ -711,8 +793,24 @@ class Gestures(
             touchUp(p, UP)
             return
         }
+        if (palmRejectedIds.remove(p.id)) {
+            return
+        }
+        val effRemaining = (remaining - palmRejectedIds.size).coerceAtLeast(0)
+        if (effRemaining == 0) {
+            upInternal(p, t)
+            return
+        }
+        // 已锁定双指手势期间抬起的是无关的第 3/4 根误触手指：忽略
+        if (gestureLocked && kind == Kind.TWO && p.id != twoId0 && p.id != twoId1) {
+            return
+        }
+        // 已锁定单指拖动期间抬起的是无关的误触手指：忽略
+        if (gestureLocked && kind == Kind.ONE && p.id != oneId) {
+            return
+        }
         when {
-            kind == Kind.TWO && remaining == 1 -> {
+            kind == Kind.TWO && (effRemaining == 1 || p.id == twoId0 || p.id == twoId1) -> {
                 releaseRemotePinchCtrl()
                 val tap = !twoMoved && maxFingers == 2 && t - twoStartT < TWO_TAP_MS
                 if (tap) {
@@ -725,9 +823,11 @@ class Gestures(
                 } else if (twoKind == 1) {
                     startFling(t)
                 }
+                gestureLocked = false
                 kind = Kind.DONE
             }
-            kind == Kind.THREE && remaining == 2 -> {
+            kind == Kind.THREE && effRemaining == 2 -> {
+                gestureLocked = false
                 if (threeDragActive) {
                     // 三指拖移抬起：进入 300ms 接力窗口，左键保持按下
                     startDragRelay()
@@ -737,12 +837,22 @@ class Gestures(
                 }
             }
             kind == Kind.FOUR || kind == Kind.MANY -> {
+                gestureLocked = false
                 kind = Kind.DONE
             }
         }
     }
 
     fun up(p: P, t: Long) {
+        if (palmRejectedIds.remove(p.id) && kind == Kind.NONE) {
+            palmRejectedIds.clear()
+            return
+        }
+        upInternal(p, t)
+        palmRejectedIds.clear()
+    }
+
+    private fun upInternal(p: P, t: Long) {
         if (mode == Mode.MULTITOUCH) {
             touchUp(p, UP)
             for (id in touchIds.keys.toList()) touchUp(P(id, touchPos[id]?.first ?: p.x, touchPos[id]?.second ?: p.y), CANCEL)
@@ -757,6 +867,7 @@ class Gestures(
             if (dragRelay && relayPendingTap && !moved) {
                 // 三指拖移接力期间单指轻点：立即释放左键并吞掉这次点击（macOS 原生逻辑）
                 finishDragRelay(emitUp = true)
+                gestureLocked = false
                 kind = Kind.NONE
                 stoppedFlingOnDown = false
                 return
@@ -802,6 +913,7 @@ class Gestures(
         if (!dragRelay) dragging = false
         looking = false
         stoppedFlingOnDown = false
+        gestureLocked = false
         kind = Kind.NONE
     }
 
@@ -811,6 +923,8 @@ class Gestures(
         finishDragRelay(emitUp = false)
         looking = false
         stoppedFlingOnDown = false
+        gestureLocked = false
+        palmRejectedIds.clear()
         for (id in touchIds.keys.toList()) touchUp(P(id, touchPos[id]?.first ?: 0f, touchPos[id]?.second ?: 0f), CANCEL)
         timers.cancel(longTimer)
         timers.cancel(downTimer)
@@ -936,6 +1050,7 @@ class Gestures(
         const val TWO_TAP_MS = 300L
         const val DRAG_RELAY_MS = 300L
         const val TYPING_SUPPRESS_MS = 250L
+        const val FINGER_STABILIZE_MS = 40L
         const val PASSTHROUGH_DELAY_MS = 60L
 
         /** 双指滚动：每 dp 多少滚轮单位（120 = 一格，约 80 dp 滑动一格），再乘 [touchScrollPercent] */
