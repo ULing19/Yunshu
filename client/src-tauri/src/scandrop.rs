@@ -1,0 +1,1095 @@
+//! 原生双向 ScanDrop 客户端（场景一）：运行于用户态托盘进程。
+//!
+//! * 0ms 本地瞬时生成房间码与 AES-256-GCM 密钥并渲染二维码；
+//! * 后台直连 ScanDrop 中继 WebSocket（`tokio-tungstenite` + `rustls`），支持指数退避断线重连；
+//! * 经 `crypto-hello { noRtc: true }` 通知手机端跳过 WebRTC 探测（兼容旧站 `rtc-bye` 兜底）；
+//! * 强制端到端加密（拒绝明文降级），支持文本、剪贴板位图（PNG）与 256 KiB 分块文件的双向收发；
+//! * 浮窗按需创建，关闭或空闲 5 分钟后销毁 WebView 窗口并清零房间密钥。
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::{SinkExt, StreamExt};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::{Notify, mpsc};
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{debug, info, warn};
+
+const WINDOW_LABEL: &str = "scandrop";
+const IDLE_DESTROY: Duration = Duration::from_secs(5 * 60);
+const CHUNK_SIZE: usize = 256 * 1024;
+const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
+
+static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
+static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn register_app(app: &AppHandle) {
+    let cell = OPEN_REMOTE_HOOK.get_or_init(Mutex::default);
+    *cell.lock().unwrap() = Some(app.clone());
+}
+
+/// 远控端 `ControllerMsg::OpenScanDrop` 触发弹出桌面浮窗（锁屏或无托盘时静默忽略）
+pub fn open_from_remote() {
+    let Some(cell) = OPEN_REMOTE_HOOK.get() else {
+        return;
+    };
+    let Some(app) = cell.lock().unwrap().clone() else {
+        return;
+    };
+    let _ = open_or_focus(&app);
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardPreview {
+    pub kind: String, // "none" | "text" | "image"
+    pub summary: String,
+    pub text: Option<String>,
+    pub image_width: Option<usize>,
+    pub image_height: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDropSnapshot {
+    pub configured: bool,
+    pub scandrop_url: String,
+    pub scandrop_hotkey: String,
+    pub drop_temp_days: u32,
+    pub room_id: String,
+    pub qr_url: String,
+    pub ws_connected: bool,
+    pub peer_count: usize,
+    pub peer_name: Option<String>,
+    pub status_text: String,
+    pub error_text: Option<String>,
+    pub clip_preview: ClipboardPreview,
+    pub auto_send_on_join: bool,
+    pub records: Vec<crate::drop_sink::DropRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncPayload {
+    enc: bool,
+    iv: String,
+    data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileMeta {
+    name: String,
+    size: u64,
+    mime: String,
+    total_chunks: u32,
+}
+
+struct IncomingTransfer {
+    id: String,
+    sender_id: String,
+    name: String,
+    size: u64,
+    total_chunks: u32,
+    dest: PathBuf,
+    file: File,
+    received_chunks: u32,
+    next_contiguous: u32,
+    oos: BTreeMap<u32, Vec<u8>>,
+}
+
+struct RoomState {
+    room_id: String,
+    key_bytes: [u8; 32],
+    key_b64: String,
+    key_fp: String,
+    base_url: String,
+    ws_url: String,
+    qr_url: String,
+    ws_connected: bool,
+    peers: HashMap<String, String>,
+    status_text: String,
+    error_text: Option<String>,
+    clip_preview: ClipboardPreview,
+    auto_send_on_join: bool,
+    auto_sent_once: bool,
+    last_activity: Instant,
+    out_tx: Option<mpsc::UnboundedSender<Message>>,
+    stop: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+}
+
+fn active_room() -> &'static Mutex<Option<RoomState>> {
+    static ROOM: OnceLock<Mutex<Option<RoomState>>> = OnceLock::new();
+    ROOM.get_or_init(Mutex::default)
+}
+
+fn app_handle() -> Option<AppHandle> {
+    OPEN_REMOTE_HOOK.get()?.lock().unwrap().clone()
+}
+
+fn emit_snapshot() {
+    let Some(app) = app_handle() else {
+        return;
+    };
+    let snap = current_snapshot();
+    let _ = app.emit_to(WINDOW_LABEL, "scandrop://state", &snap);
+}
+
+pub fn notify_records_changed() {
+    emit_snapshot();
+}
+
+/// 规范化 `scandrop_url`（保留子路径并补齐尾部 `/`），生成 `qr_url` 与 `ws_url`。
+pub fn build_urls(raw_url: &str, room_id: &str, key_b64: &str, device: &str) -> Result<(String, String, String)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        bail!("scandrop_url is empty");
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let no_frag = with_scheme.split('#').next().unwrap_or(&with_scheme);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    let base_url = if no_query.ends_with('/') {
+        no_query.to_string()
+    } else {
+        format!("{no_query}/")
+    };
+    let ws_base = if let Some(rest) = base_url.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base_url.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        bail!("unsupported scheme in scandrop_url: {trimmed}");
+    };
+    let qr_url = format!("{base_url}?room={room_id}#k={key_b64}");
+    let encoded_dev: String = device
+        .bytes()
+        .flat_map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                vec![b as char]
+            }
+            _ => format!("%{b:02X}").chars().collect(),
+        })
+        .collect();
+    let ws_url = format!("{ws_base}ws?room={room_id}&device={encoded_dev}&kind=desktop");
+    Ok((base_url, qr_url, ws_url))
+}
+
+fn random_room_id() -> String {
+    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = rand::rng();
+    (0..8)
+        .map(|_| CHARS[rng.random_range(0..CHARS.len())] as char)
+        .collect()
+}
+
+fn random_key() -> ([u8; 32], String, String) {
+    let mut key = [0u8; 32];
+    rand::rng().fill(&mut key);
+    let b64 = URL_SAFE_NO_PAD.encode(key);
+    let fp = b64.chars().take(8).collect();
+    (key, b64, fp)
+}
+
+fn encrypt_bytes(key: &[u8; 32], plain: &[u8]) -> Result<([u8; 12], Vec<u8>)> {
+    let cipher = Aes256Gcm::new_from_slice(key).context("bad AES key")?;
+    let mut iv = [0u8; 12];
+    rand::rng().fill(&mut iv);
+    let nonce = Nonce::from_slice(&iv);
+    let ct = cipher
+        .encrypt(nonce, plain)
+        .map_err(|_| anyhow::anyhow!("AES-GCM encrypt failed"))?;
+    Ok((iv, ct))
+}
+
+fn decrypt_bytes(key: &[u8; 32], iv: &[u8], ct: &[u8]) -> Result<Vec<u8>> {
+    if iv.len() != 12 {
+        bail!("invalid IV length {}", iv.len());
+    }
+    let cipher = Aes256Gcm::new_from_slice(key).context("bad AES key")?;
+    let nonce = Nonce::from_slice(iv);
+    cipher
+        .decrypt(nonce, ct)
+        .map_err(|_| anyhow::anyhow!("AES-GCM decrypt failed"))
+}
+
+fn encrypt_payload(key: &[u8; 32], plain: &[u8]) -> Result<EncPayload> {
+    let (iv, ct) = encrypt_bytes(key, plain)?;
+    Ok(EncPayload {
+        enc: true,
+        iv: URL_SAFE_NO_PAD.encode(iv),
+        data: URL_SAFE_NO_PAD.encode(ct),
+    })
+}
+
+fn decrypt_payload(key: &[u8; 32], payload: &EncPayload) -> Result<Vec<u8>> {
+    if !payload.enc {
+        bail!("plaintext payload refused (E2EE required)");
+    }
+    let iv = URL_SAFE_NO_PAD.decode(&payload.iv)?;
+    let ct = URL_SAFE_NO_PAD.decode(&payload.data)?;
+    decrypt_bytes(key, &iv, &ct)
+}
+
+/// 与 `scan-drop/public/app.js` `packChunkFrame` 字节级对齐：
+/// `[2B idLen BE][idBytes UTF-8][4B chunkIndex BE][1B ivLen=12][12B ivBytes][ciphertext+tag]`
+pub fn pack_chunk_frame(transfer_id: &str, chunk_index: u32, iv: &[u8; 12], cipher: &[u8]) -> Vec<u8> {
+    let id_bytes = transfer_id.as_bytes();
+    let mut out = Vec::with_capacity(2 + id_bytes.len() + 4 + 1 + 12 + cipher.len());
+    out.extend_from_slice(&(id_bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(id_bytes);
+    out.extend_from_slice(&chunk_index.to_be_bytes());
+    out.push(12u8);
+    out.extend_from_slice(iv);
+    out.extend_from_slice(cipher);
+    out
+}
+
+pub fn unpack_chunk_frame(buf: &[u8]) -> Result<(String, u32, Vec<u8>, &[u8])> {
+    if buf.len() < 7 {
+        bail!("chunk frame too short");
+    }
+    let id_len = u16::from_be_bytes([buf[0], buf[1]]) as usize;
+    let mut off = 2;
+    let id_end = off + id_len;
+    if buf.len() < id_end + 5 {
+        bail!("truncated chunk header");
+    }
+    let id = std::str::from_utf8(&buf[off..id_end])?.to_string();
+    off = id_end;
+    let chunk_index = u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+    off += 4;
+    let iv_len = buf[off] as usize;
+    off += 1;
+    if buf.len() < off + iv_len {
+        bail!("truncated chunk IV");
+    }
+    let iv = buf[off..off + iv_len].to_vec();
+    let payload = &buf[off + iv_len..];
+    Ok((id, chunk_index, iv, payload))
+}
+
+fn read_clipboard_preview_once() -> ClipboardPreview {
+    if let Ok((w, h, _)) = crate::clipboard::read_image_rgba() {
+        return ClipboardPreview {
+            kind: "image".into(),
+            summary: format!("截图位图 ({w}×{h})"),
+            text: None,
+            image_width: Some(w),
+            image_height: Some(h),
+        };
+    }
+    if let Ok(text) = crate::clipboard::get_text() {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            let preview: String = trimmed.chars().take(30).collect();
+            let summary = if trimmed.chars().count() > 30 {
+                format!("{preview}…")
+            } else {
+                preview
+            };
+            return ClipboardPreview {
+                kind: "text".into(),
+                summary,
+                text: Some(text),
+                image_width: None,
+                image_height: None,
+            };
+        }
+    }
+    ClipboardPreview {
+        kind: "none".into(),
+        summary: "剪贴板暂无可发送内容".into(),
+        text: None,
+        image_width: None,
+        image_height: None,
+    }
+}
+
+fn hostname_label() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "Airhand-Desktop".into())
+}
+
+pub fn current_snapshot() -> ScanDropSnapshot {
+    let cfg = crate::config::drop_settings();
+    let records = crate::drop_sink::recent_records();
+    let guard = active_room().lock().unwrap();
+    if let Some(r) = guard.as_ref() {
+        let peer_name = r.peers.values().next().cloned();
+        ScanDropSnapshot {
+            configured: !r.base_url.is_empty(),
+            scandrop_url: cfg.scandrop_url,
+            scandrop_hotkey: cfg.scandrop_hotkey,
+            drop_temp_days: cfg.drop_temp_days,
+            room_id: r.room_id.clone(),
+            qr_url: r.qr_url.clone(),
+            ws_connected: r.ws_connected,
+            peer_count: r.peers.len(),
+            peer_name,
+            status_text: r.status_text.clone(),
+            error_text: r.error_text.clone(),
+            clip_preview: r.clip_preview.clone(),
+            auto_send_on_join: r.auto_send_on_join,
+            records,
+        }
+    } else {
+        ScanDropSnapshot {
+            configured: !cfg.scandrop_url.trim().is_empty(),
+            scandrop_url: cfg.scandrop_url,
+            scandrop_hotkey: cfg.scandrop_hotkey,
+            drop_temp_days: cfg.drop_temp_days,
+            room_id: String::new(),
+            qr_url: String::new(),
+            ws_connected: false,
+            peer_count: 0,
+            peer_name: None,
+            status_text: "未启动".into(),
+            error_text: None,
+            clip_preview: ClipboardPreview {
+                kind: "none".into(),
+                summary: String::new(),
+                text: None,
+                image_width: None,
+                image_height: None,
+            },
+            auto_send_on_join: false,
+            records,
+        }
+    }
+}
+
+fn start_or_refresh_room() {
+    let cfg = crate::config::drop_settings();
+    let preview = read_clipboard_preview_once();
+    let room_id = random_room_id();
+    let (key_bytes, key_b64, key_fp) = random_key();
+    let host = hostname_label();
+
+    let (base_url, qr_url, ws_url, err_text) = if cfg.scandrop_url.trim().is_empty() {
+        (String::new(), String::new(), String::new(), None)
+    } else {
+        match build_urls(&cfg.scandrop_url, &room_id, &key_b64, &host) {
+            Ok((b, q, w)) => (b, q, w, None),
+            Err(e) => (String::new(), String::new(), String::new(), Some(e.to_string())),
+        }
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let wake = Arc::new(Notify::new());
+    let should_spawn = !ws_url.is_empty();
+    let status_text = if should_spawn {
+        "等待手机扫码加入…".to_string()
+    } else {
+        "请先填写 ScanDrop 服务地址".to_string()
+    };
+
+    {
+        let mut guard = active_room().lock().unwrap();
+        if let Some(old) = guard.take() {
+            old.stop.store(true, Ordering::Release);
+            old.wake.notify_waiters();
+        }
+        *guard = Some(RoomState {
+            room_id: room_id.clone(),
+            key_bytes,
+            key_b64,
+            key_fp,
+            base_url,
+            ws_url: ws_url.clone(),
+            qr_url,
+            ws_connected: false,
+            peers: HashMap::new(),
+            status_text,
+            error_text: err_text,
+            clip_preview: preview,
+            auto_send_on_join: false,
+            auto_sent_once: false,
+            last_activity: Instant::now(),
+            out_tx: None,
+            stop: stop.clone(),
+            wake: wake.clone(),
+        });
+    }
+
+    if should_spawn {
+        tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
+    }
+    emit_snapshot();
+}
+
+pub fn destroy_room_and_window(app: &AppHandle) {
+    {
+        let mut guard = active_room().lock().unwrap();
+        if let Some(mut old) = guard.take() {
+            old.stop.store(true, Ordering::Release);
+            old.key_bytes.fill(0);
+            old.wake.notify_waiters();
+        }
+    }
+    if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
+        let _ = win.destroy();
+    }
+}
+
+pub fn open_or_focus(app: &AppHandle) -> Result<()> {
+    if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
+        {
+            let mut guard = active_room().lock().unwrap();
+            if let Some(r) = guard.as_mut() {
+                r.clip_preview = read_clipboard_preview_once();
+                r.last_activity = Instant::now();
+            } else {
+                drop(guard);
+                start_or_refresh_room();
+            }
+        }
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        emit_snapshot();
+        return Ok(());
+    }
+
+    start_or_refresh_room();
+
+    let win = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html?scandrop=1".into()))
+        .title("Airhand × ScanDrop")
+        .inner_size(380.0, 560.0)
+        .min_inner_size(340.0, 460.0)
+        .resizable(true)
+        .always_on_top(true)
+        .build()
+        .context("build scandrop window")?;
+
+    let app_for_close = app.clone();
+    win.on_window_event(move |ev| {
+        if matches!(ev, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+            let mut guard = active_room().lock().unwrap();
+            if let Some(mut old) = guard.take() {
+                old.stop.store(true, Ordering::Release);
+                old.key_bytes.fill(0);
+                old.wake.notify_waiters();
+            }
+            if let Some(w) = app_for_close.get_webview_window(WINDOW_LABEL) {
+                let _ = w.destroy();
+            }
+        }
+    });
+
+    let app_for_idle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let expired = {
+                let guard = active_room().lock().unwrap();
+                match guard.as_ref() {
+                    Some(r) => r.last_activity.elapsed() >= IDLE_DESTROY,
+                    None => return,
+                }
+            };
+            if expired {
+                info!("ScanDrop window idle for 5 minutes, destroying to free WebView2 memory");
+                destroy_room_and_window(&app_for_idle);
+                return;
+            }
+        }
+    });
+
+    Ok(())
+}
+
+pub fn toggle_window(app: &AppHandle) -> Result<()> {
+    if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
+        if win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false) {
+            destroy_room_and_window(app);
+            return Ok(());
+        }
+    }
+    open_or_focus(app)
+}
+
+pub fn set_auto_send_on_join(on: bool) {
+    let mut guard = active_room().lock().unwrap();
+    if let Some(r) = guard.as_mut() {
+        r.auto_send_on_join = on;
+        r.last_activity = Instant::now();
+    }
+    drop(guard);
+    emit_snapshot();
+}
+
+pub fn send_clipboard_now() -> Result<()> {
+    let preview = {
+        let mut guard = active_room().lock().unwrap();
+        let r = guard.as_mut().context("ScanDrop room is not active")?;
+        r.last_activity = Instant::now();
+        r.clip_preview.clone()
+    };
+    match preview.kind.as_str() {
+        "text" => {
+            if let Some(text) = preview.text {
+                send_text_to_room(&text)?;
+            }
+        }
+        "image" => {
+            let (w, h, rgba) = crate::clipboard::read_image_rgba()?;
+            let mut png_bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(
+                image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+                    .context("invalid clipboard RGBA image")?,
+            )
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)?;
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            send_memory_file_to_room(&format!("clipboard_{ts}.png"), "image/png", &png_bytes)?;
+        }
+        _ => bail!("no clipboard content to send"),
+    }
+    Ok(())
+}
+
+pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
+    for p in paths {
+        if p.is_file() {
+            send_disk_file_to_room(&p)?;
+        }
+    }
+    Ok(())
+}
+
+fn send_text_to_room(text: &str) -> Result<()> {
+    let (key, tx) = {
+        let mut guard = active_room().lock().unwrap();
+        let r = guard.as_mut().context("ScanDrop room is not active")?;
+        r.last_activity = Instant::now();
+        let tx = r.out_tx.clone().context("ScanDrop WebSocket not connected")?;
+        (r.key_bytes, tx)
+    };
+    let payload = encrypt_payload(&key, text.as_bytes())?;
+    let msg = serde_json::json!({
+        "type": "text",
+        "payload": payload,
+    });
+    tx.send(Message::Text(msg.to_string().into()))
+        .context("send text failed")?;
+    Ok(())
+}
+
+fn send_memory_file_to_room(name: &str, mime: &str, data: &[u8]) -> Result<()> {
+    let (key, tx) = {
+        let mut guard = active_room().lock().unwrap();
+        let r = guard.as_mut().context("ScanDrop room is not active")?;
+        r.last_activity = Instant::now();
+        let tx = r.out_tx.clone().context("ScanDrop WebSocket not connected")?;
+        (r.key_bytes, tx)
+    };
+    let transfer_id = format!("ah-{}", NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed));
+    let total_chunks = (data.len().div_ceil(CHUNK_SIZE)).max(1) as u32;
+    let meta = FileMeta {
+        name: name.to_string(),
+        size: data.len() as u64,
+        mime: mime.to_string(),
+        total_chunks,
+    };
+    let enc_meta = encrypt_payload(&key, &serde_json::to_vec(&meta)?)?;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "file-start",
+            "transferId": transfer_id,
+            "meta": enc_meta,
+        })
+        .to_string()
+        .into(),
+    ))?;
+
+    for (idx, chunk) in data.chunks(CHUNK_SIZE).enumerate() {
+        let (iv, ct) = encrypt_bytes(&key, chunk)?;
+        let frame = pack_chunk_frame(&transfer_id, idx as u32, &iv, &ct);
+        tx.send(Message::Binary(frame.into()))?;
+    }
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "file-end",
+            "transferId": transfer_id,
+        })
+        .to_string()
+        .into(),
+    ))?;
+    Ok(())
+}
+
+fn send_disk_file_to_room(path: &Path) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let size = std::fs::metadata(path)?.len();
+    let (key, tx) = {
+        let mut guard = active_room().lock().unwrap();
+        let r = guard.as_mut().context("ScanDrop room is not active")?;
+        r.last_activity = Instant::now();
+        let tx = r.out_tx.clone().context("ScanDrop WebSocket not connected")?;
+        (r.key_bytes, tx)
+    };
+    let transfer_id = format!("ah-{}", NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed));
+    let total_chunks = (size.div_ceil(CHUNK_SIZE as u64)).max(1) as u32;
+    let meta = FileMeta {
+        name,
+        size,
+        mime: "application/octet-stream".into(),
+        total_chunks,
+    };
+    let enc_meta = encrypt_payload(&key, &serde_json::to_vec(&meta)?)?;
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "file-start",
+            "transferId": transfer_id,
+            "meta": enc_meta,
+        })
+        .to_string()
+        .into(),
+    ))?;
+
+    let mut file = File::open(path)?;
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut idx = 0u32;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let (iv, ct) = encrypt_bytes(&key, &buf[..n])?;
+        let frame = pack_chunk_frame(&transfer_id, idx, &iv, &ct);
+        tx.send(Message::Binary(frame.into()))?;
+        idx += 1;
+    }
+    tx.send(Message::Text(
+        serde_json::json!({
+            "type": "file-end",
+            "transferId": transfer_id,
+        })
+        .to_string()
+        .into(),
+    ))?;
+    Ok(())
+}
+
+async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wake: Arc<Notify>) {
+    let mut attempt = 0usize;
+    while !stop.load(Ordering::Acquire) {
+        match tokio_tungstenite::connect_async(&ws_url).await {
+            Ok((ws_stream, _)) => {
+                attempt = 0;
+                info!(room = %room_id, "ScanDrop WebSocket connected");
+                let (mut ws_write, mut ws_read) = ws_stream.split();
+                let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+
+                let key_fp = {
+                    let mut guard = active_room().lock().unwrap();
+                    let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+                        return;
+                    };
+                    r.ws_connected = true;
+                    r.error_text = None;
+                    r.status_text = "已连接中继，等待手机加入…".into();
+                    r.out_tx = Some(out_tx.clone());
+                    r.key_fp.clone()
+                };
+                emit_snapshot();
+
+                let hello = serde_json::json!({
+                    "type": "crypto-hello",
+                    "e2ee": true,
+                    "keyFp": key_fp,
+                    "noRtc": true,
+                    "reply": false,
+                });
+                let _ = out_tx.send(Message::Text(hello.to_string().into()));
+
+                let mut incoming: HashMap<String, IncomingTransfer> = HashMap::new();
+                loop {
+                    tokio::select! {
+                        _ = wake.notified() => {
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                        }
+                        Some(msg) = out_rx.recv() => {
+                            if ws_write.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        frame = ws_read.next() => {
+                            match frame {
+                                Some(Ok(Message::Text(txt))) => {
+                                    handle_ws_text(&room_id, &txt, &out_tx, &mut incoming);
+                                }
+                                Some(Ok(Message::Binary(bin))) => {
+                                    handle_ws_binary(&room_id, &bin, &out_tx, &mut incoming);
+                                }
+                                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                debug!(room = %room_id, "ScanDrop WS connect failed: {e}");
+                let mut guard = active_room().lock().unwrap();
+                if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
+                    r.ws_connected = false;
+                    r.out_tx = None;
+                    r.error_text = Some(format!("连接中继失败：{e}"));
+                }
+                emit_snapshot();
+            }
+        }
+
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        {
+            let mut guard = active_room().lock().unwrap();
+            if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
+                r.ws_connected = false;
+                r.out_tx = None;
+                r.status_text = "正在重连中继…".into();
+            }
+            emit_snapshot();
+        }
+        let delay = Duration::from_millis(BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)]);
+        attempt = attempt.saturating_add(1);
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = wake.notified() => {}
+        }
+    }
+}
+
+fn handle_ws_text(
+    room_id: &str,
+    txt: &str,
+    out_tx: &mpsc::UnboundedSender<Message>,
+    incoming: &mut HashMap<String, IncomingTransfer>,
+) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(txt) else {
+        return;
+    };
+    let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match kind {
+        "peers" | "peer-joined" => {
+            let mut should_auto_send = false;
+            {
+                let mut guard = active_room().lock().unwrap();
+                if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
+                    r.last_activity = Instant::now();
+                    if kind == "peers" {
+                        r.peers.clear();
+                        if let Some(arr) = val.get("peers").and_then(|v| v.as_array()) {
+                            for p in arr {
+                                if let Some(id) = p.get("clientId").and_then(|v| v.as_str()) {
+                                    let dev = p.get("device").and_then(|v| v.as_str()).unwrap_or("手机");
+                                    r.peers.insert(id.to_string(), dev.to_string());
+                                }
+                            }
+                        }
+                    } else if let Some(id) = val.get("clientId").and_then(|v| v.as_str()) {
+                        let dev = val.get("device").and_then(|v| v.as_str()).unwrap_or("手机");
+                        r.peers.insert(id.to_string(), dev.to_string());
+                    }
+                    if !r.peers.is_empty() {
+                        r.status_text = "已直连电脑 · 端到端加密".into();
+                        if r.auto_send_on_join && !r.auto_sent_once {
+                            r.auto_sent_once = true;
+                            should_auto_send = true;
+                        }
+                    }
+                }
+            }
+            emit_snapshot();
+            if should_auto_send {
+                let _ = send_clipboard_now();
+            }
+        }
+        "peer-left" => {
+            if let Some(id) = val.get("clientId").and_then(|v| v.as_str()) {
+                let mut guard = active_room().lock().unwrap();
+                if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
+                    r.peers.remove(id);
+                    if r.peers.is_empty() {
+                        r.status_text = "等待手机扫码加入…".into();
+                    }
+                }
+            }
+            emit_snapshot();
+        }
+        "crypto-hello" => {
+            let remote_e2ee = val.get("e2ee").and_then(|v| v.as_bool()).unwrap_or(false);
+            let remote_fp = val.get("keyFp").and_then(|v| v.as_str()).unwrap_or("");
+            let is_reply = val.get("reply").and_then(|v| v.as_bool()).unwrap_or(false);
+            let from = val.get("from").and_then(|v| v.as_str()).unwrap_or("");
+            let local_fp = {
+                let mut guard = active_room().lock().unwrap();
+                let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+                    return;
+                };
+                if !remote_e2ee || (!remote_fp.is_empty() && remote_fp != r.key_fp) {
+                    r.error_text = Some("端到端密钥不匹配，已拒绝明文降级，请重新扫码".into());
+                    r.stop.store(true, Ordering::Release);
+                    r.wake.notify_waiters();
+                    drop(guard);
+                    emit_snapshot();
+                    return;
+                }
+                r.key_fp.clone()
+            };
+            if !is_reply && !from.is_empty() {
+                let reply = serde_json::json!({
+                    "type": "crypto-hello",
+                    "to": from,
+                    "e2ee": true,
+                    "keyFp": local_fp,
+                    "noRtc": true,
+                    "reply": true,
+                });
+                let _ = out_tx.send(Message::Text(reply.to_string().into()));
+            }
+        }
+        "rtc-offer" => {
+            if let (Some(from), Some(sid)) = (
+                val.get("from").and_then(|v| v.as_str()),
+                val.get("sid").and_then(|v| v.as_str()),
+            ) {
+                let _ = out_tx.send(Message::Text(
+                    serde_json::json!({
+                        "type": "rtc-bye",
+                        "to": from,
+                        "sid": sid,
+                    })
+                    .to_string()
+                    .into(),
+                ));
+            }
+        }
+        "text" => {
+            let Some(payload_val) = val.get("payload") else {
+                return;
+            };
+            let Ok(payload) = serde_json::from_value::<EncPayload>(payload_val.clone()) else {
+                return;
+            };
+            let key = {
+                let mut guard = active_room().lock().unwrap();
+                let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+                    return;
+                };
+                r.last_activity = Instant::now();
+                r.key_bytes
+            };
+            match decrypt_payload(&key, &payload) {
+                Ok(plain) => {
+                    if let Ok(text) = String::from_utf8(plain) {
+                        let _ = crate::drop_sink::ingest_text(&text, false);
+                        emit_snapshot();
+                    }
+                }
+                Err(e) => warn!("ScanDrop text decrypt failed: {e:#}"),
+            }
+        }
+        "file-start" => {
+            let Some(tid) = val.get("transferId").and_then(|v| v.as_str()) else {
+                return;
+            };
+            let Some(meta_val) = val.get("meta") else {
+                return;
+            };
+            let Ok(payload) = serde_json::from_value::<EncPayload>(meta_val.clone()) else {
+                return;
+            };
+            let sender_id = val
+                .get("from")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let key = {
+                let mut guard = active_room().lock().unwrap();
+                let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+                    return;
+                };
+                r.last_activity = Instant::now();
+                r.key_bytes
+            };
+            let Ok(plain) = decrypt_payload(&key, &payload) else {
+                return;
+            };
+            let Ok(meta) = serde_json::from_slice::<FileMeta>(&plain) else {
+                return;
+            };
+            let dir = crate::drop_sink::target_dir_for_item(&meta.name, None, true);
+            let Ok(dest) = crate::drop_sink::allocate_unique_path(&dir, &meta.name) else {
+                return;
+            };
+            let Ok(file) = File::create(&dest) else {
+                return;
+            };
+            incoming.insert(
+                tid.to_string(),
+                IncomingTransfer {
+                    id: tid.to_string(),
+                    sender_id: sender_id.clone(),
+                    name: meta.name,
+                    size: meta.size,
+                    total_chunks: meta.total_chunks,
+                    dest,
+                    file,
+                    received_chunks: 0,
+                    next_contiguous: 0,
+                    oos: BTreeMap::new(),
+                },
+            );
+            let _ = out_tx.send(Message::Text(
+                serde_json::json!({
+                    "type": "file-ack",
+                    "to": sender_id,
+                    "transferId": tid,
+                    "receivedIndex": -1,
+                    "contiguousIndex": -1,
+                })
+                .to_string()
+                .into(),
+            ));
+        }
+        "file-end" => {
+            let Some(tid) = val.get("transferId").and_then(|v| v.as_str()) else {
+                return;
+            };
+            if let Some(mut tr) = incoming.remove(tid) {
+                let _ = tr.file.flush();
+                drop(tr.file);
+                if tr.received_chunks >= tr.total_chunks {
+                    let _ = crate::drop_sink::ingest_saved_files(
+                        vec![crate::drop_sink::ReceivedFile {
+                            name: tr.name,
+                            path: tr.dest,
+                            size: tr.size,
+                        }],
+                        false,
+                    );
+                    emit_snapshot();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_ws_binary(
+    room_id: &str,
+    bin: &[u8],
+    out_tx: &mpsc::UnboundedSender<Message>,
+    incoming: &mut HashMap<String, IncomingTransfer>,
+) {
+    let Ok((tid, idx, iv, cipher)) = unpack_chunk_frame(bin) else {
+        return;
+    };
+    let key = {
+        let mut guard = active_room().lock().unwrap();
+        let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+            return;
+        };
+        r.last_activity = Instant::now();
+        r.key_bytes
+    };
+    let Ok(plain) = decrypt_bytes(&key, &iv, cipher) else {
+        return;
+    };
+    let Some(tr) = incoming.get_mut(&tid) else {
+        return;
+    };
+    if idx < tr.next_contiguous || tr.oos.contains_key(&idx) {
+        return;
+    }
+    tr.received_chunks += 1;
+    if idx == tr.next_contiguous {
+        if tr.file.write_all(&plain).is_err() {
+            return;
+        }
+        tr.next_contiguous += 1;
+        while let Some(buf) = tr.oos.remove(&tr.next_contiguous) {
+            if tr.file.write_all(&buf).is_err() {
+                return;
+            }
+            tr.next_contiguous += 1;
+        }
+    } else {
+        tr.oos.insert(idx, plain);
+    }
+    let _ = out_tx.send(Message::Text(
+        serde_json::json!({
+            "type": "file-ack",
+            "to": tr.sender_id,
+            "transferId": tr.id,
+            "receivedIndex": idx,
+            "contiguousIndex": tr.next_contiguous as i64 - 1,
+        })
+        .to_string()
+        .into(),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_subpath_urls() {
+        let (base, qr, ws) =
+            build_urls("https://example.com/scandrop", "ABCD1234", "k123", "My PC").unwrap();
+        assert_eq!(base, "https://example.com/scandrop/");
+        assert_eq!(qr, "https://example.com/scandrop/?room=ABCD1234#k=k123");
+        assert_eq!(
+            ws,
+            "wss://example.com/scandrop/ws?room=ABCD1234&device=My%20PC&kind=desktop"
+        );
+
+        let (base2, _, ws2) = build_urls("http://127.0.0.1:3000/", "ROOM", "k", "host").unwrap();
+        assert_eq!(base2, "http://127.0.0.1:3000/");
+        assert_eq!(ws2, "ws://127.0.0.1:3000/ws?room=ROOM&device=host&kind=desktop");
+    }
+
+    #[test]
+    fn chunk_frame_and_aes_gcm_roundtrip() {
+        let (key, _, _) = random_key();
+        let plain = b"hello scandrop binary chunk";
+        let (iv, ct) = encrypt_bytes(&key, plain).unwrap();
+        let packed = pack_chunk_frame("tr-9", 42, &iv, &ct);
+        let (tid, idx, got_iv, got_ct) = unpack_chunk_frame(&packed).unwrap();
+        assert_eq!(tid, "tr-9");
+        assert_eq!(idx, 42);
+        assert_eq!(got_iv.as_slice(), &iv);
+        let decrypted = decrypt_bytes(&key, &got_iv, got_ct).unwrap();
+        assert_eq!(decrypted, plain);
+    }
+}

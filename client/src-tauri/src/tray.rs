@@ -167,6 +167,11 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
             menu.append(&item(
                 app,
+                "scandrop",
+                tr!("ScanDrop 跨端快传…", "ScanDrop Quick Drop…"),
+            )?)?;
+            menu.append(&item(
+                app,
                 "server_settings",
                 tr!("中转服务器设置…", "Relay server settings…"),
             )?)?;
@@ -195,6 +200,11 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                 menu.append(&label(app, server_line(&st.controller))?)?;
             }
             menu.append(&PredefinedMenuItem::separator(app)?)?;
+            menu.append(&item(
+                app,
+                "scandrop",
+                tr!("ScanDrop 跨端快传…", "ScanDrop Quick Drop…"),
+            )?)?;
             match st.mode {
                 Mode::Host => {
                     menu.append(&item(

@@ -24,6 +24,7 @@ mod clipfiles;
 mod config;
 mod console;
 mod devices;
+mod drop_sink;
 #[cfg(test)]
 mod e2e;
 mod ephemeral;
@@ -33,6 +34,7 @@ pub mod host;
 mod login_item;
 mod pointer;
 mod popout;
+mod scandrop;
 mod single_instance;
 pub mod status;
 mod sysinfo;
@@ -448,6 +450,11 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "update_auto" => {
             let on = !app.state::<AppState>().hub.borrow().update.auto_check;
             set_update_prefs(app, None, Some(on));
+        }
+        "scandrop" => {
+            if let Err(e) = scandrop::open_or_focus(app) {
+                warn!("can't open ScanDrop window: {e:#}");
+            }
         }
         "kick_all" | "new_code" => {
             let cmd = if id == "kick_all" {
@@ -973,6 +980,17 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     awdl::init(&hub);
     let app = tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed
+                        && let Err(e) = scandrop::toggle_window(app)
+                    {
+                        warn!("ScanDrop hotkey toggle failed: {e:#}");
+                    }
+                })
+                .build(),
+        )
         .manage(AppState {
             hub: hub.clone(),
             services: Mutex::default(),
@@ -1013,9 +1031,19 @@ pub fn run() {
             update_open_page,
             update_set_channel,
             update_set_auto_check,
+            scandrop_state,
+            scandrop_save_settings,
+            scandrop_set_auto_send,
+            scandrop_send_clipboard,
+            scandrop_send_files,
+            scandrop_refresh,
+            scandrop_open_folder,
+            scandrop_open_url,
+            scandrop_copy_record,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            scandrop::register_app(&handle);
             if tray::available() {
                 tray::create(&handle)?;
             }
@@ -1035,6 +1063,10 @@ pub fn run() {
                 Hosting::InProcess(HostService::start(hub.clone(), code))
             };
             app.state::<AppState>().services.lock().unwrap().host = Some(hosting);
+            register_drop_hooks(&handle);
+            drop_sink::spawn_temp_cleanup();
+            let hk = config::drop_settings().scandrop_hotkey;
+            register_scandrop_hotkey(&handle, &hk);
             // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
             // Windows 由安装包停下这一份、装好后重新打开托盘
             let h = handle.clone();
@@ -1406,4 +1438,181 @@ pub(crate) fn enable_dpi_awareness() {
         // 清单中已声明；这里再设置一次以防万一（已设置时会返回错误，忽略即可）
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+}
+
+static DROP_APP: std::sync::OnceLock<Mutex<Option<AppHandle>>> = std::sync::OnceLock::new();
+
+fn register_drop_hooks(app: &AppHandle) {
+    *DROP_APP.get_or_init(Mutex::default).lock().unwrap() = Some(app.clone());
+    drop_sink::set_hooks(drop_sink::PlatformHooks {
+        mark_text_synced: Some(hook_mark_text_synced),
+        inject_paste: Some(hook_inject_paste),
+        notify: None,
+        on_records_changed: Some(scandrop::notify_records_changed),
+    });
+}
+
+fn hook_mark_text_synced(hash: u64) {
+    #[cfg(windows)]
+    if let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone())
+        && let Some(Hosting::Service(link)) = &app.state::<AppState>().services.lock().unwrap().host
+    {
+        link.send(winsvc::ipc::ToAgent::MarkClipboardSynced { hash });
+    }
+    #[cfg(not(windows))]
+    let _ = hash;
+}
+
+fn hook_inject_paste() {
+    #[cfg(windows)]
+    if let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone())
+        && let Some(Hosting::Service(link)) = &app.state::<AppState>().services.lock().unwrap().host
+    {
+        link.send(winsvc::ipc::ToAgent::InjectPaste);
+        return;
+    }
+    host::input::inject_paste();
+}
+
+fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let trimmed = hotkey.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Err(e) = gs.register(trimmed) {
+        warn!(hotkey = trimmed, "failed to register ScanDrop global shortcut: {e}");
+    }
+}
+
+#[tauri::command]
+fn scandrop_state() -> scandrop::ScanDropSnapshot {
+    scandrop::current_snapshot()
+}
+
+#[tauri::command]
+fn scandrop_save_settings(
+    app: AppHandle,
+    scandrop_url: String,
+    scandrop_hotkey: String,
+    drop_temp_days: u32,
+) -> Result<(), String> {
+    let is_service = {
+        #[cfg(windows)]
+        {
+            matches!(
+                app.state::<AppState>().services.lock().unwrap().host,
+                Some(Hosting::Service(_))
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+
+    if is_service {
+        #[cfg(windows)]
+        {
+            config::set_drop_settings_runtime(&scandrop_url, &scandrop_hotkey, drop_temp_days);
+            if let Some(Hosting::Service(link)) =
+                &app.state::<AppState>().services.lock().unwrap().host
+            {
+                link.send(winsvc::ipc::ToAgent::SetDropSettings {
+                    scandrop_url: scandrop_url.clone(),
+                    scandrop_hotkey: scandrop_hotkey.clone(),
+                    drop_temp_days,
+                });
+            }
+        }
+    } else {
+        config::save_drop_settings(&scandrop_url, &scandrop_hotkey, drop_temp_days)
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    register_scandrop_hotkey(&app, &scandrop_hotkey);
+    scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn scandrop_set_auto_send(on: bool) {
+    scandrop::set_auto_send_on_join(on);
+}
+
+#[tauri::command]
+fn scandrop_send_clipboard() -> Result<(), String> {
+    scandrop::send_clipboard_now().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
+    let bufs = paths.into_iter().map(PathBuf::from).collect();
+    scandrop::send_local_files(bufs).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_refresh(app: AppHandle) -> Result<(), String> {
+    scandrop::destroy_room_and_window(&app);
+    scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_open_folder(path: String) {
+    let p = PathBuf::from(&path);
+    let target = if p.is_file() {
+        p.parent().map(PathBuf::from).unwrap_or(p)
+    } else {
+        p
+    };
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(&target).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(&target).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+}
+
+#[tauri::command]
+fn scandrop_open_url(url: String) {
+    if !drop_sink::is_pure_url(&url) {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "", url.trim()])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url.trim()).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url.trim()).spawn();
+}
+
+#[tauri::command]
+fn scandrop_copy_record(id: u64) -> Result<(), String> {
+    let rec = drop_sink::recent_records()
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "record not found".to_string())?;
+    if rec.dangerous {
+        return Err("executable files are not copied automatically".into());
+    }
+    if let Some(url) = rec.url {
+        return drop_sink::ingest_text(&url, false).map_err(|e| format!("{e:#}"));
+    }
+    if let Some(path) = rec.path {
+        let p = PathBuf::from(&path);
+        let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        return drop_sink::ingest_saved_files(
+            vec![drop_sink::ReceivedFile {
+                name: rec.title,
+                path: p,
+                size,
+            }],
+            false,
+        )
+        .map_err(|e| format!("{e:#}"));
+    }
+    drop_sink::ingest_text(&rec.preview, false).map_err(|e| format!("{e:#}"))
 }
