@@ -4,14 +4,22 @@
 //! 都要几百毫秒到几秒，放在自己的线程上，不挡会话的任务；改完了告诉会话（`Hub::displays`），
 //! 会话马上重新列出显示器，不等定时检查。
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
+use super::snapshot::{self, RestoreOps, TopologySnapshot};
 use super::{HUB, Mode, device, fail, topology};
 use crate::host::desktop;
+
+/// 序列化并幂等化所有恢复入口（正常退出、断线超时、panic hook、Drop、服务重启自检）
+static RESTORE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Watchdog 超时：若防窥或虚拟屏处于激活状态，且超过该时长无活跃会话，强制执行 `restore()` 事务
+const WATCHDOG_NO_SESSION: Duration = Duration::from_secs(95);
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
 const BUSY: Duration = Duration::from_millis(500);
@@ -41,9 +49,46 @@ fn bump() {
     HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
 }
 
+/// 管理线程退出/panic 兜底守卫：异常 unwind 时也必须放开键鼠并执行恢复事务
+struct ManagerGuard {
+    clean_exit: bool,
+}
+
+impl Drop for ManagerGuard {
+    fn drop(&mut self) {
+        if !self.clean_exit {
+            warn!("virtual display manager exited abnormally, running emergency restore");
+            emergency_restore();
+        }
+    }
+}
+
+/// 切换显示拓扑前将当前物理拓扑原子落盘（已有快照时绝不覆盖）
+fn persist_pre_change_snapshot(curtain_active: bool) {
+    let path = snapshot::default_path();
+    match topology::capture_snapshot(curtain_active) {
+        Ok(snap) => {
+            if !snap.displays.is_empty() {
+                match snapshot::save_if_absent(&path, &snap) {
+                    Ok(true) => info!(
+                        displays = snap.displays.len(),
+                        primary = ?snap.primary_id,
+                        path = %path.display(),
+                        "persisted display topology snapshot"
+                    ),
+                    Ok(false) => {}
+                    Err(e) => warn!("can't persist topology snapshot: {e:#}"),
+                }
+            }
+        }
+        Err(e) => warn!("can't capture topology snapshot before display switch: {e:#}"),
+    }
+}
+
 fn run() {
     info!("virtual display manager started");
-    let mut plan = Plan::new(device::was_isolated());
+    let mut guard = ManagerGuard { clean_exit: false };
+    let mut plan = Plan::new(device::was_isolated() || snapshot::exists(&snapshot::default_path()));
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
     let mut failures = 0u32;
@@ -54,18 +99,52 @@ fn run() {
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
     let mut restore_retry_at = None;
+    // Watchdog：记录无任何活跃会话的起始时刻
+    let mut no_session_since: Option<Instant> = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping) = {
+        let (wants, stopping, has_live_sessions) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
                 sessions: w.sessions(now),
             };
-            (wants, w.stopping)
+            (wants, w.stopping, !w.sessions.is_empty())
         };
+        if has_live_sessions {
+            no_session_since = None;
+        } else if no_session_since.is_none() {
+            no_session_since = Some(now);
+        }
+        // Watchdog 兜底：无活跃会话超过 WATCHDOG_NO_SESSION 时，强制清除防窥/虚拟屏诉求并恢复
+        let watchdog_fired = no_session_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= WATCHDOG_NO_SESSION);
+        if watchdog_fired && (plan.isolated || blocker.is_some() || snapshot::exists(&snapshot::default_path())) {
+            warn!(
+                idle_secs = WATCHDOG_NO_SESSION.as_secs(),
+                "display topology watchdog fired with no active session, forcing restore transaction"
+            );
+            {
+                let mut w = HUB.wants.lock().unwrap();
+                w.holders.clear();
+                w.linger = None;
+                w.idle_since = None;
+                super::publish(&w);
+            }
+            if let Err(e) = restore_transaction(&mut blocker) {
+                warn!("watchdog restore transaction failed: {e:#}");
+            } else {
+                plan.isolated = false;
+                enabled_at = None;
+                bump();
+            }
+        }
         // 要退出了：什么都不要了，恢复原样
-        let wants = if stopping { Wants::default() } else { wants };
+        let wants = if stopping || watchdog_fired {
+            Wants::default()
+        } else {
+            wants
+        };
         if wants.privacy && blocker.is_none() {
             blocker = Some(Blocker::start());
         } else if !wants.privacy {
@@ -131,6 +210,7 @@ fn run() {
             }
             Step::Enable => {
                 info!(?mode, "enabling the virtual display");
+                persist_pre_change_snapshot(wants.privacy);
                 if let Err(e) = device::write_settings(mode) {
                     warn!("{e:#}");
                 }
@@ -165,6 +245,7 @@ fn run() {
             Step::Backoff => {}
             Step::Isolate => {
                 info!("privacy mode: only the virtual display stays on the desktop");
+                persist_pre_change_snapshot(true);
                 // 先记下来：改到一半进程没了，下次启动按它恢复
                 if !plan.isolated {
                     if let Err(e) = device::set_isolated(true) {
@@ -212,11 +293,11 @@ fn run() {
             }
             Step::Restore => {
                 if restore_retry_at.is_none_or(|at| now >= at) {
-                    info!("restoring the local displays");
-                    match restore(facts.enabled) {
+                    info!("restoring the local displays via unified restore transaction");
+                    match restore_transaction(&mut blocker) {
                         Ok(()) => {
-                            // 停用虚拟设备之后再应用一次保存的布局并确认实体屏仍在。
-                            plan.isolated = facts.enabled;
+                            plan.isolated = false;
+                            enabled_at = None;
                             restore_retry_at = None;
                             bump();
                         }
@@ -253,6 +334,7 @@ fn run() {
         wait(period);
     }
     drop(blocker);
+    guard.clean_exit = true;
     let mut w = HUB.wants.lock().unwrap();
     w.running = false;
     w.on = false;
@@ -281,31 +363,106 @@ fn wait(period: Duration) {
     w.poked = false;
 }
 
-fn restore(enabled: bool) -> anyhow::Result<()> {
-    topology::restore(enabled)?;
-    if !enabled {
-        device::set_isolated(false)?;
-    }
-    Ok(())
+struct WindowsRestoreOps<'a> {
+    blocker: Option<&'a mut Option<Blocker>>,
 }
 
-/// 进程启动时、卸载时按相同顺序恢复。设备状态变化后重新查询拓扑。
-pub(super) fn recover() -> anyhow::Result<()> {
-    desktop::follow();
-    let enabled = device::enabled()?;
-    let isolated = device::was_isolated();
-    if isolated && enabled {
-        let f = topology::facts(enabled)?;
-        if !f.physical_active && !f.physical_connected.is_empty() {
-            restore(enabled)?;
+impl RestoreOps for WindowsRestoreOps<'_> {
+    fn has_connected_physical(&self) -> anyhow::Result<bool> {
+        let enabled = device::enabled().unwrap_or(false);
+        Ok(!topology::facts(enabled)?.physical_connected.is_empty())
+    }
+
+    fn is_physical_active(&self) -> anyhow::Result<bool> {
+        let enabled = device::enabled().unwrap_or(false);
+        Ok(topology::facts(enabled)?.physical_active)
+    }
+
+    fn apply_snapshot(&mut self, snap: &TopologySnapshot) -> anyhow::Result<()> {
+        topology::apply_snapshot(snap)
+    }
+
+    fn apply_system_database(&mut self) -> anyhow::Result<()> {
+        topology::apply_system_database()
+    }
+
+    fn apply_extend_fallback(&mut self) -> anyhow::Result<()> {
+        topology::apply_extend_fallback()
+    }
+
+    fn apply_clone_fallback(&mut self) -> anyhow::Result<()> {
+        topology::apply_clone_fallback()
+    }
+
+    fn is_virtual_enabled(&self) -> anyhow::Result<bool> {
+        device::enabled()
+    }
+
+    fn disable_virtual(&mut self) -> anyhow::Result<()> {
+        info!("disabling the virtual display");
+        device::set_enabled(false)
+    }
+
+    fn close_curtain(&mut self) {
+        if let Some(b) = &mut self.blocker {
+            **b = None;
         }
     }
-    if enabled {
-        info!("the virtual display was left enabled, disabling it");
-        device::set_enabled(false)?;
+
+    fn clear_isolated_flag(&mut self) -> anyhow::Result<()> {
+        device::set_isolated(false)
     }
-    if isolated {
-        restore(device::enabled()?)?;
+}
+
+/// 统一、幂等、固定顺序的显示拓扑恢复事务（进程内加锁防重入）。
+fn restore_transaction(blocker: &mut Option<Blocker>) -> anyhow::Result<()> {
+    let _guard = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    desktop::follow();
+    let mut ops = WindowsRestoreOps {
+        blocker: Some(blocker),
+    };
+    snapshot::run_restore_transaction(&mut ops, &snapshot::default_path())
+}
+
+/// panic hook / Drop 兜底同步恢复：不依赖异步运行时与 manager 线程，直接按固定顺序恢复物理主屏并移除虚拟屏。
+pub(super) fn emergency_restore() {
+    if !device::usable() {
+        return;
     }
-    Ok(())
+    let path = snapshot::default_path();
+    let need = snapshot::exists(&path)
+        || device::was_isolated()
+        || device::enabled().unwrap_or(false);
+    if !need {
+        return;
+    }
+    let _guard = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    desktop::follow();
+    let mut ops = WindowsRestoreOps { blocker: None };
+    if let Err(e) = snapshot::run_restore_transaction(&mut ops, &path) {
+        warn!("emergency display topology restore failed: {e:#}");
+    } else {
+        info!("emergency display topology restore succeeded");
+    }
+}
+
+/// 进程启动时、卸载时按相同顺序恢复。发现残留快照、隔离标记或遗留虚拟屏时执行统一恢复事务。
+pub(super) fn recover() -> anyhow::Result<()> {
+    let path = snapshot::default_path();
+    let enabled = device::enabled()?;
+    let isolated = device::was_isolated();
+    let has_snapshot = snapshot::exists(&path);
+    if !enabled && !isolated && !has_snapshot {
+        return Ok(());
+    }
+    info!(
+        enabled,
+        isolated,
+        has_snapshot,
+        "detected residual virtual display / topology snapshot on startup, running restore transaction"
+    );
+    let _guard = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    desktop::follow();
+    let mut ops = WindowsRestoreOps { blocker: None };
+    snapshot::run_restore_transaction(&mut ops, &path)
 }

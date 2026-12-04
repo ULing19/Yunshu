@@ -48,6 +48,8 @@ mod mac;
 mod manager;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plan;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod snapshot;
 #[cfg(windows)]
 mod topology;
 
@@ -413,11 +415,29 @@ pub fn recover() {
     }
 }
 
-/// 被控端启动后继续重试未完成的恢复，例如上次退出时实体屏还没接回。
+/// 安装进程级 panic hook（幂等）：发生未捕获 panic 时立即同步恢复物理显示拓扑，防止黑屏或虚拟屏残留。
+pub fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            #[cfg(windows)]
+            manager::emergency_restore();
+            prev(info);
+        }));
+    });
+}
+
+/// 被控端启动后继续重试未完成的恢复，例如上次退出时实体屏还没接回或存在残留拓扑快照。
 pub(super) fn recover_on_start() {
+    install_panic_hook();
     recover();
     #[cfg(windows)]
-    if device::usable() && (device::was_isolated() || device::enabled().unwrap_or(true)) {
+    if device::usable()
+        && (snapshot::exists(&snapshot::default_path())
+            || device::was_isolated()
+            || device::enabled().unwrap_or(true))
+    {
         let mut w = HUB.wants.lock().unwrap();
         if !w.running {
             w.running = true;

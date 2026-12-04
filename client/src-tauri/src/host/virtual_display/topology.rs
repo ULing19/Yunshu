@@ -28,6 +28,7 @@ use windows::core::HSTRING;
 use super::Mode;
 use super::device::INSTANCE;
 use super::plan::{Facts, Target};
+use super::snapshot::{SavedDisplay, TopologySnapshot};
 
 struct Config {
     paths: Vec<DISPLAYCONFIG_PATH_INFO>,
@@ -376,51 +377,233 @@ pub(super) fn isolate() -> Result<()> {
     Ok(())
 }
 
-/// 恢复 Windows 保存的布局。虚拟驱动还开着时，确认至少一块实体屏已经回到桌面。
-pub(super) fn restore(enabled: bool) -> Result<()> {
-    let saved = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
-    let f = facts(enabled)?;
-    if f.physical_active && (enabled || !f.virtual_active) {
-        if saved != 0 {
-            tracing::warn!(
-                "the local display is active but its saved layout could not be applied ({saved})"
-            );
+/// 捕获当前所有处于激活状态的物理显示器完整拓扑快照（T5：切换前落盘）。
+pub(super) fn capture_snapshot(curtain_active: bool) -> Result<TopologySnapshot> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS)?;
+    let mut displays = Displays::new();
+    let mut saved = Vec::new();
+    for p in &cfg.paths {
+        if !active(p) || displays.is_virtual(p) {
+            continue;
         }
-        return Ok(());
+        let Some(m) = source_mode(&cfg, p) else {
+            continue;
+        };
+        let mon_inst = monitor_path(p.targetInfo.adapterId, p.targetInfo.id)
+            .and_then(|path| monitor_instance(&path));
+        let gdi = source_name(p.sourceInfo.adapterId, p.sourceInfo.id);
+        let r = p.targetInfo.refreshRate;
+        saved.push(SavedDisplay {
+            adapter_luid_high: p.targetInfo.adapterId.HighPart,
+            adapter_luid_low: p.targetInfo.adapterId.LowPart,
+            source_id: p.sourceInfo.id,
+            target_id: p.targetInfo.id,
+            monitor_instance: mon_inst,
+            gdi_name: gdi,
+            width: m.width,
+            height: m.height,
+            x: m.position.x,
+            y: m.position.y,
+            hz_num: r.Numerator,
+            hz_den: r.Denominator,
+            primary: m.position.x == 0 && m.position.y == 0,
+            rotation: p.targetInfo.rotation.0 as u32,
+            scaling: p.targetInfo.scaling.0 as u32,
+            pixel_format: m.pixelFormat.0 as u32,
+        });
     }
+    // 主屏排第一
+    saved.sort_by_key(|d| !d.primary);
+    Ok(TopologySnapshot::new(saved, curtain_active))
+}
 
-    // 当前显示器组合没有可用的保存布局时，先点亮一块接着的实体屏，模式交给 Windows 选择。
+/// 按持久化的 [`TopologySnapshot`] 恢复物理主屏、分辨率、坐标与多屏布局。
+pub(super) fn apply_snapshot(snap: &TopologySnapshot) -> Result<()> {
+    ensure!(!snap.displays.is_empty(), "snapshot has no saved displays");
     let cfg = query(QDC_ALL_PATHS)?;
     let mut displays = Displays::new();
-    let mut path = cfg
-        .paths
-        .into_iter()
-        .find(|p| {
-            p.targetInfo.targetAvailable.as_bool()
-                && !displays.is_virtual(p)
-                && displays.monitor(p) != Monitor::Missing
-        })
-        .context("no local display is connected")?;
-    path.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-    path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-    path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-    path.targetInfo.refreshRate = Default::default();
-    path.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = Vec::new();
+    let mut used_sources: HashSet<Target> = HashSet::new();
+    let mut used_targets: HashSet<Target> = HashSet::new();
+
+    for saved in &snap.displays {
+        // 先按跨重启稳定的 monitor_instance 匹配，再按 (adapter LUID, target_id) 匹配
+        let matched = cfg
+            .paths
+            .iter()
+            .filter(|p| {
+                p.targetInfo.targetAvailable.as_bool()
+                    && !displays.is_virtual(p)
+                    && displays.monitor(p) != Monitor::Missing
+                    && !used_targets.contains(&target(p))
+                    && !used_sources.contains(&source(p))
+            })
+            .find(|p| {
+                if let Some(ref inst) = saved.monitor_instance {
+                    let cur_inst = monitor_path(p.targetInfo.adapterId, p.targetInfo.id)
+                        .and_then(|path| monitor_instance(&path));
+                    if cur_inst.as_deref() == Some(inst.as_str()) {
+                        return true;
+                    }
+                }
+                p.targetInfo.adapterId.HighPart == saved.adapter_luid_high
+                    && p.targetInfo.adapterId.LowPart == saved.adapter_luid_low
+                    && p.targetInfo.id == saved.target_id
+                    && p.sourceInfo.id == saved.source_id
+            })
+            .or_else(|| {
+                cfg.paths.iter().find(|p| {
+                    p.targetInfo.targetAvailable.as_bool()
+                        && !displays.is_virtual(p)
+                        && displays.monitor(p) != Monitor::Missing
+                        && !used_targets.contains(&target(p))
+                        && !used_sources.contains(&source(p))
+                        && p.targetInfo.adapterId.HighPart == saved.adapter_luid_high
+                        && p.targetInfo.adapterId.LowPart == saved.adapter_luid_low
+                        && p.targetInfo.id == saved.target_id
+                })
+            });
+
+        let Some(base) = matched else {
+            continue;
+        };
+        let mut q = *base;
+        q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+        q.targetInfo.rotation = DISPLAYCONFIG_ROTATION(saved.rotation as i32);
+        q.targetInfo.scaling = DISPLAYCONFIG_SCALING(saved.scaling as i32);
+        if saved.hz_den > 0 && saved.hz_num > 0 {
+            q.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
+                Numerator: saved.hz_num,
+                Denominator: saved.hz_den,
+            };
+        } else {
+            q.targetInfo.refreshRate = Default::default();
+        }
+        q.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+
+        let mode_idx = modes.len() as u32;
+        let mut src_mode = DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+            id: q.sourceInfo.id,
+            adapterId: q.sourceInfo.adapterId,
+            ..Default::default()
+        };
+        src_mode.Anonymous.sourceMode = DISPLAYCONFIG_SOURCE_MODE {
+            width: saved.width,
+            height: saved.height,
+            pixelFormat: DISPLAYCONFIG_PIXELFORMAT(saved.pixel_format as i32),
+            position: POINTL {
+                x: saved.x,
+                y: saved.y,
+            },
+        };
+        modes.push(src_mode);
+        q.sourceInfo.Anonymous.modeInfoIdx = mode_idx;
+        q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+
+        used_sources.insert(source(&q));
+        used_targets.insert(target(&q));
+        paths.push(q);
+    }
+
+    ensure!(
+        !paths.is_empty(),
+        "none of the saved physical displays are currently connected"
+    );
+    // 保证至少有一个坐标在 (0, 0) 作为主屏，避免主屏断开后坐标偏移导致 SetDisplayConfig 拒绝
+    let has_origin = modes
+        .iter()
+        .any(|m| unsafe { m.Anonymous.sourceMode.position.x == 0 && m.Anonymous.sourceMode.position.y == 0 });
+    if !has_origin && let Some(first) = modes.first_mut() {
+        first.Anonymous.sourceMode.position = POINTL { x: 0, y: 0 };
+    }
+
+    let r = unsafe {
+        SetDisplayConfig(
+            Some(&paths),
+            Some(&modes),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    // 退一步：保留路径拓扑，分辨率由 Windows 按首选模式选定
+    for q in &mut paths {
+        q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        q.targetInfo.refreshRate = Default::default();
+    }
+    let again = unsafe {
+        SetDisplayConfig(
+            Some(&paths),
+            None,
+            SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES,
+        )
+    };
+    ensure!(
+        again == 0,
+        "SetDisplayConfig(snapshot) failed ({r}, then {again})"
+    );
+    Ok(())
+}
+
+/// 按 Windows 保存的显示数据库恢复（`SDC_USE_DATABASE_CURRENT`）
+pub(super) fn apply_system_database() -> Result<()> {
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
+    ensure!(r == 0, "SetDisplayConfig(DATABASE_CURRENT) failed ({r})");
+    Ok(())
+}
+
+/// 兜底 1：`SDC_TOPOLOGY_EXTEND` 强制点亮所有已连接显示器
+pub(super) fn apply_extend_fallback() -> Result<()> {
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    ensure!(r == 0, "SetDisplayConfig(TOPOLOGY_EXTEND) failed ({r})");
+    Ok(())
+}
+
+/// 兜底 2：`SDC_TOPOLOGY_CLONE` 强制点亮已连接物理屏；仍不行则直接点亮任意一块物理路径
+pub(super) fn apply_clone_fallback() -> Result<()> {
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_CLONE) };
+    if r == 0 {
+        return Ok(());
+    }
+    // 终极兜底：构造一条干净的物理显示路径
+    let cfg = query(QDC_ALL_PATHS)?;
+    let mut displays = Displays::new();
+    let mut chosen = Vec::new();
+    let mut used_sources: HashSet<Target> = HashSet::new();
+    let mut used_targets: HashSet<Target> = HashSet::new();
+    for p in cfg.paths {
+        if p.targetInfo.targetAvailable.as_bool()
+            && !displays.is_virtual(&p)
+            && displays.monitor(&p) != Monitor::Missing
+            && !used_targets.contains(&target(&p))
+            && !used_sources.contains(&source(&p))
+        {
+            let mut q = p;
+            q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+            q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.targetInfo.refreshRate = Default::default();
+            q.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+            used_sources.insert(source(&q));
+            used_targets.insert(target(&q));
+            chosen.push(q);
+        }
+    }
+    ensure!(!chosen.is_empty(), "no local display is connected");
     let fallback = unsafe {
         SetDisplayConfig(
-            Some(&[path]),
+            Some(&chosen),
             None,
             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
         )
     };
     ensure!(
         fallback == 0,
-        "restoring the displays failed ({saved}, then {fallback})"
-    );
-    let f = facts(enabled)?;
-    ensure!(
-        f.physical_active && (enabled || !f.virtual_active),
-        "the local display has not returned to the desktop"
+        "SetDisplayConfig(CLONE={r}, explicit_physical={fallback}) failed"
     );
     Ok(())
 }
