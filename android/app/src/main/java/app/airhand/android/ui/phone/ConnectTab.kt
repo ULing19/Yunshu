@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -66,6 +67,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.SavedDevice
@@ -103,6 +105,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
+    var unlocking by remember { mutableStateOf<SavedDevice?>(null) }
+    val vaultRev by app.unlockVault.revision.collectAsState()
     // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题
     var askUser by remember { mutableStateOf<Pair<String, Problem>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
@@ -264,6 +268,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 },
                 onCancel = { app.endSession() },
                 onRename = { renaming = d },
+                onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
                 onCopy = {
                     app.clipboard.write(Code.format(d.code))
                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
@@ -302,6 +307,21 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             onSave = {
                 app.devices.rename(d.code, it.takeIf { n -> n != d.hostName })
                 renaming = null
+            },
+        )
+    }
+    unlocking?.let { d ->
+        val hasCred = remember(vaultRev, d.code, d.hostKey) { app.unlockVault.hasCredential(d.code, d.hostKey) }
+        WindowsUnlockDialog(
+            code = d.code,
+            deviceTitle = d.title().ifBlank { Code.format(d.code) },
+            hostKey = d.hostKey,
+            initialAutoUnlock = d.autoUnlock,
+            initialAutoSubmit = d.unlockAutoSubmit,
+            hasSavedCredential = hasCred,
+            onDismiss = { unlocking = null },
+            onSaved = { _, _ ->
+                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.win_unlock_saved)) }
             },
         )
     }
@@ -420,6 +440,7 @@ private fun DeviceRow(
     onClick: () -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
+    onUnlock: (() -> Unit)?,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -469,6 +490,13 @@ private fun DeviceRow(
                         leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                         onClick = { menu = false; onRename() },
                     )
+                    if (onUnlock != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.win_unlock_title)) },
+                            leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
+                            onClick = { menu = false; onUnlock() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.copy_code)) },
                         leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },

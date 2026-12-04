@@ -176,6 +176,10 @@ pub enum Frontend {
 /// 服务器通知：控制码为 `code` 的被控端重新上线了，在等它的会话（[`Problem::HostOffline`]）现在重连
 pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
 
+fn default_true() -> bool {
+    true
+}
+
 /// 界面对一个会话的操作。JSON：`{"cmd": "input", "sid": 1, "events": [{"type": "releaseAll"}]}`，三种界面一样
 /// （桌面版和网页版经 WebSocket，见 [`crate::console`]；Android 经 JNI）。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -228,6 +232,13 @@ pub enum Command {
         sid: u32,
         display: ClientDisplayPref,
     },
+    /// 向被控端发送锁屏解锁凭据（仅通过端到端加密控制流传输）
+    Unlock {
+        sid: u32,
+        secret: String,
+        #[serde(default = "default_true")]
+        submit: bool,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -270,6 +281,7 @@ impl Command {
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::DisplayPref { sid, .. }
+            | Command::Unlock { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -661,6 +673,17 @@ impl ControllerService {
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::DisplayPref { sid, display } => (sid, ControllerMsg::DisplayPref(display)),
+            Command::Unlock {
+                sid,
+                secret,
+                submit,
+            } => (
+                sid,
+                ControllerMsg::Unlock {
+                    secret: airhand_proto::session::UnlockSecret(secret),
+                    submit,
+                },
+            ),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

@@ -339,6 +339,10 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
+    /// 被控端当前是否处于锁屏状态（Windows `WTS_SESSIONSTATE_LOCK`）
+    LockState {
+        locked: bool,
+    },
     /// 本轮 P2P 打洞实时诊断快照（仅供前端显示/复制排障，不改变线上协议）
     DirectDiag {
         round: u32,
@@ -947,6 +951,9 @@ pub(super) async fn run(
                             s.host_nic = Some(hs.nic);
                         }
                     }
+                }
+                HostMsg::LockState { locked } => {
+                    let _ = out.event(SessionEvent::LockState { locked });
                 }
             }
         }

@@ -626,4 +626,29 @@
     <string name="g_three_drag_desc">Hold left button and drag (with 300ms relay)</string>
     <string name="g_four_swipe">4-finger swipe</string>
     <string name="g_four_swipe_desc">Up: Task View · Down: Desktop · Left/Right: Switch desktop</string>
+
+    <!-- Windows lock-screen unlock -->
+    <string name="win_unlock_title">Windows lock-screen unlock</string>
+    <string name="win_unlock_desc">Encrypted locally with Android Keystore and bound to this PC\'s key. Works when Airhand is installed for all users (SYSTEM service) on Windows.</string>
+    <string name="win_unlock_need_connect_first">Connect to this PC once to bind its encryption key before saving a PIN or password.</string>
+    <string name="win_unlock_secret_label">Windows PIN or password</string>
+    <string name="win_unlock_secret_hint">Enter your Windows PIN or login password</string>
+    <string name="win_unlock_secret_saved_hint">Saved securely (leave blank to keep current)</string>
+    <string name="win_unlock_show_secret">Show PIN or password</string>
+    <string name="win_unlock_hide_secret">Hide PIN or password</string>
+    <string name="win_unlock_auto_toggle">Auto-unlock on connect</string>
+    <string name="win_unlock_auto_toggle_desc">Automatically enter your saved PIN or password once when Windows is locked</string>
+    <string name="win_unlock_submit_toggle">Press Enter after typing</string>
+    <string name="win_unlock_submit_toggle_desc">Needed for passwords; skipped automatically if Windows Hello PIN already unlocked</string>
+    <string name="win_unlock_clear">Clear saved PIN / password</string>
+    <string name="win_unlock_secret_too_long">PIN or password is too long</string>
+    <string name="win_unlock_save_failed">Couldn\'t encrypt credential on this device</string>
+    <string name="win_unlock_saved">Unlock settings saved</string>
+    <string name="win_unlock_now">Unlock PC</string>
+    <string name="win_unlock_unlocking">Unlocking Windows…</string>
+    <string name="win_unlock_setup">Set up lock-screen unlock</string>
+    <string name="win_unlock_status_auto">Auto-unlock on connect is enabled</string>
+    <string name="win_unlock_status_manual">Saved · tap the Unlock button when locked</string>
+    <string name="win_unlock_status_off">Not configured · tap to add PIN or password</string>
+    <string name="win_unlock_settings">Unlock settings</string>
 </resources>

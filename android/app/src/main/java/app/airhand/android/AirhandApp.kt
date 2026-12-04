@@ -21,6 +21,7 @@ import app.airhand.android.data.HostCodeStore
 import app.airhand.android.data.PairingStore
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
+import app.airhand.android.data.UnlockVault
 import app.airhand.android.host.HostService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,8 @@ class AirhandApp : Application() {
     lateinit var settings: SettingsStore
         private set
     lateinit var devices: DeviceStore
+        private set
+    lateinit var unlockVault: UnlockVault
         private set
     lateinit var hostCodes: HostCodeStore
         private set
@@ -60,7 +63,12 @@ class AirhandApp : Application() {
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         settings = SettingsStore(this)
-        devices = DeviceStore(this)
+        unlockVault = UnlockVault(this)
+        devices = DeviceStore(
+            this,
+            onRemoved = { unlockVault.remove(it) },
+            onCleared = { unlockVault.clear() },
+        )
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
         games = GameStore(this)

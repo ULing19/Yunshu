@@ -232,6 +232,12 @@ pub enum HostMsg {
     /// 被控端实时采集/编码/码率/网卡状态回报（供控制端 Stats HUD 展示）
     #[n(15)]
     Stats(#[n(0)] HostStats),
+    /// 被控端锁屏状态（Windows `WTS_SESSIONSTATE_LOCK`；不包含已解锁桌面上的 UAC 弹窗）
+    #[n(16)]
+    LockState {
+        #[n(0)]
+        locked: bool,
+    },
 }
 
 /// 被控端每秒回报一次的采集、编码、码率与物理网卡状态。
@@ -336,7 +342,8 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::Stats(_) => SessionLane::Control,
+            | HostMsg::Stats(_)
+            | HostMsg::LockState { .. } => SessionLane::Control,
         }
     }
 }
@@ -686,6 +693,29 @@ impl ClientDisplayPref {
     }
 }
 
+/// 锁屏解锁凭据（Windows PIN / 登录密码）：日志脱敏（`Debug` 输出 `[REDACTED]`），释放时原地清零字节缓冲。
+#[derive(Encode, Decode, Clone, PartialEq, Eq, Default)]
+#[cbor(transparent)]
+pub struct UnlockSecret(#[n(0)] pub String);
+
+impl std::fmt::Debug for UnlockSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl Drop for UnlockSecret {
+    fn drop(&mut self) {
+        // SAFETY: 仅把字节缓冲区原地清零（0x00 是合法 UTF-8），防止凭据残留在堆内存中
+        unsafe {
+            for b in self.0.as_bytes_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+        self.0.clear();
+    }
+}
+
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ControllerMsg {
@@ -759,6 +789,15 @@ pub enum ControllerMsg {
     /// 运行中重协商客户端显示参数（旋转/分屏），不销毁 Surface
     #[n(14)]
     DisplayPref(#[n(0)] ClientDisplayPref),
+    /// 请求被控端在真实锁屏状态下自动输入 PIN / 密码解锁（走端到端加密控制流，不落盘、不写日志）
+    #[n(15)]
+    Unlock {
+        #[n(0)]
+        secret: UnlockSecret,
+        /// 输完后若仍未自动解锁（密码模式），是否自动补按一次 Enter
+        #[cbor(n(1), default)]
+        submit: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -776,7 +815,8 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
-            | Self::DisplayPref(_) => SessionLane::Control,
+            | Self::DisplayPref(_)
+            | Self::Unlock { .. } => SessionLane::Control,
         }
     }
 }
@@ -1553,5 +1593,31 @@ mod tests {
             serde_json::from_value::<StreamView>(json!({ "display": 2 })).unwrap(),
             StreamView::display(2)
         );
+    }
+
+    #[test]
+    fn unlock_secret_redacts_debug_and_roundtrips_cbor() {
+        let secret = UnlockSecret("123456".into());
+        assert_eq!(format!("{secret:?}"), "[REDACTED]");
+        let msg = ControllerMsg::Unlock {
+            secret,
+            submit: true,
+        };
+        assert_eq!(msg.lane(), SessionLane::Control);
+        assert!(!format!("{msg:?}").contains("123456"));
+        let bytes = minicbor::to_vec(&msg).unwrap();
+        let decoded: ControllerMsg = minicbor::decode(&bytes).unwrap();
+        match decoded {
+            ControllerMsg::Unlock { secret, submit } => {
+                assert_eq!(secret.0, "123456");
+                assert!(submit);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        let lock_msg = HostMsg::LockState { locked: true };
+        assert_eq!(lock_msg.lane(), SessionLane::Control);
+        let lock_bytes = minicbor::to_vec(&lock_msg).unwrap();
+        let lock_dec: HostMsg = minicbor::decode(&lock_bytes).unwrap();
+        assert!(matches!(lock_dec, HostMsg::LockState { locked: true }));
     }
 }

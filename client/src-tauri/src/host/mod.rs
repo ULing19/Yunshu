@@ -19,6 +19,8 @@ mod power;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 mod session;
+#[cfg(windows)]
+pub(crate) mod unlock;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;

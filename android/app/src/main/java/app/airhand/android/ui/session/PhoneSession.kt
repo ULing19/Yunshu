@@ -45,7 +45,9 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -117,6 +120,7 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.phone.WindowsUnlockDialog
 import app.airhand.android.ui.phone.presetDesc
 import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.phone.wheelModeDesc
@@ -225,6 +229,13 @@ private fun PhoneSessionControls(
     val audioError by session.audioError.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val hostLocked by session.hostLocked.collectAsState()
+    val unlockBusy by session.unlockBusy.collectAsState()
+    val devices by app.devices.flow.collectAsState()
+    val vaultRev by app.unlockVault.revision.collectAsState()
+    val savedDevice = devices.firstOrNull { it.code == session.code }
+    val hasUnlockCred = remember(vaultRev, savedDevice?.hostKey, session.code) { session.hasSavedUnlock() }
+    var unlockDialog by remember { mutableStateOf(false) }
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
@@ -327,6 +338,14 @@ private fun PhoneSessionControls(
                     Box(Modifier.padding(horizontal = 44.dp)) {
                         NoticePill(text) { dismissed = dismissed + key }
                     }
+                }
+                if (os == OsKind.WINDOWS && hostLocked && live && !covered) {
+                    WindowsUnlockPill(
+                        busy = unlockBusy,
+                        hasCredential = hasUnlockCred,
+                        onUnlock = { session.unlockNow() },
+                        onConfigure = { unlockDialog = true },
+                    )
                 }
             }
         }
@@ -464,6 +483,12 @@ private fun PhoneSessionControls(
                             os = os,
                             actions = actions,
                             settings = settings,
+                            hasUnlockCred = hasUnlockCred,
+                            autoUnlock = savedDevice?.autoUnlock == true,
+                            onConfigureUnlock = {
+                                menu = false
+                                unlockDialog = true
+                            },
                             onUpdate = { update -> app.updateSettings(update) },
                             onSendCombo = { codes ->
                                 kb.chord(codes)
@@ -516,6 +541,88 @@ private fun PhoneSessionControls(
                 onExit()
             },
         )
+    }
+
+    if (unlockDialog) {
+        WindowsUnlockDialog(
+            code = session.code,
+            deviceTitle = name.ifBlank { Code.format(session.code) },
+            hostKey = session.currentHostKey(),
+            initialAutoUnlock = savedDevice?.autoUnlock == true,
+            initialAutoSubmit = savedDevice?.unlockAutoSubmit ?: true,
+            hasSavedCredential = hasUnlockCred,
+            onDismiss = { unlockDialog = false },
+            onSaved = { _, _ ->
+                android.widget.Toast.makeText(ctx, R.string.win_unlock_saved, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+}
+
+@Composable
+private fun WindowsUnlockPill(
+    busy: Boolean,
+    hasCredential: Boolean,
+    onUnlock: () -> Unit,
+    onConfigure: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(enabled = !busy) {
+                        if (hasCredential) onUnlock() else onConfigure()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                } else {
+                    Icon(
+                        Icons.Outlined.LockOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    stringResource(
+                        when {
+                            busy -> R.string.win_unlock_unlocking
+                            hasCredential -> R.string.win_unlock_now
+                            else -> R.string.win_unlock_setup
+                        },
+                    ),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+            if (hasCredential && !busy) {
+                IconButton(onClick = onConfigure, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Icons.Outlined.Settings,
+                        contentDescription = stringResource(R.string.win_unlock_settings),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1319,11 +1426,29 @@ private fun KeyboardCategoryPage(
     os: OsKind,
     actions: List<SystemAction>,
     settings: Settings,
+    hasUnlockCred: Boolean,
+    autoUnlock: Boolean,
+    onConfigureUnlock: () -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
     onSendCombo: (List<String>) -> Unit,
     onSendAction: (SystemAction) -> Unit,
     onClose: () -> Unit,
 ) {
+    if (os == OsKind.WINDOWS) {
+        MenuSection(stringResource(R.string.win_unlock_title))
+        MenuRow(
+            title = stringResource(R.string.win_unlock_title),
+            desc = stringResource(
+                when {
+                    hasUnlockCred && autoUnlock -> R.string.win_unlock_status_auto
+                    hasUnlockCred -> R.string.win_unlock_status_manual
+                    else -> R.string.win_unlock_status_off
+                },
+            ),
+            onClick = onConfigureUnlock,
+        )
+    }
+
     MenuSection(stringResource(R.string.key_remap_section))
     KeyRemapSection(settings = settings, onUpdate = onUpdate, horizontalPadding = 24)
 

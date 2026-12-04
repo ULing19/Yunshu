@@ -319,6 +319,10 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    /** 连接这台 Windows 电脑且检测到锁屏时自动注入已保存的 PIN / 登录密码（由用户自行开启） */
+    val autoUnlock: Boolean = false,
+    /** 注入 PIN / 登录密码后若仍未解锁则自动按一次 Enter 提交（Windows Hello 数字 PIN 自动提交时会自动跳过） */
+    val unlockAutoSubmit: Boolean = true,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -331,6 +335,8 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .put("autoUnlock", autoUnlock)
+        .put("unlockAutoSubmit", unlockAutoSubmit)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -342,11 +348,17 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            autoUnlock = o.optBoolean("autoUnlock", false),
+            unlockAutoSubmit = o.optBoolean("unlockAutoSubmit", true),
         )
     }
 }
 
-class DeviceStore(context: Context) {
+class DeviceStore(
+    context: Context,
+    private val onRemoved: (String) -> Unit = {},
+    private val onCleared: () -> Unit = {},
+) {
     private val file = File(context.filesDir, "devices.json")
     private val _flow = MutableStateFlow(load())
     val flow: StateFlow<List<SavedDevice>> = _flow.asStateFlow()
@@ -393,14 +405,27 @@ class DeviceStore(context: Context) {
     }
 
     @Synchronized
-    fun delete(code: String) = set(_flow.value.filter { it.code != code })
+    fun setUnlockOptions(code: String, autoUnlock: Boolean, unlockAutoSubmit: Boolean) {
+        set(_flow.value.map {
+            if (it.code == code) it.copy(autoUnlock = autoUnlock, unlockAutoSubmit = unlockAutoSubmit) else it
+        })
+    }
+
+    @Synchronized
+    fun delete(code: String) {
+        set(_flow.value.filter { it.code != code })
+        onRemoved(code)
+    }
 
     /** 撤销删除 */
     @Synchronized
     fun restore(d: SavedDevice) = set(_flow.value.filter { it.code != d.code } + d)
 
     @Synchronized
-    fun clear() = set(emptyList())
+    fun clear() {
+        set(emptyList())
+        onCleared()
+    }
 
     companion object {
         const val MAX = 50

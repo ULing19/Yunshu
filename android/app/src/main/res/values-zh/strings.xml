@@ -619,4 +619,29 @@
     <string name="g_three_drag_desc">按住左键拖移（支持 300ms 接力）</string>
     <string name="g_four_swipe">四指滑动</string>
     <string name="g_four_swipe_desc">上滑任务视图 · 下滑桌面 · 左右切虚拟桌面</string>
+
+    <!-- Windows 锁屏解锁 -->
+    <string name="win_unlock_title">Windows 锁屏解锁</string>
+    <string name="win_unlock_desc">PIN 或密码经 Android Keystore 本地硬件加密并与该电脑公钥绑定；需在 Windows 端为所有用户安装（SYSTEM 服务）生效。</string>
+    <string name="win_unlock_need_connect_first">请先成功连接一次这台电脑以绑定公钥，再保存锁屏 PIN 或密码。</string>
+    <string name="win_unlock_secret_label">Windows PIN 或登录密码</string>
+    <string name="win_unlock_secret_hint">输入 Windows PIN 或登录密码</string>
+    <string name="win_unlock_secret_saved_hint">已安全保存（留空则保持不变）</string>
+    <string name="win_unlock_show_secret">显示 PIN 或密码</string>
+    <string name="win_unlock_hide_secret">隐藏 PIN 或密码</string>
+    <string name="win_unlock_auto_toggle">连接时自动解锁</string>
+    <string name="win_unlock_auto_toggle_desc">检测到 Windows 处于锁屏状态时自动注入已保存的 PIN 或密码（每次锁屏最多尝试一次）</string>
+    <string name="win_unlock_submit_toggle">输入后自动按 Enter 提交</string>
+    <string name="win_unlock_submit_toggle_desc">登录密码需要按回车提交；若 Windows Hello PIN 已自动解锁则会自动跳过</string>
+    <string name="win_unlock_clear">清除已保存的 PIN / 密码</string>
+    <string name="win_unlock_secret_too_long">输入的 PIN 或密码过长</string>
+    <string name="win_unlock_save_failed">无法在本机安全加密保存凭据</string>
+    <string name="win_unlock_saved">锁屏解锁设置已保存</string>
+    <string name="win_unlock_now">一键解锁电脑</string>
+    <string name="win_unlock_unlocking">正在解锁 Windows…</string>
+    <string name="win_unlock_setup">配置锁屏一键解锁</string>
+    <string name="win_unlock_status_auto">已开启连接时自动解锁</string>
+    <string name="win_unlock_status_manual">已保存凭据 · 锁屏时可一键解锁</string>
+    <string name="win_unlock_status_off">未配置 · 点此预填 PIN 或登录密码</string>
+    <string name="win_unlock_settings">锁屏解锁设置</string>
 </resources>

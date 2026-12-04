@@ -359,6 +359,7 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
     val phase by session.phase.collectAsState()
     val stage by session.connectStage.collectAsState()
     val frameReady by session.frameReady.collectAsState()
+    val notices by session.notices.collectAsState()
     val name by session.hostName.collectAsState()
     val who = name.ifBlank { Code.format(session.code) }
     LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onExit() }
@@ -380,9 +381,13 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
         RemoteSession.ConnectStage.WAITING_FIRST_FRAME -> ctx.getString(R.string.session_waiting_video)
     }
 
+    // 首帧前（仍盖着全黑等待遮罩时）若对方已经上报采集失败 / 无显示器 / 缺少权限，直接展示原因，避免看起来假死
+    val livePendingDetail = (notices["capture"] ?: notices["noDisplays"] ?: notices["permissions"])
+        ?.let { Messages.notice(ctx, it, session.os) }
+
     val st: St? = when (val p = phase) {
         RemoteSession.Phase.Connecting -> St(true, stageTitle, null, false, false, scrim = true, opaque = true)
-        RemoteSession.Phase.Live -> if (!frameReady) St(true, stageTitle, null, false, false, scrim = true, opaque = true) else null
+        RemoteSession.Phase.Live -> if (!frameReady) St(true, stageTitle, livePendingDetail, false, false, scrim = true, opaque = true) else null
         is RemoteSession.Phase.Reconnecting -> St(true, ctx.getString(R.string.session_reconnecting), Messages.problem(ctx, p.reason), false, false, scrim = true, opaque = !frameReady)
         is RemoteSession.Phase.WaitingHost -> St(true, ctx.getString(R.string.session_waiting_host, who), ctx.getString(R.string.session_waiting_host_detail), true, false, scrim = true, opaque = !frameReady)
         is RemoteSession.Phase.Ended -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, scrim = true, opaque = !frameReady)

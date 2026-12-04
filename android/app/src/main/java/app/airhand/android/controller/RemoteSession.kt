@@ -146,6 +146,16 @@ class RemoteSession(
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
 
+    /** Windows 被控端当前是否真正处于锁屏状态（由被控端 WTS_SESSIONSTATE_LOCK 实时同步，排除 UAC） */
+    val hostLocked = MutableStateFlow(false)
+
+    /** 正在执行一次远程解锁注入（防止连点重复输入） */
+    val unlockBusy = MutableStateFlow(false)
+
+    @Volatile
+    private var autoUnlockTriedThisLock = false
+    private var unlockBusyJob: Job? = null
+
     /** 要防窥模式（开关）：首次连接按「自动开启防窥模式」设置初始化，重连时在连接选项里带上，对方就一直保持着 */
     @Volatile
     private var privacyWanted = !viewOnly && app.settings.value.autoPrivacy
@@ -332,6 +342,7 @@ class RemoteSession(
                     sid = -1
                     _frameReady.value = false
                     resetPrivacy()
+                    resetUnlockState()
                     decoder.resetStream()
                     hdrActive.value = false
                     stats.value = null
@@ -423,6 +434,7 @@ class RemoteSession(
         cursorSlots.clear()
         // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）
         resetPrivacy()
+        resetUnlockState()
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         // 端到端握手确认过的对方公钥：之后重连只认它；配对码用过了
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
@@ -669,6 +681,18 @@ class RemoteSession(
                     }
                 }
             }
+            "lockState" -> {
+                val locked = e.optBoolean("locked")
+                val wasLocked = hostLocked.value
+                hostLocked.value = locked
+                if (!locked) {
+                    autoUnlockTriedThisLock = false
+                    unlockBusy.value = false
+                    unlockBusyJob?.cancel()
+                } else if (!wasLocked) {
+                    maybeAutoUnlock()
+                }
+            }
             "directDiag" -> directDiag.value = DirectDiag(
                 round = e.optInt("round"),
                 stage = e.optString("stage"),
@@ -690,6 +714,56 @@ class RemoteSession(
     private fun resetPrivacy() {
         privacyState.value = null
         privacyDetail.value = null
+    }
+
+    private fun resetUnlockState() {
+        hostLocked.value = false
+        unlockBusy.value = false
+        autoUnlockTriedThisLock = false
+        unlockBusyJob?.cancel()
+        unlockBusyJob = null
+    }
+
+    /** 当前已确认的对方公钥（优先本会话握手确认的公钥，其次已保存设备的公钥）。 */
+    fun currentHostKey(): String? = hostKey ?: app.devices.get(code)?.hostKey
+
+    /** 是否已为当前 Windows 主机保存了与当前公钥绑定的锁屏凭据。 */
+    fun hasSavedUnlock(): Boolean = app.unlockVault.hasCredential(code, currentHostKey())
+
+    /**
+     * 检测到 Windows 锁屏时，若用户为该设备打开了「连接时自动解锁」开关且本地保险箱存有匹配凭据，
+     * 则本次锁屏周期最多自动尝试一次（防止 PIN/密码改动后反复重试触发系统锁定）。
+     */
+    private fun maybeAutoUnlock() {
+        if (viewOnly || closed || sid < 0 || autoUnlockTriedThisLock) return
+        val dev = app.devices.get(code) ?: return
+        if (!dev.autoUnlock) return
+        val hk = currentHostKey() ?: return
+        val secret = app.unlockVault.load(code, hk) ?: return
+        autoUnlockTriedThisLock = true
+        sendUnlock(secret, dev.unlockAutoSubmit)
+    }
+
+    /** 用户手动点击「一键解锁电脑」：无论自动解锁开关是否开启都立即执行一次解锁。 */
+    fun unlockNow(): Boolean {
+        if (viewOnly || closed || sid < 0 || unlockBusy.value) return false
+        val hk = currentHostKey() ?: return false
+        val secret = app.unlockVault.load(code, hk) ?: return false
+        val submit = app.devices.get(code)?.unlockAutoSubmit ?: true
+        sendUnlock(secret, submit)
+        return true
+    }
+
+    private fun sendUnlock(secret: String, submit: Boolean) {
+        unlockBusy.value = true
+        unlockBusyJob?.cancel()
+        scope.launch(Dispatchers.IO) {
+            command { Commands.unlock(it, secret, submit) }
+        }
+        unlockBusyJob = scope.launch {
+            delay(UNLOCK_BUSY_TIMEOUT_MS)
+            unlockBusy.value = false
+        }
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
@@ -1001,6 +1075,8 @@ class RemoteSession(
 
         /** 放大的手势停下来这么久才按新的大小要分辨率 */
         private const val ZOOM_SETTLE_MS = 400L
+        /** 单次锁屏解锁注入的最长等待复位时间 */
+        private const val UNLOCK_BUSY_TIMEOUT_MS = 3_500L
 
         /** 光标形状：头后面的 RGBA（非预乘）→ Bitmap */
         fun cursorBitmap(b: ByteArray, w: Int, h: Int): Bitmap? {

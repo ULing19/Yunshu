@@ -173,6 +173,11 @@ pub enum Request {
     Privacy(bool),
     /// 运行中重协商客户端显示参数（旋转/分屏），不销毁 Surface
     DisplayPref(airhand_proto::session::ClientDisplayPref),
+    /// 控制端请求在真实锁屏状态下自动输入 PIN / 密码解锁（凭据已脱敏且 Drop 时原地清零）
+    Unlock {
+        secret: airhand_proto::session::UnlockSecret,
+        submit: bool,
+    },
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：

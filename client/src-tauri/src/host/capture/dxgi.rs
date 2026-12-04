@@ -46,7 +46,7 @@ fn hdr_wanted() -> bool {
 
 use airhand_proto::session::{CursorShape, DisplayInfo};
 use anyhow::{Context, Result, anyhow, bail};
-use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -461,6 +461,18 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
 const DESKTOP_FORMATS: [DXGI_FORMAT; 2] =
     [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
 
+fn duplicate_output_error(e: windows::core::Error) -> anyhow::Error {
+    if e.code() == E_ACCESSDENIED
+        && !crate::winsvc::is_agent()
+        && crate::host::desktop::input_is_secure()
+    {
+        return anyhow!(
+            "Windows 处于锁屏或安全桌面，当前未以系统服务运行，请为所有用户重新安装 Airhand (DuplicateOutput: 0x80070005)"
+        );
+    }
+    anyhow::Error::from(e).context("DuplicateOutput")
+}
+
 pub struct DxgiCapturer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -553,13 +565,13 @@ impl DxgiCapturer {
                         );
                         o.output
                             .DuplicateOutput(&device)
-                            .context("DuplicateOutput")?
+                            .map_err(duplicate_output_error)?
                     }
                 },
                 Err(_) => o
                     .output
                     .DuplicateOutput(&device)
-                    .context("DuplicateOutput")?,
+                    .map_err(duplicate_output_error)?,
             };
             let desc = dup.GetDesc();
             if !DESKTOP_FORMATS.contains(&desc.ModeDesc.Format) {

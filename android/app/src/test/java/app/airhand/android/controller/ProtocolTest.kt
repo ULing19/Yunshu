@@ -281,4 +281,19 @@ class ProtocolTest {
         val withDisplay = Commands.options(null, Quality(60, 8000, 1080, true, Codec.H265), null, null, audio = false, privacy = false, display = spec)
         assertEquals(2400, withDisplay.getJSONObject("display").getInt("width"))
     }
+
+    @Test
+    fun unlockCommandMatchesRust() {
+        val cmd = Commands.unlock(5, "123456", submit = true)
+        assertEquals("unlock", cmd.getString("cmd"))
+        assertEquals(5, cmd.getInt("sid"))
+        assertEquals("123456", cmd.getString("secret"))
+        assertEquals(true, cmd.getBoolean("submit"))
+
+        val noSubmit = Commands.unlock(9, "abcd", submit = false)
+        assertEquals("unlock", noSubmit.getString("cmd"))
+        assertEquals(9, noSubmit.getInt("sid"))
+        assertEquals("abcd", noSubmit.getString("secret"))
+        assertEquals(false, noSubmit.getBoolean("submit"))
+    }
 }

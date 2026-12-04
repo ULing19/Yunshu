@@ -72,6 +72,9 @@ const MIC_CHECK: Duration = Duration::from_secs(5);
 const WAKE_WAIT: Duration = Duration::from_secs(3);
 /// macOS：多久看一次是不是走 Wi-Fi、AWDL 开着（第一次在会话开始这么久之后：打开了暂停的话，先等它暂停上）
 const AWDL_CHECK: Duration = Duration::from_secs(5);
+/// Windows：轮询会话是否处于锁屏状态（`WTS_SESSIONSTATE_LOCK`）的间隔
+#[cfg(windows)]
+const LOCK_CHECK: Duration = Duration::from_secs(1);
 /// 首帧前等待防窥虚拟显示器隔离并稳定目标分辨率的最长时限
 const PRIVACY_STABILIZE_WAIT: Duration = Duration::from_secs(6);
 
@@ -276,6 +279,11 @@ struct Desktop {
     pending_privacy_view: Option<Vec<StreamView>>,
     /// 首帧前等待防窥虚拟显示器稳定的超时截止时刻
     privacy_defer_deadline: Option<tokio::time::Instant>,
+    /// Windows：定时轮询锁屏状态（与上次同步一致时不重复发）
+    #[cfg(windows)]
+    lock_tick: Interval,
+    #[cfg(windows)]
+    lock_sent: Option<bool>,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -333,6 +341,9 @@ enum Tick {
     PrivacyDeferTimeout,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
+    /// Windows：检查会话是否锁屏
+    #[cfg(windows)]
+    LockState,
 }
 
 impl Desktop {
@@ -391,7 +402,21 @@ impl Desktop {
             nic,
             pending_privacy_view: None,
             privacy_defer_deadline: None,
+            #[cfg(windows)]
+            lock_tick: ticker(LOCK_CHECK),
+            #[cfg(windows)]
+            lock_sent: None,
         }
+    }
+
+    #[cfg(windows)]
+    fn send_lock_state(&mut self, locked: bool) -> Result<()> {
+        if self.lock_sent == Some(locked) {
+            return Ok(());
+        }
+        self.out.send(&HostMsg::LockState { locked })?;
+        self.lock_sent = Some(locked);
+        Ok(())
     }
 
     /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
@@ -718,6 +743,13 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        #[cfg(windows)]
+        {
+            let locked = tokio::task::spawn_blocking(super::desktop::is_session_locked)
+                .await
+                .unwrap_or(false);
+            self.send_lock_state(locked)?;
+        }
         Ok(())
     }
 
@@ -803,11 +835,34 @@ impl Platform for Desktop {
                     self.send_mic(status)?;
                 }
             }
+            Request::Unlock { secret, submit } => {
+                // 请求来自已加密认证的控制流；与 Privacy 一致，若恰好先于 confirmed() 到达也要计数。
+                self.presence.confirmed(self.session_id);
+                #[cfg(windows)]
+                {
+                    let session_id = self.session_id;
+                    let _ = std::thread::Builder::new()
+                        .name("airhand-unlock".into())
+                        .spawn(move || {
+                            let unlocked = super::unlock::run_windows_unlock(secret, submit);
+                            info!(session_id, unlocked, "windows unlock finished");
+                        });
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = (secret, submit);
+                }
+            }
         }
         Ok(())
     }
 
     async fn next_event(&mut self) -> Tick {
+        #[cfg(windows)]
+        let lock_fut = self.lock_tick.tick();
+        #[cfg(not(windows))]
+        let lock_fut = std::future::pending::<tokio::time::Instant>();
+
         tokio::select! {
             _ = self.clip_tick.tick() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
@@ -823,6 +878,16 @@ impl Platform for Desktop {
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
+            _ = lock_fut => {
+                #[cfg(windows)]
+                {
+                    Tick::LockState
+                }
+                #[cfg(not(windows))]
+                {
+                    unreachable!()
+                }
+            }
         }
     }
 
@@ -923,6 +988,13 @@ impl Platform for Desktop {
                     let status = mic::probe(self.session_id).await;
                     self.send_mic(status)?;
                 }
+            }
+            #[cfg(windows)]
+            Tick::LockState => {
+                let locked = tokio::task::spawn_blocking(super::desktop::is_session_locked)
+                    .await
+                    .unwrap_or(false);
+                self.send_lock_state(locked)?;
             }
         }
         Ok(())

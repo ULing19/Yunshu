@@ -211,8 +211,8 @@ impl Platform for Phone {
             Request::Mic(_) => {}
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
             Request::Privacy(_) => {}
-            // 手机不支持按控制端重设显示模式
-            Request::DisplayPref(_) => {}
+            // 手机不支持按控制端重设显示模式与 Windows 自动解锁
+            Request::DisplayPref(_) | Request::Unlock { .. } => {}
         }
         Ok(())
     }
