@@ -252,6 +252,35 @@ impl Broker {
     /// 声音、画面确认、Ping 每个会话每秒几百个：这条连接自己记着它的会话的另一端（`peers`），
     /// 不用每个数据报都拿一次全局的 `sessions` 锁。会话结束时 `ended` 变了（会话丢掉之后发送端也没了），
     /// 记着的就作废；作废的记录在下一次查全局表时清掉
+    /// 中转出向数据报缓冲为高优数据报（`CONTROL` / `INPUT` / `AUDIO`）预留的最小安全余量（8 KB）。
+    /// 当剩余缓冲空间不足该阈值时，主动丢弃低优 `VIDEO_FEC` 分片，防止视频冗余流量挤丢鼠标输入、音频与心跳确认。
+    const VIDEO_FEC_BUFFER_HEADROOM: usize = 8 * datagram::MAX;
+
+    #[inline]
+    fn should_forward_datagram(kind: Option<u8>, payload_len: usize, buffer_space: usize) -> bool {
+        match kind {
+            Some(datagram::VIDEO_FEC) => {
+                buffer_space >= payload_len.saturating_add(Self::VIDEO_FEC_BUFFER_HEADROOM)
+            }
+            // CONTROL / INPUT / AUDIO（及未知高优控制类）始终放行
+            _ => true,
+        }
+    }
+
+    #[inline]
+    fn forward_datagram(to: &quinn::Connection, d: Bytes) {
+        let kind = datagram::kind(&d);
+        if !Self::should_forward_datagram(kind, d.len(), to.datagram_send_buffer_space()) {
+            debug!(
+                len = d.len(),
+                space = to.datagram_send_buffer_space(),
+                "shedding low-priority VIDEO_FEC datagram to protect control/input/audio headroom"
+            );
+            return;
+        }
+        let _ = to.send_datagram(d);
+    }
+
     pub(super) async fn relay_datagrams(self: Arc<Self>, conn: quinn::Connection, conn_id: u64) {
         let mut peers: HashMap<u64, (quinn::Connection, watch::Receiver<bool>)> = HashMap::new();
         let live = |ended: &watch::Receiver<bool>| matches!(ended.has_changed(), Ok(false));
@@ -262,7 +291,7 @@ impl Broker {
             if let Some((to, ended)) = peers.get(&session_id)
                 && live(ended)
             {
-                let _ = to.send_datagram(d);
+                Self::forward_datagram(to, d);
                 continue;
             }
             peers.retain(|_, (_, ended)| live(ended));
@@ -271,7 +300,7 @@ impl Broker {
                 Some((to, s.ended.subscribe()))
             });
             if let Some((to, ended)) = found {
-                let _ = to.send_datagram(d);
+                Self::forward_datagram(&to, d);
                 peers.insert(session_id, (to, ended));
             }
         }
