@@ -245,6 +245,8 @@ jobs:
         run: |
           mkdir -p dist_raw dist
           gh run download "$REUSE_RUN_ID" --repo "$GH_REPO" -D dist_raw
+          find dist_raw -type f -name '*-windows-x64-setup.exe' -o -name '*_windows-x64-setup.exe' | head -n 1 | xargs -r -I{} mv {} "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          find dist_raw -type f -name '*_android.apk' | head -n 1 | xargs -r -I{} mv {} "dist/Airhand_${VERSION}_android.apk"
           find dist_raw -type f -exec mv {} dist/ \;
           ls -lh dist
 
