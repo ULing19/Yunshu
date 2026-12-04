@@ -741,7 +741,7 @@ class RemoteSession(
         val hk = currentHostKey() ?: return
         val secret = app.unlockVault.load(code, hk) ?: return
         autoUnlockTriedThisLock = true
-        sendUnlock(secret, dev.unlockAutoSubmit)
+        sendUnlock(secret, dev.unlockAutoSubmit, dev.unlockMethod.wire)
     }
 
     /** 用户手动点击「一键解锁电脑」：无论自动解锁开关是否开启都立即执行一次解锁。 */
@@ -749,16 +749,18 @@ class RemoteSession(
         if (viewOnly || closed || sid < 0 || unlockBusy.value) return false
         val hk = currentHostKey() ?: return false
         val secret = app.unlockVault.load(code, hk) ?: return false
-        val submit = app.devices.get(code)?.unlockAutoSubmit ?: true
-        sendUnlock(secret, submit)
+        val dev = app.devices.get(code)
+        val submit = dev?.unlockAutoSubmit ?: true
+        val method = dev?.unlockMethod?.wire ?: "auto"
+        sendUnlock(secret, submit, method)
         return true
     }
 
-    private fun sendUnlock(secret: String, submit: Boolean) {
+    private fun sendUnlock(secret: String, submit: Boolean, method: String) {
         unlockBusy.value = true
         unlockBusyJob?.cancel()
         scope.launch(Dispatchers.IO) {
-            command { Commands.unlock(it, secret, submit) }
+            command { Commands.unlock(it, secret, submit, method) }
         }
         unlockBusyJob = scope.launch {
             delay(UNLOCK_BUSY_TIMEOUT_MS)

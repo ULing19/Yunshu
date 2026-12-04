@@ -651,4 +651,9 @@
     <string name="win_unlock_status_manual">Saved · tap the Unlock button when locked</string>
     <string name="win_unlock_status_off">Not configured · tap to add PIN or password</string>
     <string name="win_unlock_settings">Unlock settings</string>
+    <string name="win_unlock_method_label">Sign-in option</string>
+    <string name="win_unlock_method_auto">Auto</string>
+    <string name="win_unlock_method_pin">PIN</string>
+    <string name="win_unlock_method_password">Password</string>
+    <string name="win_unlock_method_desc">Auto opens Windows Sign-in options when needed (e.g. Face/Fingerprint) and picks PIN for numeric codes or Password otherwise</string>
 </resources>

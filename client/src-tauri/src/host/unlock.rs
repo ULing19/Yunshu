@@ -1,9 +1,14 @@
-//! Windows 锁屏远程自动解锁注入器。
+//! Windows 锁屏远程自动解锁注入器（支持「登录选项」自动识别与切换 PIN / 密码）。
 //!
 //! 当 Windows 被控端以 SYSTEM 服务运行（见 `crate::winsvc`）且会话真正处于锁屏状态
 //! （`desktop::is_session_locked()` 为 `true`，严格排除未锁屏的 UAC 弹窗）时，
-//! 在独立 OS 线程上切到 `Winlogon` 安全桌面，安全收起锁屏幕布、清空已有输入、
-//! 按节奏注入控制端发来的 PIN 或登录密码，并在必要时按 Enter 提交。
+//! 在独立 OS 线程上切到 `Winlogon` 安全桌面：
+//! 1. 安全收起锁屏幕布（发送 `ControlLeft`，不产生可打印字符）；
+//! 2. 通过 Windows UI Automation (`IUIAutomation`) 检查 `LogonUI.exe` 当前激活的输入框：
+//!    - 若当前为人脸/指纹等无文本输入框界面，或激活的输入框与目标方式不匹配，
+//!      自动展开「登录选项 / Sign-in options」并切换到对应的 PIN 或密码输入框并聚焦；
+//!    - UIA 不可用时自动优雅退回直接注入，绝不影响解锁流程；
+//! 3. 清空输入框、按节奏注入凭据，先观察 Windows Hello PIN 是否自动提交，必要时补按 Enter。
 //!
 //! 安全约束：
 //! - 绝不记录 PIN/密码明文（连长度也不打印）；
@@ -15,13 +20,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use airhand_proto::session::UnlockSecret;
-use tracing::{info, warn};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, SendInput,
-    VIRTUAL_KEY, VK_CAPITAL,
+use airhand_proto::session::{UnlockMethod, UnlockSecret};
+use tracing::{debug, info, warn};
+use windows::Win32::Foundation::RECT;
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
 };
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, TreeScope_Descendants, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_InvokePatternId, UIA_ListItemControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_SelectionItemPatternId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
+    MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CAPITAL,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::Interface;
 
 use super::desktop;
 use super::input::{INJECTED, keymap};
@@ -29,6 +52,7 @@ use super::power;
 
 const MAX_SECRET_BYTES: usize = 256;
 const CURTAIN_WAIT_MS: u64 = 450;
+const UIA_STEP_WAIT_MS: u64 = 350;
 const CHAR_PACE_MS: u64 = 20;
 const AUTO_SUBMIT_POLL_STEPS: usize = 7; // 700 ms: 给 Windows Hello PIN 自动提交留足时间
 const POST_ENTER_POLL_STEPS: usize = 15; // 1500 ms: 等待密码提交解锁完成
@@ -51,6 +75,154 @@ impl Drop for UnlockGuard {
     fn drop(&mut self) {
         UNLOCKING.store(false, Ordering::Release);
     }
+}
+
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn init() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CredKind {
+    Pin,
+    Password,
+}
+
+impl CredKind {
+    fn other(self) -> Self {
+        match self {
+            Self::Pin => Self::Password,
+            Self::Password => Self::Pin,
+        }
+    }
+}
+
+/// 根据用户选择的解锁方式（或自动启发式）推断优先使用的凭据类型。
+/// - 指定 `Pin` / `Password` 时严格遵循用户选择；
+/// - `Auto` 模式：4–12 位纯 ASCII 数字优先尝试 PIN，其余（含字母/符号或更长）优先尝试登录密码。
+pub(crate) fn infer_preferred_kind(secret: &str, method: UnlockMethod) -> CredKind {
+    match method {
+        UnlockMethod::Pin => CredKind::Pin,
+        UnlockMethod::Password => CredKind::Password,
+        _ => {
+            if (4..=12).contains(&secret.len()) && secret.bytes().all(|b| b.is_ascii_digit()) {
+                CredKind::Pin
+            } else {
+                CredKind::Password
+            }
+        }
+    }
+}
+
+/// 判断文本中是否包含独立单词 `pin`（避免匹配到 `spinning` 等无关英文词）。
+fn contains_pin_word(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 3] == b"pin" {
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphabetic();
+            let after_ok = i + 3 == bytes.len() || !bytes[i + 3].is_ascii_alphabetic();
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 将 `LogonUI.exe` 中输入框或凭据磁贴的可见名称分类为 PIN 或登录密码。
+/// 明确排除「忘记密码/PIN」「图片密码」「指纹/人脸/安全密钥」「登录选项」等非目标项。
+pub(crate) fn classify_label(text: &str) -> Option<CredKind> {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    const EXCLUDE: &[&str] = &[
+        "忘记",
+        "忘記",
+        "forgot",
+        "reset",
+        "重置",
+        "图片",
+        "圖片",
+        "picture",
+        "ピクチャ",
+        "사진",
+        "指纹",
+        "指紋",
+        "fingerprint",
+        "人脸",
+        "人臉",
+        "面部",
+        "face",
+        "安全密钥",
+        "安全金鑰",
+        "security key",
+        "fido",
+        "智能卡",
+        "smart card",
+        "登录选项",
+        "登入選項",
+        "sign-in options",
+        "signin options",
+        "sign in options",
+    ];
+    if EXCLUDE.iter().any(|kw| lower.contains(kw)) {
+        return None;
+    }
+    if contains_pin_word(&lower) {
+        return Some(CredKind::Pin);
+    }
+    const PASSWORD_KWS: &[&str] = &[
+        "密码",
+        "密碼",
+        "password",
+        "パスワード",
+        "암호",
+        "kennwort",
+        "mot de passe",
+        "contraseña",
+        "пароль",
+    ];
+    if PASSWORD_KWS.iter().any(|kw| lower.contains(kw)) {
+        return Some(CredKind::Password);
+    }
+    None
+}
+
+/// 判断按钮/链接是否为 Windows 锁屏上的「登录选项 / Sign-in options」。
+pub(crate) fn is_signin_options_label(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const OPTIONS_KWS: &[&str] = &[
+        "登录选项",
+        "登入選項",
+        "sign-in options",
+        "signin options",
+        "sign in options",
+        "サインイン オプション",
+        "로그인 옵션",
+        "anmeldeoptionen",
+        "options de connexion",
+        "opciones de inicio de sesión",
+        "параметры входа",
+    ];
+    OPTIONS_KWS.iter().any(|kw| lower.contains(kw))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +290,22 @@ pub(crate) fn char_to_key_action(c: char, caps_lock: bool) -> KeyAction {
     KeyAction::Unicode(c)
 }
 
+fn mouse_input(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: INJECTED,
+            },
+        },
+    }
+}
+
 fn keybd(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -157,16 +345,44 @@ fn send_inputs(batch: &[INPUT]) -> bool {
     if batch.is_empty() {
         return true;
     }
-    let sent = unsafe { SendInput(batch, std::mem::size_of::<INPUT>() as i32) };
+    let sent = crate::host::dpi_aware(|| unsafe {
+        SendInput(batch, std::mem::size_of::<INPUT>() as i32)
+    });
     if sent > 0 {
         return true;
     }
     // 可能刚从锁屏幕布切换了输入桌面，重新挂载后重试一次
     if desktop::follow() {
-        let retry = unsafe { SendInput(batch, std::mem::size_of::<INPUT>() as i32) };
+        let retry = crate::host::dpi_aware(|| unsafe {
+            SendInput(batch, std::mem::size_of::<INPUT>() as i32)
+        });
         return retry > 0;
     }
     false
+}
+
+/// 在物理像素坐标 `(px, py)` 处执行一次左键单击（作为 UIA `Invoke` / `Select` 之外的兜底点击）。
+fn click_screen_point(px: i32, py: i32) -> bool {
+    let (vx, vy, vw, vh) = crate::host::dpi_aware(|| unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+        )
+    });
+    let nx = (((px - vx) as f64) * 65535.0 / (vw - 1) as f64)
+        .round()
+        .clamp(0.0, 65535.0) as i32;
+    let ny = (((py - vy) as f64) * 65535.0 / (vh - 1) as f64)
+        .round()
+        .clamp(0.0, 65535.0) as i32;
+    let abs = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    send_inputs(&[
+        mouse_input(abs, nx, ny),
+        mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0),
+        mouse_input(MOUSEEVENTF_LEFTUP, 0, 0),
+    ])
 }
 
 fn tap_key(code: &str) -> bool {
@@ -203,7 +419,26 @@ fn caps_lock_on() -> bool {
     unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 }
 }
 
-/// 等待 `total_ms`，期间每 `POLL_STEP_MS` 检查一次是否已解锁；若已解锁立即返回 `true`。
+/// 等待 `ms` 毫秒，期间每 `POLL_STEP_MS` 检查一次是否已解锁；若已解锁立即返回 `true`。
+fn sleep_checking_unlocked(ms: u64) -> bool {
+    let steps = (ms / POLL_STEP_MS) as usize;
+    for _ in 0..steps {
+        thread::sleep(Duration::from_millis(POLL_STEP_MS));
+        if !desktop::is_session_locked() {
+            return true;
+        }
+    }
+    let rem = ms % POLL_STEP_MS;
+    if rem > 0 {
+        thread::sleep(Duration::from_millis(rem));
+        if !desktop::is_session_locked() {
+            return true;
+        }
+    }
+    !desktop::is_session_locked()
+}
+
+/// 等待 `steps * POLL_STEP_MS`，期间每步检查一次是否已解锁；若已解锁立即返回 `true`。
 fn wait_until_unlocked(steps: usize) -> bool {
     for _ in 0..steps {
         thread::sleep(Duration::from_millis(POLL_STEP_MS));
@@ -214,8 +449,262 @@ fn wait_until_unlocked(steps: usize) -> bool {
     !desktop::is_session_locked()
 }
 
+// ───────────────────────────── LogonUI UI Automation ─────────────────────────────
+
+fn element_visible(el: &IUIAutomationElement) -> bool {
+    unsafe {
+        let enabled = el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
+        let offscreen = el
+            .CurrentIsOffscreen()
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+        if !enabled || offscreen {
+            return false;
+        }
+        el.CurrentBoundingRectangle()
+            .map(|r| r.right > r.left && r.bottom > r.top)
+            .unwrap_or(true)
+    }
+}
+
+fn element_labels(el: &IUIAutomationElement) -> (String, String) {
+    unsafe {
+        let name = el
+            .CurrentName()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let help = el
+            .CurrentHelpText()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        (name, help)
+    }
+}
+
+fn element_rect(el: &IUIAutomationElement) -> Option<RECT> {
+    unsafe {
+        let r = el.CurrentBoundingRectangle().ok()?;
+        (r.right > r.left && r.bottom > r.top).then_some(r)
+    }
+}
+
+fn find_by_control_types(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+    types: &[i32],
+) -> Vec<IUIAutomationElement> {
+    let mut cond = None;
+    for &ct in types {
+        let Ok(c) =
+            (unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(ct)) })
+        else {
+            continue;
+        };
+        cond = match cond {
+            None => Some(c),
+            Some(prev) => unsafe { uia.CreateOrCondition(&prev, &c) }.ok().or(Some(prev)),
+        };
+    }
+    let Some(cond) = cond else {
+        return Vec::new();
+    };
+    let Ok(arr) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
+        return Vec::new();
+    };
+    let len = unsafe { arr.Length() }.unwrap_or(0);
+    let mut out = Vec::with_capacity(len.max(0) as usize);
+    for i in 0..len {
+        if let Ok(el) = unsafe { arr.GetElement(i) } {
+            out.push(el);
+        }
+    }
+    out
+}
+
+/// 查找 `LogonUI` 中当前可见的密码/PIN 输入框（优先 `IsPassword == true`）。
+fn find_active_edit(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> Option<(IUIAutomationElement, Option<CredKind>)> {
+    let edits = find_by_control_types(uia, root, &[UIA_EditControlTypeId.0]);
+    let mut fallback: Option<(IUIAutomationElement, Option<CredKind>)> = None;
+    for el in edits {
+        if !element_visible(&el) {
+            continue;
+        }
+        let is_pwd = unsafe { el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) };
+        let (name, help) = element_labels(&el);
+        let kind = classify_label(&name).or_else(|| classify_label(&help));
+        if is_pwd || kind.is_some() {
+            return Some((el, kind));
+        }
+        if fallback.is_none() {
+            fallback = Some((el, None));
+        }
+    }
+    fallback
+}
+
+/// 查找「登录选项 / Sign-in options」按钮或链接。
+fn find_signin_options(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> Option<IUIAutomationElement> {
+    let candidates = find_by_control_types(
+        uia,
+        root,
+        &[
+            UIA_ButtonControlTypeId.0,
+            UIA_HyperlinkControlTypeId.0,
+            UIA_ListItemControlTypeId.0,
+        ],
+    );
+    for el in candidates {
+        if !element_visible(&el) {
+            continue;
+        }
+        let (name, help) = element_labels(&el);
+        if is_signin_options_label(&name) || is_signin_options_label(&help) {
+            return Some(el);
+        }
+    }
+    None
+}
+
+/// 查找已展开的凭据磁贴（PIN 或密码），跳过 `Edit` 输入框本身。
+fn find_credential_tile(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+    wanted: CredKind,
+) -> Option<IUIAutomationElement> {
+    let candidates = find_by_control_types(
+        uia,
+        root,
+        &[
+            UIA_ListItemControlTypeId.0,
+            UIA_ButtonControlTypeId.0,
+            UIA_RadioButtonControlTypeId.0,
+            UIA_HyperlinkControlTypeId.0,
+        ],
+    );
+    for el in candidates {
+        if !element_visible(&el) {
+            continue;
+        }
+        let (name, help) = element_labels(&el);
+        let kind = classify_label(&name).or_else(|| classify_label(&help));
+        if kind == Some(wanted) {
+            return Some(el);
+        }
+    }
+    None
+}
+
+/// 激活一个 UIA 按钮/磁贴：优先原生 `SelectionItem::Select` / `Invoke::Invoke`，不可用时点击中心坐标。
+fn activate_element(el: &IUIAutomationElement) -> bool {
+    unsafe {
+        if let Ok(unk) = el.GetCurrentPattern(UIA_SelectionItemPatternId)
+            && let Ok(sel) = unk.cast::<IUIAutomationSelectionItemPattern>()
+            && sel.Select().is_ok()
+        {
+            return true;
+        }
+        if let Ok(unk) = el.GetCurrentPattern(UIA_InvokePatternId)
+            && let Ok(inv) = unk.cast::<IUIAutomationInvokePattern>()
+            && inv.Invoke().is_ok()
+        {
+            return true;
+        }
+    }
+    if let Some(r) = element_rect(el) {
+        return click_screen_point((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    }
+    false
+}
+
+/// 聚焦输入框：先调 UIA `SetFocus`，若仍未拿到键盘焦点则点击其中心。
+fn focus_edit(el: &IUIAutomationElement) {
+    let _ = unsafe { el.SetFocus() };
+    let focused = unsafe {
+        el.CurrentHasKeyboardFocus()
+            .map(|b| b.as_bool())
+            .unwrap_or(false)
+    };
+    if !focused
+        && let Some(r) = element_rect(el)
+    {
+        let _ = click_screen_point((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        thread::sleep(Duration::from_millis(60));
+    }
+}
+
+/// 使用 UI Automation 检查 `LogonUI` 当前登录方式，必要时自动点击「登录选项」切到 PIN 或密码并聚焦输入框。
+/// 若在等待过程中会话已解锁则返回 `true`（调用方可立即结束）。
+fn ensure_logon_credential_field(secret: &str, method: UnlockMethod) -> bool {
+    let _com = ComGuard::init();
+    let uia: IUIAutomation = match unsafe {
+        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL))
+    } {
+        Ok(u) => u,
+        Err(e) => {
+            debug!("UIA unavailable on Winlogon desktop, falling back to direct typing: {e}");
+            return false;
+        }
+    };
+    let Ok(root) = (unsafe { uia.GetRootElement() }) else {
+        return false;
+    };
+
+    let wanted = infer_preferred_kind(secret, method);
+    let active = find_active_edit(&uia, &root);
+    let active_kind = active.as_ref().and_then(|(_, k)| *k);
+    debug!(?method, ?wanted, has_edit = active.is_some(), ?active_kind, "inspected LogonUI credential state");
+
+    // 1. 当前已经处于目标输入框：直接确保聚焦即可
+    if let Some((ref edit, Some(kind))) = active
+        && kind == wanted
+    {
+        focus_edit(edit);
+        return false;
+    }
+
+    // 2. 需要切换（当前为人脸/指纹无输入框，或处于另一种凭据输入框）：
+    // 先看目标磁贴是否已经展开在屏幕上，避免重复点击「登录选项」把它收起
+    let mut tile = find_credential_tile(&uia, &root, wanted);
+    if tile.is_none()
+        && let Some(opts) = find_signin_options(&uia, &root)
+    {
+        info!(?wanted, "opening Windows Sign-in options to select credential provider");
+        if activate_element(&opts) {
+            if sleep_checking_unlocked(UIA_STEP_WAIT_MS) {
+                return true;
+            }
+            tile = find_credential_tile(&uia, &root, wanted);
+        }
+    }
+
+    // Auto 模式下，若当前完全没有输入框（如人脸/指纹）且目标磁贴不存在，则回退到另一种文本凭据（PIN <-> 密码）
+    if tile.is_none() && active.is_none() && method == UnlockMethod::Auto {
+        tile = find_credential_tile(&uia, &root, wanted.other());
+    }
+
+    if let Some(target_tile) = tile {
+        info!(?wanted, "switching Windows lock-screen credential provider");
+        if activate_element(&target_tile) && sleep_checking_unlocked(UIA_STEP_WAIT_MS) {
+            return true;
+        }
+    }
+
+    // 3. 重新定位当前激活的输入框并确保它持有键盘焦点
+    if let Some((edit, _)) = find_active_edit(&uia, &root) {
+        focus_edit(&edit);
+    }
+    false
+}
+
 /// 在独立 OS 线程上执行 Windows 锁屏解锁序列。返回最终是否已解锁。
-pub(crate) fn run_windows_unlock(secret: UnlockSecret, submit: bool) -> bool {
+pub(crate) fn run_windows_unlock(secret: UnlockSecret, submit: bool, method: UnlockMethod) -> bool {
     let raw = secret.0.as_str();
     if raw.is_empty() || raw.len() > MAX_SECRET_BYTES {
         return false;
@@ -232,7 +721,9 @@ pub(crate) fn run_windows_unlock(secret: UnlockSecret, submit: bool) -> bool {
     power::wake_display();
 
     if !desktop::follow() {
-        warn!("unlock aborted: cannot attach to Winlogon desktop (is Airhand running as SYSTEM service?)");
+        warn!(
+            "unlock aborted: cannot attach to Winlogon desktop (is Airhand running as SYSTEM service?)"
+        );
         return false;
     }
 
@@ -241,29 +732,24 @@ pub(crate) fn run_windows_unlock(secret: UnlockSecret, submit: bool) -> bool {
         warn!("unlock aborted: failed to dismiss lock curtain via SendInput");
         return false;
     }
-    let curtain_steps = (CURTAIN_WAIT_MS / POLL_STEP_MS).max(1) as usize;
-    for _ in 0..curtain_steps {
-        thread::sleep(Duration::from_millis(POLL_STEP_MS));
-        if !desktop::is_session_locked() {
-            return true;
-        }
-    }
-    let rem = CURTAIN_WAIT_MS % POLL_STEP_MS;
-    if rem > 0 {
-        thread::sleep(Duration::from_millis(rem));
-        if !desktop::is_session_locked() {
-            return true;
-        }
+    if sleep_checking_unlocked(CURTAIN_WAIT_MS) {
+        return true;
     }
 
-    // 2. 清空输入框中可能残留的字符（Ctrl+A -> Backspace）
+    // 2. 通过 UI Automation 自动识别并切换到 PIN / 密码输入框（处理人脸/指纹或上次选错登录选项的情况）
+    let _ = desktop::follow();
+    if ensure_logon_credential_field(raw, method) {
+        return true;
+    }
+
+    // 3. 清空输入框中可能残留的字符（Ctrl+A -> Backspace）
     let _ = desktop::follow();
     let _ = send_chord("ControlLeft", "KeyA");
     thread::sleep(Duration::from_millis(30));
     let _ = tap_key("Backspace");
     thread::sleep(Duration::from_millis(60));
 
-    // 3. 逐字符注入 PIN / 密码
+    // 4. 逐字符注入 PIN / 密码
     let caps = caps_lock_on();
     for ch in raw.chars() {
         if !desktop::is_session_locked() {
@@ -281,12 +767,12 @@ pub(crate) fn run_windows_unlock(secret: UnlockSecret, submit: bool) -> bool {
         thread::sleep(Duration::from_millis(CHAR_PACE_MS));
     }
 
-    // 4. 先观察 Windows Hello PIN 是否已自动提交并解锁；若已解锁绝不再补按 Enter
+    // 5. 先观察 Windows Hello PIN 是否已自动提交并解锁；若已解锁绝不再补按 Enter
     if wait_until_unlocked(AUTO_SUBMIT_POLL_STEPS) {
         return true;
     }
 
-    // 5. 登录密码或未自动提交的 PIN：按用户开关决定是否补按一次 Enter
+    // 6. 登录密码或未自动提交的 PIN：按用户开关决定是否补按一次 Enter
     if submit && desktop::is_session_locked() {
         let _ = desktop::follow();
         let _ = tap_key("Enter");
@@ -352,7 +838,52 @@ mod tests {
     }
 
     #[test]
+    fn infers_and_classifies_logon_options() {
+        assert_eq!(
+            infer_preferred_kind("123456", UnlockMethod::Auto),
+            CredKind::Pin
+        );
+        assert_eq!(
+            infer_preferred_kind("Pass@123", UnlockMethod::Auto),
+            CredKind::Password
+        );
+        // 显式指定优先于启发式（例如字母数字 PIN 或纯数字登录密码）
+        assert_eq!(
+            infer_preferred_kind("Abc123", UnlockMethod::Pin),
+            CredKind::Pin
+        );
+        assert_eq!(
+            infer_preferred_kind("123456", UnlockMethod::Password),
+            CredKind::Password
+        );
+
+        assert_eq!(classify_label("PIN"), Some(CredKind::Pin));
+        assert_eq!(classify_label("Windows Hello PIN"), Some(CredKind::Pin));
+        assert_eq!(classify_label("输入 PIN"), Some(CredKind::Pin));
+        assert_eq!(classify_label("密码"), Some(CredKind::Password));
+        assert_eq!(classify_label("Password"), Some(CredKind::Password));
+        assert_eq!(classify_label("登入密碼"), Some(CredKind::Password));
+
+        // 绝不误选忘记链接、图片密码、生物识别或「登录选项」自身
+        assert_eq!(classify_label("我忘记了我的 PIN"), None);
+        assert_eq!(classify_label("I forgot my PIN"), None);
+        assert_eq!(classify_label("图片密码"), None);
+        assert_eq!(classify_label("Picture password"), None);
+        assert_eq!(classify_label("Windows Hello 指纹"), None);
+        assert_eq!(classify_label("登录选项"), None);
+        assert_eq!(classify_label("spinning"), None);
+
+        assert!(is_signin_options_label("登录选项"));
+        assert!(is_signin_options_label("Sign-in options"));
+        assert!(!is_signin_options_label("PIN"));
+    }
+
+    #[test]
     fn rejects_empty_secret_without_touching_input() {
-        assert!(!run_windows_unlock(UnlockSecret(String::new()), true));
+        assert!(!run_windows_unlock(
+            UnlockSecret(String::new()),
+            true,
+            UnlockMethod::Auto
+        ));
     }
 }

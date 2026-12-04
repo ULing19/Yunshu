@@ -1,7 +1,10 @@
 package app.airhand.android.ui.phone
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +40,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.data.UnlockMethod
 import app.airhand.android.data.UnlockVault
 
 /**
@@ -44,6 +49,7 @@ import app.airhand.android.data.UnlockVault
  * 允许用户按设备预填 Windows PIN / 登录密码（经 AndroidKeyStore AES-256-GCM 加密并绑定对端 hostKey），
  * 并自行开关「连接时自动解锁」与「输入后自动按 Enter 提交」。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WindowsUnlockDialog(
     code: String,
@@ -51,6 +57,7 @@ fun WindowsUnlockDialog(
     hostKey: String?,
     initialAutoUnlock: Boolean,
     initialAutoSubmit: Boolean,
+    initialMethod: UnlockMethod = UnlockMethod.AUTO,
     hasSavedCredential: Boolean,
     onDismiss: () -> Unit,
     onSaved: (hasCredential: Boolean, autoUnlock: Boolean) -> Unit = { _, _ -> },
@@ -60,6 +67,7 @@ fun WindowsUnlockDialog(
     var visible by remember { mutableStateOf(false) }
     var autoUnlock by remember { mutableStateOf(initialAutoUnlock) }
     var autoSubmit by remember { mutableStateOf(initialAutoSubmit) }
+    var method by remember { mutableStateOf(initialMethod) }
     var savedCred by remember { mutableStateOf(hasSavedCredential) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -133,6 +141,39 @@ fun WindowsUnlockDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(12.dp))
+                    Text(
+                        stringResource(R.string.win_unlock_method_label),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (hasAnySecret) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        UnlockMethod.entries.forEach { m ->
+                            FilterChip(
+                                selected = method == m,
+                                enabled = hasAnySecret,
+                                onClick = { method = m },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            when (m) {
+                                                UnlockMethod.AUTO -> R.string.win_unlock_method_auto
+                                                UnlockMethod.PIN -> R.string.win_unlock_method_pin
+                                                UnlockMethod.PASSWORD -> R.string.win_unlock_method_password
+                                            },
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    Text(
+                        stringResource(R.string.win_unlock_method_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (hasAnySecret) 1f else 0.45f),
+                    )
+                    Spacer(Modifier.height(10.dp))
                     DialogToggleRow(
                         title = stringResource(R.string.win_unlock_auto_toggle),
                         desc = stringResource(R.string.win_unlock_auto_toggle_desc),
@@ -153,7 +194,12 @@ fun WindowsUnlockDialog(
                         TextButton(
                             onClick = {
                                 app.unlockVault.remove(code)
-                                app.devices.setUnlockOptions(code, autoUnlock = false, unlockAutoSubmit = autoSubmit)
+                                app.devices.setUnlockOptions(
+                                    code,
+                                    autoUnlock = false,
+                                    unlockAutoSubmit = autoSubmit,
+                                    unlockMethod = method,
+                                )
                                 savedCred = false
                                 autoUnlock = false
                                 secret = ""
@@ -190,7 +236,12 @@ fun WindowsUnlockDialog(
                         nowHasCred = true
                     }
                     val finalAuto = autoUnlock && nowHasCred
-                    app.devices.setUnlockOptions(code, autoUnlock = finalAuto, unlockAutoSubmit = autoSubmit)
+                    app.devices.setUnlockOptions(
+                        code,
+                        autoUnlock = finalAuto,
+                        unlockAutoSubmit = autoSubmit,
+                        unlockMethod = method,
+                    )
                     onSaved(nowHasCred, finalAuto)
                     onDismiss()
                 },

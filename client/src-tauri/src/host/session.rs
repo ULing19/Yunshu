@@ -835,7 +835,11 @@ impl Platform for Desktop {
                     self.send_mic(status)?;
                 }
             }
-            Request::Unlock { secret, submit } => {
+            Request::Unlock {
+                secret,
+                submit,
+                method,
+            } => {
                 // 请求来自已加密认证的控制流；与 Privacy 一致，若恰好先于 confirmed() 到达也要计数。
                 self.presence.confirmed(self.session_id);
                 #[cfg(windows)]
@@ -844,13 +848,13 @@ impl Platform for Desktop {
                     let _ = std::thread::Builder::new()
                         .name("airhand-unlock".into())
                         .spawn(move || {
-                            let unlocked = super::unlock::run_windows_unlock(secret, submit);
-                            info!(session_id, unlocked, "windows unlock finished");
+                            let unlocked = super::unlock::run_windows_unlock(secret, submit, method);
+                            info!(session_id, unlocked, ?method, "windows unlock finished");
                         });
                 }
                 #[cfg(not(windows))]
                 {
-                    let _ = (secret, submit);
+                    let _ = (secret, submit, method);
                 }
             }
         }

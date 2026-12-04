@@ -115,6 +115,7 @@ import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
+import app.airhand.android.data.UnlockMethod
 import app.airhand.android.data.WheelMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.KeyRemapSection
@@ -550,6 +551,7 @@ private fun PhoneSessionControls(
             hostKey = session.currentHostKey(),
             initialAutoUnlock = savedDevice?.autoUnlock == true,
             initialAutoSubmit = savedDevice?.unlockAutoSubmit ?: true,
+            initialMethod = savedDevice?.unlockMethod ?: UnlockMethod.AUTO,
             hasSavedCredential = hasUnlockCred,
             onDismiss = { unlockDialog = false },
             onSaved = { _, _ ->

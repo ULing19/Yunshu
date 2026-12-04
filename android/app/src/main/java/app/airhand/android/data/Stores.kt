@@ -67,6 +67,15 @@ enum class WheelMode(val id: String) {
     }
 }
 
+/** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
+enum class UnlockMethod(val wire: String) {
+    AUTO("auto"), PIN("pin"), PASSWORD("password");
+
+    companion object {
+        fun of(wire: String?) = entries.firstOrNull { it.wire == wire } ?: AUTO
+    }
+}
+
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
@@ -323,6 +332,8 @@ data class SavedDevice(
     val autoUnlock: Boolean = false,
     /** 注入 PIN / 登录密码后若仍未解锁则自动按一次 Enter 提交（Windows Hello 数字 PIN 自动提交时会自动跳过） */
     val unlockAutoSubmit: Boolean = true,
+    /** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
+    val unlockMethod: UnlockMethod = UnlockMethod.AUTO,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -337,6 +348,7 @@ data class SavedDevice(
         .put("swapCtrlCommand", swapCtrlCommand)
         .put("autoUnlock", autoUnlock)
         .put("unlockAutoSubmit", unlockAutoSubmit)
+        .put("unlockMethod", unlockMethod.wire)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -350,6 +362,7 @@ data class SavedDevice(
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
             autoUnlock = o.optBoolean("autoUnlock", false),
             unlockAutoSubmit = o.optBoolean("unlockAutoSubmit", true),
+            unlockMethod = UnlockMethod.of(o.optStringOrNull("unlockMethod")),
         )
     }
 }
@@ -405,9 +418,20 @@ class DeviceStore(
     }
 
     @Synchronized
-    fun setUnlockOptions(code: String, autoUnlock: Boolean, unlockAutoSubmit: Boolean) {
+    fun setUnlockOptions(
+        code: String,
+        autoUnlock: Boolean,
+        unlockAutoSubmit: Boolean,
+        unlockMethod: UnlockMethod = UnlockMethod.AUTO,
+    ) {
         set(_flow.value.map {
-            if (it.code == code) it.copy(autoUnlock = autoUnlock, unlockAutoSubmit = unlockAutoSubmit) else it
+            if (it.code == code) {
+                it.copy(
+                    autoUnlock = autoUnlock,
+                    unlockAutoSubmit = unlockAutoSubmit,
+                    unlockMethod = unlockMethod,
+                )
+            } else it
         })
     }
 

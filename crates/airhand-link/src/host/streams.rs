@@ -315,11 +315,19 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::DisplayPref(pref) => Request::DisplayPref(pref),
-        ControllerMsg::Unlock { secret, submit } => {
+        ControllerMsg::Unlock {
+            secret,
+            submit,
+            method,
+        } => {
             if secret.0.is_empty() || secret.0.len() > 256 {
                 return None;
             }
-            Request::Unlock { secret, submit }
+            Request::Unlock {
+                secret,
+                submit,
+                method,
+            }
         }
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,

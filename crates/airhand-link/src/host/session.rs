@@ -177,6 +177,7 @@ pub enum Request {
     Unlock {
         secret: airhand_proto::session::UnlockSecret,
         submit: bool,
+        method: airhand_proto::session::UnlockMethod,
     },
 }
 

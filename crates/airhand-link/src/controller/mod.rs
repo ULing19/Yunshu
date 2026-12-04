@@ -238,6 +238,8 @@ pub enum Command {
         secret: String,
         #[serde(default = "default_true")]
         submit: bool,
+        #[serde(default)]
+        method: airhand_proto::session::UnlockMethod,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -677,11 +679,13 @@ impl ControllerService {
                 sid,
                 secret,
                 submit,
+                method,
             } => (
                 sid,
                 ControllerMsg::Unlock {
                     secret: airhand_proto::session::UnlockSecret(secret),
                     submit,
+                    method,
                 },
             ),
             Command::Mic { sid, enabled } => {

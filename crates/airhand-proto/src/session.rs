@@ -693,6 +693,21 @@ impl ClientDisplayPref {
     }
 }
 
+open_enum! {
+    /// Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码
+    pub enum UnlockMethod {
+        Auto = 0 => "auto",
+        Pin = 1 => "pin",
+        Password = 2 => "password",
+    }
+}
+
+impl Default for UnlockMethod {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 /// 锁屏解锁凭据（Windows PIN / 登录密码）：日志脱敏（`Debug` 输出 `[REDACTED]`），释放时原地清零字节缓冲。
 #[derive(Encode, Decode, Clone, PartialEq, Eq, Default)]
 #[cbor(transparent)]
@@ -797,6 +812,9 @@ pub enum ControllerMsg {
         /// 输完后若仍未自动解锁（密码模式），是否自动补按一次 Enter
         #[cbor(n(1), default)]
         submit: bool,
+        /// 登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码
+        #[cbor(n(2), default)]
+        method: UnlockMethod,
     },
 }
 
@@ -1602,15 +1620,21 @@ mod tests {
         let msg = ControllerMsg::Unlock {
             secret,
             submit: true,
+            method: UnlockMethod::Pin,
         };
         assert_eq!(msg.lane(), SessionLane::Control);
         assert!(!format!("{msg:?}").contains("123456"));
         let bytes = minicbor::to_vec(&msg).unwrap();
         let decoded: ControllerMsg = minicbor::decode(&bytes).unwrap();
         match decoded {
-            ControllerMsg::Unlock { secret, submit } => {
+            ControllerMsg::Unlock {
+                secret,
+                submit,
+                method,
+            } => {
                 assert_eq!(secret.0, "123456");
                 assert!(submit);
+                assert_eq!(method, UnlockMethod::Pin);
             }
             other => panic!("unexpected: {other:?}"),
         }

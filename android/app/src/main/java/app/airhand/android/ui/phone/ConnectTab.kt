@@ -318,6 +318,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             hostKey = d.hostKey,
             initialAutoUnlock = d.autoUnlock,
             initialAutoSubmit = d.unlockAutoSubmit,
+            initialMethod = d.unlockMethod,
             hasSavedCredential = hasCred,
             onDismiss = { unlocking = null },
             onSaved = { _, _ ->

@@ -289,11 +289,13 @@ class ProtocolTest {
         assertEquals(5, cmd.getInt("sid"))
         assertEquals("123456", cmd.getString("secret"))
         assertEquals(true, cmd.getBoolean("submit"))
+        assertEquals("auto", cmd.getString("method"))
 
-        val noSubmit = Commands.unlock(9, "abcd", submit = false)
+        val noSubmit = Commands.unlock(9, "abcd", submit = false, method = "pin")
         assertEquals("unlock", noSubmit.getString("cmd"))
         assertEquals(9, noSubmit.getInt("sid"))
         assertEquals("abcd", noSubmit.getString("secret"))
         assertEquals(false, noSubmit.getBoolean("submit"))
+        assertEquals("pin", noSubmit.getString("method"))
     }
 }
