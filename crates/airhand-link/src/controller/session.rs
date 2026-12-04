@@ -313,6 +313,9 @@ pub enum SessionEvent {
         /// 被控端当前活跃物理网卡名
         #[serde(skip_serializing_if = "Option::is_none")]
         host_nic: Option<String>,
+        /// 检测到的代理 TUN 提示（含绕行网卡与 DIRECT 规则建议）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tun_proxy: Option<crate::nic::TunProxyInfo>,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
     Notice { notice: NoticeView },
@@ -449,6 +452,7 @@ struct Stats {
     drop_net: u32,
     nic: Option<String>,
     host_nic: Option<String>,
+    tun_proxy: Option<crate::nic::TunProxyInfo>,
 }
 
 impl Default for Stats {
@@ -482,6 +486,7 @@ impl Default for Stats {
             drop_net: 0,
             nic: None,
             host_nic: None,
+            tun_proxy: None,
         }
     }
 }
@@ -569,6 +574,8 @@ pub(super) struct SessionIo {
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
     /// 控制端当前连接所使用的网卡名（若可识别）
     pub nic: Option<String>,
+    /// 检测到的全局代理 TUN 信息
+    pub tun_proxy: Option<crate::nic::TunProxyInfo>,
 }
 
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
@@ -613,6 +620,7 @@ pub(super) async fn run(
         files: (files, _files_task),
         remote,
         nic,
+        tun_proxy,
     } = io;
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
@@ -654,6 +662,7 @@ pub(super) async fn run(
     // 统计数据由读循环写入、定时器读取（读循环本身绝不能被 select 取消，否则会破坏帧边界）
     let stats = std::sync::Arc::new(std::sync::Mutex::new(Stats {
         nic,
+        tun_proxy,
         ..Stats::default()
     }));
     // 会话建立后立即发一次 Ping，尽快完成 RTT 与 RTT/2 时钟偏移校准（不等 1 秒）
@@ -965,6 +974,7 @@ pub(super) async fn run(
                     drop_net: s.drop_net,
                     nic: s.nic.clone(),
                     host_nic: s.host_nic.clone(),
+                    tun_proxy: s.tun_proxy.clone(),
                 };
                 s.frames = [0; MAX_STREAMS as usize];
                 s.bytes = 0;
@@ -1361,6 +1371,7 @@ mod tests {
             drop_net: 1,
             nic: Some("wlan0".into()),
             host_nic: Some("Ethernet".into()),
+            tun_proxy: None,
         };
         let sv = serde_json::to_value(&s).unwrap();
         assert_eq!(sv["rttMs"], json!(null));

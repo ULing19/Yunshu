@@ -79,6 +79,13 @@ export interface PipelineStages {
   netMs?: StageMetric;
 }
 
+export interface TunProxyInfo {
+  tunNic: string;
+  fakeIp: boolean;
+  bypassNic?: string | null;
+  directRules: string[];
+}
+
 export interface Stats {
   fps: number;
   kbps: number;
@@ -97,6 +104,7 @@ export interface Stats {
   dropNet: number;
   nic?: string;
   hostNic?: string;
+  tunProxy?: TunProxyInfo;
 }
 
 export interface EncoderState {
@@ -688,6 +696,7 @@ export class RemoteSession {
           dropNet: ev.dropNet ?? 0,
           nic: ev.nic,
           hostNic: ev.hostNic,
+          tunProxy: ev.tunProxy,
         };
         this.syncStats = this.videoSync;
         break;

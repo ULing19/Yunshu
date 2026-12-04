@@ -284,6 +284,7 @@ export default {
   "hud.bitrate": "码率",
   "hud.fps": "帧率",
   "hud.drops": "丢帧",
+  "hud.tunWarn": "检测到代理 TUN（{tun}），已自动绑定物理网卡 {nic} 绕行；建议添加直连规则：",
 
   // 声音 / 音画同步提示
   "audio.muted": "已静音，被控端停止采集声音",

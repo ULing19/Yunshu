@@ -214,6 +214,8 @@ pub struct Signal {
     pub punch: Punch,
     /// 当前连接使用的本地网卡名称（如果能识别）
     pub nic: Option<String>,
+    /// 检测到的全局代理 TUN 信息与绕行建议（仅检测到 TUN/Fake-IP 时为 `Some`）
+    pub tun_proxy: Option<crate::nic::TunProxyInfo>,
 }
 
 /// 数据报的发送缓冲（见 [`transport_config`]），直连也一样
@@ -484,16 +486,88 @@ async fn handshake(
     first: Option<&ClientMsg>,
     mismatch: Arc<AtomicBool>,
 ) -> Result<Signal> {
-    let (addrs, sni) = resolve(&cfg.server).await?;
+    let (mut resolved_addrs, sni) = resolve(&cfg.server).await?;
     let default_route =
         |addrs: Vec<SocketAddr>| addrs.into_iter().map(|addr| (addr, None)).collect();
     #[cfg(windows)]
-    let addrs = match cfg.network_interface.as_deref() {
-        Some(name) => interface_addresses(name, addrs).await?,
-        None => default_route(addrs),
-    };
+    let explicit_iface = cfg.network_interface.as_deref().filter(|s| !s.is_empty());
     #[cfg(not(windows))]
-    let addrs = default_route(addrs);
+    let explicit_iface: Option<&str> = None;
+
+    let mut auto_nic: Option<String> = None;
+    let mut tun_proxy: Option<crate::nic::TunProxyInfo> = None;
+
+    let addrs: Vec<RelayAddress> = if let Some(name) = explicit_iface {
+        #[cfg(windows)]
+        {
+            interface_addresses(name, resolved_addrs).await?
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = name;
+            default_route(resolved_addrs)
+        }
+    } else {
+        let discovery = crate::nic::discover(&cfg.server).await;
+        let all_fake_ip = !resolved_addrs.is_empty()
+            && resolved_addrs.iter().all(|a| crate::nic::is_fake_ip(a.ip()));
+        if let Some(mut tun) = discovery.tun {
+            if all_fake_ip {
+                tun.fake_ip = true;
+            }
+            warn!(
+                tun = %tun.tun_nic,
+                fake_ip = tun.fake_ip,
+                bypass_nic = ?tun.bypass_nic,
+                rules = ?tun.direct_rules,
+                "TUN proxy detected; auto-binding UDP to physical NIC (add DIRECT rules if relay uses Fake-IP)"
+            );
+            tun_proxy = Some(tun);
+        }
+        if let Some(phys) = discovery.physical
+            && (tun_proxy.is_some() || all_fake_ip)
+        {
+            // 若系统 DNS 返回了 198.18.0.0/15 Fake-IP，直接经物理网卡向公共 DNS 解析真实中转 IP
+            if all_fake_ip
+                && let Some(v4_route) = phys.v4
+                && let Some(port) = cfg
+                    .server
+                    .rsplit_once(':')
+                    .and_then(|(_, p)| p.parse::<u16>().ok())
+            {
+                let real = crate::nic::resolve_a_over_interface(&sni, port, v4_route).await;
+                if !real.is_empty() {
+                    info!(
+                        server = %cfg.server,
+                        nic = %phys.name,
+                        real = ?real,
+                        "bypassed TUN Fake-IP via direct physical-NIC DNS resolution"
+                    );
+                    resolved_addrs = real.into_iter().chain(resolved_addrs).collect();
+                }
+            }
+            let mut candidates: Vec<RelayAddress> = Vec::new();
+            for &addr in &resolved_addrs {
+                if crate::nic::is_fake_ip(addr.ip()) {
+                    continue;
+                }
+                let route = if addr.is_ipv6() { phys.v6 } else { phys.v4 };
+                if let Some(route) = route {
+                    candidates.push((addr, Some(route)));
+                }
+            }
+            if !candidates.is_empty() {
+                auto_nic = Some(phys.name.clone());
+                // 物理网卡优先，默认系统路由作为兜底（兼容仅通过企业内网 VPN 可达的自建中转）
+                candidates.extend(default_route(resolved_addrs));
+                candidates
+            } else {
+                default_route(resolved_addrs)
+            }
+        } else {
+            default_route(resolved_addrs)
+        }
+    };
     let expected = cfg.expected();
     let (endpoint, punch, conn, fp) =
         connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;
@@ -529,21 +603,15 @@ async fn handshake(
         .into());
     }
     let nic = {
-        #[cfg(windows)]
-        let explicit = cfg.network_interface.clone();
-        #[cfg(not(windows))]
-        let explicit: Option<String> = None;
-        match explicit {
-            Some(name) if !name.is_empty() => Some(name),
-            _ => {
-                let local = endpoint.local_addr().ok();
-                let peer = conn.remote_address();
-                tokio::task::spawn_blocking(move || detect_active_nic(local, peer))
-                    .await
-                    .ok()
-                    .flatten()
-            }
-        }
+        let local = endpoint.local_addr().ok();
+        let peer = conn.remote_address();
+        let detected = tokio::task::spawn_blocking(move || detect_active_nic(local, peer))
+            .await
+            .ok()
+            .flatten();
+        detected
+            .or_else(|| explicit_iface.map(str::to_string))
+            .or(auto_nic)
     };
     Ok(Signal {
         conn,
@@ -553,6 +621,7 @@ async fn handshake(
         endpoint,
         punch,
         nic,
+        tun_proxy,
     })
 }
 

@@ -338,6 +338,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       <div>dec: {st.decodeMs.toFixed(1)} ms</div>
                     </>
                   )}
+                  {st.tunProxy && (
+                    <>
+                      <div className="dd-sep" />
+                      <div style={{ color: "var(--warn, #e5a00d)", fontWeight: 600 }}>
+                        {t("hud.tunWarn", {
+                          tun: st.tunProxy.tunNic,
+                          nic: st.tunProxy.bypassNic ?? "—",
+                        })}
+                      </div>
+                      <div className="muted small">
+                        {st.tunProxy.directRules.join(" · ")}
+                      </div>
+                    </>
+                  )}
                 </div>
               </Dropdown>
             )}

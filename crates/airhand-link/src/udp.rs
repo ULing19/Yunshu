@@ -22,17 +22,40 @@ pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
 }
 
 #[cfg(feature = "client")]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct InterfaceRoute {
     pub ip: std::net::IpAddr,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub index: u32,
 }
 
 #[cfg(feature = "client")]
 pub(crate) fn bind_interface(route: InterfaceRoute) -> io::Result<UdpSocket> {
     let addr = SocketAddr::new(route.ip, 0);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return bind_configured(addr, false, |s| {
+        use std::os::fd::AsRawFd;
+        let (level, option) = if addr.is_ipv4() {
+            (libc::IPPROTO_IP, libc::IP_BOUND_IF)
+        } else {
+            (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF)
+        };
+        let index = route.index;
+        let result = unsafe {
+            libc::setsockopt(
+                s.as_raw_fd(),
+                level,
+                option,
+                (&raw const index).cast(),
+                size_of::<u32>() as libc::socklen_t,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    });
+    #[cfg(not(any(windows, target_os = "macos")))]
     return bind(addr, false);
     #[cfg(windows)]
     bind_configured(addr, false, |s| {

@@ -363,6 +363,12 @@ export type SessionEvent =
       dropNet?: number;
       nic?: string;
       hostNic?: string;
+      tunProxy?: {
+        tunNic: string;
+        fakeIp: boolean;
+        bypassNic?: string | null;
+        directRules: string[];
+      };
     }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }

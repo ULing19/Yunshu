@@ -319,6 +319,8 @@ struct Live {
     file_limit: Option<u64>,
     /// 本机当前用于信令/传输的网卡名称
     nic: Option<String>,
+    /// 检测到的全局代理 TUN 信息
+    tun_proxy: Option<crate::nic::TunProxyInfo>,
 }
 
 struct SessionHandle {
@@ -577,6 +579,7 @@ impl ControllerService {
             files: (files.clone(), files_task),
             remote: remote.clone(),
             nic: live.nic.clone(),
+            tun_proxy: live.tun_proxy.clone(),
         };
         let registration = link.registration;
         let inner = self.inner.clone();
@@ -919,6 +922,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         pending: pending.clone(),
         file_limit: sig.file_limit,
         nic: sig.nic.clone(),
+        tun_proxy: sig.tun_proxy.clone(),
     });
     report(ServerState::Connected);
     info!("controller connected to the server");

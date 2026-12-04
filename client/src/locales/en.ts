@@ -275,6 +275,7 @@ const en: Record<MsgKey, Msg> = {
   "hud.bitrate": "Bitrate",
   "hud.fps": "FPS",
   "hud.drops": "Drops",
+  "hud.tunWarn": "TUN proxy detected ({tun}), auto-bypassing via {nic}. Recommended DIRECT rules:",
 
   "audio.muted": "Muted. The remote computer stopped capturing sound",
   "audio.jitter": "Jitter buffer {ms} ms",
