@@ -28,7 +28,7 @@
 #[cfg(feature = "client")]
 mod audio;
 #[cfg(feature = "client")]
-mod clock;
+pub mod clock;
 #[cfg(feature = "console")]
 pub mod console;
 #[cfg(feature = "client")]

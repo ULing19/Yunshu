@@ -173,6 +173,17 @@ data class Notice(
     val active: Boolean = false,
 )
 
+/** 单个管线阶段的 P50 / P95 耗时（毫秒） */
+data class StageMetric(val p50: Float, val p95: Float)
+
+/** 被控端与网络阶段耗时（毫秒） */
+data class PipelineStages(
+    val captureMs: StageMetric,
+    val encodeMs: StageMetric,
+    val sendMs: StageMetric,
+    val netMs: StageMetric? = null,
+)
+
 /**
  * `direct`：画面是从直连来的（两台设备之间打通的路，不经过服务器），否则经过中转。
  * `jitterMs`：往返时延前后两次相差多少（平滑过），还没量过两次时为 null；
@@ -190,6 +201,15 @@ data class Stats(
     val stallPct: Float,
     val fecRecovered: Long = 0L,
     val rawLossPct: Float = 0f,
+    val stages: PipelineStages? = null,
+    val targetKbps: Int? = null,
+    val encoderKbps: Int? = null,
+    val targetFps: Int? = null,
+    val hostFps: Float? = null,
+    val dropCapture: Int = 0,
+    val dropNet: Int = 0,
+    val nic: String? = null,
+    val hostNic: String? = null,
 )
 
 /** 本机的视频解码器（画面上方的状态信息用）：`hardware` 是不是硬件解码；`decodeMs` 一帧解码要多久（平滑过），还没解出来时为 null */
@@ -200,6 +220,15 @@ data class DecoderStats(
     val decodeMs: Float?,
     /** Remote packet arrival through decoded output, including Android-side queueing. */
     val receiveToDecodeMs: Float? = null,
+    val decodeP50Ms: Float? = null,
+    val decodeP95Ms: Float? = null,
+    val recvToDecodeP50Ms: Float? = null,
+    val recvToDecodeP95Ms: Float? = null,
+    val presentP50Ms: Float? = null,
+    val presentP95Ms: Float? = null,
+    val renderedFps: Float? = null,
+    val dropDecode: Int = 0,
+    val dropRenderExpired: Int = 0,
 )
 
 /** 本轮 P2P 打洞实时诊断快照（`SessionEvent::DirectDiag`），便于查看与复制排障 */

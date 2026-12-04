@@ -112,6 +112,8 @@ pub struct Frame {
     /// 到达时刻（控制端的时钟，见 [`crate::wire::read_packet_timed`]）：画面交出来的帧是它开始到达、前一帧交出去
     /// 两个里晚的那个（见模块说明的"到达时刻"）；控制、大块通道的是它开始从网络上到达的时刻
     pub arrived: u64,
+    /// 这一帧完整接收/重组完成的时刻（控制端时钟，微秒），用于 T0 精确测算网络耗时（不影响 `Flow` 拥塞控制）
+    pub recv_complete_us: u64,
     /// 从直连来的
     pub direct: bool,
 }
@@ -217,6 +219,7 @@ impl Core {
         Ok(Some(Frame {
             data: h.data,
             arrived: h.arrived,
+            recv_complete_us: now_us(),
             direct: h.direct,
         }))
     }
@@ -237,6 +240,7 @@ struct HeldVideo {
     /// 明文（收到就解开了，要看依赖什么）
     data: Vec<u8>,
     arrived: u64,
+    recv_complete_us: u64,
     direct: bool,
     seq: u32,
     dep: Dep,
@@ -351,6 +355,7 @@ impl VideoCore {
             HeldVideo {
                 data,
                 arrived,
+                recv_complete_us: now_us(),
                 direct,
                 seq: h.seq,
                 dep,
@@ -386,6 +391,7 @@ impl VideoCore {
             HeldVideo {
                 data,
                 arrived,
+                recv_complete_us: now_us(),
                 direct,
                 seq: h.seq,
                 dep,
@@ -469,6 +475,7 @@ impl VideoCore {
                 return Some(Video::Frame(Frame {
                     data: h.data,
                     arrived,
+                    recv_complete_us: h.recv_complete_us,
                     direct: h.direct,
                 }));
             }
@@ -490,6 +497,7 @@ impl VideoCore {
                     return Some(Video::Frame(Frame {
                         data: h.data,
                         arrived,
+                        recv_complete_us: h.recv_complete_us,
                         direct: h.direct,
                     }));
                 }
@@ -942,6 +950,7 @@ mod tests {
             capture_us: 0,
             reference,
             color: None,
+            timing: None,
         };
         let p = media::frame(&h.encode(), &[&[seq as u8]]);
         s.seal(&p[4..]).unwrap()
@@ -1389,6 +1398,7 @@ mod tests {
                 capture_us: 0,
                 reference,
                 color: None,
+                timing: None,
             };
             let p = media::frame(&h.encode(), &[&vec![seq as u8; 100_000]]);
             let bytes = wire(s.seal(&p[4..]).unwrap());

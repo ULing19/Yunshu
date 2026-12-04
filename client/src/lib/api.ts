@@ -347,6 +347,22 @@ export type SessionEvent =
       frames: number;
       /** 画面是从直连来的（两台设备之间打通的路，不经过服务器） */
       direct: boolean;
+      fecRecovered?: number;
+      rawLossPct?: number;
+      stages?: {
+        captureMs: { p50: number; p95: number };
+        encodeMs: { p50: number; p95: number };
+        sendMs: { p50: number; p95: number };
+        netMs?: { p50: number; p95: number };
+      };
+      targetKbps?: number;
+      encoderKbps?: number;
+      targetFps?: number;
+      hostFps?: number;
+      dropCapture?: number;
+      dropNet?: number;
+      nic?: string;
+      hostNic?: string;
     }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }

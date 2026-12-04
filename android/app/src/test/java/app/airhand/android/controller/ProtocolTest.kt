@@ -227,4 +227,37 @@ class ProtocolTest {
         assertTrue(!Quality(60, 8000, 1080, true, Codec.H265, hdr = false).toJson().has("hdr"))
         assertTrue(Quality(60, 8000, 1080, true, Codec.H265, hdr = true).toJson().getBoolean("hdr"))
     }
+
+    @Test
+    fun frameTimingExtensionAndPercentilesDecodeCleanly() {
+        // 24B 定长头 + 18B EXT_TIMING TLV (type=3, len=16) + 2B 负载
+        val b = ByteArray(24 + 18 + 2)
+        b[0] = Media.VIDEO.toByte()
+        b[1] = 1
+        b[2] = Codec.H264.id.toByte()
+        b[3] = (24 + 18).toByte()
+        val bb = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(4, 99)
+        bb.putShort(8, 1920.toShort())
+        bb.putShort(10, 1080.toShort())
+        bb.putLong(16, 500_000L)
+        b[24] = Media.EXT_TIMING.toByte()
+        b[25] = 16
+        bb.putInt(26, 777)
+        bb.putInt(30, 1200)
+        bb.putInt(34, 4800)
+        bb.putInt(38, 5300)
+        b[42] = 0x11
+        b[43] = 0x22
+
+        val v = Media.video(b)!!
+        assertEquals(42, Media.payload(b))
+        assertEquals(Media.FrameTiming(777, 1200L, 4800L, 5300L), v.timing)
+
+        val w = PercentileWindow(100)
+        for (i in 1..100) w.push(i.toFloat())
+        val s = w.summary()!!
+        assertTrue(kotlin.math.abs(s.p50 - 50f) <= 1f)
+        assertTrue(kotlin.math.abs(s.p95 - 95f) <= 1f)
+    }
 }

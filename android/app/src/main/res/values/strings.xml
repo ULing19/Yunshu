@@ -345,6 +345,13 @@
     <string name="hud_rtt">RTT</string>
     <string name="hud_jitter">Jitter</string>
     <string name="hud_stall">Stalled</string>
+    <string name="hud_capture">Cap</string>
+    <string name="hud_encode">Enc</string>
+    <string name="hud_send">Snd</string>
+    <string name="hud_net">Net</string>
+    <string name="hud_present">Prs</string>
+    <string name="hud_drops">Drops</string>
+    <string name="hud_total">G2G</string>
     <string name="clipboard_received">Copied the remote clipboard</string>
     <string name="audio_playback_failed">Can\'t play the sound: %1$s</string>
     <string name="menu_keyboard">Keyboard</string>

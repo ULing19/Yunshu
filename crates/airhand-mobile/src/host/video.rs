@@ -333,6 +333,7 @@ impl VideoHub {
             capture_us,
             reference: (!key && previous != 0).then_some(previous),
             color: None,
+            timing: None,
         };
         // 关键帧前面拼上参数集：和画面一起一次拷进包里
         let config: &[u8] = if key && codec != Codec::AV1 && !starts_with_parameter_set(data, codec)

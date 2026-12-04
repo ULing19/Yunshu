@@ -3,23 +3,17 @@
 //! 只要两种时间戳来自同一个时钟，控制端就不需要知道两台电脑之间的时钟差：
 //! 未知的时钟差对画面和声音是一样的，比较时会抵消掉。
 
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-static EPOCH: LazyLock<Instant> = LazyLock::new(|| {
-    let now = Instant::now();
-    // 留出余量：比首次调用更早的采集时间也不会被截断为 0
-    now.checked_sub(Duration::from_secs(60)).unwrap_or(now)
-});
-
-/// 提前确定时钟零点（被控端服务启动时调用）。
+/// 提前确定时钟零点（被控端服务启动时调用，与 `airhand_link::clock` 共享同一时钟原点，
+/// 保证 `capture_us`、`EXT_TIMING` 的 `encode/send` 与 `HostDatagram::Pong::host_us` 同源）。
 pub fn init() {
-    LazyLock::force(&EPOCH);
+    airhand_link::clock::init();
 }
 
 /// 某一时刻在被控端时钟上的位置（微秒）。
 pub fn us(t: Instant) -> u64 {
-    t.saturating_duration_since(*EPOCH).as_micros() as u64
+    airhand_link::clock::us(t)
 }
 
 /// 系统 API 给出的时间戳只比现在早这么多以内才可信

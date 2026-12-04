@@ -229,6 +229,37 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 被控端实时采集/编码/码率/网卡状态回报（供控制端 Stats HUD 展示）
+    #[n(15)]
+    Stats(#[n(0)] HostStats),
+}
+
+/// 被控端每秒回报一次的采集、编码、码率与物理网卡状态。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStats {
+    /// 第几路画面
+    #[n(0)]
+    pub stream: u8,
+    /// 当前目标码率（kbps）
+    #[n(1)]
+    pub target_kbps: u32,
+    /// 当前编码器配置码率（kbps）
+    #[n(2)]
+    pub encoder_kbps: u32,
+    /// 当前目标帧率
+    #[n(3)]
+    pub target_fps: u8,
+    /// 实际编码输出帧率
+    #[n(4)]
+    pub actual_fps: f32,
+    /// 本周期采集/送编丢帧数
+    #[n(5)]
+    pub capture_drops: u32,
+    /// 当前发送链路所使用的物理网卡名（未知时为空串）
+    #[cbor(n(6), default)]
+    #[serde(default)]
+    pub nic: String,
 }
 
 open_enum! {
@@ -304,7 +335,8 @@ impl HostMsg {
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
-            | HostMsg::Privacy { .. } => SessionLane::Control,
+            | HostMsg::Privacy { .. }
+            | HostMsg::Stats(_) => SessionLane::Control,
         }
     }
 }
@@ -465,6 +497,10 @@ pub const CAP_CONTENT_ADAPTIVE: u32 = 1 << 3;
 pub const CAP_HIGH_RES_WHEEL: u32 = 1 << 4;
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+pub(crate) fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
@@ -871,11 +907,14 @@ impl<'b, C> Decode<'b, C> for VideoReport {
 /// 被控端 → 控制端的控制数据报（见模块说明的"走哪条通道"）。变体的编号不能改、不能复用
 #[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostDatagram {
-    /// 回应 [`ControllerDatagram::Ping`]，用于测量端到端往返时延。
+    /// 回应 [`ControllerDatagram::Ping`]，用于测量端到端往返时延与 RTT/2 时钟偏移校准。
     #[n(0)]
     Pong {
         #[n(0)]
         t: u64,
+        /// 被控端收到 Ping 时的单调时钟（微秒，与 `VideoHeader::capture_us` 同源）；0 表示旧端未提供
+        #[cbor(n(1), skip_if = "is_zero_u64")]
+        host_us: u64,
     },
     /// 量一条路（中转、直连）的往返时延：直连通着时被控端定时在两条路上各发一个（`t` 是被控端的时钟，微秒），
     /// 控制端从收到它的那条路回 [`ControllerDatagram::Echo`]。画面、声音走哪条路据此决定（见 crate 说明的"直连"）

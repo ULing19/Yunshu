@@ -44,7 +44,8 @@ const LIMITS: [Limit; 2] = [
 /// 控制通道上只留最新值的槽位（写任务按这个先后发）
 const DISPLAYS: usize = 0;
 const CURSOR: usize = 1;
-const SLOTS: usize = 2;
+const STATS: usize = 2;
+const SLOTS: usize = 3;
 
 /// 一条消息在队列里怎么放
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl Place {
             HostMsg::Displays { .. } => Place::Latest(DISPLAYS),
             HostMsg::Hello(_) => queued(Some(DISPLAYS)),
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),
+            HostMsg::Stats(_) => Place::Latest(STATS),
             HostMsg::Notice(_)
             | HostMsg::Encoder(_)
             | HostMsg::CursorImage { .. }

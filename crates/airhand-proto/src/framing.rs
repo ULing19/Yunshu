@@ -498,7 +498,10 @@ mod tests {
             };
             assert_eq!(back, m);
         }
-        for m in [HostDatagram::Pong { t: 5 }, HostDatagram::Probe { t: 6 }] {
+        for m in [
+            HostDatagram::Pong { t: 5, host_us: 0 },
+            HostDatagram::Probe { t: 6 },
+        ] {
             assert!(matches!(decode::<HostDatagram>(&to_vec(&m)), Ok(Decoded::Msg(p)) if p == m));
         }
         #[derive(minicbor::Encode)]

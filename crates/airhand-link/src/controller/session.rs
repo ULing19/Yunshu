@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::receiver::{FromHost, HostReceiver};
+use super::stats::{ClockSync, PipelineTimingStats, PipelineTracker};
 use crate::audio::Bundler;
 use crate::input_fast::InputDatagramSender;
 use crate::merge::Video;
@@ -287,6 +288,31 @@ pub enum SessionEvent {
         fec_recovered: u32,
         /// 最近一秒原始网络分片丢包率（0..100，平滑过）
         raw_loss_pct: f32,
+        /// 端到端阶段耗时 P50 / P95（capture / encode / send / net，毫秒）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stages: Option<PipelineTimingStats>,
+        /// 被控端目标码率（kbps）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_kbps: Option<u32>,
+        /// 被控端编码器生效码率（kbps）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        encoder_kbps: Option<u32>,
+        /// 被控端目标帧率
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_fps: Option<u8>,
+        /// 被控端实际编码输出帧率
+        #[serde(skip_serializing_if = "Option::is_none")]
+        host_fps: Option<f32>,
+        /// 这一秒被控端采集/送编丢帧数
+        drop_capture: u32,
+        /// 这一秒网络丢帧数（跳过不可解帧 + 报告缺帧）
+        drop_net: u32,
+        /// 控制端当前活跃物理网卡名
+        #[serde(skip_serializing_if = "Option::is_none")]
+        nic: Option<String>,
+        /// 被控端当前活跃物理网卡名
+        #[serde(skip_serializing_if = "Option::is_none")]
+        host_nic: Option<String>,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
     Notice { notice: NoticeView },
@@ -410,6 +436,19 @@ struct Stats {
     last_msg: Instant,
     /// 最近一帧画面是从直连来的
     direct: bool,
+    /// RTT/2 时钟偏移校准
+    clock_sync: ClockSync,
+    /// 各阶段耗时分位数统计（capture / encode / send / net）
+    pipeline: PipelineTracker,
+    /// 来自被控端的目标/编码码率、帧率、采集丢帧与网卡
+    target_kbps: Option<u32>,
+    encoder_kbps: Option<u32>,
+    target_fps: Option<u8>,
+    host_fps: Option<f32>,
+    drop_capture: u32,
+    drop_net: u32,
+    nic: Option<String>,
+    host_nic: Option<String>,
 }
 
 impl Default for Stats {
@@ -433,6 +472,16 @@ impl Default for Stats {
             raw_loss_pct: 0.0,
             last_msg: Instant::now(),
             direct: false,
+            clock_sync: ClockSync::default(),
+            pipeline: PipelineTracker::default(),
+            target_kbps: None,
+            encoder_kbps: None,
+            target_fps: None,
+            host_fps: None,
+            drop_capture: 0,
+            drop_net: 0,
+            nic: None,
+            host_nic: None,
         }
     }
 }
@@ -518,6 +567,8 @@ pub(super) struct SessionIo {
     pub files: (Files, OwnedTask<()>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
+    /// 控制端当前连接所使用的网卡名（若可识别）
+    pub nic: Option<String>,
 }
 
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
@@ -561,6 +612,7 @@ pub(super) async fn run(
         mic: (session_id, mut mic_rx, mut mic_sealer),
         files: (files, _files_task),
         remote,
+        nic,
     } = io;
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
@@ -600,7 +652,12 @@ pub(super) async fn run(
     };
 
     // 统计数据由读循环写入、定时器读取（读循环本身绝不能被 select 取消，否则会破坏帧边界）
-    let stats = std::sync::Arc::new(std::sync::Mutex::new(Stats::default()));
+    let stats = std::sync::Arc::new(std::sync::Mutex::new(Stats {
+        nic,
+        ..Stats::default()
+    }));
+    // 会话建立后立即发一次 Ping，尽快完成 RTT 与 RTT/2 时钟偏移校准（不等 1 秒）
+    feedback.ping();
 
     let out = ui.clone();
     let st = stats.clone();
@@ -622,6 +679,7 @@ pub(super) async fn run(
                     stream,
                     packet: p,
                     arrived,
+                    recv_complete_us,
                     direct,
                 } => {
                     // 未知编码仍交给界面确认并丢弃，不能把合法的新格式当成损坏而断开。
@@ -642,6 +700,10 @@ pub(super) async fn run(
                         if stream == 0 {
                             s.w = h.width;
                             s.h = h.height;
+                            if let Some(timing) = h.timing {
+                                let off = s.clock_sync.offset_us();
+                                s.pipeline.record(h.capture_us, timing, recv_complete_us, off);
+                            }
                         }
                         s.direct = direct;
                     }
@@ -657,11 +719,15 @@ pub(super) async fn run(
                             let mut s = st.lock().unwrap();
                             s.last_msg = Instant::now();
                             s.skipped += 1;
+                            s.drop_net += 1;
                             drop(s);
                             acker.ack(stream, seq, arrived);
                         }
                         // 等不到一帧了：请被控端恢复这一路
-                        Video::Lost { decoded } => acker.lost(stream, decoded),
+                        Video::Lost { decoded } => {
+                            st.lock().unwrap().drop_net += 1;
+                            acker.lost(stream, decoded);
+                        }
                         // 被控端在这一帧之后发过关键帧就不用再编了
                         Video::Keyframe { after } => {
                             keyframe_tx.send(ControllerMsg::RequestKeyframe { after, stream })?;
@@ -684,11 +750,13 @@ pub(super) async fn run(
                     input_dgram.on_ack(ack_seq);
                     continue;
                 }
-                FromHost::Pong(t) => {
-                    let sample = now_us().saturating_sub(t) as f32 / 1000.0;
+                FromHost::Pong { t, host_us } => {
+                    let now = now_us();
+                    let sample = now.saturating_sub(t) as f32 / 1000.0;
                     let rtt = {
                         let mut s = st.lock().unwrap();
                         s.last_msg = Instant::now();
+                        s.clock_sync.record(t, now, host_us);
                         if let Some(prev) = s.last_rtt_sample {
                             let diff = (sample - prev).abs();
                             s.jitter = Some(match s.jitter {
@@ -839,6 +907,19 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
                 }
+                HostMsg::Stats(hs) => {
+                    if hs.stream == 0 {
+                        let mut s = st.lock().unwrap();
+                        s.target_kbps = Some(hs.target_kbps);
+                        s.encoder_kbps = Some(hs.encoder_kbps);
+                        s.target_fps = Some(hs.target_fps);
+                        s.host_fps = Some(hs.actual_fps);
+                        s.drop_capture = s.drop_capture.saturating_add(hs.capture_drops);
+                        if !hs.nic.is_empty() {
+                            s.host_nic = Some(hs.nic);
+                        }
+                    }
+                }
             }
         }
         #[allow(unreachable_code)]
@@ -875,6 +956,15 @@ pub(super) async fn run(
                     direct: s.direct,
                     fec_recovered: s.fec_recovered,
                     raw_loss_pct: s.raw_loss_pct,
+                    stages: s.pipeline.snapshot(),
+                    target_kbps: s.target_kbps,
+                    encoder_kbps: s.encoder_kbps,
+                    target_fps: s.target_fps,
+                    host_fps: s.host_fps,
+                    drop_capture: s.drop_capture,
+                    drop_net: s.drop_net,
+                    nic: s.nic.clone(),
+                    host_nic: s.host_nic.clone(),
                 };
                 s.frames = [0; MAX_STREAMS as usize];
                 s.bytes = 0;
@@ -884,6 +974,8 @@ pub(super) async fn run(
                 s.fec_recovered = 0;
                 s.raw_shards_recv = 0;
                 s.raw_shards_lost = 0;
+                s.drop_capture = 0;
+                s.drop_net = 0;
                 e
             };
             out.event(event).map_err(|_| ui_closed())?;
@@ -1260,6 +1352,15 @@ mod tests {
             direct: true,
             fec_recovered: 0,
             raw_loss_pct: 0.0,
+            stages: None,
+            target_kbps: Some(8000),
+            encoder_kbps: Some(7800),
+            target_fps: Some(60),
+            host_fps: Some(59.8),
+            drop_capture: 0,
+            drop_net: 1,
+            nic: Some("wlan0".into()),
+            host_nic: Some("Ethernet".into()),
         };
         let sv = serde_json::to_value(&s).unwrap();
         assert_eq!(sv["rttMs"], json!(null));

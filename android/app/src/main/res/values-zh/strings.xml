@@ -338,6 +338,13 @@
     <string name="hud_rtt">RTT</string>
     <string name="hud_jitter">抖动</string>
     <string name="hud_stall">卡顿帧</string>
+    <string name="hud_capture">采集</string>
+    <string name="hud_encode">编码</string>
+    <string name="hud_send">发送</string>
+    <string name="hud_net">网络</string>
+    <string name="hud_present">渲染</string>
+    <string name="hud_drops">丢帧</string>
+    <string name="hud_total">端到端</string>
     <string name="clipboard_received">已复制对方的剪贴板内容</string>
     <string name="audio_playback_failed">无法播放声音：%1$s</string>
     <string name="menu_keyboard">键盘</string>

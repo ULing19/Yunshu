@@ -21,8 +21,8 @@ use airhand_link::content_rate::ContentRate;
 use airhand_link::flow::Flow;
 use airhand_link::host::{Outbox, SendError};
 use airhand_link::refs::Plan;
-use airhand_proto::media::{self, VideoHeader};
-use airhand_proto::session::{HostMsg, Notice, QualitySettings};
+use airhand_proto::media::{self, FrameTiming, VideoHeader};
+use airhand_proto::session::{HostMsg, HostStats, Notice, QualitySettings};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -60,6 +60,8 @@ struct Ctrl {
     activity: InputActivity,
     /// 对端是否支持 `CAP_HDR10`
     hdr_allowed: bool,
+    /// 本机当前用于传输的物理网卡名
+    nic: String,
 }
 
 /// 一路画面的编码管线要的东西
@@ -81,6 +83,8 @@ pub struct Config {
     pub activity: InputActivity,
     /// 控制端是否声明支持 `CAP_HDR10`
     pub hdr_allowed: bool,
+    /// 当前活跃网卡名称（供 Stats HUD 显示）
+    pub nic: Option<String>,
 }
 
 impl Pipeline {
@@ -95,6 +99,7 @@ impl Pipeline {
             cursor,
             activity,
             hdr_allowed,
+            nic,
         } = config;
         let ctrl = Arc::new(Ctrl {
             settings: Mutex::new(settings),
@@ -106,6 +111,7 @@ impl Pipeline {
             cursor,
             activity,
             hdr_allowed,
+            nic: nic.unwrap_or_default(),
         });
         let c = ctrl.clone();
         let thread = std::thread::Builder::new()
@@ -230,6 +236,12 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
     let mut last_was_refine = false;
+    // T0 观测：帧号、每秒实际编码帧率、采集/送编丢帧数、当前生效码率
+    let mut frame_id = 0u32;
+    let mut stats_since = Instant::now();
+    let mut stats_frames = 0u32;
+    let mut stats_capture_drops = 0u32;
+    let mut last_effective_kbps = settings.bitrate_kbps;
     info!(stream, screen, ?settings, hdr_allowed, "encoding pipeline started");
 
     // 控制通道的队列满了（网络跟不上）就等着，直到管线被停下
@@ -237,6 +249,22 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let notice = |n: Notice| send(&HostMsg::Notice(Some(n)));
 
     while !ctrl.stop.load(Ordering::Acquire) {
+        let stats_elapsed = stats_since.elapsed();
+        if stats_elapsed >= Duration::from_secs(1) {
+            let actual_fps = stats_frames as f32 / stats_elapsed.as_secs_f32().max(0.001);
+            let _ = out.send(&HostMsg::Stats(HostStats {
+                stream,
+                target_kbps: settings.bitrate_kbps,
+                encoder_kbps: last_effective_kbps,
+                target_fps: settings.fps,
+                actual_fps,
+                capture_drops: stats_capture_drops,
+                nic: ctrl.nic.clone(),
+            }));
+            stats_since = Instant::now();
+            stats_frames = 0;
+            stats_capture_drops = 0;
+        }
         let cur_input_seq = ctrl.activity.seq();
         if cur_input_seq != last_input_seq {
             last_input_seq = cur_input_seq;
@@ -392,6 +420,10 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         // 取等待期间到达的最新一帧；没有的话重新编码上一帧（关键帧、补画质）
         let (frame, fresh) = match slot.try_newer(frame_seq, draw) {
             Some((s, f)) => {
+                if frame_seq > 0 && s > frame_seq + 1 {
+                    stats_capture_drops = stats_capture_drops
+                        .saturating_add((s - frame_seq - 1).min(u32::MAX as u64) as u32);
+                }
                 frame_seq = s;
                 (f, true)
             }
@@ -441,6 +473,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         } else {
             ctrl.flow.bitrate_kbps()
         };
+        last_effective_kbps = effective_kbps;
         e.set_bitrate(effective_kbps);
         // 参考帧：控制端等不到帧时从它有的长期参考帧恢复（做不到就编关键帧），平时隔一阵标一个长期参考帧
         let plan = ctrl.flow.plan(e.ltr_slots());
@@ -473,18 +506,21 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             refine_left = refine_left.saturating_sub(1);
             last_was_refine = true;
         }
+        let encode_start = Instant::now();
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
+                let encode_end = Instant::now();
                 if ctrl.stop.load(Ordering::Acquire) {
                     break;
                 }
+                stats_frames = stats_frames.saturating_add(1);
                 content_rate.on_frame(
                     ef.data.len(),
                     ef.avg_qp,
                     ef.key,
                     ctrl.flow.bitrate_kbps(),
                     settings.fps,
-                    Instant::now(),
+                    encode_end,
                 );
                 let size = media::MAX_HEADER_LEN + ef.data.len();
                 if size > media::MAX_VIDEO_PACKET {
@@ -510,6 +546,16 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 if !fresh && !force && len < REFINE_DONE_BYTES {
                     refine_left = 0;
                 }
+                // 重新编码的上一帧就是现在的画面（画面一直没变），采集时间记为现在：
+                // 控制端按采集时间做音画同步，用旧的时间会以为这一帧严重滞后，让声音跟着多等
+                let capture_us = super::clock::us(if fresh { frame.captured } else { started });
+                let enc_start_us = super::clock::us(encode_start)
+                    .saturating_sub(capture_us)
+                    .min(u32::MAX as u64) as u32;
+                let enc_end_us = super::clock::us(encode_end)
+                    .saturating_sub(capture_us)
+                    .min(u32::MAX as u64) as u32;
+                frame_id = frame_id.wrapping_add(1);
                 let header = VideoHeader {
                     seq,
                     stream,
@@ -517,11 +563,15 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     codec: info.codec,
                     width: info.width as u16,
                     height: info.height as u16,
-                    // 重新编码的上一帧就是现在的画面（画面一直没变），采集时间记为现在：
-                    // 控制端按采集时间做音画同步，用旧的时间会以为这一帧严重滞后，让声音跟着多等
-                    capture_us: super::clock::us(if fresh { frame.captured } else { started }),
+                    capture_us,
                     reference,
                     color: ef.color,
+                    timing: Some(FrameTiming {
+                        frame_id,
+                        encode_start_us: enc_start_us,
+                        encode_end_us: enc_end_us,
+                        send_us: 0,
+                    }),
                 };
                 let packet = Bytes::from(media::frame(&header.encode(), &[&ef.data]));
                 if !send_cancellable(&video, &ctrl.stop, packet) {
@@ -530,6 +580,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 }
             }
             Ok(None) => {
+                stats_capture_drops = stats_capture_drops.saturating_add(1);
                 if force {
                     ctrl.force_key.store(true, Ordering::Release);
                 }

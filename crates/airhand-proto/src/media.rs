@@ -99,12 +99,55 @@ use crate::session::{Codec, CursorShape, CursorVisibility};
 /// 媒体包头定长部分的长度，也是头最短的长度（读的时候按第 3 个字节，见 [`header_len`]）。
 /// 声音包、光标包的头就是这么长；画面包带扩展时更长（[`VideoHeader::encode`]）
 pub const HEADER_LEN: usize = 24;
-/// 本版本写的头最长多长（定长部分加上参考帧扩展与 HDR 色彩扩展）
-pub const MAX_HEADER_LEN: usize = 48;
+/// 本版本写的头最长多长（定长部分加上参考帧扩展、HDR 色彩扩展与端到端时间戳扩展）
+pub const MAX_HEADER_LEN: usize = 64;
 /// 扩展：参考帧（见模块说明的"参考帧"）
 const EXT_REFERENCE: u8 = 1;
 /// 扩展：色彩与 HDR10 元数据（12 字节，仅关键帧或色彩切换帧附带）
 pub const EXT_COLOR_HDR: u8 = 2;
+/// 扩展：端到端单帧阶段时间戳（16 字节，frame_id + encode_start/encode_end/send 相对 capture_us 的微秒偏移）
+pub const EXT_TIMING: u8 = 3;
+
+/// 单帧端到端阶段时间戳（`EXT_TIMING`，16 字节小端）。
+///
+/// 各时间均为相对 [`VideoHeader::capture_us`] 的微秒偏移（`u32`），
+/// 供控制端精确拆解 `capture -> encode_start -> encode_end -> send -> recv_complete -> decode_out -> present`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameTiming {
+    /// 采集单调帧号
+    pub frame_id: u32,
+    /// 编码开始时刻相对 `capture_us` 的微秒偏移
+    pub encode_start_us: u32,
+    /// 编码完成时刻相对 `capture_us` 的微秒偏移
+    pub encode_end_us: u32,
+    /// 发送写入时刻相对 `capture_us` 的微秒偏移（发送前由 [`patch_timing_send_us`] 原地填入）
+    pub send_us: u32,
+}
+
+impl FrameTiming {
+    pub const LEN: usize = 16;
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..4].copy_from_slice(&self.frame_id.to_le_bytes());
+        b[4..8].copy_from_slice(&self.encode_start_us.to_le_bytes());
+        b[8..12].copy_from_slice(&self.encode_end_us.to_le_bytes());
+        b[12..16].copy_from_slice(&self.send_us.to_le_bytes());
+        b
+    }
+
+    pub fn decode(v: &[u8]) -> Option<Self> {
+        if v.len() != Self::LEN {
+            return None;
+        }
+        Some(Self {
+            frame_id: u32::from_le_bytes([v[0], v[1], v[2], v[3]]),
+            encode_start_us: u32::from_le_bytes([v[4], v[5], v[6], v[7]]),
+            encode_end_us: u32::from_le_bytes([v[8], v[9], v[10], v[11]]),
+            send_us: u32::from_le_bytes([v[12], v[13], v[14], v[15]]),
+        })
+    }
+}
 
 /// 色彩空间与 HDR10 静态元数据（`EXT_COLOR_HDR`，12 字节小端）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,6 +354,8 @@ pub struct VideoHeader {
     pub reference: Option<u32>,
     /// 色彩与 HDR10 静态元数据（[`EXT_COLOR_HDR`]，通常只在关键帧或色彩空间切换帧附带）
     pub color: Option<ColorHdr>,
+    /// 单帧端到端阶段时间戳（[`EXT_TIMING`]）
+    pub timing: Option<FrameTiming>,
 }
 
 impl VideoHeader {
@@ -337,6 +382,11 @@ impl VideoHeader {
             buf[len + 2..len + 2 + ColorHdr::LEN].copy_from_slice(&c.encode());
             len += 2 + ColorHdr::LEN;
         }
+        if let Some(t) = self.timing {
+            buf[len..len + 2].copy_from_slice(&[EXT_TIMING, FrameTiming::LEN as u8]);
+            buf[len + 2..len + 2 + FrameTiming::LEN].copy_from_slice(&t.encode());
+            len += 2 + FrameTiming::LEN;
+        }
         buf[3] = len as u8;
         Header {
             buf,
@@ -359,6 +409,7 @@ impl VideoHeader {
         let key = packet[1] & FLAG_KEY != 0;
         let mut reference = None;
         let mut color = None;
+        let mut timing = None;
         for (t, v) in extensions(packet) {
             match t {
                 EXT_REFERENCE if !key && v.len() == 4 && reference.is_none() => {
@@ -366,6 +417,9 @@ impl VideoHeader {
                 }
                 EXT_COLOR_HDR if v.len() == ColorHdr::LEN && color.is_none() => {
                     color = ColorHdr::decode(v);
+                }
+                EXT_TIMING if v.len() == FrameTiming::LEN && timing.is_none() => {
+                    timing = FrameTiming::decode(v);
                 }
                 _ => {}
             }
@@ -380,8 +434,38 @@ impl VideoHeader {
             capture_us: u64_at(packet, 16),
             reference,
             color,
+            timing,
         })
     }
+}
+
+/// 原地回填画面包（不含 4 字节长度前缀）中 [`EXT_TIMING`] 扩展的 `send_us` 字段。
+/// 在发送线程把帧交给 QUIC/FEC 之前调用，保证 `send` 时间戳反映真实排队+写包时刻。
+pub fn patch_timing_send_us(packet: &mut [u8], send_us_delta: u32) -> bool {
+    let Some(hdr_len) = header_len(packet) else {
+        return false;
+    };
+    if packet[0] != Kind::Video as u8 {
+        return false;
+    }
+    let mut pos = HEADER_LEN;
+    while pos + 2 <= hdr_len {
+        let t = packet[pos];
+        let l = packet[pos + 1] as usize;
+        let val_start = pos + 2;
+        let Some(val_end) = val_start.checked_add(l) else {
+            return false;
+        };
+        if val_end > hdr_len {
+            return false;
+        }
+        if t == EXT_TIMING && l == FrameTiming::LEN {
+            packet[val_start + 12..val_start + 16].copy_from_slice(&send_us_delta.to_le_bytes());
+            return true;
+        }
+        pos = val_end;
+    }
+    false
 }
 
 /// 声音包的头
@@ -535,6 +619,7 @@ mod tests {
             capture_us: 100,
             reference: None,
             color: None,
+            timing: None,
         }
         .encode()
         .to_vec();
@@ -562,6 +647,7 @@ mod tests {
             capture_us: 5,
             reference: Some(7),
             color: None,
+            timing: None,
         };
         let wire = frame(&delta.encode(), &[&[1, 2]]);
         let p = &wire[4..];
@@ -611,6 +697,7 @@ mod tests {
             capture_us: 0x0102_0304_0506_0708,
             reference: None,
             color: None,
+            timing: None,
         };
         let wire = frame(&h.encode(), &[&[7; 3], &[8; 2]]);
         assert_eq!(u32::from_le_bytes(wire[..4].try_into().unwrap()), 29);
@@ -795,5 +882,43 @@ mod tests {
             shape: None,
         });
         assert_eq!(newer[1], FLAG_VISIBLE);
+    }
+
+    #[test]
+    fn frame_timing_extension_roundtrip_and_patch() {
+        let timing = FrameTiming {
+            frame_id: 1234,
+            encode_start_us: 1500,
+            encode_end_us: 4200,
+            send_us: 0,
+        };
+        let h = VideoHeader {
+            seq: 88,
+            stream: 0,
+            key: false,
+            codec: Codec::H265,
+            width: 1920,
+            height: 1080,
+            capture_us: 900_000,
+            reference: Some(87),
+            color: Some(ColorHdr::hdr10(200)),
+            timing: Some(timing),
+        };
+        let mut wire = frame(&h.encode(), &[&[0xde, 0xad, 0xbe, 0xef]]);
+        let p = &mut wire[4..];
+        assert_eq!(
+            header_len(p),
+            Some(HEADER_LEN + 6 + (2 + ColorHdr::LEN) + (2 + FrameTiming::LEN))
+        );
+        assert!(patch_timing_send_us(p, 5100));
+        let decoded = VideoHeader::decode(p).unwrap();
+        assert_eq!(
+            decoded.timing,
+            Some(FrameTiming {
+                send_us: 5100,
+                ..timing
+            })
+        );
+        assert_eq!(payload(p), Some(&[0xde, 0xad, 0xbe, 0xef][..]));
     }
 }

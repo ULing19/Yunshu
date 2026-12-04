@@ -178,6 +178,7 @@ async fn wait_for_displays(wait: Duration) -> Vec<DisplayInfo> {
 pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let session_id = inc.session_id;
     let ip = inc.peer.ip;
+    let nic = inc.nic.clone();
     let presence = ending::Slot::default();
     let slot = presence.clone();
     // 端到端握手：没配对过、又没有配对码的控制端，在这里就被拒绝了（见 gate）。
@@ -188,7 +189,7 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         VIDEO_QUEUE,
         audio::QUEUE,
         |admitted, senders| {
-            let mut desktop = Desktop::new(session_id, senders, slot);
+            let mut desktop = Desktop::new(session_id, senders, slot, nic.clone());
             desktop.identity = Some((gate.clone(), ip, admitted.clone()));
             desktop
         },
@@ -258,6 +259,8 @@ struct Desktop {
     presence: ending::Slot,
     /// 本会话协商启用了 HDR10（双方具备 `CAP_HDR10`）
     hdr_allowed: bool,
+    /// 本机当前用于传输的物理网卡名称
+    nic: Option<String>,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -316,7 +319,12 @@ enum Tick {
 }
 
 impl Desktop {
-    fn new(session_id: u64, senders: Senders, presence: ending::Slot) -> Self {
+    fn new(
+        session_id: u64,
+        senders: Senders,
+        presence: ending::Slot,
+        nic: Option<String>,
+    ) -> Self {
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
@@ -363,6 +371,7 @@ impl Desktop {
             awdl_told: false,
             presence,
             hdr_allowed: false,
+            nic,
         }
     }
 
@@ -487,6 +496,7 @@ impl Desktop {
                         cursor: self.cursor.clone(),
                         activity: self.injector.activity_reader(),
                         hdr_allowed: self.hdr_allowed,
+                        nic: self.nic.clone(),
                     }));
                 }
             }

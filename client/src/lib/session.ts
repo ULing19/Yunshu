@@ -67,6 +67,18 @@ export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
 export const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
 const MAX_ZOOM = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
 
+export interface StageMetric {
+  p50: number;
+  p95: number;
+}
+
+export interface PipelineStages {
+  captureMs: StageMetric;
+  encodeMs: StageMetric;
+  sendMs: StageMetric;
+  netMs?: StageMetric;
+}
+
 export interface Stats {
   fps: number;
   kbps: number;
@@ -76,6 +88,15 @@ export interface Stats {
   decodeMs: number;
   /** 画面是从直连来的（不经过服务器） */
   direct: boolean;
+  stages?: PipelineStages;
+  targetKbps?: number;
+  encoderKbps?: number;
+  targetFps?: number;
+  hostFps?: number;
+  dropCapture: number;
+  dropNet: number;
+  nic?: string;
+  hostNic?: string;
 }
 
 export interface EncoderState {
@@ -142,7 +163,7 @@ export class RemoteSession {
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
-  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
+  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false, dropCapture: 0, dropNet: 0 };
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
@@ -658,6 +679,15 @@ export class RemoteSession {
           height: ev.height,
           decodeMs: this.decodeMs,
           direct: ev.direct,
+          stages: ev.stages,
+          targetKbps: ev.targetKbps,
+          encoderKbps: ev.encoderKbps,
+          targetFps: ev.targetFps,
+          hostFps: ev.hostFps,
+          dropCapture: ev.dropCapture ?? 0,
+          dropNet: ev.dropNet ?? 0,
+          nic: ev.nic,
+          hostNic: ev.hostNic,
         };
         this.syncStats = this.videoSync;
         break;

@@ -22,6 +22,14 @@ export const VIDEO = 1;
 export const CURSOR = 2;
 export const AUDIO = 3;
 
+export const EXT_TIMING = 3;
+
+export interface FrameTiming {
+  frameId: number;
+  encodeStartUs: number;
+  encodeEndUs: number;
+  sendUs: number;
+}
 /** 头里的编码格式编号 → 格式（编号和 Rust 的 Codec 一样） */
 const CODECS: Codec[] = ["h264", "h265", "av1"];
 
@@ -86,6 +94,30 @@ export function videoHeader(dv: DataView): VideoHeader | null {
     height: dv.getUint16(10, true),
     captureUs: Number(dv.getBigUint64(16, true)),
   };
+}
+
+/** 解析画面包头中的 EXT_TIMING（3）阶段时间戳扩展；没有时为 null */
+export function videoTiming(dv: DataView): FrameTiming | null {
+  const hdrLen = headerLen(dv);
+  if (hdrLen <= HEADER_LEN || dv.getUint8(0) !== VIDEO) return null;
+  let pos = HEADER_LEN;
+  while (pos + 2 <= hdrLen) {
+    const t = dv.getUint8(pos);
+    const l = dv.getUint8(pos + 1);
+    const start = pos + 2;
+    const end = start + l;
+    if (end > hdrLen) break;
+    if (t === EXT_TIMING && l === 16) {
+      return {
+        frameId: dv.getUint32(start, true),
+        encodeStartUs: dv.getUint32(start + 4, true),
+        encodeEndUs: dv.getUint32(start + 8, true),
+        sendUs: dv.getUint32(start + 12, true),
+      };
+    }
+    pos = end;
+  }
+  return null;
 }
 
 export function audioHeader(dv: DataView): AudioHeader {

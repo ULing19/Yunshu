@@ -114,6 +114,8 @@ pub struct Incoming {
     pub direct: Option<HostLink>,
     /// 一次粘贴经中转最多传多少（剪贴板里的文件，服务器在版本握手里说的，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
+    /// 本机当前用于信令/传输的网卡名称（用于 Stats HUD 展示）
+    pub nic: Option<String>,
 }
 
 /// 被控端服务：一直连着服务器，直到 future 被丢掉（丢掉时依次释放会话、QUIC 连接）。
@@ -258,6 +260,7 @@ where
                             observed,
                         }),
                         file_limit: sig.file_limit,
+                        nic: sig.nic.clone(),
                     });
                     sessions.spawn(async move {
                         run.await;

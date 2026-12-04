@@ -386,10 +386,11 @@ async fn e2e_roundtrip() {
                 }
                 continue;
             }
-            FromHost::Pong(_) => {
+            FromHost::Pong { .. } => {
                 rep.pongs += 1;
                 continue;
             }
+            FromHost::InputAck(_) => continue,
             FromHost::Control(m) => m,
         };
         match msg {
@@ -434,6 +435,7 @@ async fn e2e_roundtrip() {
             }
             // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
             HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
+            HostMsg::Stats(_) => {}
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {

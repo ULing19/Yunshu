@@ -601,26 +601,47 @@ private fun StatsHud(session: RemoteSession) {
     val decoder by session.decoderStats.collectAsState()
     val video by session.videoSize.collectAsState()
     val hdrActive by session.hdrActive.collectAsState()
+    val quality by session.quality.collectAsState()
     val st = stats
     val dec = decoder
     val none = "--"
     val (w, h) = video ?: st?.takeIf { it.width > 0 }?.let { it.width to it.height } ?: (0 to 0)
-    // 走的路：收到画面之后才知道
-    val link = st?.takeIf { w > 0 }?.let { stringResource(if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed) } ?: none
+    fun fmtKbps(kbps: Float): String =
+        if (kbps >= 1000f) "%.1fM".format(Locale.US, kbps / 1000f) else "${kbps.roundToInt()}k"
+    fun fmtStage(p50: Float?, p95: Float?): String =
+        if (p50 != null && p95 != null) "%.1f/%.1fms".format(Locale.US, p50, p95) else none
+    // 走的路 + 网卡：收到画面之后才知道
+    val pathBase = st?.takeIf { w > 0 }?.let { stringResource(if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed) } ?: none
+    val nicInfo = listOfNotNull(st?.nic, st?.hostNic).distinct().joinToString("→")
+    val link = if (nicInfo.isNotEmpty() && pathBase != none) "$pathBase ($nicInfo)" else pathBase
     val codec = (dec?.codec ?: encoder?.codec)?.label ?: none
-    val fps = st?.let { "%.1f fps".format(Locale.US, it.fps) } ?: none
+    val targetFpsVal = st?.targetFps ?: quality.fps
+    val actualFpsVal = dec?.renderedFps ?: st?.fps
+    val fps = actualFpsVal?.let { "%.1f/%d".format(Locale.US, it, targetFpsVal) } ?: none
     val resolution = if (w > 0) "$w×$h" else none
+    val targetKbpsVal = st?.targetKbps ?: quality.kbps
     val bitrate = st?.kbps?.takeIf { it > 0f }?.let {
-        if (it >= 1000f) "%.1f Mbps".format(Locale.US, it / 1000f) else "${it.roundToInt()} kbps"
+        "${fmtKbps(it)}/${fmtKbps(targetKbpsVal.toFloat())}"
     } ?: none
     val hardware = dec?.let { stringResource(if (it.hardware) R.string.hud_decoder_hw else R.string.hud_decoder_sw) } ?: none
-    val decodeTime = dec?.decodeMs?.let { "%.1f ms".format(Locale.US, it) } ?: none
-    val receiveToDecodeTime = dec?.receiveToDecodeMs?.let { "%.1f ms".format(Locale.US, it) } ?: none
-    val rtt = st?.rttMs?.let { "${it.roundToInt()} ms" } ?: none
-    val jitter = st?.jitterMs?.let { "%.1f ms".format(Locale.US, it) } ?: none
+    val rtt = st?.rttMs?.let { "${it.roundToInt()}ms" } ?: none
+    val jitter = st?.jitterMs?.let { "%.1fms".format(Locale.US, it) } ?: none
     val stall = st?.let { "%.1f%%".format(Locale.US, it.stallPct) } ?: none
     val fec = st?.takeIf { it.fecRecovered > 0L || it.rawLossPct > 0f }?.let { "+${it.fecRecovered}" }
     val rawLoss = st?.takeIf { it.rawLossPct > 0f }?.let { "%.1f%%".format(Locale.US, it.rawLossPct) }
+    val stages = st?.stages
+    val capStage = fmtStage(stages?.captureMs?.p50, stages?.captureMs?.p95)
+    val encStage = fmtStage(stages?.encodeMs?.p50, stages?.encodeMs?.p95)
+    val sndStage = fmtStage(stages?.sendMs?.p50, stages?.sendMs?.p95)
+    val netStage = fmtStage(stages?.netMs?.p50, stages?.netMs?.p95)
+    val decStage = fmtStage(dec?.recvToDecodeP50Ms ?: dec?.decodeP50Ms, dec?.recvToDecodeP95Ms ?: dec?.decodeP95Ms)
+    val prsStage = fmtStage(dec?.presentP50Ms, dec?.presentP95Ms)
+    val g2gP50 = if (stages != null && stages.netMs != null && (dec?.recvToDecodeP50Ms != null || dec?.decodeP50Ms != null)) {
+        val sum = stages.captureMs.p50 + stages.encodeMs.p50 + stages.sendMs.p50 + stages.netMs.p50 +
+            (dec.recvToDecodeP50Ms ?: dec.decodeP50Ms ?: 0f) + (dec.presentP50Ms ?: 0f)
+        "%.1fms".format(Locale.US, sum)
+    } else null
+    val dropsText = "c${st?.dropCapture ?: 0}/n${st?.dropNet ?: 0}/d${dec?.dropDecode ?: 0}/r${dec?.dropRenderExpired ?: 0}"
 
     Box(
         Modifier
@@ -631,20 +652,28 @@ private fun StatsHud(session: RemoteSession) {
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             HudItem(stringResource(R.string.hud_connection), link)
             HudItem(stringResource(R.string.hud_codec), if (hdrActive) "$codec HDR10" else codec)
-            HudItem(stringResource(R.string.hud_fps), fps)
             HudItem(stringResource(R.string.hud_resolution), resolution)
+            HudItem(stringResource(R.string.hud_fps), fps)
             HudItem(stringResource(R.string.hud_bitrate), bitrate)
             HudItem(stringResource(R.string.hud_decoder), hardware)
-            HudItem(stringResource(R.string.hud_receive_to_decode), receiveToDecodeTime)
-            HudItem(stringResource(R.string.hud_decode_time), decodeTime)
             HudItem(stringResource(R.string.hud_rtt), rtt)
             HudItem(stringResource(R.string.hud_jitter), jitter)
+            HudItem(stringResource(R.string.hud_drops), dropsText)
             HudItem(stringResource(R.string.hud_stall), stall)
+            if (stages != null) {
+                HudItem(stringResource(R.string.hud_capture), capStage)
+                HudItem(stringResource(R.string.hud_encode), encStage)
+                HudItem(stringResource(R.string.hud_send), sndStage)
+                HudItem(stringResource(R.string.hud_net), netStage)
+            }
+            HudItem(stringResource(R.string.hud_decode_time), decStage)
+            HudItem(stringResource(R.string.hud_present), prsStage)
+            g2gP50?.let { HudItem(stringResource(R.string.hud_total), it) }
             fec?.let { HudItem(stringResource(R.string.hud_fec), it) }
             rawLoss?.let { HudItem(stringResource(R.string.hud_raw_loss), it) }
         }

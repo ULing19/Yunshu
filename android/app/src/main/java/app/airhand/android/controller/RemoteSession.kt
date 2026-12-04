@@ -16,11 +16,13 @@ import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.PipelineStages
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.StageMetric
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
 import app.airhand.android.core.optStringOrNull
@@ -551,18 +553,42 @@ class RemoteSession(
                 frameLimit = null
                 refreshSettings()
             }
-            "stats" -> stats.value = Stats(
-                fps = e.optDouble("fps").toFloat(),
-                kbps = e.optDouble("kbps").toFloat(),
-                rttMs = if (e.isNull("rttMs")) null else e.optDouble("rttMs").toFloat(),
-                width = e.optInt("width"),
-                height = e.optInt("height"),
-                direct = e.optBoolean("direct"),
-                jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
-                stallPct = e.optDouble("stallPct").toFloat(),
-                fecRecovered = e.optLong("fecRecovered", 0L),
-                rawLossPct = e.optDouble("rawLossPct", 0.0).toFloat(),
-            )
+            "stats" -> {
+                fun parseMetric(o: JSONObject?): StageMetric? = o?.let {
+                    StageMetric(it.optDouble("p50").toFloat(), it.optDouble("p95").toFloat())
+                }
+                val stagesObj = e.optJSONObject("stages")
+                val stages = stagesObj?.let { s ->
+                    val cap = parseMetric(s.optJSONObject("captureMs"))
+                    val enc = parseMetric(s.optJSONObject("encodeMs"))
+                    val snd = parseMetric(s.optJSONObject("sendMs"))
+                    val net = parseMetric(s.optJSONObject("netMs"))
+                    if (cap != null && enc != null && snd != null) {
+                        PipelineStages(cap, enc, snd, net)
+                    } else null
+                }
+                stats.value = Stats(
+                    fps = e.optDouble("fps").toFloat(),
+                    kbps = e.optDouble("kbps").toFloat(),
+                    rttMs = if (e.isNull("rttMs")) null else e.optDouble("rttMs").toFloat(),
+                    width = e.optInt("width"),
+                    height = e.optInt("height"),
+                    direct = e.optBoolean("direct"),
+                    jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
+                    stallPct = e.optDouble("stallPct").toFloat(),
+                    fecRecovered = e.optLong("fecRecovered", 0L),
+                    rawLossPct = e.optDouble("rawLossPct", 0.0).toFloat(),
+                    stages = stages,
+                    targetKbps = if (e.has("targetKbps") && !e.isNull("targetKbps")) e.optInt("targetKbps") else null,
+                    encoderKbps = if (e.has("encoderKbps") && !e.isNull("encoderKbps")) e.optInt("encoderKbps") else null,
+                    targetFps = if (e.has("targetFps") && !e.isNull("targetFps")) e.optInt("targetFps") else null,
+                    hostFps = if (e.has("hostFps") && !e.isNull("hostFps")) e.optDouble("hostFps").toFloat() else null,
+                    dropCapture = e.optInt("dropCapture", 0),
+                    dropNet = e.optInt("dropNet", 0),
+                    nic = e.optStringOrNull("nic"),
+                    hostNic = e.optStringOrNull("hostNic"),
+                )
+            }
             "notice" -> {
                 val o = e.optJSONObject("notice") ?: return
                 val n = Notice(

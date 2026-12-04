@@ -30,6 +30,15 @@ object Media {
     const val CURSOR = 2
     const val AUDIO = 3
     const val EXT_COLOR_HDR = 2
+    const val EXT_TIMING = 3
+
+    /** 单帧端到端阶段时间戳（`EXT_TIMING`，与 Rust `airhand_proto::media::FrameTiming` 16 字节一致） */
+    data class FrameTiming(
+        val frameId: Int,
+        val encodeStartUs: Long,
+        val encodeEndUs: Long,
+        val sendUs: Long,
+    )
 
     /** 色彩空间与 HDR10 静态元数据（`EXT_COLOR_HDR`，与 Rust `airhand_proto::media::ColorHdr` 12 字节一致） */
     data class ColorHdr(
@@ -55,6 +64,7 @@ object Media {
         val height: Int,
         val captureUs: Long,
         val colorHdr: ColorHdr? = null,
+        val timing: FrameTiming? = null,
     )
     data class Audio(val seq: Int, val start: Boolean, val captureUs: Long)
     data class Shape(val width: Int, val height: Int, val hotX: Int, val hotY: Int)
@@ -97,6 +107,7 @@ object Media {
         val bb = le(b)
         val codec = Codec.fromId(b[2].toInt() and 0xff) ?: return null
         var colorHdr: ColorHdr? = null
+        var timing: FrameTiming? = null
         var pos = HEADER
         while (pos + 2 <= hdrLen) {
             val extType = b[pos].toInt() and 0xff
@@ -114,6 +125,13 @@ object Media {
                     maxMasteringNits = bb.u16(valStart + 8),
                     sdrWhiteNits = bb.u16(valStart + 10),
                 )
+            } else if (extType == EXT_TIMING && extLen == 16 && timing == null) {
+                timing = FrameTiming(
+                    frameId = bb.getInt(valStart),
+                    encodeStartUs = bb.getInt(valStart + 4).toLong() and 0xffffffffL,
+                    encodeEndUs = bb.getInt(valStart + 8).toLong() and 0xffffffffL,
+                    sendUs = bb.getInt(valStart + 12).toLong() and 0xffffffffL,
+                )
             }
             pos = valStart + extLen
         }
@@ -125,6 +143,7 @@ object Media {
             height = bb.u16(10),
             captureUs = bb.getLong(16),
             colorHdr = colorHdr,
+            timing = timing,
         )
     }
 

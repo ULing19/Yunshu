@@ -9,10 +9,13 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
+import android.view.Choreographer
 import android.view.Surface
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
+import app.airhand.android.core.StageMetric
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 /** 一帧画面（`airhand_link` 的视频包去掉头），确认回调至多执行一次。 */
 class VideoPacket(
@@ -82,6 +85,16 @@ class VideoDecoder(
     private var pendingBytes = 0L
     private var decodeAvgNs = 0L
     private var receiveToDecodeAvgNs = 0L
+    private val decodeWindow = PercentileWindow()
+    private val recvToDecodeWindow = PercentileWindow()
+    private val presentWindow = PercentileWindow()
+    private val pendingPresent = LinkedHashMap<Long, Long>()
+    private var renderedCount = 0
+    private var renderedWindowStartNs = 0L
+    private var renderedFps: Float? = null
+    private var dropDecodeCount = 0
+    private var dropRenderExpiredCount = 0
+    private var choreographer: Choreographer? = null
     private data class FrameTiming(val receivedNs: Long, val queuedNs: Long)
     private val decoding = HashMap<Long, FrameTiming>()
     private val feedTask = Runnable { feed() }
@@ -248,6 +261,7 @@ class VideoDecoder(
     private fun discardBacklog() {
         // 帧间编码有依赖，清空积压后必须从关键帧继续。
         Log.w(TAG, "dropping stale video backlog: ${pending.size} waiting, ${decoding.size} in codec")
+        dropDecodeCount += pending.size + decoding.size
         pending.forEach { it.ack() }
         pending.clear()
         releaseCodec()
@@ -383,7 +397,15 @@ class VideoDecoder(
             try {
                 mc.setCallback(Callback(mc), handler)
                 mc.configure(f, s, null, 0)
-                mc.setOnFrameRenderedListener({ rendered, _, _ -> frameRendered(rendered) }, handler)
+                mc.setOnFrameRenderedListener(
+                    { rendered, presentationTimeUs, nanoTime ->
+                        frameRendered(rendered, presentationTimeUs, nanoTime)
+                    },
+                    handler,
+                )
+                if (choreographer == null) {
+                    choreographer = runCatching { Choreographer.getInstance() }.getOrNull()
+                }
                 mc.start()
                 codec = mc
                 config = Triple(p.codec, p.width, p.height)
@@ -412,8 +434,15 @@ class VideoDecoder(
         handler.removeCallbacks(feedTask)
         pendingBytes = 0
         decoding.clear()
+        pendingPresent.clear()
         decodeAvgNs = 0
         receiveToDecodeAvgNs = 0
+        decodeWindow.clear()
+        recvToDecodeWindow.clear()
+        presentWindow.clear()
+        renderedCount = 0
+        renderedWindowStartNs = 0L
+        renderedFps = null
         if (activeHdr) {
             activeHdr = false
             onHdrChanged(false)
@@ -430,21 +459,87 @@ class VideoDecoder(
         runCatching { mc.release() }
     }
 
-    private fun frameRendered(rendered: MediaCodec) {
-        if (rendered !== codec || frameReady) return
+    private fun frameRendered(rendered: MediaCodec, presentationTimeUs: Long = -1L, nanoTime: Long = 0L) {
+        if (rendered !== codec) return
+        val now = if (nanoTime > 0L) nanoTime else System.nanoTime()
+        if (presentationTimeUs >= 0L) {
+            val decodeOutNs = pendingPresent.remove(presentationTimeUs)
+            if (decodeOutNs != null && now >= decodeOutNs) {
+                val presentMs = (now - decodeOutNs) / 1_000_000f
+                if (presentMs <= 500f) presentWindow.push(presentMs)
+            }
+            if (renderedWindowStartNs == 0L) renderedWindowStartNs = now
+            renderedCount++
+            val elapsedNs = now - renderedWindowStartNs
+            if (elapsedNs >= 1_000_000_000L) {
+                renderedFps = renderedCount * 1_000_000_000f / elapsedNs
+                renderedCount = 0
+                renderedWindowStartNs = now
+            }
+        }
+        if (frameReady) return
         frameReady = true
         onFrameReady(true)
+    }
+
+    private fun recordPendingPresent(ptsUs: Long, decodeOutNs: Long) {
+        if (pendingPresent.size >= 32) {
+            val oldest = pendingPresent.keys.firstOrNull()
+            if (oldest != null) pendingPresent.remove(oldest)
+        }
+        pendingPresent[ptsUs] = decodeOutNs
+    }
+
+    private fun publishDecoderStats(force: Boolean = false) {
+        val a = active ?: return
+        val at = SystemClock.elapsedRealtime()
+        if (!force && at - statsAt < STATS_EVERY_MS) return
+        statsAt = at
+        val decSummary = decodeWindow.summary()
+        val r2dSummary = recvToDecodeWindow.summary()
+        val presentSummary = presentWindow.summary()
+        val dropDec = dropDecodeCount
+        val dropExp = dropRenderExpiredCount
+        dropDecodeCount = 0
+        dropRenderExpiredCount = 0
+        onStats(
+            a.copy(
+                decodeMs = if (decodeAvgNs > 0L) decodeAvgNs / 1_000_000f else null,
+                receiveToDecodeMs = if (receiveToDecodeAvgNs > 0L) receiveToDecodeAvgNs / 1_000_000f else null,
+                decodeP50Ms = decSummary?.p50,
+                decodeP95Ms = decSummary?.p95,
+                recvToDecodeP50Ms = r2dSummary?.p50,
+                recvToDecodeP95Ms = r2dSummary?.p95,
+                presentP50Ms = presentSummary?.p50,
+                presentP95Ms = presentSummary?.p95,
+                renderedFps = renderedFps,
+                dropDecode = dropDec,
+                dropRenderExpired = dropExp,
+            ),
+        )
     }
 
     private inner class Callback(private val mc: MediaCodec) : MediaCodec.Callback() {
         private var submittedFirstFrame = false
         private var nextOutput: Int? = null
-        private val renderLatest = Runnable {
-            val index = nextOutput ?: return@Runnable
+        private var nextOutputPtsUs: Long = 0L
+        private var nextOutputDecodeNs: Long = 0L
+        private var vsyncPosted = false
+        private val renderLatest = Runnable { releaseLatest(System.nanoTime()) }
+        private val vsyncCallback = Choreographer.FrameCallback { frameTimeNanos ->
+            vsyncPosted = false
+            releaseLatest(frameTimeNanos)
+        }
+
+        private fun releaseLatest(presentTimestampNs: Long) {
+            val index = nextOutput ?: return
+            val ptsUs = nextOutputPtsUs
+            val decodeOutNs = nextOutputDecodeNs
             nextOutput = null
-            if (mc !== codec) return@Runnable
+            if (mc !== codec) return
             try {
-                mc.releaseOutputBuffer(index, System.nanoTime())
+                recordPendingPresent(ptsUs, decodeOutNs)
+                mc.releaseOutputBuffer(index, presentTimestampNs)
             } catch (e: Exception) {
                 Log.w(TAG, "releaseOutputBuffer: $e")
                 fail("render: $e")
@@ -465,28 +560,42 @@ class VideoDecoder(
                     (info.size > 0 || info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0)
                 if (render) {
                     decoding.remove(info.presentationTimeUs)?.let { timing ->
-                        decodeAvgNs = average(decodeAvgNs, now - timing.queuedNs)
-                        receiveToDecodeAvgNs = average(receiveToDecodeAvgNs, now - timing.receivedNs)
-                        val a = active
-                        val at = SystemClock.elapsedRealtime()
-                        if (a != null && at - statsAt >= STATS_EVERY_MS) {
-                            statsAt = at
-                            onStats(a.copy(
-                                decodeMs = decodeAvgNs / 1_000_000f,
-                                receiveToDecodeMs = receiveToDecodeAvgNs / 1_000_000f,
-                            ))
-                        }
+                        val decNs = (now - timing.queuedNs).coerceAtLeast(0L)
+                        val r2dNs = (now - timing.receivedNs).coerceAtLeast(0L)
+                        decodeAvgNs = average(decodeAvgNs, decNs)
+                        receiveToDecodeAvgNs = average(receiveToDecodeAvgNs, r2dNs)
+                        decodeWindow.push(decNs / 1_000_000f)
+                        recvToDecodeWindow.push(r2dNs / 1_000_000f)
+                        publishDecoderStats()
                     }
                     val previous = nextOutput
-                    if (previous != null) codec.releaseOutputBuffer(previous, false)
+                    if (previous != null) {
+                        dropRenderExpiredCount++
+                        codec.releaseOutputBuffer(previous, false)
+                    }
                     if (frameReady && !sync.enabled) {
-                        // 网络补发或解码恢复时可能连续出帧，只提交最新的画面。
+                        // 网络补发或解码恢复时可能连续出帧，仅保留最新一帧并在下一个 Choreographer vsync 提交渲染
                         nextOutput = index
-                        if (previous == null) handler.post(renderLatest)
+                        nextOutputPtsUs = info.presentationTimeUs
+                        nextOutputDecodeNs = now
+                        val ch = choreographer
+                        if (ch != null) {
+                            if (!vsyncPosted) {
+                                vsyncPosted = true
+                                ch.postFrameCallback(vsyncCallback)
+                            }
+                        } else if (previous == null) {
+                            handler.post(renderLatest)
+                        }
                     } else {
                         nextOutput = null
                         handler.removeCallbacks(renderLatest)
+                        if (vsyncPosted) {
+                            vsyncPosted = false
+                            choreographer?.removeFrameCallback(vsyncCallback)
+                        }
                         val presentAt = if (frameReady) sync.renderTimeNs(info.presentationTimeUs, now) else now
+                        recordPendingPresent(info.presentationTimeUs, now)
                         codec.releaseOutputBuffer(index, presentAt)
                     }
                 } else {
@@ -591,6 +700,42 @@ class VideoDecoder(
         fun isHardware(i: MediaCodecInfo): Boolean =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) i.isHardwareAccelerated
             else !i.name.startsWith("OMX.google.") && !i.name.startsWith("c2.android.")
+    }
+}
+
+/** 滑动窗口分位数计算器（最近 [cap] 个样本，精确输出 P50 / P95）。 */
+internal class PercentileWindow(private val cap: Int = 120) {
+    private val ring = FloatArray(cap.coerceAtLeast(1))
+    private var size = 0
+    private var head = 0
+
+    fun push(value: Float) {
+        if (!value.isFinite() || value < 0f) return
+        ring[head] = value
+        head = (head + 1) % ring.size
+        if (size < ring.size) size++
+    }
+
+    fun clear() {
+        size = 0
+        head = 0
+    }
+
+    fun summary(): StageMetric? {
+        if (size == 0) return null
+        val sorted = FloatArray(size)
+        for (i in 0 until size) sorted[i] = ring[i]
+        sorted.sort()
+        return StageMetric(
+            p50 = percentile(sorted, 0.50f),
+            p95 = percentile(sorted, 0.95f),
+        )
+    }
+
+    private fun percentile(sorted: FloatArray, q: Float): Float {
+        if (sorted.size == 1) return sorted[0]
+        val idx = ((sorted.size - 1) * q).roundToInt().coerceIn(0, sorted.lastIndex)
+        return sorted[idx]
     }
 }
 

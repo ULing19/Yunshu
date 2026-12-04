@@ -102,7 +102,10 @@ fn signal_and_handshake_layout() {
 
 #[test]
 fn session_messages_layout() {
-    golden(HostDatagram::Pong { t: 99 }, "8200811863");
+    golden(
+        HostDatagram::Pong { t: 99, host_us: 0 },
+        "8200811863",
+    );
     golden(HostDatagram::Probe { t: 7 }, "82018107");
     golden(ControllerDatagram::Ping { t: 5 }, "82008105");
     golden(ControllerDatagram::Echo { t: 7 }, "82028107");
@@ -242,6 +245,7 @@ fn the_reference_extension_keeps_its_wire_encoding() {
         capture_us: 1,
         reference: Some(0x0f),
         color: None,
+        timing: None,
     };
     assert_eq!(
         hex(&h.encode()),
@@ -277,6 +281,7 @@ fn multi_display_formats_keep_their_wire_encoding() {
         capture_us: 1,
         reference: None,
         color: None,
+        timing: None,
     };
     assert_eq!(
         hex(&v.encode()),

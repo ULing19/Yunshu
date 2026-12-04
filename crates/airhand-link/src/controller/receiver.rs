@@ -28,17 +28,18 @@ use crate::transport::{next_msg, open_datagram};
 pub enum FromHost {
     /// 控制通道、大块通道上的消息
     Control(HostMsg),
-    /// 回应 Ping（`HostDatagram::Pong`）：`t` 是 Ping 里的时刻
-    Pong(u64),
+    /// 回应 Ping（`HostDatagram::Pong`）：`t` 是 Ping 里的时刻，`host_us` 是被控端收到 Ping 时的单调时钟（0 表示旧端）
+    Pong { t: u64, host_us: u64 },
     /// 键鼠数据报离散事件累积确认（`HostDatagram::InputAck`）
     InputAck(u32),
     /// 第 `stream` 路的画面包（`airhand_proto::media` 格式：头 + 码流），解得了，原样交给界面。`arrived`：开始从网络上
     /// 到达的时刻（控制端的时钟，微秒，见 [`crate::wire::read_packet_timed`]），确认时带给被控端（见 `ControllerDatagram::Ack`）。
-    /// `direct`：从直连来的
+    /// `recv_complete_us`：整帧收完/重组完成的控制端时刻（微秒）；`direct`：从直连来的
     Video {
         stream: u8,
         packet: Vec<u8>,
         arrived: u64,
+        recv_complete_us: u64,
         direct: bool,
     },
     /// 第几路画面上别的事：解不了的帧、等不到的帧、要关键帧（见 [`crate::merge::Video`]）
@@ -134,7 +135,9 @@ impl HostReceiver {
                 }
                 d = self.datagrams.0.recv(), if self.datagrams_open => match d {
                     Some((via, d)) => match open_datagram(&mut self.datagrams.1, &d) {
-                        Some(HostDatagram::Pong { t }) => return Ok(FromHost::Pong(t)),
+                        Some(HostDatagram::Pong { t, host_us }) => {
+                            return Ok(FromHost::Pong { t, host_us });
+                        }
                         Some(HostDatagram::InputAck { ack_seq }) => {
                             return Ok(FromHost::InputAck(ack_seq));
                         }
@@ -167,6 +170,7 @@ impl HostReceiver {
                                 stream,
                                 packet: f.data,
                                 arrived: f.arrived,
+                                recv_complete_us: f.recv_complete_us,
                                 direct: f.direct,
                             });
                         }

@@ -13,9 +13,9 @@ use airhand_proto::SessionLane;
 use airhand_proto::datagram;
 use airhand_proto::fec_dgram;
 use airhand_proto::handshake::SEAL_OVERHEAD;
-use airhand_proto::media::VideoHeader;
+use airhand_proto::media::{self, VideoHeader};
 use anyhow::{Context, Result};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use quinn::{SendDatagramError, SendStream};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -241,6 +241,22 @@ async fn write_frames(
             .get(4..)
             .and_then(VideoHeader::decode_any)
             .context("not a video packet")?;
+        // 发送前原地回填 EXT_TIMING 的 send_us（相对 capture_us 的微秒偏移），零额外拷贝（独占 Bytes 时）
+        let frame = if h.timing.is_some() {
+            let send_delta = crate::clock::now_us()
+                .saturating_sub(h.capture_us)
+                .min(u32::MAX as u64) as u32;
+            let mut buf = match frame.try_into_mut() {
+                Ok(m) => m,
+                Err(shared) => BytesMut::from(&shared[..]),
+            };
+            if buf.len() > 4 {
+                media::patch_timing_send_us(&mut buf[4..], send_delta);
+            }
+            buf.freeze()
+        } else {
+            frame
+        };
         let seq = h.seq;
         if let Some(conn) = paths.media() {
             if fec_enabled {
@@ -368,6 +384,7 @@ mod tests {
             capture_us: 0,
             reference,
             color: None,
+            timing: None,
         };
         Bytes::from(media::frame(&h.encode(), &[&vec![seq as u8; size]]))
     }

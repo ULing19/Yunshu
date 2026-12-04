@@ -212,6 +212,8 @@ pub struct Signal {
     pub endpoint: Endpoint,
     /// 从这个 socket 发打洞包
     pub punch: Punch,
+    /// 当前连接使用的本地网卡名称（如果能识别）
+    pub nic: Option<String>,
 }
 
 /// 数据报的发送缓冲（见 [`transport_config`]），直连也一样
@@ -526,6 +528,23 @@ async fn handshake(
         }
         .into());
     }
+    let nic = {
+        #[cfg(windows)]
+        let explicit = cfg.network_interface.clone();
+        #[cfg(not(windows))]
+        let explicit: Option<String> = None;
+        match explicit {
+            Some(name) if !name.is_empty() => Some(name),
+            _ => {
+                let local = endpoint.local_addr().ok();
+                let peer = conn.remote_address();
+                tokio::task::spawn_blocking(move || detect_active_nic(local, peer))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        }
+    };
     Ok(Signal {
         conn,
         send,
@@ -533,7 +552,33 @@ async fn handshake(
         file_limit: resp.file_limit,
         endpoint,
         punch,
+        nic,
     })
+}
+
+/// 根据已连接的对端地址或本地绑定地址，解析当前生效的本地网卡名（供 HUD 与排障展示）。
+fn detect_active_nic(local: Option<SocketAddr>, peer: SocketAddr) -> Option<String> {
+    let mut ip = local.map(|a| a.ip()).filter(|ip| !ip.is_unspecified());
+    if ip.is_none() {
+        let bind = if peer.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
+        if let Ok(sock) = std::net::UdpSocket::bind(bind)
+            && sock.connect(peer).is_ok()
+            && let Ok(addr) = sock.local_addr()
+            && !addr.ip().is_unspecified()
+        {
+            ip = Some(addr.ip());
+        }
+    }
+    let ip = ip?;
+    let ifaces = if_addrs::get_if_addrs().ok()?;
+    ifaces
+        .into_iter()
+        .find(|i| i.ip() == ip)
+        .map(|i| i.name)
 }
 
 /// 证书固定校验器：只比较叶子证书的 SHA-256 指纹，但仍然校验 TLS 1.3 握手签名。

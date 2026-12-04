@@ -468,7 +468,12 @@ impl HostStreams {
         let datagrams = DatagramSender::new(session_id, paths.clone(), secured.datagrams.sealer);
         let pong = datagrams.clone();
         let input_ack = datagrams.clone();
-        let express = Express::new(move |t| pong.send(&HostDatagram::Pong { t }))
+        let express = Express::new(move |t| {
+            pong.send(&HostDatagram::Pong {
+                t,
+                host_us: crate::clock::now_us(),
+            })
+        })
             .with_input_ack(move |ack_seq| input_ack.send(&HostDatagram::InputAck { ack_seq }))
             .with_frames(frames)
             .with_raw_loss(raw_loss);

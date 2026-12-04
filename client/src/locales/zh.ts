@@ -278,6 +278,12 @@ export default {
   "session.attempt": "第 {n} 次尝试",
   "session.noClipboard": "本机剪贴板没有文本",
   "session.typed": "已键入 {n} 个字符",
+  "hud.toggle": "点击展开详细端到端耗时统计（P50 / P95）",
+  "hud.title": "端到端管线统计（P50 / P95）",
+  "hud.link": "链路",
+  "hud.bitrate": "码率",
+  "hud.fps": "帧率",
+  "hud.drops": "丢帧",
 
   // 声音 / 音画同步提示
   "audio.muted": "已静音，被控端停止采集声音",

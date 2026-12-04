@@ -244,6 +244,7 @@ mod tests {
             capture_us: 0,
             reference: None,
             color: None,
+            timing: None,
         }
         .encode();
         let plain =

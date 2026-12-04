@@ -64,6 +64,7 @@ mod link;
 mod queue;
 mod receiver;
 mod session;
+mod stats;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -99,6 +100,7 @@ use crate::{Problem, ServerState};
 pub use link::{Established, establish};
 pub use receiver::{FromHost, HostReceiver};
 pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
+pub use stats::{PipelineTimingStats, StageMetric};
 
 /// 桌面版检查本机剪贴板变化的间隔
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
@@ -315,6 +317,8 @@ struct Live {
     pending: Pending,
     /// 一次粘贴经中转最多传多少（服务器在版本握手里说的，见 `airhand_proto::files`）
     file_limit: Option<u64>,
+    /// 本机当前用于信令/传输的网卡名称
+    nic: Option<String>,
 }
 
 struct SessionHandle {
@@ -572,6 +576,7 @@ impl ControllerService {
             mic: (grant.session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
             remote: remote.clone(),
+            nic: live.nic.clone(),
         };
         let registration = link.registration;
         let inner = self.inner.clone();
@@ -913,6 +918,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         tx,
         pending: pending.clone(),
         file_limit: sig.file_limit,
+        nic: sig.nic.clone(),
     });
     report(ServerState::Connected);
     info!("controller connected to the server");

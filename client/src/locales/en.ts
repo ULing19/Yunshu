@@ -269,6 +269,12 @@ const en: Record<MsgKey, Msg> = {
   "session.attempt": "Attempt {n}",
   "session.noClipboard": "No text on the local clipboard",
   "session.typed": (p) => `Typed ${p.n} ${plural(p.n, "character", "characters")}`,
+  "hud.toggle": "Click to toggle detailed pipeline stats (P50 / P95)",
+  "hud.title": "Pipeline Stats (P50 / P95)",
+  "hud.link": "Link",
+  "hud.bitrate": "Bitrate",
+  "hud.fps": "FPS",
+  "hud.drops": "Drops",
 
   "audio.muted": "Muted. The remote computer stopped capturing sound",
   "audio.jitter": "Jitter buffer {ms} ms",

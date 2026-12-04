@@ -99,7 +99,7 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
+type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions" | "hud";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -262,30 +262,84 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {fmtCode(s.code)}
           </span>
 
-          <div className="addr-stats">
-            {live ? (
-              <>
-                <span>{Math.round(st.fps)} fps</span>
-                <span>{fmtKbps(st.kbps)}</span>
-                <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
-                {st.width > 0 && (
-                  <span className="muted" title={t("session.pathTitle")}>
-                    {st.direct ? t("session.direct") : t("session.relayed")}
-                  </span>
-                )}
-                {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
-                  <span className="muted" title={t("session.syncTitle")}>
-                    {t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}
-                  </span>
-                )}
-                {st.width > 0 && (
-                  <span className="muted stat-res">
-                    {st.width}×{st.height}
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="muted">{sessionStateText(s)}</span>
+          <div className="menu-anchor">
+            <div
+              className="addr-stats"
+              role={live ? "button" : undefined}
+              tabIndex={live ? 0 : undefined}
+              title={live ? t("hud.toggle") : undefined}
+              style={live ? { cursor: "pointer" } : undefined}
+              onClick={() => {
+                if (live) toggleMenu("hud");
+              }}
+            >
+              {live ? (
+                <>
+                  <span>{Math.round(st.fps)} fps</span>
+                  <span>{fmtKbps(st.kbps)}</span>
+                  <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
+                  {st.width > 0 && (
+                    <span className="muted" title={t("session.pathTitle")}>
+                      {st.direct ? t("session.direct") : t("session.relayed")}
+                    </span>
+                  )}
+                  {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
+                    <span className="muted" title={t("session.syncTitle")}>
+                      {t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}
+                    </span>
+                  )}
+                  {st.width > 0 && (
+                    <span className="muted stat-res">
+                      {st.width}×{st.height}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="muted">{sessionStateText(s)}</span>
+              )}
+            </div>
+            {menu === "hud" && live && (
+              <Dropdown onClose={closeMenu} className="audio-menu">
+                <div className="dd-foot" style={{ fontFamily: "monospace", fontSize: 12, lineHeight: 1.6 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("hud.title")}</div>
+                  <div>
+                    {t("hud.link")}: {st.direct ? t("session.direct") : t("session.relayed")}
+                    {st.nic ? ` · ${st.nic}` : ""}
+                    {st.hostNic ? ` → ${st.hostNic}` : ""}
+                  </div>
+                  <div>
+                    {t("hud.bitrate")}: {fmtKbps(st.kbps)} / {fmtKbps(st.targetKbps ?? s.settings.bitrateKbps)}
+                    {st.encoderKbps != null ? ` (enc ${fmtKbps(st.encoderKbps)})` : ""}
+                  </div>
+                  <div>
+                    {t("hud.fps")}: {st.fps.toFixed(1)} / {st.targetFps ?? s.settings.fps}
+                    {st.hostFps != null ? ` (host ${st.hostFps.toFixed(1)})` : ""}
+                  </div>
+                  <div>
+                    {t("hud.drops")}: cap {st.dropCapture} · net {st.dropNet}
+                  </div>
+                  {st.stages && (
+                    <>
+                      <div className="dd-sep" />
+                      <div>
+                        cap: {st.stages.captureMs.p50.toFixed(1)} / {st.stages.captureMs.p95.toFixed(1)} ms
+                      </div>
+                      <div>
+                        enc: {st.stages.encodeMs.p50.toFixed(1)} / {st.stages.encodeMs.p95.toFixed(1)} ms
+                      </div>
+                      <div>
+                        snd: {st.stages.sendMs.p50.toFixed(1)} / {st.stages.sendMs.p95.toFixed(1)} ms
+                      </div>
+                      {st.stages.netMs && (
+                        <div>
+                          net: {st.stages.netMs.p50.toFixed(1)} / {st.stages.netMs.p95.toFixed(1)} ms
+                        </div>
+                      )}
+                      <div>dec: {st.decodeMs.toFixed(1)} ms</div>
+                    </>
+                  )}
+                </div>
+              </Dropdown>
             )}
           </div>
           {s.encoder && live && (
