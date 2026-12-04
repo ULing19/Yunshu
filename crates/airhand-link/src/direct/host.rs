@@ -331,7 +331,8 @@ pub(super) async fn punch_and_accept(
     let (mut arrived, _expecting) = hub.expect(controller_cert);
     let host_cert = hub.cert.fingerprint;
     let peer_pubs = birthday::target_public_v4s(addrs, birthday_cfg.allow_non_public);
-    let birthday_delay = if hard_symmetric {
+    let peer_hard_sym = super::stun::looks_hard_symmetric(addrs);
+    let birthday_delay = if hard_symmetric || peer_hard_sym {
         BIRTHDAY_DELAY_HARD_NAT
     } else {
         BIRTHDAY_DELAY_NORMAL

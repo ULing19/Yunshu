@@ -904,6 +904,10 @@ class RemoteSession(
         if (r.contains("\"err\"")) Log.w(TAG, "${cmd.optString("cmd")} failed: $r")
     }
 
+    fun setDisplayMaxHz(hz: Float) {
+        decoder.setDisplayMaxHz(hz)
+    }
+
     fun setSurface(surface: Surface?) {
         decoder.setTargetFps(if (background) 0 else quality.value.fps)
         decoder.setSurface(surface)

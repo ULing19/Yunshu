@@ -72,6 +72,7 @@ class VideoDecoder(
     private var config: Triple<Codec, Int, Int>? = null
     private var activeHdr = false
     private var targetFps = 0
+    private var displayMaxHz = 0f
     private var activeCallback: Callback? = null
     private var activeCsdHash = 0
     private var activeLowLatency = false
@@ -108,7 +109,7 @@ class VideoDecoder(
         handler.post { feed() }
     }
 
-    /** 告诉 Surface 目标帧率，让高刷屏（90/120/144Hz）切换到匹配刷新率，避免动态刷新率锁在 60Hz */
+    /** 告诉 Surface 目标帧率，同时绝不把 120/144Hz 高刷屏强行降频锁到 60Hz */
     fun setTargetFps(fps: Int) {
         handler.post {
             if (targetFps == fps) return@post
@@ -117,19 +118,35 @@ class VideoDecoder(
         }
     }
 
+    /** 记录本机屏幕支持的最高刷新率（如 144Hz），让 Surface 投票维持高刷以缩短 VSync 呈像延迟 */
+    fun setDisplayMaxHz(hz: Float) {
+        handler.post {
+            if (hz <= 0f || displayMaxHz == hz) return@post
+            displayMaxHz = hz
+            surface?.let { applySurfaceFrameRate(it, targetFps) }
+        }
+    }
+
     private fun applySurfaceFrameRate(s: Surface, fps: Int) {
-        if (fps <= 0) return
+        // 严禁把 60fps 视频流用 CHANGE_FRAME_RATE_ALWAYS 强行把 120/144Hz 屏幕降频到 60Hz：
+        // 优先向 SurfaceFlinger 投票本机最高刷新率（或至少 max(fps, 120)），把 VSync 等待从 16.7ms 压到 6.9~8.3ms。
+        val voteHz = when {
+            displayMaxHz >= 90f -> maxOf(displayMaxHz, fps.toFloat())
+            fps > 0 -> maxOf(fps.toFloat(), 120f)
+            else -> return
+        }
+        val strategy = if (displayMaxHz >= 90f) {
+            Surface.CHANGE_FRAME_RATE_ALWAYS
+        } else {
+            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
-                s.setFrameRate(
-                    fps.toFloat(),
-                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                    Surface.CHANGE_FRAME_RATE_ALWAYS,
-                )
+                s.setFrameRate(voteHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, strategy)
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
-                s.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                s.setFrameRate(voteHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
             }
         }
     }
@@ -252,8 +269,9 @@ class VideoDecoder(
         pendingBytes += p.length
         if (sync.enabled) {
             sync.onVideo(p.ptsUs, now, decodeAvgNs)
+            // 音画同步模式下主动等待播放时钟：入队即确认，避免被误判为网络拥塞
+            p.ack()
         }
-        p.ack()
         feed()
     }
 
@@ -533,12 +551,30 @@ class VideoDecoder(
                 renderedWindowStartNs = now
             }
         }
-        if (frameReady) return
+        if (frameReady) {
+            activeCallback?.onSlotFreed()
+            return
+        }
         frameReady = true
         onFrameReady(true)
+        activeCallback?.onSlotFreed()
+    }
+
+    private fun pruneStalePresent(nowNs: Long) {
+        if (pendingPresent.isEmpty()) return
+        val it = pendingPresent.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (nowNs - e.value > PRESENT_STALE_NS) {
+                it.remove()
+            } else {
+                break
+            }
+        }
     }
 
     private fun recordPendingPresent(ptsUs: Long, decodeOutNs: Long) {
+        pruneStalePresent(decodeOutNs)
         if (pendingPresent.size >= 32) {
             val oldest = pendingPresent.keys.firstOrNull()
             if (oldest != null) pendingPresent.remove(oldest)
@@ -580,11 +616,12 @@ class VideoDecoder(
         private var nextOutput: Int? = null
         private var nextOutputPtsUs: Long = 0L
         private var nextOutputDecodeNs: Long = 0L
+        private var nextOutputSyncPresentNs: Long = 0L
         private var vsyncPosted = false
-        private val renderLatest = Runnable { releaseLatest(System.nanoTime()) }
-        private val vsyncCallback = Choreographer.FrameCallback { frameTimeNanos ->
+        private val renderLatest = Runnable { releaseLatest(useImmediate = !sync.enabled) }
+        private val vsyncCallback = Choreographer.FrameCallback {
             vsyncPosted = false
-            releaseLatest(frameTimeNanos)
+            releaseLatest(useImmediate = !sync.enabled)
         }
 
         fun resetOutput() {
@@ -600,18 +637,52 @@ class VideoDecoder(
             }
         }
 
-        private fun releaseLatest(presentTimestampNs: Long) {
+        /** SurfaceFlinger 消费完一帧释放出 BLASTBufferQueue 槽位时，立即把挂起的最新帧送上屏 */
+        fun onSlotFreed() {
+            if (nextOutput == null || mc !== codec) return
+            val now = System.nanoTime()
+            pruneStalePresent(now)
+            val limit = if (sync.enabled) MAX_SYNC_RENDER_INFLIGHT else MAX_RENDER_INFLIGHT
+            if (pendingPresent.size < limit) {
+                releaseLatest(useImmediate = !sync.enabled)
+            }
+        }
+
+        private fun releaseLatest(useImmediate: Boolean) {
             val index = nextOutput ?: return
             val ptsUs = nextOutputPtsUs
             val decodeOutNs = nextOutputDecodeNs
+            val syncPresentNs = nextOutputSyncPresentNs
             nextOutput = null
+            handler.removeCallbacks(renderLatest)
+            if (vsyncPosted) {
+                vsyncPosted = false
+                choreographer?.removeFrameCallback(vsyncCallback)
+            }
             if (mc !== codec) return
             try {
                 recordPendingPresent(ptsUs, decodeOutNs)
-                mc.releaseOutputBuffer(index, presentTimestampNs)
+                if (useImmediate) {
+                    mc.releaseOutputBuffer(index, true)
+                } else {
+                    mc.releaseOutputBuffer(index, syncPresentNs)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "releaseOutputBuffer: $e")
                 fail("render: $e")
+            }
+        }
+
+        private fun schedulePendingRelease() {
+            val ch = choreographer
+            if (ch != null) {
+                if (!vsyncPosted) {
+                    vsyncPosted = true
+                    ch.postFrameCallback(vsyncCallback)
+                }
+            } else {
+                handler.removeCallbacks(renderLatest)
+                handler.post(renderLatest)
             }
         }
 
@@ -647,35 +718,34 @@ class VideoDecoder(
                             }
                         }
                     }
+                    pruneStalePresent(now)
                     val previous = nextOutput
                     if (previous != null) {
                         dropRenderExpiredCount++
                         codec.releaseOutputBuffer(previous, false)
+                        nextOutput = null
                     }
-                    if (frameReady && !sync.enabled) {
-                        // 网络补发或解码恢复时可能连续出帧，仅保留最新一帧并在下一个 Choreographer vsync 提交渲染
+                    val limit = if (sync.enabled) MAX_SYNC_RENDER_INFLIGHT else MAX_RENDER_INFLIGHT
+                    if (!frameReady) {
+                        // 首帧立刻上屏，零等待
+                        recordPendingPresent(info.presentationTimeUs, now)
+                        codec.releaseOutputBuffer(index, true)
+                    } else if (pendingPresent.size < limit) {
+                        // BLASTBufferQueue 有余量：低延迟模式立刻直投当前最近一次 VSync（不再多等一帧 Choreographer）
+                        recordPendingPresent(info.presentationTimeUs, now)
+                        if (sync.enabled) {
+                            codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
+                        } else {
+                            codec.releaseOutputBuffer(index, true)
+                        }
+                    } else {
+                        // BLASTBufferQueue 已接近上限：只保留最新一帧，绝不刷爆 6 帧队列导致 +100ms 堆积；
+                        // 一旦 frameRendered 释放槽位或下一 VSync 到来立即呈像
                         nextOutput = index
                         nextOutputPtsUs = info.presentationTimeUs
                         nextOutputDecodeNs = now
-                        val ch = choreographer
-                        if (ch != null) {
-                            if (!vsyncPosted) {
-                                vsyncPosted = true
-                                ch.postFrameCallback(vsyncCallback)
-                            }
-                        } else if (previous == null) {
-                            handler.post(renderLatest)
-                        }
-                    } else {
-                        nextOutput = null
-                        handler.removeCallbacks(renderLatest)
-                        if (vsyncPosted) {
-                            vsyncPosted = false
-                            choreographer?.removeFrameCallback(vsyncCallback)
-                        }
-                        val presentAt = if (frameReady) sync.renderTimeNs(info.presentationTimeUs, now) else now
-                        recordPendingPresent(info.presentationTimeUs, now)
-                        codec.releaseOutputBuffer(index, presentAt)
+                        nextOutputSyncPresentNs = if (sync.enabled) sync.renderTimeNs(info.presentationTimeUs, now) else now
+                        schedulePendingRelease()
                     }
                 } else {
                     codec.releaseOutputBuffer(index, false)
@@ -712,6 +782,12 @@ class VideoDecoder(
     companion object {
         private const val TAG = "airhand"
         private const val MAX_PENDING_BYTES = 64 * 1024 * 1024
+        /** 低延迟模式 BLASTBufferQueue 最大允许在途呈像帧数（远低于系统 6 帧硬上限，彻底杜绝堆积报错） */
+        private const val MAX_RENDER_INFLIGHT = 2
+        /** 音画同步模式最大允许在途呈像帧数（防止突发刷爆 BLASTBufferQueue） */
+        private const val MAX_SYNC_RENDER_INFLIGHT = 3
+        /** 若个别机型偶发丢失 OnFrameRendered 回调，超过该时长自动回收在途计数防止假阻塞 */
+        private const val PRESENT_STALE_NS = 120_000_000L
 
         /** [onStats] 最多多久报一次 */
         private const val STATS_EVERY_MS = 500L
@@ -830,17 +906,17 @@ internal class PercentileWindow(private val cap: Int = 120) {
 }
 
 /**
- * 低延迟模式严格压缩解码端排队深度（总在途 <= 2 帧：1 帧硬件解码 + 最多 1 帧待送编，第 3 帧触发陈旧积压清理；
- * 过期时间收敛到 2 帧周期 [25ms, 67ms]）。开启音画同步时保留原有同步等待窗口。
+ * 低延迟模式严格压缩解码端排队深度（单次硬件解码在途 <= 3 帧、总在途预算 <= 80ms / 4~10 帧，
+ * 过期时间收敛到 [75ms, 160ms]），消除弱网抖动后的帧堆积。开启音画同步时保留同步等待窗口。
  */
 internal object DecoderQueueBudget {
     const val MAX_DECODING = 12
-    const val MAX_LOW_LATENCY_DECODING = 6
+    const val MAX_LOW_LATENCY_DECODING = 3
     private const val MAX_SYNC_PENDING = 120
 
     fun maxLowLatencyInflight(targetFps: Int): Int {
         val fps = targetFps.coerceAtLeast(30)
-        return ((fps * 180L + 999L) / 1000L).toInt().coerceIn(6, 30)
+        return ((fps * 80L + 999L) / 1000L).toInt().coerceIn(4, 10)
     }
 
     fun isFull(pending: Int, decoding: Int, syncEnabled: Boolean, targetFps: Int): Boolean =
@@ -849,7 +925,7 @@ internal object DecoderQueueBudget {
 
     fun isExpired(ageNs: Long, targetFps: Int): Boolean {
         val fps = targetFps.coerceAtLeast(1)
-        val budgetNs = (4_000_000_000L / fps).coerceIn(150_000_000L, 250_000_000L)
+        val budgetNs = (2_500_000_000L / fps).coerceIn(75_000_000L, 160_000_000L)
         return ageNs >= budgetNs
     }
 }

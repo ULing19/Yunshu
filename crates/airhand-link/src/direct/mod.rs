@@ -119,7 +119,7 @@ pub(crate) async fn candidates(
         let stun = if is_loopback {
             stun::ProbeResult::default()
         } else {
-            stun::probe(punch, endpoint, observed).await
+            stun::probe(punch, endpoint, observed, relay_addr).await
         };
         (stun, None, None)
     } else if is_loopback {
@@ -130,7 +130,7 @@ pub(crate) async fn candidates(
         )
     } else {
         tokio::join!(
-            stun::probe(punch, endpoint, observed),
+            stun::probe(punch, endpoint, observed, relay_addr),
             upnp::try_map_udp(local.port()),
             interfaces::enumerate(),
         )

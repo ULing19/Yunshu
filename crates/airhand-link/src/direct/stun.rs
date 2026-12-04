@@ -29,6 +29,18 @@ const STUN_SERVERS: &[(&str, u16)] = &[
     ("stun.nextcloud.com", 443),      // 双栈 UDP 443 端口（穿透拦截 3478 的校园网防火墙）
 ];
 
+/// 零 DNS 字面量 IP STUN 兜底表：当路由器/Clash/OpenWrt 开启 Fake-IP DNS（198.18.0.0/15）导致
+/// 全部域名 STUN 被劫持进代理时，直接按字面量 IP 探测真实宽带/运营商公网出口。
+const LITERAL_STUN_V4: &[([u8; 4], u16)] = &[
+    ([111, 8, 3, 78], 3478),     // stun.hitv.com
+    ([111, 206, 174, 3], 3478),  // stun.miwifi.com
+    ([106, 12, 251, 31], 3478),  // stun.chat.bilibili.com
+    ([162, 159, 207, 0], 3478),  // stun.cloudflare.com (Anycast)
+];
+
+/// 中转服务器同机部署 Tailscale DERP / STUN 时常用的标准 STUN 端口
+const RELAY_COLOCATED_STUN_PORT: u16 = 3478;
+
 const DNS_TIMEOUT: Duration = Duration::from_millis(800);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
 const RETRANSMIT_AT: Duration = Duration::from_millis(250);
@@ -162,18 +174,20 @@ fn decode_plain_mapped(val: &[u8]) -> Option<SocketAddr> {
     }
 }
 
-/// 通过连中转的同一个 QUIC UDP socket 并行执行双栈 STUN 探测并预测 NAT 候选
+/// 通过连中转的同一个 QUIC UDP socket 并行执行双栈 STUN 探测并预测 NAT 候选。
+/// 自动过滤代理 Fake-IP（198.18.0.0/15），并在域名解析被劫持时回退到零 DNS 字面量 IP 与中转同机 STUN（`relay_addr:3478`）。
 pub(super) async fn probe(
     punch: &Punch,
     endpoint: &Endpoint,
     observed: SocketAddr,
+    relay_addr: SocketAddr,
 ) -> ProbeResult {
     let allow_v6 = endpoint
         .local_addr()
         .map(|a| a.is_ipv6())
         .unwrap_or(false);
 
-    // 1. 并行解析所有国内双栈 STUN（限时 800ms，解析出一个 IPv4 和一个 IPv6 即可）
+    // 1. 并行解析所有国内双栈 STUN（限时 800ms），严格剔除 Fake-IP（198.18.0.0/15）与非公网地址
     let mut dns_tasks = JoinSet::new();
     for &(host, port) in STUN_SERVERS {
         dns_tasks.spawn(async move {
@@ -186,6 +200,9 @@ pub(super) async fn probe(
             if let Some(iter) = res {
                 for addr in iter {
                     let a = canonical(addr);
+                    if !is_usable_stun_target(a) {
+                        continue;
+                    }
                     if a.is_ipv4() && v4.is_none() {
                         v4 = Some(a);
                     } else if a.is_ipv6() && v6.is_none() {
@@ -202,10 +219,12 @@ pub(super) async fn probe(
 
     let mut targets = Vec::new();
     let mut has_v6_target = false;
+    let mut v4_targets = 0usize;
     while let Some(Ok((v4, v6))) = dns_tasks.join_next().await {
         if let Some(a) = v4
             && !targets.contains(&a)
         {
+            v4_targets += 1;
             targets.push(a);
         }
         if allow_v6
@@ -214,6 +233,30 @@ pub(super) async fn probe(
         {
             has_v6_target = true;
             targets.push(a);
+        }
+    }
+
+    // 中转服务器若同机跑 Tailscale DERP/STUN（UDP 3478），作为零 DNS 直连 STUN 观测点一并探测
+    let relay_stun = SocketAddr::new(canonical(relay_addr).ip(), RELAY_COLOCATED_STUN_PORT);
+    if is_usable_stun_target(relay_stun)
+        && (relay_stun.is_ipv4() || allow_v6)
+        && !targets.contains(&relay_stun)
+    {
+        if relay_stun.is_ipv4() {
+            v4_targets += 1;
+        } else {
+            has_v6_target = true;
+        }
+        targets.push(relay_stun);
+    }
+
+    // 若路由器/Clash Fake-IP 劫持了全部或大部分 STUN 域名，启用零 DNS 字面量 IP STUN 兜底
+    if v4_targets < 2 {
+        for &(octets, port) in LITERAL_STUN_V4 {
+            let a = SocketAddr::new(IpAddr::V4(Ipv4Addr::from(octets)), port);
+            if !targets.contains(&a) {
+                targets.push(a);
+            }
         }
     }
 
@@ -408,6 +451,42 @@ pub(super) fn classify_and_predict(mapped: &[SocketAddr], observed: SocketAddr) 
     out
 }
 
+pub(super) fn is_usable_stun_target(addr: SocketAddr) -> bool {
+    if addr.port() == 0 || !usable_ip(addr.ip()) {
+        return false;
+    }
+    match addr {
+        SocketAddr::V4(_) => is_public_v4(addr.ip()),
+        SocketAddr::V6(v6) => is_global_v6(*v6.ip()),
+    }
+}
+
+/// 从对端交换过来的候选列表中判断对端是否处于随机对称型 NAT（同公网 IPv4 观测到多个跳跃 >16 的端口），
+/// 以便本端同步提前在 400ms 启动 Stage 2 Birthday Paradox，消除两端 800ms 相位差。
+pub(super) fn looks_hard_symmetric(addrs: &[SocketAddr]) -> bool {
+    let mut ports_by_ip: BTreeMap<Ipv4Addr, BTreeSet<u16>> = BTreeMap::new();
+    for &addr in addrs {
+        if let SocketAddr::V4(v4) = canonical(addr)
+            && v4.port() != 0
+            && is_public_v4(IpAddr::V4(*v4.ip()))
+        {
+            ports_by_ip.entry(*v4.ip()).or_default().insert(v4.port());
+        }
+    }
+    ports_by_ip.values().any(|ports| {
+        if ports.len() < 2 {
+            return false;
+        }
+        let sorted: Vec<u16> = ports.iter().copied().collect();
+        let min_diff = sorted
+            .windows(2)
+            .filter_map(|w| w[1].checked_sub(w[0]).filter(|&d| d > 0))
+            .min()
+            .unwrap_or(0);
+        min_diff > 16
+    })
+}
+
 pub(super) fn is_global_v6(ip: Ipv6Addr) -> bool {
     let seg0 = ip.segments()[0];
     // 2000::/3 全球单播公网 IPv6
@@ -500,5 +579,35 @@ mod tests {
         ];
         let res3 = classify_and_predict(&hard, "198.51.100.9:41877".parse().unwrap());
         assert!(res3.hard_symmetric);
+    }
+
+    #[test]
+    fn filters_fake_ip_stun_targets_and_detects_peer_hard_symmetric() {
+        // Clash/OpenWrt Fake-IP (198.18.0.0/15) 与私网地址绝不能当作 STUN 目标
+        assert!(!is_usable_stun_target("198.18.12.95:3478".parse().unwrap()));
+        assert!(!is_usable_stun_target("198.19.0.1:3478".parse().unwrap()));
+        assert!(!is_usable_stun_target("192.168.3.1:3478".parse().unwrap()));
+        assert!(!is_usable_stun_target("100.112.145.42:3478".parse().unwrap()));
+        assert!(is_usable_stun_target("47.97.241.252:3478".parse().unwrap()));
+        assert!(is_usable_stun_target("111.8.3.78:3478".parse().unwrap()));
+        assert!(is_usable_stun_target(
+            "[2408:8441:608:3eb6::1]:3478".parse().unwrap()
+        ));
+
+        // 识别对端随机对称型 NAT4 候选（同公网 IPv4 端口跳跃 > 16），单端口 Cone / 顺序递增不误报
+        assert!(looks_hard_symmetric(&[
+            "211.90.237.92:44816".parse().unwrap(),
+            "211.90.237.92:31287".parse().unwrap(),
+            "211.90.237.92:51077".parse().unwrap(),
+            "10.111.82.27:48761".parse().unwrap(),
+        ]));
+        assert!(!looks_hard_symmetric(&[
+            "48.45.164.108:22653".parse().unwrap(),
+            "192.168.3.59:63499".parse().unwrap(),
+        ]));
+        assert!(!looks_hard_symmetric(&[
+            "198.51.100.34:40100".parse().unwrap(),
+            "198.51.100.34:40102".parse().unwrap(),
+        ]));
     }
 }

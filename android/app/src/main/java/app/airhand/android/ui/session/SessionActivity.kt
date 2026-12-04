@@ -227,6 +227,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 lp.preferredRefreshRate = best.refreshRate
                 window.attributes = lp
             }
+            session?.setDisplayMaxHz(best.refreshRate)
         }
     }
 

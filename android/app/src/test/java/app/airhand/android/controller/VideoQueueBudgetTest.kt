@@ -7,11 +7,11 @@ import org.junit.Test
 class VideoQueueBudgetTest {
     @Test
     fun capsPendingAndDecodingFramesAsOneQueue() {
-        // 30fps -> 6 帧, 60fps -> 11 帧, 120fps -> 22 帧
-        assertFalse(DecoderQueueBudget.isFull(pending = 3, decoding = 2, syncEnabled = false, targetFps = 30))
-        assertTrue(DecoderQueueBudget.isFull(pending = 4, decoding = 2, syncEnabled = false, targetFps = 30))
-        assertFalse(DecoderQueueBudget.isFull(pending = 15, decoding = 6, syncEnabled = false, targetFps = 120))
-        assertTrue(DecoderQueueBudget.isFull(pending = 16, decoding = 6, syncEnabled = false, targetFps = 120))
+        // 30fps -> 4 帧, 60fps -> 5 帧, 120fps -> 10 帧
+        assertFalse(DecoderQueueBudget.isFull(pending = 1, decoding = 2, syncEnabled = false, targetFps = 30))
+        assertTrue(DecoderQueueBudget.isFull(pending = 2, decoding = 2, syncEnabled = false, targetFps = 30))
+        assertFalse(DecoderQueueBudget.isFull(pending = 6, decoding = 3, syncEnabled = false, targetFps = 120))
+        assertTrue(DecoderQueueBudget.isFull(pending = 7, decoding = 3, syncEnabled = false, targetFps = 120))
     }
 
     @Test
@@ -23,16 +23,16 @@ class VideoQueueBudgetTest {
     @Test
     fun expiresRealtimeBacklogBasedOnFrameRate() {
         val ms = 1_000_000L
-        // 60fps / 120fps -> 下限 150ms
-        assertFalse(DecoderQueueBudget.isExpired(149 * ms, 120))
-        assertTrue(DecoderQueueBudget.isExpired(150 * ms, 120))
-        assertFalse(DecoderQueueBudget.isExpired(149 * ms, 60))
-        assertTrue(DecoderQueueBudget.isExpired(150 * ms, 60))
-        // 30fps -> 150ms
-        assertFalse(DecoderQueueBudget.isExpired(149 * ms, 30))
-        assertTrue(DecoderQueueBudget.isExpired(150 * ms, 30))
-        // 未知帧率 -> 250ms 上限
-        assertFalse(DecoderQueueBudget.isExpired(249 * ms, 0))
-        assertTrue(DecoderQueueBudget.isExpired(250 * ms, 0))
+        // 60fps / 120fps -> 下限 75ms
+        assertFalse(DecoderQueueBudget.isExpired(74 * ms, 120))
+        assertTrue(DecoderQueueBudget.isExpired(75 * ms, 120))
+        assertFalse(DecoderQueueBudget.isExpired(74 * ms, 60))
+        assertTrue(DecoderQueueBudget.isExpired(75 * ms, 60))
+        // 30fps -> 83ms (2500ms / 30)
+        assertFalse(DecoderQueueBudget.isExpired(83 * ms, 30))
+        assertTrue(DecoderQueueBudget.isExpired(84 * ms, 30))
+        // 未知帧率 -> 160ms 上限
+        assertFalse(DecoderQueueBudget.isExpired(159 * ms, 0))
+        assertTrue(DecoderQueueBudget.isExpired(160 * ms, 0))
     }
 }
