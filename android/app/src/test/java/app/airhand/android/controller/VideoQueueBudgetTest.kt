@@ -7,11 +7,15 @@ import org.junit.Test
 class VideoQueueBudgetTest {
     @Test
     fun capsPendingAndDecodingFramesAsOneQueue() {
-        // 30fps -> 4 帧, 60fps -> 5 帧, 120fps -> 10 帧
-        assertFalse(DecoderQueueBudget.isFull(pending = 1, decoding = 2, syncEnabled = false, targetFps = 30))
-        assertTrue(DecoderQueueBudget.isFull(pending = 2, decoding = 2, syncEnabled = false, targetFps = 30))
-        assertFalse(DecoderQueueBudget.isFull(pending = 6, decoding = 3, syncEnabled = false, targetFps = 120))
-        assertTrue(DecoderQueueBudget.isFull(pending = 7, decoding = 3, syncEnabled = false, targetFps = 120))
+        // 30fps -> 6 帧, 60fps -> 8 帧, 120fps -> 12 帧
+        assertFalse(DecoderQueueBudget.isFull(pending = 2, decoding = 3, syncEnabled = false, targetFps = 30))
+        assertTrue(DecoderQueueBudget.isFull(pending = 3, decoding = 3, syncEnabled = false, targetFps = 30))
+        // 60fps 下天玑 AV1 硬件流水线常驻 3 帧 + 2 帧轻微网络突发不应误触发 flush
+        assertFalse(DecoderQueueBudget.isFull(pending = 2, decoding = 3, syncEnabled = false, targetFps = 60))
+        assertFalse(DecoderQueueBudget.isFull(pending = 3, decoding = 4, syncEnabled = false, targetFps = 60))
+        assertTrue(DecoderQueueBudget.isFull(pending = 4, decoding = 4, syncEnabled = false, targetFps = 60))
+        assertFalse(DecoderQueueBudget.isFull(pending = 7, decoding = 4, syncEnabled = false, targetFps = 120))
+        assertTrue(DecoderQueueBudget.isFull(pending = 8, decoding = 4, syncEnabled = false, targetFps = 120))
     }
 
     @Test
@@ -23,16 +27,16 @@ class VideoQueueBudgetTest {
     @Test
     fun expiresRealtimeBacklogBasedOnFrameRate() {
         val ms = 1_000_000L
-        // 60fps / 120fps -> 下限 75ms
-        assertFalse(DecoderQueueBudget.isExpired(74 * ms, 120))
-        assertTrue(DecoderQueueBudget.isExpired(75 * ms, 120))
-        assertFalse(DecoderQueueBudget.isExpired(74 * ms, 60))
-        assertTrue(DecoderQueueBudget.isExpired(75 * ms, 60))
-        // 30fps -> 83ms (2500ms / 30)
-        assertFalse(DecoderQueueBudget.isExpired(83 * ms, 30))
-        assertTrue(DecoderQueueBudget.isExpired(84 * ms, 30))
-        // 未知帧率 -> 160ms 上限
-        assertFalse(DecoderQueueBudget.isExpired(159 * ms, 0))
-        assertTrue(DecoderQueueBudget.isExpired(160 * ms, 0))
+        // 60fps / 120fps -> 下限 90ms
+        assertFalse(DecoderQueueBudget.isExpired(89 * ms, 120))
+        assertTrue(DecoderQueueBudget.isExpired(90 * ms, 120))
+        assertFalse(DecoderQueueBudget.isExpired(89 * ms, 60))
+        assertTrue(DecoderQueueBudget.isExpired(90 * ms, 60))
+        // 30fps -> 116.6ms (3500ms / 30)
+        assertFalse(DecoderQueueBudget.isExpired(116 * ms, 30))
+        assertTrue(DecoderQueueBudget.isExpired(117 * ms, 30))
+        // 未知帧率 -> 180ms 上限
+        assertFalse(DecoderQueueBudget.isExpired(179 * ms, 0))
+        assertTrue(DecoderQueueBudget.isExpired(180 * ms, 0))
     }
 }

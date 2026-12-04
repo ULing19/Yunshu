@@ -20,22 +20,27 @@ use super::{canonical, usable_ip};
 
 const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
 
-/// 实测可用的国内双栈 + 多线 + 443 端口穿透 STUN（IPv4/IPv6 自动双栈探测）
-const STUN_SERVERS: &[(&str, u16)] = &[
+/// 一级优先探测：国内双栈 + 多线直连 STUN（20~40ms 返回，避免在共享 QUIC UDP 端口上触碰海外代理规则）
+const PRIMARY_STUN_SERVERS: &[(&str, u16)] = &[
     ("stun.hitv.com", 3478),          // 电信双栈 IPv4 + IPv6（实测 ~23ms）
     ("stun.douyucdn.cn", 18000),      // 多线 IPv4（实测 ~19ms）
     ("stun.chat.bilibili.com", 3478), // 国内多线 IPv4（实测 ~22ms）
-    ("stun.cloudflare.com", 3478),    // 全球双栈 IPv4 + IPv6
-    ("stun.nextcloud.com", 443),      // 双栈 UDP 443 端口（穿透拦截 3478 的校园网防火墙）
 ];
 
-/// 零 DNS 字面量 IP STUN 兜底表：当路由器/Clash/OpenWrt 开启 Fake-IP DNS（198.18.0.0/15）导致
-/// 全部域名 STUN 被劫持进代理时，直接按字面量 IP 探测真实宽带/运营商公网出口。
+/// 二级兜底探测：全球双栈 + UDP 443（仅在一级 STUN 250ms 内未凑齐 2 个公网 IPv4 反射时按需触发，
+/// 兼顾海外用户与屏蔽 3478 端口的校园网，同时防止在国内路由器/Clash Full-Cone UDP NAT 下污染共享源端口）
+const FALLBACK_STUN_SERVERS: &[(&str, u16)] = &[
+    ("stun.cloudflare.com", 3478), // 全球双栈 IPv4 + IPv6
+    ("stun.nextcloud.com", 443),   // 双栈 UDP 443 端口（穿透拦截 3478 的校园网防火墙）
+];
+
+/// 零 DNS 国内字面量 IP STUN 兜底表：当路由器/Clash/OpenWrt 开启 Fake-IP DNS（198.18.0.0/15）导致
+/// 全部域名 STUN 被劫持时，直接按国内字面量 IP 探测真实宽带/运营商公网出口（绝不放海外 IP 以防触发代理绑定）。
 const LITERAL_STUN_V4: &[([u8; 4], u16)] = &[
     ([111, 8, 3, 78], 3478),     // stun.hitv.com
-    ([111, 206, 174, 3], 3478),  // stun.miwifi.com
+    ([58, 215, 252, 58], 18000), // stun.douyucdn.cn
     ([106, 12, 251, 31], 3478),  // stun.chat.bilibili.com
-    ([162, 159, 207, 0], 3478),  // stun.cloudflare.com (Anycast)
+    ([111, 206, 174, 3], 3478),  // stun.miwifi.com
 ];
 
 /// 中转服务器同机部署 Tailscale DERP / STUN 时常用的标准 STUN 端口
@@ -44,6 +49,8 @@ const RELAY_COLOCATED_STUN_PORT: u16 = 3478;
 const DNS_TIMEOUT: Duration = Duration::from_millis(800);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
 const RETRANSMIT_AT: Duration = Duration::from_millis(250);
+/// 一级国内 STUN 超过该时长仍未凑齐 2 个公网 IPv4 反射时，再按需启动二级全球/443 STUN
+const FALLBACK_DELAY: Duration = Duration::from_millis(250);
 /// 收到足够多的 IPv4 反射后，若本机支持双栈但尚未收到 IPv6 反射，最多再额外等这么久（免去纯 IPv4 网络每次白等 1s）
 const EARLY_EXIT_V6_GRACE: Duration = Duration::from_millis(280);
 
@@ -174,22 +181,12 @@ fn decode_plain_mapped(val: &[u8]) -> Option<SocketAddr> {
     }
 }
 
-/// 通过连中转的同一个 QUIC UDP socket 并行执行双栈 STUN 探测并预测 NAT 候选。
-/// 自动过滤代理 Fake-IP（198.18.0.0/15），并在域名解析被劫持时回退到零 DNS 字面量 IP 与中转同机 STUN（`relay_addr:3478`）。
-pub(super) async fn probe(
-    punch: &Punch,
-    endpoint: &Endpoint,
-    observed: SocketAddr,
-    relay_addr: SocketAddr,
-) -> ProbeResult {
-    let allow_v6 = endpoint
-        .local_addr()
-        .map(|a| a.is_ipv6())
-        .unwrap_or(false);
-
-    // 1. 并行解析所有国内双栈 STUN（限时 800ms），严格剔除 Fake-IP（198.18.0.0/15）与非公网地址
+async fn resolve_targets(
+    servers: &[(&'static str, u16)],
+    allow_v6: bool,
+) -> (Vec<SocketAddr>, usize, bool) {
     let mut dns_tasks = JoinSet::new();
-    for &(host, port) in STUN_SERVERS {
+    for &(host, port) in servers {
         dns_tasks.spawn(async move {
             let res = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, port)))
                 .await
@@ -218,8 +215,8 @@ pub(super) async fn probe(
     }
 
     let mut targets = Vec::new();
-    let mut has_v6_target = false;
     let mut v4_targets = 0usize;
+    let mut has_v6_target = false;
     while let Some(Ok((v4, v6))) = dns_tasks.join_next().await {
         if let Some(a) = v4
             && !targets.contains(&a)
@@ -235,6 +232,50 @@ pub(super) async fn probe(
             targets.push(a);
         }
     }
+    (targets, v4_targets, has_v6_target)
+}
+
+fn spawn_probe_task(probe_tasks: &mut JoinSet<Option<SocketAddr>>, punch: &Punch, target: SocketAddr) {
+    let punch = punch.clone();
+    probe_tasks.spawn(async move {
+        let mut tx_id = [0u8; 12];
+        rand::rng().fill_bytes(&mut tx_id);
+        let req = build_binding_request(tx_id);
+        let mut rx = punch.register_stun(tx_id);
+
+        punch.send_raw(target, &req);
+        let got = tokio::select! {
+            res = &mut rx => res.ok(),
+            _ = tokio::time::sleep(RETRANSMIT_AT) => {
+                punch.send_raw(target, &req);
+                tokio::time::timeout(PROBE_TIMEOUT.saturating_sub(RETRANSMIT_AT), rx)
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+            }
+        };
+        punch.unregister_stun(&tx_id);
+        got.map(canonical)
+    });
+}
+
+/// 通过连中转的同一个 QUIC UDP socket 并行执行双栈 STUN 探测并预测 NAT 候选。
+/// 自动过滤代理 Fake-IP（198.18.0.0/15），优先走一级国内直连 STUN + 中转同机 STUN（`relay_addr:3478`），
+/// 凑齐公网反射后直接返回而不触碰海外 STUN；仅在一级超时不足时才按需启用二级全球/443 STUN。
+pub(super) async fn probe(
+    punch: &Punch,
+    endpoint: &Endpoint,
+    observed: SocketAddr,
+    relay_addr: SocketAddr,
+) -> ProbeResult {
+    let allow_v6 = endpoint
+        .local_addr()
+        .map(|a| a.is_ipv6())
+        .unwrap_or(false);
+
+    // 1. 先并行解析一级国内双栈 STUN（严格剔除 Fake-IP 198.18.0.0/15 与非公网地址）
+    let (mut targets, mut v4_targets, mut has_v6_target) =
+        resolve_targets(PRIMARY_STUN_SERVERS, allow_v6).await;
 
     // 中转服务器若同机跑 Tailscale DERP/STUN（UDP 3478），作为零 DNS 直连 STUN 观测点一并探测
     let relay_stun = SocketAddr::new(canonical(relay_addr).ip(), RELAY_COLOCATED_STUN_PORT);
@@ -250,7 +291,7 @@ pub(super) async fn probe(
         targets.push(relay_stun);
     }
 
-    // 若路由器/Clash Fake-IP 劫持了全部或大部分 STUN 域名，启用零 DNS 字面量 IP STUN 兜底
+    // 若路由器/Clash Fake-IP 劫持了全部或大部分一级 STUN 域名，启用零 DNS 国内字面量 IP STUN 兜底
     if v4_targets < 2 {
         for &(octets, port) in LITERAL_STUN_V4 {
             let a = SocketAddr::new(IpAddr::V4(Ipv4Addr::from(octets)), port);
@@ -260,65 +301,72 @@ pub(super) async fn probe(
         }
     }
 
-    if targets.is_empty() {
-        return ProbeResult::default();
-    }
-
-    // 2. 并行从同一 QUIC socket 发 STUN Binding Request，收集反射地址（集齐关键结果后提前返回，不白等慢节点超时）
+    // 2. 并行从同一 QUIC socket 发一级 STUN Binding Request；若 250ms 内未凑齐 2 个公网 IPv4 反射，再按需启用二级全球/443 STUN
     let mut probe_tasks = JoinSet::new();
-    for target in targets {
-        let punch = punch.clone();
-        probe_tasks.spawn(async move {
-            let mut tx_id = [0u8; 12];
-            rand::rng().fill_bytes(&mut tx_id);
-            let req = build_binding_request(tx_id);
-            let mut rx = punch.register_stun(tx_id);
-
-            punch.send_raw(target, &req);
-            let got = tokio::select! {
-                res = &mut rx => res.ok(),
-                _ = tokio::time::sleep(RETRANSMIT_AT) => {
-                    punch.send_raw(target, &req);
-                    tokio::time::timeout(PROBE_TIMEOUT.saturating_sub(RETRANSMIT_AT), rx)
-                        .await
-                        .ok()
-                        .and_then(|r| r.ok())
-                }
-            };
-            punch.unregister_stun(&tx_id);
-            got.map(canonical)
-        });
+    for &target in &targets {
+        spawn_probe_task(&mut probe_tasks, punch, target);
     }
 
     let mut mapped = Vec::new();
     let mut v4_hits = 0usize;
     let mut v6_hits = 0usize;
     let mut early_deadline: Option<tokio::time::Instant> = None;
+    let mut fallback_started = false;
+    let fallback_at = tokio::time::Instant::now() + FALLBACK_DELAY;
     let hard_deadline = tokio::time::Instant::now() + PROBE_TIMEOUT + Duration::from_millis(120);
 
     loop {
-        let stop_at = early_deadline.map_or(hard_deadline, |e| e.min(hard_deadline));
+        let mut stop_at = early_deadline.map_or(hard_deadline, |e| e.min(hard_deadline));
+        if !fallback_started && v4_hits < 2 {
+            stop_at = stop_at.min(fallback_at);
+        }
         let next = tokio::time::timeout_at(stop_at, probe_tasks.join_next()).await;
-        let Ok(Some(res)) = next else {
-            break;
-        };
-        if let Ok(Some(addr)) = res
-            && usable_ip(addr.ip())
-            && addr.port() != 0
-        {
-            match addr {
-                SocketAddr::V4(_) if is_public_v4(addr.ip()) => v4_hits += 1,
-                SocketAddr::V6(v6) if is_global_v6(*v6.ip()) => v6_hits += 1,
-                _ => {}
+        match next {
+            Ok(Some(res)) => {
+                if let Ok(Some(addr)) = res
+                    && usable_ip(addr.ip())
+                    && addr.port() != 0
+                {
+                    match addr {
+                        SocketAddr::V4(_) if is_public_v4(addr.ip()) => v4_hits += 1,
+                        SocketAddr::V6(v6) if is_global_v6(*v6.ip()) => v6_hits += 1,
+                        _ => {}
+                    }
+                    mapped.push(addr);
+                    if v4_hits >= 2 {
+                        if !has_v6_target || v6_hits >= 1 {
+                            break;
+                        }
+                        if early_deadline.is_none() {
+                            early_deadline =
+                                Some(tokio::time::Instant::now() + EARLY_EXIT_V6_GRACE);
+                        }
+                    }
+                }
             }
-            mapped.push(addr);
-            if v4_hits >= 2 {
-                if !has_v6_target || v6_hits >= 1 {
-                    break;
+            Ok(None) | Err(_) => {
+                let now = tokio::time::Instant::now();
+                if !fallback_started && v4_hits < 2 && now < hard_deadline {
+                    fallback_started = true;
+                    let (fb_targets, _, fb_has_v6) =
+                        resolve_targets(FALLBACK_STUN_SERVERS, allow_v6).await;
+                    if fb_has_v6 {
+                        has_v6_target = true;
+                    }
+                    let mut spawned = 0usize;
+                    for a in fb_targets {
+                        if !targets.contains(&a) {
+                            targets.push(a);
+                            spawn_probe_task(&mut probe_tasks, punch, a);
+                            spawned += 1;
+                        }
+                    }
+                    if spawned == 0 && probe_tasks.is_empty() {
+                        break;
+                    }
+                    continue;
                 }
-                if early_deadline.is_none() {
-                    early_deadline = Some(tokio::time::Instant::now() + EARLY_EXIT_V6_GRACE);
-                }
+                break;
             }
         }
     }
@@ -609,5 +657,9 @@ mod tests {
             "198.51.100.34:40100".parse().unwrap(),
             "198.51.100.34:40102".parse().unwrap(),
         ]));
+        // 一级 STUN 与字面量兜底表不得包含易触发国内代理 Full-Cone UDP 绑定的海外 Cloudflare/Nextcloud 节点
+        assert!(!PRIMARY_STUN_SERVERS.iter().any(|(h, _)| h.contains("cloudflare") || h.contains("nextcloud")));
+        assert!(!LITERAL_STUN_V4.iter().any(|(ip, _)| *ip == [162, 159, 207, 0]));
+        assert!(FALLBACK_STUN_SERVERS.iter().any(|(h, p)| *h == "stun.nextcloud.com" && *p == 443));
     }
 }

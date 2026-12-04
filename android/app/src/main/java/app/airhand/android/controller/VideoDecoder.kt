@@ -85,6 +85,8 @@ class VideoDecoder(
     private val freeInputs = ArrayDeque<Int>()
     private var needKey = true
     private var lastKeyRequest = 0L
+    private var awaitingPostFlushFrame = false
+    private var lastFlushNs = 0L
     private var released = false
     private var frameReady = false
     private var pendingBytes = 0L
@@ -290,6 +292,8 @@ class VideoDecoder(
         freeInputs.clear()
         pendingPresent.clear()
         needKey = true
+        awaitingPostFlushFrame = true
+        lastFlushNs = System.nanoTime()
 
         val mc = codec ?: return
         try {
@@ -342,6 +346,7 @@ class VideoDecoder(
                 }
                 buf.put(p.data, p.offset, p.length)
                 decoding[p.ptsUs] = FrameTiming(p.receivedAtNs, System.nanoTime())
+                awaitingPostFlushFrame = false
                 mc.queueInputBuffer(idx, 0, p.length, p.ptsUs, if (p.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: Exception) {
                 Log.w(TAG, "can't queue a frame: $e")
@@ -506,6 +511,7 @@ class VideoDecoder(
         activeCallback = null
         activeCsdHash = 0
         activeLowLatency = false
+        awaitingPostFlushFrame = false
         pendingBytes = 0
         decoding.clear()
         pendingPresent.clear()
@@ -668,6 +674,10 @@ class VideoDecoder(
                     mc.releaseOutputBuffer(index, syncPresentNs)
                 }
             } catch (e: Exception) {
+                if (isStaleBufferAfterFlush(e)) {
+                    Log.w(TAG, "ignoring stale output buffer after flush: $e")
+                    return
+                }
                 Log.w(TAG, "releaseOutputBuffer: $e")
                 fail("render: $e")
             }
@@ -694,6 +704,9 @@ class VideoDecoder(
 
         override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
             if (codec !== this@VideoDecoder.codec) return
+            // flush() 后 Binder 队列里可能残留 flush 前排队的旧 output buffer 回调：
+            // 在送入新关键帧前不可能有合法新输出，直接丢弃，避免抛 "client does not own the buffer" 误杀解码器。
+            if (awaitingPostFlushFrame) return
             try {
                 val now = System.nanoTime()
                 val render = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
@@ -759,6 +772,10 @@ class VideoDecoder(
                 }
                 feed()
             } catch (e: Exception) {
+                if (isStaleBufferAfterFlush(e)) {
+                    Log.w(TAG, "ignoring stale output buffer after flush: $e")
+                    return
+                }
                 Log.w(TAG, "releaseOutputBuffer: $e")
                 fail("render: $e")
             }
@@ -774,6 +791,13 @@ class VideoDecoder(
         }
 
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
+    }
+
+    private fun isStaleBufferAfterFlush(e: Exception): Boolean {
+        if (lastFlushNs == 0L || System.nanoTime() - lastFlushNs > 500_000_000L) return false
+        val msg = e.message ?: return false
+        return msg.contains("does not own the buffer", ignoreCase = true) ||
+            msg.contains("not owned", ignoreCase = true)
     }
 
     private fun average(previous: Long, interval: Long): Long =
@@ -906,17 +930,18 @@ internal class PercentileWindow(private val cap: Int = 120) {
 }
 
 /**
- * 低延迟模式严格压缩解码端排队深度（单次硬件解码在途 <= 3 帧、总在途预算 <= 80ms / 4~10 帧，
- * 过期时间收敛到 [75ms, 160ms]），消除弱网抖动后的帧堆积。开启音画同步时保留同步等待窗口。
+ * 低延迟模式压缩解码端排队深度（单次硬件解码在途 <= 4 帧以匹配天玑/高通 AV1/HEVC 硬件流水线，
+ * 总在途预算 <= 120ms / 6~12 帧，过期时间收敛到 [90ms, 180ms]）：既避免轻微网络突发误触发 flush，
+ * 也能在真实拥塞堆积时及时清队列回到最新画面。开启音画同步时保留同步等待窗口。
  */
 internal object DecoderQueueBudget {
     const val MAX_DECODING = 12
-    const val MAX_LOW_LATENCY_DECODING = 3
+    const val MAX_LOW_LATENCY_DECODING = 4
     private const val MAX_SYNC_PENDING = 120
 
     fun maxLowLatencyInflight(targetFps: Int): Int {
         val fps = targetFps.coerceAtLeast(30)
-        return ((fps * 80L + 999L) / 1000L).toInt().coerceIn(4, 10)
+        return ((fps * 120L + 999L) / 1000L).toInt().coerceIn(6, 12)
     }
 
     fun isFull(pending: Int, decoding: Int, syncEnabled: Boolean, targetFps: Int): Boolean =
@@ -925,7 +950,7 @@ internal object DecoderQueueBudget {
 
     fun isExpired(ageNs: Long, targetFps: Int): Boolean {
         val fps = targetFps.coerceAtLeast(1)
-        val budgetNs = (2_500_000_000L / fps).coerceIn(75_000_000L, 160_000_000L)
+        val budgetNs = (3_500_000_000L / fps).coerceIn(90_000_000L, 180_000_000L)
         return ageNs >= budgetNs
     }
 }
