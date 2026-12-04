@@ -654,7 +654,9 @@ class RemoteSession(
                     "unlockCooldown" -> {
                         if (n.retryAfterSecs > 0L) {
                             m["unlockCooldown"] = n
-                            _unlockBusy.value = false
+                            unlockBusy.value = false
+                            unlockBusyJob?.cancel()
+                            unlockBusyJob = null
                         } else {
                             m.remove("unlockCooldown")
                         }
