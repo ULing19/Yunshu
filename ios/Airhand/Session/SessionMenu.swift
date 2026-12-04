@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -141,6 +142,8 @@ struct SessionMenu: View {
             if !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                NavigationLink { DropPage(session: session) } label: { row("camera", "拍照 / 传图") }
             }
             if session.displays.count > 1 {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
@@ -517,5 +520,170 @@ struct GamePage: View {
         store.select(session.code, added.id)
         if !store.pref(session.code).enabled { store.setEnabled(session.code, true) }
         if l.items.isEmpty { edit(added) }
+    }
+}
+
+private struct DropPage: View {
+    @Bindable var session: RemoteSession
+    @State private var originalQuality = false
+    @State private var autoPaste = false
+    @State private var showCamera = false
+    @State private var burstMode = false
+    @State private var burstImages: [UIImage] = []
+    @State private var showGallery = false
+
+    var body: some View {
+        List {
+            Section {
+                Button {
+                    burstMode = false
+                    showCamera = true
+                } label: {
+                    Label("单拍发送", systemImage: "camera")
+                }
+                Button {
+                    burstMode = true
+                    showCamera = true
+                } label: {
+                    Label("连拍多张（已拍 \(burstImages.count) 张）", systemImage: "camera.on.rectangle")
+                }
+                if !burstImages.isEmpty {
+                    Button {
+                        let batch = Self.batchDirName()
+                        let imgs = burstImages
+                        burstImages = []
+                        burstMode = false
+                        sendImages(imgs, batchDir: batch)
+                    } label: {
+                        Label("完成发送连拍（\(burstImages.count) 张）", systemImage: "paperplane.fill")
+                    }
+                }
+                Button {
+                    showGallery = true
+                } label: {
+                    Label("相册选图", systemImage: "photo.on.rectangle.angled")
+                }
+                Button {
+                    _ = session.openScanDrop()
+                } label: {
+                    Label("打开电脑 ScanDrop 浮窗", systemImage: "qrcode")
+                }
+            }
+            Section {
+                Toggle("发送原图（关闭则缩放长边至 2048px JPEG）", isOn: $originalQuality)
+                Toggle("传完自动粘贴", isOn: $autoPaste)
+            }
+        }
+        .navigationTitle("拍照 / 传图")
+        .sheet(isPresented: $showCamera) {
+            CameraPicker { img in
+                if let img {
+                    if burstMode {
+                        burstImages.append(img)
+                    } else {
+                        sendImages([img], batchDir: nil)
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showGallery) {
+            PhotoLibraryPicker { imgs in
+                if !imgs.isEmpty {
+                    let batch = imgs.count > 1 ? Self.batchDirName() : nil
+                    sendImages(imgs, batchDir: batch)
+                }
+            }
+        }
+    }
+
+    private func sendImages(_ images: [UIImage], batchDir: String?) {
+        let orig = originalQuality
+        let paste = autoPaste
+        DispatchQueue.global(qos: .userInitiated).async {
+            ClipFiles.offerDropImages(images, originalQuality: orig, autoPaste: paste, batchDir: batchDir, to: session)
+        }
+    }
+
+    private static func batchDirName() -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd_HHmmss"
+        return fmt.string(from: Date())
+    }
+}
+
+private struct CameraPicker: UIViewControllerRepresentable {
+    var onPicked: (UIImage?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onPicked: (UIImage?) -> Void
+        init(onPicked: @escaping (UIImage?) -> Void) { self.onPicked = onPicked }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            let img = info[.originalImage] as? UIImage
+            picker.dismiss(animated: true) { self.onPicked(img) }
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            picker.dismiss(animated: true) { self.onPicked(nil) }
+        }
+    }
+}
+
+private struct PhotoLibraryPicker: UIViewControllerRepresentable {
+    var onPicked: ([UIImage]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var cfg = PHPickerConfiguration()
+        cfg.filter = .images
+        cfg.selectionLimit = 0
+        let picker = PHPickerViewController(configuration: cfg)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPicked: ([UIImage]) -> Void
+        init(onPicked: @escaping ([UIImage]) -> Void) { self.onPicked = onPicked }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            guard !results.isEmpty else {
+                onPicked([])
+                return
+            }
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var images: [UIImage] = []
+            for res in results where res.itemProvider.canLoadObject(ofClass: UIImage.self) {
+                group.enter()
+                res.itemProvider.loadObject(ofClass: UIImage.self) { obj, _ in
+                    if let img = obj as? UIImage {
+                        lock.lock()
+                        images.append(img)
+                        lock.unlock()
+                    }
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) {
+                self.onPicked(images)
+            }
+        }
     }
 }

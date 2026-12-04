@@ -795,7 +795,7 @@ class RemoteSession(
      * 手机上分享给 Airhand 的文件（[ClipFiles.offer]）：放进对方的剪贴板。文件描述符不管成不成都归这里：
      * 交给 Rust 就由 Rust 关（出错时也是），没连着时在这里关。没放成返回 false
      */
-    fun offerFiles(files: JSONArray): Boolean {
+    fun offerFiles(files: JSONArray, dropHint: JSONObject? = null): Boolean {
         val h = handle
         val s = sid
         if (h == 0L || s < 0 || closed) {
@@ -803,6 +803,17 @@ class RemoteSession(
             return false
         }
         val cmd = JSONObject().put("cmd", "offerFiles").put("sid", s).put("files", files)
+        if (dropHint != null) {
+            cmd.put("dropHint", dropHint)
+        }
+        return !Native.ctlCall(h, cmd.toString()).contains("\"err\"")
+    }
+
+    fun openScanDrop(): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        val cmd = JSONObject().put("cmd", "openScanDrop").put("sid", s)
         return !Native.ctlCall(h, cmd.toString()).contains("\"err\"")
     }
 

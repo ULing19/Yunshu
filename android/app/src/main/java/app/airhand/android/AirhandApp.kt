@@ -75,6 +75,7 @@ class AirhandApp : Application() {
         controller = ControllerClient(this, settings)
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
+        app.airhand.android.core.ClipFiles.cleanupDropCache(this)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)

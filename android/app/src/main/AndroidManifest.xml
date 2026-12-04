@@ -99,6 +99,16 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.dropprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/drop_paths" />
+        </provider>
+
         <!-- 通知里的"保存到下载" -->
         <receiver
             android:name=".core.ClipFiles$SaveReceiver"

@@ -697,14 +697,26 @@ final class RemoteSession {
 
     /// 把本机的文件放进对方的剪贴板（对方粘贴时才传）。文件描述符不管成不成都归这里：
     /// 交给 Rust 就由 Rust 关（出错时也是），没连着时在这里关
-    func offerFiles(_ files: [JSON]) -> Bool {
+    func offerFiles(_ files: [JSON], dropHint: JSON? = nil) -> Bool {
         let h = handle
         let s = sid
         guard h != 0, s >= 0, !closed else {
             for f in files { if let fd = f.int("fd") { Darwin.close(Int32(fd)) } }
             return false
         }
-        let r = Native.ctlCall(h, Json.string(["cmd": "offerFiles", "sid": s, "files": files]))
+        var cmd: JSON = ["cmd": "offerFiles", "sid": s, "files": files]
+        if let hint = dropHint {
+            cmd["dropHint"] = hint
+        }
+        let r = Native.ctlCall(h, Json.string(cmd))
+        return !r.contains("\"err\"")
+    }
+
+    func openScanDrop() -> Bool {
+        let h = handle
+        let s = sid
+        guard h != 0, s >= 0, !closed else { return false }
+        let r = Native.ctlCall(h, Json.string(["cmd": "openScanDrop", "sid": s]))
         return !r.contains("\"err\"")
     }
 

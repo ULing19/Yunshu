@@ -1,6 +1,8 @@
 package app.airhand.android.ui.session
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -151,7 +153,7 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
-private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP }
+private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, DROP, HELP }
 
 /**
  * 手机上的远程画面。
@@ -529,6 +531,9 @@ private fun PhoneSessionControls(
                                 checked = settings.navKeys,
                             ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
+                    }
+                    Page.DROP -> SubPage(stringResource(R.string.cat_drop), { page = Page.MAIN }) {
+                        DropCategoryPage(session)
                     }
                     Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
                         GestureHelp(gm)
@@ -932,6 +937,7 @@ private fun MainMenu(
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
+        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_drop), cell) { onPage(Page.DROP) }
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
     }
 }
@@ -1885,5 +1891,120 @@ private fun NoticePill(text: String, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DropCategoryPage(session: RemoteSession) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var originalQuality by remember { mutableStateOf(false) }
+    var autoPaste by remember { mutableStateOf(false) }
+    var pendingCamUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var burstMode by remember { mutableStateOf(false) }
+    val burstUris = remember { mutableStateListOf<android.net.Uri>() }
+
+    fun sendUris(uris: List<android.net.Uri>, batchDir: String?) {
+        if (uris.isEmpty()) return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val ok = app.airhand.android.core.ClipFiles.offerDropUris(
+                context = ctx,
+                uris = uris,
+                originalQuality = originalQuality,
+                autoPaste = autoPaste,
+                batchDir = batchDir,
+            ) { files, hint -> session.offerFiles(files, hint) }
+            if (ok) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    android.widget.Toast.makeText(ctx, R.string.drop_sent, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCamUri
+        pendingCamUri = null
+        if (ok && uri != null) {
+            if (burstMode) {
+                burstUris.add(uri)
+            } else {
+                sendUris(listOf(uri), null)
+            }
+        }
+    }
+
+    val pickGallery = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) {
+            val batch = if (uris.size > 1) {
+                java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            } else null
+            sendUris(uris, batch)
+        }
+    }
+
+    fun launchCamera(isBurst: Boolean) {
+        burstMode = isBurst
+        val file = app.airhand.android.core.ClipFiles.newCameraDropFile(ctx)
+        val uri = app.airhand.android.core.ClipFiles.cameraDropUri(ctx, file)
+        pendingCamUri = uri
+        takePicture.launch(uri)
+    }
+
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = { launchCamera(false) },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.drop_single_shot))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { launchCamera(true) },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.drop_burst_shot, burstUris.size))
+            }
+            if (burstUris.isNotEmpty()) {
+                Button(
+                    onClick = {
+                        val list = burstUris.toList()
+                        burstUris.clear()
+                        burstMode = false
+                        val batch = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                        sendUris(list, batch)
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.drop_burst_finish, burstUris.size))
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = { pickGallery.launch("image/*") },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.drop_gallery))
+        }
+        OutlinedButton(
+            onClick = {
+                if (session.openScanDrop()) {
+                    android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.drop_open_scandrop))
+        }
+        ToggleRow(
+            title = stringResource(R.string.drop_original_quality),
+            desc = stringResource(R.string.drop_original_quality_desc),
+            checked = originalQuality,
+        ) { originalQuality = it }
+        ToggleRow(
+            title = stringResource(R.string.drop_auto_paste),
+            desc = stringResource(R.string.drop_auto_paste_desc),
+            checked = autoPaste,
+        ) { autoPaste = it }
     }
 }

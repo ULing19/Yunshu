@@ -130,6 +130,8 @@ pub enum Cmd {
     OfferFiles {
         sid: u32,
         files: Vec<crate::files::FdFile>,
+        #[serde(default)]
+        drop_hint: Option<airhand_proto::files::DropHint>,
     },
     /// 对会话的操作
     #[serde(untagged)]
@@ -236,10 +238,16 @@ impl Ctl {
                     Err(p) => err(p),
                 };
             }
-            Cmd::OfferFiles { sid, files } => {
+            Cmd::OfferFiles {
+                sid,
+                files,
+                drop_hint,
+            } => {
                 let provider = crate::files::FdFiles::new(files);
                 if provider.is_empty() {
                     Ok(())
+                } else if let Some(hint) = drop_hint {
+                    self.svc.offer_drop_files(sid, Arc::new(provider), hint)
                 } else {
                     self.svc.offer_files(sid, Arc::new(provider))
                 }

@@ -665,4 +665,16 @@
     <string name="win_unlock_method_pin">PIN</string>
     <string name="win_unlock_method_password">Password</string>
     <string name="win_unlock_method_desc">Auto opens Windows Sign-in options when needed (e.g. Face/Fingerprint) and picks PIN for numeric codes or Password otherwise</string>
+    <string name="cat_drop">Photo / Drop</string>
+    <string name="drop_single_shot">Take a photo &amp; send</string>
+    <string name="drop_burst_shot">Burst shot (%1$d)</string>
+    <string name="drop_burst_finish">Send burst (%1$d)</string>
+    <string name="drop_gallery">Pick from gallery</string>
+    <string name="drop_open_scandrop">Open ScanDrop on PC</string>
+    <string name="drop_original_quality">Original quality</string>
+    <string name="drop_original_quality_desc">Off: resize longest side to 2048px JPEG</string>
+    <string name="drop_auto_paste">Auto-paste after transfer</string>
+    <string name="drop_auto_paste_desc">Automatically send Ctrl+V / Cmd+V after saving</string>
+    <string name="drop_sent">Sent to computer</string>
+    <string name="drop_scandrop_sent">Requested ScanDrop window on PC</string>
 </resources>

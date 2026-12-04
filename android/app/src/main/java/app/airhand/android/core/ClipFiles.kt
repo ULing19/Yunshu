@@ -254,6 +254,122 @@ object ClipFiles {
         }
     }
 
+    fun dropCacheDir(context: Context): File = File(context.cacheDir, "airhand_drop").apply { mkdirs() }
+
+    /** 启动时清理超过 24 小时的场景二临时压缩缓存 */
+    fun cleanupDropCache(context: Context) {
+        scope.launch {
+            val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
+            dropCacheDir(context).listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    fun newCameraDropFile(context: Context): File {
+        val dir = dropCacheDir(context)
+        return File(dir, "cam_${System.currentTimeMillis()}.jpg")
+    }
+
+    fun cameraDropUri(context: Context, file: File): Uri =
+        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.dropprovider", file)
+
+    fun offerDropUris(
+        context: Context,
+        uris: List<Uri>,
+        originalQuality: Boolean,
+        autoPaste: Boolean,
+        batchDir: String?,
+        send: (JSONArray, JSONObject) -> Boolean,
+    ): Boolean {
+        val files = JSONArray()
+        val cacheDir = dropCacheDir(context)
+        uris.forEachIndexed { idx, uri ->
+            runCatching {
+                var name = uri.lastPathSegment?.substringAfterLast('/') ?: "photo_${idx + 1}.jpg"
+                var size = -1L
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        c.getString(0)?.let { name = it }
+                        if (!c.isNull(1)) size = c.getLong(1)
+                    }
+                }
+                val orientation = context.contentResolver.openInputStream(uri)?.use { ins ->
+                    runCatching {
+                        android.media.ExifInterface(ins).getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL,
+                        )
+                    }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+                } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+
+                val needTranscode = !originalQuality || orientation != android.media.ExifInterface.ORIENTATION_NORMAL
+                if (!needTranscode) {
+                    val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching
+                    if (size < 0) size = pfd.statSize
+                    if (size >= 0) {
+                        files.put(JSONObject().put("name", name.replace('/', '_')).put("size", size).put("fd", pfd.detachFd()))
+                        return@runCatching
+                    }
+                    pfd.close()
+                }
+
+                val decoded = context.contentResolver.openInputStream(uri)?.use { ins ->
+                    android.graphics.BitmapFactory.decodeStream(ins)
+                } ?: return@runCatching
+                val rotated = applyExifOrientation(decoded, orientation)
+                val finalBmp = if (!originalQuality) scaleLongestEdge(rotated, 2048) else rotated
+
+                val baseName = name.substringBeforeLast('.').ifBlank { "photo_${idx + 1}" }.replace('/', '_')
+                val outFile = File(cacheDir, "${baseName}_${System.currentTimeMillis()}_$idx.jpg")
+                outFile.outputStream().use { out ->
+                    finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+                }
+                if (finalBmp !== rotated) finalBmp.recycle()
+                if (rotated !== decoded) rotated.recycle()
+                decoded.recycle()
+
+                val pfd = android.os.ParcelFileDescriptor.open(outFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                files.put(
+                    JSONObject()
+                        .put("name", "$baseName.jpg")
+                        .put("size", outFile.length())
+                        .put("fd", pfd.detachFd()),
+                )
+            }.onFailure { Log.w(TAG, "can't prepare drop image", it) }
+        }
+        if (files.length() == 0) return false
+        val hint = JSONObject().put("autoPaste", autoPaste)
+        if (!batchDir.isNullOrBlank()) hint.put("batchDir", batchDir)
+        return send(files, hint)
+    }
+
+    private fun applyExifOrientation(bmp: android.graphics.Bitmap, orientation: Int): android.graphics.Bitmap {
+        val m = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { m.setRotate(90f); m.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { m.setRotate(270f); m.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(270f)
+            else -> return bmp
+        }
+        return android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+    }
+
+    private fun scaleLongestEdge(bmp: android.graphics.Bitmap, maxEdge: Int): android.graphics.Bitmap {
+        val longest = maxOf(bmp.width, bmp.height)
+        if (longest <= maxEdge) return bmp
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        val w = (bmp.width * ratio).toInt().coerceAtLeast(1)
+        val h = (bmp.height * ratio).toInt().coerceAtLeast(1)
+        return android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true)
+    }
+
     /** 通知里的"保存到下载" */
     class SaveReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

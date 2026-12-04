@@ -116,4 +116,84 @@ enum ClipFiles {
         guard !files.isEmpty else { return }
         if session.offerFiles(files) { AppModel.shared.show(L.t("files_sent")) }
     }
+
+    private static var dropCacheDir: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("airhand_drop", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// 清理超过 24 小时的场景二临时压缩缓存
+    static func cleanupDropCache() {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-24 * 3600)
+        guard let items = try? fm.contentsOfDirectory(at: dropCacheDir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+            return
+        }
+        for url in items {
+            if let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+               let mod = vals.contentModificationDate,
+               mod < cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    /// 场景二：将拍摄或选中的图片统一烘焙方向、转标准 JPEG（HEIC 自动转 JPEG），默认缩放长边至 2048px，打包为单次 Offer 直传
+    static func offerDropImages(
+        _ images: [UIImage],
+        originalQuality: Bool,
+        autoPaste: Bool,
+        batchDir: String?,
+        to session: RemoteSession
+    ) {
+        cleanupDropCache()
+        var files: [JSON] = []
+        let ts = Int(Date().timeIntervalSince1970 * 1000)
+        for (idx, img) in images.enumerated() {
+            let baked = bakeOrientationAndScale(img, maxEdge: originalQuality ? nil : 2048)
+            guard let jpeg = baked.jpegData(compressionQuality: 0.90) else { continue }
+            let name = "photo_\(ts)_\(idx + 1).jpg"
+            let url = dropCacheDir.appendingPathComponent(name)
+            do {
+                try jpeg.write(to: url, options: .atomic)
+            } catch {
+                continue
+            }
+            let fd = open(url.path, O_RDONLY)
+            guard fd >= 0 else { continue }
+            files.append([
+                "name": name,
+                "size": jpeg.count,
+                "mtime": UInt64(ts),
+                "fd": fd,
+            ])
+        }
+        guard !files.isEmpty else { return }
+        var hint: JSON = ["autoPaste": autoPaste]
+        if let batchDir, !batchDir.isEmpty {
+            hint["batchDir"] = batchDir
+        }
+        if session.offerFiles(files, dropHint: hint) {
+            AppModel.shared.show(L.t("files_sent"))
+        }
+    }
+
+    private static func bakeOrientationAndScale(_ image: UIImage, maxEdge: CGFloat?) -> UIImage {
+        let size = image.size
+        var target = size
+        if let maxEdge {
+            let longest = max(size.width, size.height)
+            if longest > maxEdge {
+                let scale = maxEdge / longest
+                target = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+            }
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
 }
