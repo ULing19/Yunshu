@@ -756,7 +756,7 @@ internal class PercentileWindow(private val cap: Int = 120) {
  */
 internal object DecoderQueueBudget {
     const val MAX_DECODING = 12
-    const val MAX_LOW_LATENCY_DECODING = 2
+    const val MAX_LOW_LATENCY_DECODING = 6
     private const val MAX_LOW_LATENCY_INFLIGHT = 3
     private const val MAX_SYNC_PENDING = 120
 
