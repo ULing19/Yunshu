@@ -633,6 +633,7 @@ private fun UpdateItems(
     val manual = !updater.canInstall || (state is UpdateState.Failed && state.problem == UpdateProblem.Conflict)
     val title = when {
         state is UpdateState.Installing -> stringResource(R.string.update_continue)
+        state is UpdateState.AwaitingPermission -> stringResource(R.string.update_allow_install)
         state is UpdateState.Downloading -> stringResource(R.string.update_title)
         release != null && manual -> stringResource(R.string.update_download, release.version)
         release != null -> stringResource(R.string.update_install, release.version)
@@ -644,7 +645,7 @@ private fun UpdateItems(
         Icons.Outlined.SystemUpdate,
         title,
         status,
-        enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading,
+        enabled = if (state is UpdateState.Installing) state.confirmation != null else !state.busy,
         warn = state is UpdateState.Failed,
     ) {
         if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()

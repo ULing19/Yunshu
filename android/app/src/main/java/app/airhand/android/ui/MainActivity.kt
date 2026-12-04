@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         intent?.let { tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue) }
+        AirhandApp.instance.updater.observeInstallation(this)
         enableEdgeToEdge()
         setContent {
             AirhandTheme {

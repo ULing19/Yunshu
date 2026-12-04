@@ -181,11 +181,15 @@ jobs:
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
             echo "Using repository release signing keystore."
+          elif [ "$PUBLISH_RELEASE" = true ]; then
+            echo "::error::Publishing Android updates requires the repository release signing keystore."
+            exit 1
           else
             echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set: APK uses ephemeral debug signing (cannot upgrade in-place)"
           fi
@@ -257,6 +261,8 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
+          - **Android updates** continue after Android grants install permission and open the installer from the foreground app. Published APKs use the repository signing key.
+          - **Android video** limits stale frames on direct and relayed connections, shows receive-to-decode time separately from RTT, and defaults to a single cursor when dragging windows.
           - **Android** adds system screen pinning during sessions and refines four-finger workspace swipes and three-finger dragging. Open the session menu to show the keyboard.
           - **Startup** mounts the video surface first. Session controls and audio start once the first frame arrives.
           - **Windows** checks that the physical display is active before disabling the virtual display after privacy mode. The tray opens Windows sign-in options for on-device Windows Hello.

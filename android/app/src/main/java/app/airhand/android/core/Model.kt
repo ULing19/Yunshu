@@ -198,6 +198,8 @@ data class DecoderStats(
     val name: String,
     val hardware: Boolean,
     val decodeMs: Float?,
+    /** Remote packet arrival through decoded output, including Android-side queueing. */
+    val receiveToDecodeMs: Float? = null,
 )
 
 /** 本轮 P2P 打洞实时诊断快照（`SessionEvent::DirectDiag`），便于查看与复制排障 */

@@ -438,7 +438,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
 
     /** 对方把光标画进了画面里时（[CursorState.inFrame]）也画本机的：跟手，只是有两个（设置里的 localCursor） */
-    var localCursor = true
+    var localCursor = false
         set(v) {
             field = v
             overlay.invalidate()

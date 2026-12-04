@@ -8,18 +8,23 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -126,6 +131,9 @@ sealed interface UpdateProblem {
     /** 用户在系统的安装提示里取消了 */
     data object Declined : UpdateProblem
 
+    /** 系统尚未授权 Airhand 安装未知应用 */
+    data object InstallPermissionRequired : UpdateProblem
+
     /** 新版本的签名和装着的不一样：系统装不上，只能先卸载 */
     data object Conflict : UpdateProblem
 
@@ -138,10 +146,11 @@ sealed interface UpdateState {
     data object Checking : UpdateState
     data object UpToDate : UpdateState
     data class Available(override val release: UpdateRelease) : UpdateState
+    data class AwaitingPermission(override val release: UpdateRelease) : UpdateState
     data class Downloading(override val release: UpdateRelease, val received: Long, val total: Long) : UpdateState
 
-    /** 交给系统了，等用户在系统的提示里确认 */
-    data class Installing(override val release: UpdateRelease) : UpdateState
+    /** 已交给系统。带确认界面时，由前台 Activity 打开 */
+    data class Installing(override val release: UpdateRelease, val confirmation: Intent? = null) : UpdateState
     data class Failed(val problem: UpdateProblem, override val release: UpdateRelease?) : UpdateState
 
     /** 找到了的新版本 */
@@ -211,10 +220,11 @@ object UpdateCheck {
  */
 class Updater(context: Context, private val settings: SettingsStore) {
     private val app = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
-    private var job: Job? = null
+    private var sessionId: Int? = null
+    private var confirmationOpened = false
 
     /** 上次自动检查的时间（[SystemClock.elapsedRealtime]），0 是还没查过 */
     @Volatile private var lastAuto = 0L
@@ -223,15 +233,20 @@ class Updater(context: Context, private val settings: SettingsStore) {
     @Volatile private var lastWasAuto = false
     @Volatile private var announced: String? = null
 
-    /** 系统要用户确认安装时给的界面（[InstallReceiver]）：当时没能打开的话，设置里点"继续安装"再打开 */
-    @Volatile var pendingConfirm: Intent? = null
-        private set
-
     private val dir = File(app.cacheDir, "update")
 
-    init {
-        // 上次下载的 APK：装好了（或者没装）都用不着了
-        scope.launch { dir.deleteRecursively() }
+    fun observeInstallation(activity: ComponentActivity) {
+        activity.lifecycleScope.launch {
+            activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                state.collect { current ->
+                    when (current) {
+                        is UpdateState.AwaitingPermission -> if (hasInstallPermission()) install(activity) else Unit
+                        is UpdateState.Installing -> openInstallConfirmation(activity, current)
+                        else -> Unit
+                    }
+                }
+            }
+        }
     }
 
     /** 这个构建有更新源 */
@@ -269,9 +284,11 @@ class Updater(context: Context, private val settings: SettingsStore) {
         val channel = settings.value.updateChannel
         lastWasAuto = auto
         _state.value = UpdateState.Checking
-        job = scope.launch {
+        scope.launch {
             try {
-                val found = UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo)
+                val found = withContext(Dispatchers.IO) {
+                    UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo)
+                }
                 Log.i(TAG, if (found != null) "version ${found.version} is available" else "Airhand is up to date (${channel.id})")
                 // 检查期间换了通道：按新的通道再查一次
                 if (settings.value.updateChannel != channel) {
@@ -301,7 +318,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
         val st = _state.value
         val release = st.release
         if (st is UpdateState.Installing) {
-            pendingConfirm?.let { runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+            openInstallConfirmation(context, st)
             return
         }
         if (release == null || st.busy) {
@@ -312,10 +329,22 @@ class Updater(context: Context, private val settings: SettingsStore) {
             openPage(context)
             return
         }
+        if (!hasInstallPermission()) {
+            _state.value = UpdateState.AwaitingPermission(release)
+            val permission = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${app.packageName}"),
+            )
+            runCatching { context.startActivity(permission) }.onFailure {
+                Log.w(TAG, "can't open the install permission settings", it)
+                _state.value = UpdateState.Failed(UpdateProblem.InstallPermissionRequired, release)
+            }
+            return
+        }
         _state.value = UpdateState.Downloading(release, 0, release.size)
-        job = scope.launch {
+        scope.launch {
             val file = try {
-                download(release)
+                withContext(Dispatchers.IO) { download(release) }
             } catch (e: Corrupt) {
                 _state.value = UpdateState.Failed(UpdateProblem.Corrupted, release)
                 return@launch
@@ -326,10 +355,17 @@ class Updater(context: Context, private val settings: SettingsStore) {
                 return@launch
             }
             _state.value = UpdateState.Installing(release)
+            confirmationOpened = false
             try {
-                commit(file)
+                val id = withContext(Dispatchers.IO) { stage(file) }
+                sessionId = id
+                withContext(Dispatchers.IO) { commit(id) }
             } catch (e: Exception) {
                 Log.w(TAG, "can't hand the update to the system: $e")
+                sessionId?.let { id ->
+                    sessionId = null
+                    withContext(Dispatchers.IO) { abandon(id) }
+                }
                 _state.value = UpdateState.Failed(UpdateProblem.Install(e.message ?: e.toString()), release)
             }
         }
@@ -439,8 +475,11 @@ class Updater(context: Context, private val settings: SettingsStore) {
 
     // ───────────── 安装 ─────────────
 
-    /** 交给系统安装（PackageInstaller）。结果由 [InstallReceiver] 收到 */
-    private fun commit(file: File) {
+    private fun hasInstallPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || app.packageManager.canRequestPackageInstalls()
+
+    /** 把校验过的包写入系统安装会话 */
+    private fun stage(file: File): Int {
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
@@ -457,42 +496,65 @@ class Updater(context: Context, private val settings: SettingsStore) {
                     file.inputStream().use { it.copyTo(out) }
                     s.fsync(out)
                 }
-                val intent = Intent(app, InstallReceiver::class.java).setAction(ACTION_INSTALL_RESULT)
-                // 系统要往里面填结果：Android 12 起必须是可变的
-                val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-                val sender = PendingIntent.getBroadcast(app, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or mutable).intentSender
-                s.commit(sender)
             }
-            Log.i(TAG, "the update is handed to the system installer")
+            file.delete()
+            return id
         } catch (e: Exception) {
-            runCatching { installer.abandonSession(id) }
+            abandon(id)
             throw e
         }
     }
 
+    private fun commit(id: Int) {
+        val intent = Intent(app, InstallReceiver::class.java).setAction(ACTION_INSTALL_RESULT)
+            .putExtra(PackageInstaller.EXTRA_SESSION_ID, id)
+        // 系统需要填入安装结果和确认 Intent
+        val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val result = PendingIntent.getBroadcast(app, id, intent, mutable)
+        app.packageManager.packageInstaller.openSession(id).use { it.commit(result.intentSender) }
+        Log.i(TAG, "the update is handed to the system installer")
+    }
+
+    private fun abandon(id: Int) {
+        runCatching { app.packageManager.packageInstaller.abandonSession(id) }
+    }
+
+    private fun openInstallConfirmation(context: Context, installing: UpdateState.Installing) {
+        val intent = installing.confirmation ?: return
+        if (_state.value !== installing) return
+        runCatching { context.startActivity(Intent(intent)) }
+            .onSuccess {
+                confirmationOpened = true
+                _state.value = installing.copy(confirmation = null)
+            }
+            .onFailure { Log.w(TAG, "can't open the system install confirmation", it) }
+    }
+
     /** 系统的安装结果（[InstallReceiver]） */
-    internal fun onInstallResult(context: Context, status: Int, message: String?, confirm: Intent?) {
-        val release = _state.value.release
+    internal fun onInstallResult(id: Int, status: Int, message: String?, confirm: Intent?) {
+        val installing = _state.value as? UpdateState.Installing ?: return
+        if (id != sessionId) return
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && confirm != null) {
+            _state.value = installing.copy(confirmation = confirm)
+            return
+        }
+        sessionId = null
         when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                pendingConfirm = confirm
-                if (release != null) _state.value = UpdateState.Installing(release)
-                confirm?.let { runCatching { context.startActivity(Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
-            }
             // 一般收不到：装好的时候本进程已经被系统结束了
-            PackageInstaller.STATUS_SUCCESS -> {
-                pendingConfirm = null
-                _state.value = UpdateState.UpToDate
-            }
+            PackageInstaller.STATUS_SUCCESS -> _state.value = UpdateState.UpToDate
             else -> {
-                pendingConfirm = null
                 Log.w(TAG, "installing the update failed: $status $message")
-                val problem = when (status) {
-                    PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateProblem.Declined
-                    PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> UpdateProblem.Conflict
-                    else -> UpdateProblem.Install(message ?: "status $status")
+                val problem = when {
+                    !hasInstallPermission() -> UpdateProblem.InstallPermissionRequired
+                    status == PackageInstaller.STATUS_FAILURE_ABORTED && confirmationOpened -> UpdateProblem.Declined
+                    status == PackageInstaller.STATUS_FAILURE_CONFLICT -> UpdateProblem.Conflict
+                    status == PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                        scope.launch(Dispatchers.IO) { abandon(id) }
+                        UpdateProblem.Install("system installer returned no confirmation")
+                    }
+                    else -> UpdateProblem.Install(message?.takeIf { it.isNotBlank() } ?: "status $status")
                 }
-                _state.value = UpdateState.Failed(problem, release)
+                _state.value = UpdateState.Failed(problem, installing.release)
             }
         }
     }
@@ -541,11 +603,12 @@ private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
     return out.toByteArray()
 }
 
-/** PackageInstaller 的结果：要用户确认时打开系统的确认界面，其余的交给 [Updater] */
+/** 将 PackageInstaller 的结果转给 [Updater] */
 class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Updater.ACTION_INSTALL_RESULT) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         val confirm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
@@ -553,6 +616,6 @@ class InstallReceiver : BroadcastReceiver() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(Intent.EXTRA_INTENT)
         }
-        AirhandApp.instance.updater.onInstallResult(context, status, message, confirm)
+        AirhandApp.instance.updater.onInstallResult(id, status, message, confirm)
     }
 }

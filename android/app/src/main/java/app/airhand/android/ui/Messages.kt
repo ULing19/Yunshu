@@ -110,6 +110,7 @@ object Messages {
         is UpdateProblem.Network -> ctx.getString(R.string.update_problem_network, p.detail)
         UpdateProblem.Corrupted -> ctx.getString(R.string.update_problem_corrupted)
         UpdateProblem.Declined -> ctx.getString(R.string.update_problem_declined)
+        UpdateProblem.InstallPermissionRequired -> ctx.getString(R.string.update_problem_install_permission)
         UpdateProblem.Conflict -> ctx.getString(R.string.update_problem_conflict)
         is UpdateProblem.Install -> ctx.getString(R.string.update_problem_install, p.detail)
     }
@@ -123,6 +124,7 @@ object Messages {
             if (s.release.prerelease) R.string.update_available_pre else R.string.update_available,
             s.release.version,
         )
+        is UpdateState.AwaitingPermission -> ctx.getString(R.string.update_problem_install_permission)
         is UpdateState.Downloading -> ctx.getString(
             R.string.update_downloading,
             s.release.version,

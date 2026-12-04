@@ -615,6 +615,7 @@ private fun StatsHud(session: RemoteSession) {
     } ?: none
     val hardware = dec?.let { stringResource(if (it.hardware) R.string.hud_decoder_hw else R.string.hud_decoder_sw) } ?: none
     val decodeTime = dec?.decodeMs?.let { "%.1f ms".format(Locale.US, it) } ?: none
+    val receiveToDecodeTime = dec?.receiveToDecodeMs?.let { "%.1f ms".format(Locale.US, it) } ?: none
     val rtt = st?.rttMs?.let { "${it.roundToInt()} ms" } ?: none
     val jitter = st?.jitterMs?.let { "%.1f ms".format(Locale.US, it) } ?: none
     val stall = st?.let { "%.1f%%".format(Locale.US, it.stallPct) } ?: none
@@ -639,6 +640,7 @@ private fun StatsHud(session: RemoteSession) {
             HudItem(stringResource(R.string.hud_resolution), resolution)
             HudItem(stringResource(R.string.hud_bitrate), bitrate)
             HudItem(stringResource(R.string.hud_decoder), hardware)
+            HudItem(stringResource(R.string.hud_receive_to_decode), receiveToDecodeTime)
             HudItem(stringResource(R.string.hud_decode_time), decodeTime)
             HudItem(stringResource(R.string.hud_rtt), rtt)
             HudItem(stringResource(R.string.hud_jitter), jitter)

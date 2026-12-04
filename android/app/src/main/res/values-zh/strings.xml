@@ -238,6 +238,7 @@
     <string name="update_downloading">正在下载 %1$s… %2$d%%</string>
     <string name="update_installing">正在安装 %1$s：请在系统的提示里确认，装好后重新打开 Airhand</string>
     <string name="update_continue">继续安装</string>
+    <string name="update_allow_install">授权安装</string>
     <string name="update_failed_check">没能检查更新：%1$s</string>
     <string name="update_failed_install">没能更新到 %1$s：%2$s</string>
     <string name="update_retry">点按重试</string>
@@ -257,6 +258,7 @@
     <string name="update_problem_network">连不上 GitHub（%1$s）</string>
     <string name="update_problem_corrupted">下载的文件校验不对</string>
     <string name="update_problem_declined">安装被取消了</string>
+    <string name="update_problem_install_permission">请在 Android 设置中允许 Airhand 安装未知应用以继续</string>
     <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载 Airhand，再从发布页面安装</string>
     <string name="update_problem_install">安装失败（%1$s）</string>
 
@@ -331,6 +333,7 @@
     <string name="hud_decoder">解码器</string>
     <string name="hud_decoder_hw">硬件</string>
     <string name="hud_decoder_sw">软件</string>
+    <string name="hud_receive_to_decode">接收到解码</string>
     <string name="hud_decode_time">解码耗时</string>
     <string name="hud_rtt">RTT</string>
     <string name="hud_jitter">抖动</string>

@@ -96,6 +96,7 @@ import kotlinx.coroutines.delay
 class TvActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AirhandApp.instance.updater.observeInstallation(this)
         // 自动检查更新（打开了的话，最多 6 小时一次）：找到了的话设置按钮上写着，设置里更新
         AirhandApp.instance.updater.autoCheck()
         setContent {
@@ -572,11 +573,16 @@ private fun TvUpdate() {
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         val action = when {
             state is UpdateState.Installing -> stringResource(R.string.update_continue)
+            state is UpdateState.AwaitingPermission -> stringResource(R.string.update_allow_install)
             release != null && updater.canInstall -> stringResource(R.string.update_install, release.version)
             release != null -> stringResource(R.string.update_download, release.version)
             else -> stringResource(R.string.update_check)
         }
-        TvKey(action, accent = release != null, enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading, wide = true) {
+        val enabled = when (val current = state) {
+            is UpdateState.Installing -> current.confirmation != null
+            else -> !current.busy
+        }
+        TvKey(action, accent = release != null, enabled = enabled, wide = true) {
             if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
         }
         val channel = if (s.updateChannel == UpdateChannel.STABLE) R.string.update_channel_stable else R.string.update_channel_prerelease

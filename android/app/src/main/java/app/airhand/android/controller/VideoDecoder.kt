@@ -27,6 +27,7 @@ class VideoPacket(
     val length: Int,
     ack: () -> Unit,
     val colorHdr: Media.ColorHdr? = null,
+    val receivedAtNs: Long = System.nanoTime(),
 ) {
     private val acknowledge = ack
     private var acknowledged = false
@@ -40,7 +41,7 @@ class VideoPacket(
 }
 
 /**
- * 硬件解码（MediaCodec 异步模式），支持按音频播放时钟定时显示到 Surface（TextureView）。
+ * 硬件解码（MediaCodec 异步模式），支持按音频播放时钟定时显示到 Surface。
  *
  * * 低延迟模式送入解码器后确认；音画同步模式在有界等待队列中确认，避免主动等待被误判为网络拥塞；
  * * 格式 / 分辨率 / HDR 模式变了、解码出错、Surface 换了：重建解码器，从下一个关键帧开始（主动向被控端要关键帧）；
@@ -80,7 +81,9 @@ class VideoDecoder(
     private var frameReady = false
     private var pendingBytes = 0L
     private var decodeAvgNs = 0L
-    private val decoding = LinkedHashMap<Long, Long>()
+    private var receiveToDecodeAvgNs = 0L
+    private data class FrameTiming(val receivedNs: Long, val queuedNs: Long)
+    private val decoding = HashMap<Long, FrameTiming>()
     private val feedTask = Runnable { feed() }
 
     /** 开关改变、声音结束：重新计算等待时间，让画面及时恢复低延迟。 */
@@ -188,11 +191,22 @@ class VideoDecoder(
             p.ack()
             return
         }
+        val now = System.nanoTime()
         val c = config
         val wantHdr = p.colorHdr?.isHdr10 == true
         val changed = c == null || codec == null || c.first != p.codec ||
             (p.key && (c.second != p.width || c.third != p.height || wantHdr != activeHdr))
-        if (changed) {
+        if (!changed && (backlogExpired(now) || DecoderQueueBudget.isFull(pending.size, decoding.size, sync.enabled) ||
+                pendingBytes + p.length > MAX_PENDING_BYTES)
+        ) {
+            discardBacklog()
+            if (!p.key) {
+                p.ack()
+                askKeyframe(force = true)
+                return
+            }
+        }
+        if (changed || codec == null) {
             if (!p.key) {
                 p.ack()
                 needKey = true
@@ -216,31 +230,39 @@ class VideoDecoder(
             }
             needKey = false
         }
-        val arrivalNs = System.nanoTime()
-        if (sync.enabled) {
-            sync.onVideo(p.ptsUs, arrivalNs, decodeAvgNs)
-        }
-        p.decodeDeadlineNs = arrivalNs + 500_000_000L
+        p.decodeDeadlineNs = p.receivedAtNs + 500_000_000L
         pending.addLast(p)
         pendingBytes += p.length
-        if (pending.size > (if (sync.enabled) MAX_SYNC_PENDING else MAX_PENDING) || pendingBytes > MAX_PENDING_BYTES) {
-            // 解码器卡住了：丢掉排队的帧，等下一个关键帧
-            Log.w(TAG, "decoder is not keeping up (${pending.size} frames queued), waiting for a keyframe")
-            pending.forEach { it.ack() }
-            pending.clear()
-            releaseCodec()
-            needKey = true
-            askKeyframe(force = true)
-            return
+        if (sync.enabled) {
+            sync.onVideo(p.ptsUs, now, decodeAvgNs)
+            p.ack()
         }
-        if (sync.enabled) p.ack()
         feed()
+    }
+
+    private fun backlogExpired(now: Long): Boolean =
+        frameReady && !sync.enabled && pending.firstOrNull()?.let {
+            DecoderQueueBudget.isExpired(now - it.receivedAtNs, targetFps)
+        } == true
+
+    private fun discardBacklog() {
+        // 帧间编码有依赖，清空积压后必须从关键帧继续。
+        Log.w(TAG, "dropping stale video backlog: ${pending.size} waiting, ${decoding.size} in codec")
+        pending.forEach { it.ack() }
+        pending.clear()
+        releaseCodec()
+        needKey = true
     }
 
     private fun feed() {
         handler.removeCallbacks(feedTask)
         val mc = codec ?: return
-        while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < MAX_PENDING) {
+        if (backlogExpired(System.nanoTime())) {
+            discardBacklog()
+            askKeyframe(force = true)
+            return
+        }
+        while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < DecoderQueueBudget.MAX_DECODING) {
             val first = pending.first()
             if (sync.enabled && frameReady) {
                 val now = System.nanoTime()
@@ -262,7 +284,7 @@ class VideoDecoder(
                     throw IllegalStateException("frame of ${p.length} bytes doesn't fit the ${buf.capacity()} byte input buffer")
                 }
                 buf.put(p.data, p.offset, p.length)
-                decoding[p.ptsUs] = System.nanoTime()
+                decoding[p.ptsUs] = FrameTiming(p.receivedAtNs, System.nanoTime())
                 mc.queueInputBuffer(idx, 0, p.length, p.ptsUs, if (p.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: Exception) {
                 Log.w(TAG, "can't queue a frame: $e")
@@ -391,6 +413,7 @@ class VideoDecoder(
         pendingBytes = 0
         decoding.clear()
         decodeAvgNs = 0
+        receiveToDecodeAvgNs = 0
         if (activeHdr) {
             activeHdr = false
             onHdrChanged(false)
@@ -415,6 +438,18 @@ class VideoDecoder(
 
     private inner class Callback(private val mc: MediaCodec) : MediaCodec.Callback() {
         private var submittedFirstFrame = false
+        private var nextOutput: Int? = null
+        private val renderLatest = Runnable {
+            val index = nextOutput ?: return@Runnable
+            nextOutput = null
+            if (mc !== codec) return@Runnable
+            try {
+                mc.releaseOutputBuffer(index, System.nanoTime())
+            } catch (e: Exception) {
+                Log.w(TAG, "releaseOutputBuffer: $e")
+                fail("render: $e")
+            }
+        }
 
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
             if (codec !== this@VideoDecoder.codec) return
@@ -426,22 +461,36 @@ class VideoDecoder(
             if (codec !== this@VideoDecoder.codec) return
             try {
                 val now = System.nanoTime()
-                decoding.remove(info.presentationTimeUs)?.let { sent ->
-                    val elapsed = (now - sent).coerceIn(0, 500_000_000)
-                    decodeAvgNs = if (decodeAvgNs == 0L) elapsed else decodeAvgNs + (elapsed - decodeAvgNs) / 10
-                    val a = active
-                    val at = SystemClock.elapsedRealtime()
-                    if (a != null && at - statsAt >= STATS_EVERY_MS) {
-                        statsAt = at
-                        onStats(a.copy(decodeMs = decodeAvgNs / 1_000_000f))
-                    }
-                }
                 val render = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
                     (info.size > 0 || info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0)
-                if (render && sync.enabled && frameReady) {
-                    codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
+                if (render) {
+                    decoding.remove(info.presentationTimeUs)?.let { timing ->
+                        decodeAvgNs = average(decodeAvgNs, now - timing.queuedNs)
+                        receiveToDecodeAvgNs = average(receiveToDecodeAvgNs, now - timing.receivedNs)
+                        val a = active
+                        val at = SystemClock.elapsedRealtime()
+                        if (a != null && at - statsAt >= STATS_EVERY_MS) {
+                            statsAt = at
+                            onStats(a.copy(
+                                decodeMs = decodeAvgNs / 1_000_000f,
+                                receiveToDecodeMs = receiveToDecodeAvgNs / 1_000_000f,
+                            ))
+                        }
+                    }
+                    val previous = nextOutput
+                    if (previous != null) codec.releaseOutputBuffer(previous, false)
+                    if (frameReady && !sync.enabled) {
+                        // 网络补发或解码恢复时可能连续出帧，只提交最新的画面。
+                        nextOutput = index
+                        if (previous == null) handler.post(renderLatest)
+                    } else {
+                        nextOutput = null
+                        handler.removeCallbacks(renderLatest)
+                        val presentAt = if (frameReady) sync.renderTimeNs(info.presentationTimeUs, now) else now
+                        codec.releaseOutputBuffer(index, presentAt)
+                    }
                 } else {
-                    codec.releaseOutputBuffer(index, render)
+                    codec.releaseOutputBuffer(index, false)
                 }
                 if (render && !submittedFirstFrame) {
                     submittedFirstFrame = true
@@ -466,10 +515,11 @@ class VideoDecoder(
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
     }
 
+    private fun average(previous: Long, interval: Long): Long =
+        if (previous == 0L) interval else previous + (interval - previous) / 10
+
     companion object {
         private const val TAG = "airhand"
-        private const val MAX_PENDING = 12
-        private const val MAX_SYNC_PENDING = 120
         private const val MAX_PENDING_BYTES = 64 * 1024 * 1024
 
         /** [onStats] 最多多久报一次 */
@@ -542,6 +592,18 @@ class VideoDecoder(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) i.isHardwareAccelerated
             else !i.name.startsWith("OMX.google.") && !i.name.startsWith("c2.android.")
     }
+}
+
+/** 低延迟模式按时间和帧数约束积压。主动等待音频时保留原有同步窗口。 */
+internal object DecoderQueueBudget {
+    const val MAX_DECODING = 12
+    private const val MAX_SYNC_PENDING = 120
+
+    fun isFull(pending: Int, decoding: Int, syncEnabled: Boolean): Boolean =
+        if (syncEnabled) pending >= MAX_SYNC_PENDING else pending + decoding >= MAX_DECODING
+
+    fun isExpired(ageNs: Long, targetFps: Int): Boolean =
+        ageNs >= (3_000_000_000L / targetFps.coerceAtLeast(1)).coerceIn(50_000_000L, 120_000_000L)
 }
 
 /** Annex-B 码流（起始码分隔的 NAL 单元） */
