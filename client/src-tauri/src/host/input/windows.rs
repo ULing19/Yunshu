@@ -8,6 +8,11 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
+use tracing::info;
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
@@ -19,8 +24,76 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
+use windows::core::{BOOL, s, w};
 
 use super::keymap::{self, Key};
+
+/// Windows `SendInput` 无法触发的系统级受保护组合键，必须走对应 Win32 API：
+/// * `Win + L`：`SendInput` 注入的 Win+L 会被 Winlogon 忽略，需调用 `LockWorkStation()`；
+/// * `Ctrl + Alt + Delete`：需通过 `sas.dll` 的 `SendSAS(FALSE)` 触发安全注意序列（服务模式下生效）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SystemShortcut {
+    LockWorkstation,
+    SecureAttention,
+}
+
+fn detect_system_shortcut(held: &HashSet<Key>, next: Key, down: bool) -> Option<SystemShortcut> {
+    if !down {
+        return None;
+    }
+    let meta_l = keymap::lookup("MetaLeft")?;
+    let meta_r = keymap::lookup("MetaRight")?;
+    let ctrl_l = keymap::lookup("ControlLeft")?;
+    let ctrl_r = keymap::lookup("ControlRight")?;
+    let alt_l = keymap::lookup("AltLeft")?;
+    let alt_r = keymap::lookup("AltRight")?;
+    let shift_l = keymap::lookup("ShiftLeft")?;
+    let shift_r = keymap::lookup("ShiftRight")?;
+    let key_l = keymap::lookup("KeyL")?;
+    let key_del = keymap::lookup("Delete")?;
+
+    let has_meta = held.contains(&meta_l) || held.contains(&meta_r);
+    let has_ctrl = held.contains(&ctrl_l) || held.contains(&ctrl_r);
+    let has_alt = held.contains(&alt_l) || held.contains(&alt_r);
+    let has_shift = held.contains(&shift_l) || held.contains(&shift_r);
+
+    if next == key_l && has_meta && !has_ctrl && !has_alt && !has_shift {
+        return Some(SystemShortcut::LockWorkstation);
+    }
+    if next == key_del && has_ctrl && has_alt && !has_meta && !has_shift {
+        return Some(SystemShortcut::SecureAttention);
+    }
+    None
+}
+
+/// 通过 Win32 `LockWorkStation()` 锁屏（替代被系统忽略的 `SendInput(Win+L)`）。
+fn trigger_lock_workstation() {
+    std::thread::Builder::new()
+        .name("airhand-lock-hotkey".into())
+        .spawn(|| {
+            crate::host::desktop::follow();
+            if let Err(e) = unsafe { LockWorkStation() } {
+                info!("Win+L LockWorkStation failed: {e}");
+            }
+        })
+        .ok();
+}
+
+/// 动态调用 `sas.dll!SendSAS(FALSE)` 触发 Ctrl+Alt+Del（仅系统服务/有权限上下文生效；无 `sas.dll` 时返回 false）。
+fn trigger_send_sas() -> bool {
+    type FnSendSas = unsafe extern "system" fn(BOOL);
+    unsafe {
+        let Ok(lib) = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
+            return false;
+        };
+        let Some(proc) = GetProcAddress(lib, s!("SendSAS")) else {
+            return false;
+        };
+        let send_sas: FnSendSas = std::mem::transmute(proc);
+        send_sas(BOOL(0));
+        true
+    }
+}
 
 /// 注入的每个事件都带着的记号（`dwExtraInfo`）：防窥模式挡住本机键盘鼠标时，只放过带着它的注入输入
 /// （见 `host::virtual_display` 的 `block`）。别的程序也能注入输入（屏幕键盘、按键精灵），只看"是不是注入的"不够
@@ -194,6 +267,24 @@ impl WinInjector {
                     let Some(k) = keymap::lookup(code) else {
                         continue;
                     };
+                    if let Some(shortcut) = detect_system_shortcut(&self.keys, k, *down) {
+                        match shortcut {
+                            SystemShortcut::LockWorkstation => {
+                                // 先松开已按下的修饰键（尤其是 Win 键）并立即冲刷，避免锁屏后卡键
+                                self.push_release_all();
+                                self.flush();
+                                trigger_lock_workstation();
+                                continue;
+                            }
+                            SystemShortcut::SecureAttention => {
+                                self.push_release_all();
+                                self.flush();
+                                if trigger_send_sas() {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     if *down {
                         self.keys.insert(k);
                     } else if !self.keys.remove(&k) {
@@ -251,5 +342,55 @@ impl WinInjector {
                 SendInput(&self.batch, std::mem::size_of::<INPUT>() as i32);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(names: &[&str]) -> HashSet<Key> {
+        names
+            .iter()
+            .map(|n| keymap::lookup(n).expect("known key"))
+            .collect()
+    }
+
+    #[test]
+    fn detects_win_l_and_ctrl_alt_del_only_when_exact_modifiers_held() {
+        let key_l = keymap::lookup("KeyL").unwrap();
+        let key_del = keymap::lookup("Delete").unwrap();
+
+        assert_eq!(
+            detect_system_shortcut(&set(&["MetaLeft"]), key_l, true),
+            Some(SystemShortcut::LockWorkstation)
+        );
+        assert_eq!(
+            detect_system_shortcut(&set(&["MetaRight"]), key_l, true),
+            Some(SystemShortcut::LockWorkstation)
+        );
+        // 松开时不触发
+        assert_eq!(
+            detect_system_shortcut(&set(&["MetaLeft"]), key_l, false),
+            None
+        );
+        // 带有额外修饰键（如 Ctrl+Win+L）时不误拦截
+        assert_eq!(
+            detect_system_shortcut(&set(&["ControlLeft", "MetaLeft"]), key_l, true),
+            None
+        );
+        // Ctrl+Alt+Del 识别
+        assert_eq!(
+            detect_system_shortcut(&set(&["ControlLeft", "AltLeft"]), key_del, true),
+            Some(SystemShortcut::SecureAttention)
+        );
+        assert_eq!(
+            detect_system_shortcut(&set(&["ControlRight", "AltRight"]), key_del, true),
+            Some(SystemShortcut::SecureAttention)
+        );
+        assert_eq!(
+            detect_system_shortcut(&set(&["ControlLeft", "ShiftLeft"]), key_del, true),
+            None
+        );
     }
 }

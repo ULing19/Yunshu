@@ -95,8 +95,12 @@ class SettingsTest {
             pinchRemoteZoom = true,
             trackpadSensitivity = 140,
             hdr = true,
+            adaptiveResolution = true,
+            phoneScale = ScaleMode.FILL,
         )
         assertEquals(custom, Settings.parse(custom.toJson()))
+        assertFalse(Settings().adaptiveResolution)
+        assertEquals(ScaleMode.FIT, Settings().phoneScale)
         assertEquals(100, Settings.parse(JSONObject().put("trackpadSensitivity", 999)).trackpadSensitivity)
     }
 }

@@ -159,9 +159,13 @@ class RemoteSession(
     /** 要防窥模式（开关）：首次连接按「自动开启防窥模式」设置初始化，重连时在连接选项里带上，对方就一直保持着 */
     @Volatile
     private var privacyWanted = !viewOnly && app.settings.value.autoPrivacy
+
+    /** 自适应分辨率（请求 Windows 主机切换虚拟显示器以匹配本机全屏比例，断开后主机自动恢复） */
+    val adaptiveResolution = MutableStateFlow(!viewOnly && app.settings.value.adaptiveResolution)
+
     val quality = MutableStateFlow(
         Preset.of(app.settings.value.preset).quality(
-            VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
+            initialCodec(app.settings.value.codec, VideoDecoder.decodable),
             hdr = app.settings.value.hdr,
         ),
     )
@@ -570,6 +574,11 @@ class RemoteSession(
                 hello.value = h
                 displays.value = h.displays
                 currentDisplay.value = h.current
+                if (videoSize.value == null) {
+                    h.displays.firstOrNull { it.index == h.current }
+                        ?.takeIf { it.width > 0 && it.height > 0 }
+                        ?.let { videoSize.value = it.width to it.height }
+                }
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 val best = pickCodec(codecs)
@@ -818,13 +827,14 @@ class RemoteSession(
 
     /** 读取当前设备屏幕像素、DPI 与刷新率，用于握手前分辨率预协商 */
     private fun currentDisplayPrefJson(): JSONObject {
+        val matchClient = !viewOnly && adaptiveResolution.value
         val pref = lastDisplayPref
         if (pref != null && pref[0] > 0 && pref[1] > 0) {
-            return Commands.displaySpec(pref[0], pref[1], pref[2], pref[3])
+            return Commands.displaySpec(pref[0], pref[1], pref[2], pref[3], matchClient)
         }
         val dm = app.resources.displayMetrics
         val hz = quality.value.fps.coerceIn(30, 120)
-        return Commands.displaySpec(dm.widthPixels, dm.heightPixels, dm.densityDpi, hz)
+        return Commands.displaySpec(dm.widthPixels, dm.heightPixels, dm.densityDpi, hz, matchClient)
     }
 
     /** 运行中屏幕旋转或分屏尺寸变化时防抖重协商（不销毁 Surface，不中断会话） */
@@ -838,7 +848,25 @@ class RemoteSession(
         displayPrefJob?.cancel()
         displayPrefJob = scope.launch {
             delay(250)
-            command { Commands.displayPref(it, width, height, dpi, hz) }
+            command { Commands.displayPref(it, width, height, dpi, hz, !viewOnly && adaptiveResolution.value) }
+        }
+    }
+
+    /** 开关自适应分辨率（匹配控制端全屏）：记住偏好并在会话中实时下发给被控端 */
+    fun setAdaptiveResolution(on: Boolean) {
+        if (viewOnly) return
+        adaptiveResolution.value = on
+        app.updateSettings { it.copy(adaptiveResolution = on) }
+        if (_phase.value != Phase.Live || sid < 0 || closed) return
+        displayPrefJob?.cancel()
+        val pref = lastDisplayPref
+        val dm = app.resources.displayMetrics
+        val w = pref?.get(0)?.takeIf { it > 0 } ?: dm.widthPixels
+        val h = pref?.get(1)?.takeIf { it > 0 } ?: dm.heightPixels
+        val dpi = pref?.get(2)?.takeIf { it > 0 } ?: dm.densityDpi
+        val hz = pref?.get(3)?.takeIf { it > 0 } ?: quality.value.fps.coerceIn(30, 120)
+        scope.launch(Dispatchers.IO) {
+            command { Commands.displayPref(it, w, h, dpi, hz, on) }
         }
     }
 
@@ -1090,6 +1118,15 @@ class RemoteSession(
                 o += 4
             }
             return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        }
+
+        /**
+         * 连接握手初始编码格式：优先用户手动指定的格式（若本机可解），否则按 [Codec.PRIORITY] 选本机支持的最高效格式。
+         * 注意必须按 [Codec.PRIORITY] 顺序查找，避免先按 `Codec.entries` 选成 H.264 后在 Hello 阶段中途切 AV1 导致首帧切换抖动。
+         */
+        internal fun initialCodec(preferredWire: String, decodable: List<Codec>): Codec {
+            val preferred = Codec.fromWire(preferredWire)?.takeIf { it in decodable }
+            return preferred ?: Codec.PRIORITY.firstOrNull { it in decodable } ?: Codec.H264
         }
     }
 }

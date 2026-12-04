@@ -260,6 +260,8 @@ struct VideoCore {
     decoded: VecDeque<u32>,
     /// 交给解码器的最后一帧：(计数, 序号)
     last: Option<(u64, u32)>,
+    /// 最近一次交出的帧是否来自 `VIDEO_FEC`（不推进流加密计数 `next`，因此 `last_c + 1 == c` 不可用于跨路拼接）
+    last_from_fec: bool,
     /// 从什么时候开始缺着 `next`、手里却有后面的帧
     waiting: Option<Instant>,
     /// 读到一半的帧流里最久没有新数据的那条，最后一次读到数据的时刻（见模块说明的"停住"）；
@@ -290,6 +292,7 @@ impl VideoCore {
             fec_held_bytes: 0,
             decoded: VecDeque::new(),
             last: None,
+            last_from_fec: false,
             waiting: None,
             progress: None,
             lost_at: None,
@@ -342,6 +345,16 @@ impl VideoCore {
             "unexpected packet on the video stream"
         );
         let h = VideoHeader::decode_any(&data).expect("a video packet");
+        if self
+            .last
+            .is_some_and(|(_, last_seq)| h.seq.wrapping_sub(last_seq) as i32 <= 0)
+        {
+            if c == self.next {
+                self.next += 1;
+            }
+            self.stats.record(true);
+            return Ok(());
+        }
         let dep = match (h.key, h.reference) {
             (true, _) => Dep::Key,
             (false, Some(r)) => Dep::Ref(r),
@@ -406,7 +419,7 @@ impl VideoCore {
             Dep::Key => true,
             Dep::Ref(r) => self.decoded.contains(&r),
             Dep::Prev => self.last.is_some_and(|(last_c, last_seq)| {
-                last_c + 1 == c || last_seq.wrapping_add(1) == h.seq
+                last_seq.wrapping_add(1) == h.seq || (!self.last_from_fec && last_c + 1 == c)
             }),
         }
     }
@@ -447,8 +460,9 @@ impl VideoCore {
         self.last.map_or(0, |(_, s)| s)
     }
 
-    fn mark_decoded(&mut self, c: u64, seq: u32) {
+    fn mark_decoded(&mut self, c: u64, seq: u32, from_fec: bool) {
         self.last = Some((c, seq));
+        self.last_from_fec = from_fec;
         if self.decoded.len() == DECODED {
             self.decoded.pop_front();
         }
@@ -464,6 +478,14 @@ impl VideoCore {
             let c = self.next;
             if let Some(h) = self.take(c) {
                 self.next += 1;
+                // 直连 VIDEO_FEC 可能已经交出更新的帧（h.seq <= last_seq）：静默丢弃旧路径迟到帧，
+                // 避免把旧编码器/旧路径残留帧夹进新流并倒退 self.last 触发解码器反复重建与花屏。
+                if self
+                    .last
+                    .is_some_and(|(_, ls)| h.seq.wrapping_sub(ls) as i32 <= 0)
+                {
+                    continue;
+                }
                 let arrived = self.hand_over(&h, now);
                 if !self.decodable(c, &h) {
                     return Some(Video::Skipped {
@@ -471,7 +493,7 @@ impl VideoCore {
                         arrived,
                     });
                 }
-                self.mark_decoded(c, h.seq);
+                self.mark_decoded(c, h.seq, false);
                 return Some(Video::Frame(Frame {
                     data: h.data,
                     arrived,
@@ -493,7 +515,7 @@ impl VideoCore {
                     let h = self.take_fec(first_seq).unwrap();
                     let arrived = self.hand_over(&h, now);
                     // 不推进流加密计数 next，保持与中转/直连帧流无缝切换
-                    self.mark_decoded(self.next.wrapping_sub(1), h.seq);
+                    self.mark_decoded(self.next.wrapping_sub(1), h.seq, true);
                     return Some(Video::Frame(Frame {
                         data: h.data,
                         arrived,
@@ -516,6 +538,19 @@ impl VideoCore {
                 }
             }
             if let Some(first) = self.held.keys().next().copied() {
+                // 丢弃已经被 FEC 越过的陈旧流帧，避免陈旧中转帧滞留在 held 中触发误报 Lost/Keyframe
+                if self
+                    .held
+                    .get(&first)
+                    .zip(self.last)
+                    .is_some_and(|(h, (_, ls))| h.seq.wrapping_sub(ls) as i32 <= 0)
+                {
+                    let _ = self.take(first);
+                    if self.next <= first {
+                        self.next = first + 1;
+                    }
+                    continue;
+                }
                 // 手里有解得了的后面的帧：缺着的不等了，从手里最早的一帧接着交（解不了的跳过）。
                 // 手里的帧太多了也不留了：反正解不了
                 if self.held.iter().any(|(c, h)| self.decodable(*c, h))
@@ -1509,5 +1544,77 @@ mod tests {
             panic!()
         };
         assert_eq!((f.data.len(), f.arrived), (HEADER_LEN + 1, 7));
+    }
+
+    /// 中转切直连 VIDEO_FEC 时：直连先交出更新的关键帧（如切换后的 AV1 关键帧）后，
+    /// 旧中转路径迟到的旧帧（如旧 H.264 帧）必须静默丢弃，绝不可再交出或倒退 `last_seq`。
+    #[test]
+    fn stale_relay_frame_after_fec_keyframe_is_never_delivered() {
+        let (mut s, o) = test_lane(false);
+        let mut m = VideoCore::new(o);
+        let now = Instant::now();
+        // 中转路径发出 seq=1(key), 2(delta), 3(key, 延迟到达), 4(delta, 延迟到达)
+        let r1 = frame(&mut s, 1, true, None);
+        let r2 = frame(&mut s, 2, false, Some(1));
+        let r3_late_key = frame(&mut s, 3, true, None);
+        let r4_late_delta = frame(&mut s, 4, false, None);
+
+        m.push(false, r1, 1).unwrap();
+        m.push(false, r2, 2).unwrap();
+        assert_eq!(drain(&mut m, now), [Got::F(1), Got::F(2)]);
+
+        // 直连 VIDEO_FEC 先交出 seq=5(新编码器关键帧) 和 seq=6(增量帧)
+        let fec5 = VideoHeader {
+            seq: 5,
+            stream: 0,
+            key: true,
+            codec: airhand_proto::session::Codec::AV1,
+            width: 1920,
+            height: 1080,
+            capture_us: 5,
+            reference: None,
+            color: None,
+            timing: None,
+        }
+        .encode();
+        let fec6 = VideoHeader {
+            seq: 6,
+            stream: 0,
+            key: false,
+            codec: airhand_proto::session::Codec::AV1,
+            width: 1920,
+            height: 1080,
+            capture_us: 6,
+            reference: Some(5),
+            color: None,
+            timing: None,
+        }
+        .encode();
+        m.receive_fec(true, fec5.to_vec(), 5).unwrap();
+        m.receive_fec(true, fec6.to_vec(), 6).unwrap();
+        assert_eq!(drain(&mut m, now), [Got::F(5), Got::F(6)]);
+
+        // 延迟的旧中转帧 seq=3、seq=4 此时才到达：必须静默丢弃且不得倒退 last_seq
+        m.push(false, r3_late_key, 7).unwrap();
+        m.push(false, r4_late_delta, 8).unwrap();
+        assert!(drain(&mut m, now).is_empty());
+        assert_eq!(m.last_seq(), 6);
+
+        // 后续直连 FEC 帧 seq=7（无显式 reference，依赖前一帧 seq=6）继续顺畅交出
+        let fec7 = VideoHeader {
+            seq: 7,
+            stream: 0,
+            key: false,
+            codec: airhand_proto::session::Codec::AV1,
+            width: 1920,
+            height: 1080,
+            capture_us: 7,
+            reference: None,
+            color: None,
+            timing: None,
+        }
+        .encode();
+        m.receive_fec(true, fec7.to_vec(), 9).unwrap();
+        assert_eq!(drain(&mut m, now), [Got::F(7)]);
     }
 }

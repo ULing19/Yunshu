@@ -229,14 +229,27 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
     }
 
-    /** 上报当前窗口像素、DPI 与屏幕刷新率，用于横竖屏旋转/分屏时的热重协商（不销毁 Surface） */
+    /** 上报当前全屏物理像素、DPI 与屏幕刷新率，用于自适应分辨率及横竖屏热重协商（不销毁 Surface） */
     private fun reportDisplayPref() {
         val dm = resources.displayMetrics
+        val (w, h) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val real = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.getRealMetrics(real)
+            if (real.widthPixels > 0 && real.heightPixels > 0) {
+                real.widthPixels to real.heightPixels
+            } else {
+                dm.widthPixels to dm.heightPixels
+            }
+        }
         val refreshHz = runCatching {
             val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
             d?.refreshRate?.toInt() ?: 60
         }.getOrDefault(60)
-        session?.updateDisplayPref(dm.widthPixels, dm.heightPixels, dm.densityDpi, refreshHz)
+        session?.updateDisplayPref(w, h, dm.densityDpi, refreshHz)
     }
 
     /** 菜单里的“切到竖屏 / 切到横屏”：手动切到另一个方向 */

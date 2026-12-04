@@ -231,6 +231,9 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     Toggle(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                         app.updateSettings { it.copy(autoRotate = v) }
                     }
+                    Toggle(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.adaptive_resolution), stringResource(R.string.adaptive_resolution_desc), s.adaptiveResolution) { v ->
+                        app.updateSettings { it.copy(adaptiveResolution = v) }
+                    }
                     Toggle(Icons.Outlined.VisibilityOff, stringResource(R.string.auto_privacy), stringResource(R.string.auto_privacy_desc), s.autoPrivacy) { v ->
                         app.updateSettings { it.copy(autoPrivacy = v) }
                     }

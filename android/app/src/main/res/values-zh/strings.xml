@@ -391,6 +391,8 @@
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
     <string name="auto_privacy">自动开启防窥模式</string>
     <string name="auto_privacy_desc">连接到支持的 Windows 或 Mac 电脑时自动打开防窥模式，无需每次手动开启</string>
+    <string name="adaptive_resolution">自适应分辨率（控制端全屏）</string>
+    <string name="adaptive_resolution_desc">将 Windows 被控端画面分辨率自动匹配到本机屏幕比例实现无黑边全屏，断开连接后自动恢复原显示器</string>
     <string name="p2p_diag_copied">已复制 P2P 诊断信息</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->

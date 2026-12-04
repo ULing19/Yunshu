@@ -148,6 +148,10 @@ data class Settings(
     val trackpadSensitivity: Int = 100,
     /** 启用 10-bit HDR10 串流（被控端 Windows 开启 HDR 且本机屏幕支持时生效） */
     val hdr: Boolean = false,
+    /** 连接 Windows 时请求主机自适应分辨率以匹配控制端全屏比例（断开自动恢复） */
+    val adaptiveResolution: Boolean = false,
+    /** 手机/平板画面缩放方式（完整显示 / 铺满全屏 / 拉伸） */
+    val phoneScale: ScaleMode = ScaleMode.FIT,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -189,6 +193,8 @@ data class Settings(
         .put("pinchRemoteZoom", pinchRemoteZoom)
         .put("trackpadSensitivity", trackpadSensitivity)
         .put("hdr", hdr)
+        .put("adaptiveResolution", adaptiveResolution)
+        .put("phoneScale", phoneScale.id)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -249,6 +255,8 @@ data class Settings(
                 trackpadSensitivity = o.optInt("trackpadSensitivity", d.trackpadSensitivity)
                     .takeIf { it in TRACKPAD_SENS_MIN..TRACKPAD_SENS_MAX } ?: d.trackpadSensitivity,
                 hdr = o.optBoolean("hdr", d.hdr),
+                adaptiveResolution = o.optBoolean("adaptiveResolution", d.adaptiveResolution),
+                phoneScale = ScaleMode.of(o.optStringOrNull("phoneScale")),
             )
         }
     }

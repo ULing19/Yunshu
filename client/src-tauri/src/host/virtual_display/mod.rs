@@ -145,6 +145,9 @@ struct Wanted {
     sessions: HashSet<u64>,
     /// 打开了防窥的会话
     holders: HashSet<u64>,
+    /// 打开了自适应分辨率（匹配控制端全屏）的会话（仅 Windows 虚拟显示器可用时生效）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    adaptive_holders: HashSet<u64>,
     /// 打开防窥的会话都结束了：接着开着，直到 [`release_privacy`]（最多到这个时刻，见模块说明）
     linger: Option<Instant>,
     /// 最后一个会话结束的时刻
@@ -170,11 +173,19 @@ struct Wanted {
     /// 控制端预协商或运行中更新的目标虚拟显示模式（优先于物理主屏模式）
     #[cfg_attr(not(windows), allow(dead_code))]
     preferred_mode: Option<Mode>,
+    /// 自适应分辨率虚拟显示器已就绪（切到虚拟显示器且已应用目标分辨率）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    adaptive_ready: bool,
 }
 
 impl Wanted {
     fn privacy(&self, now: Instant) -> bool {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
+    }
+
+    #[cfg(windows)]
+    fn adaptive(&self) -> bool {
+        self.usable && !self.adaptive_holders.is_empty()
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -341,21 +352,58 @@ impl Lease {
         cfg!(windows) && allowed() && HUB.wants.lock().unwrap().usable
     }
 
-    /// 设置控制端期望的虚拟显示参数（握手预协商或运行中旋转/分屏重协商）
-    pub fn set_preferred_display(&self, pref: ClientDisplayPref) {
+    /// 打开自适应分辨率（匹配控制端全屏）时本机是否会切到虚拟显示器
+    pub fn will_isolate_for_adaptive(&self) -> bool {
+        cfg!(windows) && HUB.wants.lock().unwrap().usable
+    }
+
+    /// 当前是否已经处于虚拟显示器就绪状态（供自适应分辨率首帧等待判断）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn adaptive_ready(&self) -> bool {
+        #[cfg(windows)]
+        {
+            HUB.wants.lock().unwrap().adaptive_ready
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    }
+
+    /// 设置控制端期望的虚拟显示参数（握手预协商或运行中旋转/分屏重协商）。
+    /// `apply_adaptive` 为 true 时同步生效 `pref.match_client`（握手确认之后调用，防止未确认重放切屏）。
+    pub fn set_preferred_display(&self, pref: ClientDisplayPref, apply_adaptive: bool) {
         let mut w = HUB.wants.lock().unwrap();
         if !w.sessions.contains(&self.session_id) {
             return;
         }
+        let mut changed = false;
         let next = negotiate_virtual_mode(pref, w.preferred_mode.unwrap_or_default());
         if w.preferred_mode != Some(next) {
             tracing::info!(
                 session_id = self.session_id,
                 mode = ?next,
                 dpi = pref.dpi,
+                match_client = pref.match_client,
                 "updated negotiated virtual display mode"
             );
             w.preferred_mode = Some(next);
+            changed = true;
+        }
+        if apply_adaptive {
+            let want = cfg!(windows) && w.usable && pref.match_client;
+            let had = w.adaptive_holders.contains(&self.session_id);
+            if want && !had {
+                tracing::info!(session_id = self.session_id, mode = ?next, "enabling adaptive resolution virtual display");
+                w.adaptive_holders.insert(self.session_id);
+                changed = true;
+            } else if !want && had {
+                tracing::info!(session_id = self.session_id, "disabling adaptive resolution virtual display");
+                w.adaptive_holders.remove(&self.session_id);
+                changed = true;
+            }
+        }
+        if changed {
             w.poke();
         }
     }
@@ -366,6 +414,7 @@ impl Drop for Lease {
         let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
         w.sessions.remove(&self.session_id);
+        w.adaptive_holders.remove(&self.session_id);
         if w.holders.remove(&self.session_id) && w.holders.is_empty() {
             // 打开防窥的都走了：接着开着，远程控制结束了才关（先锁屏，或者给断线的重连的时间，见 host::ending）
             w.linger = Some(now + PRIVACY_HOLD_MAX);
@@ -571,7 +620,8 @@ mod tests {
                     width: 0,
                     height: 1080,
                     dpi: 420,
-                    refresh_hz: 120
+                    refresh_hz: 120,
+                    match_client: false,
                 },
                 fb
             ),
@@ -584,7 +634,8 @@ mod tests {
                     width: 2401,
                     height: 1081,
                     dpi: 440,
-                    refresh_hz: 120
+                    refresh_hz: 120,
+                    match_client: true,
                 },
                 fb
             ),
@@ -601,6 +652,7 @@ mod tests {
                 height: 2880,
                 dpi: 320,
                 refresh_hz: 144,
+                match_client: true,
             },
             fb,
         );
@@ -614,6 +666,7 @@ mod tests {
                 height: 2340,
                 dpi: 420,
                 refresh_hz: 0,
+                match_client: false,
             },
             fb,
         );

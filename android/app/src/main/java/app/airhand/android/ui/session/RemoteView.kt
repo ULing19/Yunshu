@@ -624,7 +624,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     // ───────────────────────────── 触摸 / 鼠标 ─────────────────────────────
 
-    private var mouseButtons = 0
+    private val pointerButtons = PointerButtonTracker()
+    private val mouseButtons: Int get() = pointerButtons.pressedMask
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -638,7 +639,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             edit(it, e)
             return true
         }
-        if (e.isFromSource(InputDevice.SOURCE_MOUSE)) return mouse(e)
+        if (isPointerMouse(e)) return mouse(e)
         if (e.actionMasked == MotionEvent.ACTION_DOWN && gestures.mode == Gestures.Mode.TRACKPAD) {
             requestUnbufferedDispatch(e)
         }
@@ -647,6 +648,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (gestures.pressing != wasPressing) updateRelative()
         return true
     }
+
+    /** 外接鼠标 / POGO 键盘触控板 / 蓝牙触控板（与本机手指触屏区分，避免误伤 `vivo_ts` 触屏手势） */
+    private fun isPointerMouse(e: MotionEvent): Boolean =
+        e.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) ||
+            (e.isFromSource(InputDevice.SOURCE_TOUCHPAD) && e.pointerCount > 0 && e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
 
     private fun touch(e: MotionEvent) {
         val t = e.eventTime
@@ -827,9 +834,23 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         // 编辑方案时不操作对方
         if (editor != null) return true
+        if (!host.isLive) return super.onGenericMotionEvent(e)
         when (e.actionMasked) {
-            MotionEvent.ACTION_HOVER_MOVE -> {
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE,
+            MotionEvent.ACTION_HOVER_EXIT,
+            -> {
                 moveMouse(e)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS,
+            MotionEvent.ACTION_BUTTON_RELEASE,
+            -> {
+                // 兼容外接鼠标及平板 POGO 触控板（如 BTN_MOUSE/BTN_LEFT + BTN_RIGHT）：
+                // 显式消费 BUTTON_SECONDARY 防止系统回退合成为 KEYCODE_BACK 误弹断开确认框
+                if (e.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && !hasFocus()) requestFocus()
+                moveMouse(e)
+                mouseButtons(e)
                 return true
             }
             MotionEvent.ACTION_SCROLL -> {
@@ -903,16 +924,21 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         return true
     }
 
-    /** 鼠标按键变了：直接走零 JSON 原生快路径发按下 / 松开 */
+    /** 鼠标/触控板按键变了：直接走零 JSON 原生快路径发按下 / 松开（去重 DOWN+BUTTON_PRESS，兼容右键独立下发） */
     private fun mouseButtons(e: MotionEvent) {
-        val now = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) 0 else e.buttonState
-        val changed = now xor mouseButtons
-        mouseButtons = now
-        if (changed != 0) {
-            for ((bit, name) in MOUSE_BUTTONS) {
-                if (changed and bit != 0) host.onMouseButton(name, now and bit != 0)
-            }
+        val actionButton = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) e.actionButton else 0
+        val events = pointerButtons.onEvent(e.actionMasked, e.buttonState, actionButton)
+        if (events.isNotEmpty()) {
+            for ((name, down) in events) host.onMouseButton(name, down)
             // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在改回发位置
+            updateRelative()
+        }
+    }
+
+    private fun releaseMouseButtons() {
+        val events = pointerButtons.reset()
+        if (events.isNotEmpty()) {
+            for ((name, down) in events) host.onMouseButton(name, down)
             updateRelative()
         }
     }
@@ -968,6 +994,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             gestures.cancel()
             freeIds.clear()
             game.releaseAll()
+            releaseMouseButtons()
             host.keyboard.releaseKeys()
             imeBypass.clear()
             updateRelative()
@@ -1044,13 +1071,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     companion object {
         const val MAX_ZOOM = 5f
-        private val MOUSE_BUTTONS = listOf(
-            MotionEvent.BUTTON_PRIMARY to Input.LEFT,
-            MotionEvent.BUTTON_SECONDARY to Input.RIGHT,
-            MotionEvent.BUTTON_TERTIARY to Input.MIDDLE,
-            MotionEvent.BUTTON_BACK to Input.BACK,
-            MotionEvent.BUTTON_FORWARD to Input.FORWARD,
-        )
         private val ALWAYS_LOCAL_KEYS = setOf(
             KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH,
@@ -1181,5 +1201,58 @@ internal class SmoothWheel(
         private const val FRAME_MS = 16L
         private const val FACTOR = 0.35f
         private const val SNAP = 4f
+    }
+}
+
+/**
+ * 指针设备（外接鼠标、POGO 硬件触控板、蓝牙触控板）按键状态机。
+ *
+ * 兼容 Android 上所有常见下发序列：
+ * * `ACTION_DOWN(buttonState=PRIMARY)` → `ACTION_BUTTON_PRESS(PRIMARY)` → `ACTION_BUTTON_RELEASE(PRIMARY)` → `ACTION_UP(0)`（去重不连击）；
+ * * 平板触控板/鼠标右键仅走 `ACTION_BUTTON_PRESS(SECONDARY)` / `ACTION_BUTTON_RELEASE(SECONDARY)` 而不经 `onTouchEvent`；
+ * * 多键组合按住（如同时按住左右键）与失焦/取消时的全部释放。
+ */
+internal class PointerButtonTracker {
+    var pressedMask: Int = 0
+        private set
+
+    fun onEvent(actionMasked: Int, buttonState: Int, actionButton: Int): List<Pair<String, Boolean>> {
+        val maskedState = buttonState and TRACKED_MASK
+        val maskedAction = actionButton and TRACKED_MASK
+        val next = when (actionMasked) {
+            MotionEvent.ACTION_BUTTON_PRESS ->
+                (if (maskedState != 0) maskedState else pressedMask) or maskedAction
+            MotionEvent.ACTION_BUTTON_RELEASE ->
+                if (maskedAction != 0) (pressedMask or maskedState) and maskedAction.inv() else maskedState
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 0
+            else -> maskedState
+        }
+        return transitionTo(next)
+    }
+
+    fun reset(): List<Pair<String, Boolean>> = transitionTo(0)
+
+    private fun transitionTo(next: Int): List<Pair<String, Boolean>> {
+        val changed = next xor pressedMask
+        if (changed == 0) return emptyList()
+        pressedMask = next
+        val out = ArrayList<Pair<String, Boolean>>(2)
+        for ((bit, name) in BUTTONS) {
+            if (changed and bit != 0) {
+                out += name to ((next and bit) != 0)
+            }
+        }
+        return out
+    }
+
+    companion object {
+        private val BUTTONS = listOf(
+            MotionEvent.BUTTON_PRIMARY to Input.LEFT,
+            MotionEvent.BUTTON_SECONDARY to Input.RIGHT,
+            MotionEvent.BUTTON_TERTIARY to Input.MIDDLE,
+            MotionEvent.BUTTON_BACK to Input.BACK,
+            MotionEvent.BUTTON_FORWARD to Input.FORWARD,
+        )
+        private val TRACKED_MASK = BUTTONS.fold(0) { acc, (bit, _) -> acc or bit }
     }
 }

@@ -212,7 +212,11 @@ pub(super) fn settings_xml(mode: Mode) -> String {
     if !rates.contains(&60) {
         rates.push(60);
     }
-    list.push((mode.width, mode.height, rates));
+    list.push((mode.width, mode.height, rates.clone()));
+    // 同时注册横竖互换后的分辨率，控制端平板/手机旋转时无需重启虚拟显示器即可无缝切换全屏比例
+    if mode.width != mode.height {
+        list.push((mode.height, mode.width, rates));
+    }
     for (w, h) in COMMON {
         if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
             list.push((w, h, vec![60]));
@@ -557,7 +561,12 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(xml.matches("<width>").count(), COMMON.len());
+        assert_eq!(
+            xml.matches("<width>1440</width>\n            <height>2560</height>")
+                .count(),
+            1
+        );
+        assert_eq!(xml.matches("<width>").count(), COMMON.len() + 1);
         assert!(!xml.contains("g_refresh_rate"));
         assert!(xml.contains("<count>1</count>"));
         // XML 注释里不能有 --
@@ -569,7 +578,7 @@ mod tests {
         ));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
-            COMMON.len()
+            COMMON.len() + 1
         );
     }
 }

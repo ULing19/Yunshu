@@ -685,6 +685,10 @@ pub struct ClientDisplayPref {
     #[cbor(n(3), default)]
     #[serde(default)]
     pub refresh_hz: u16,
+    /// 控制端请求主机启用自适应分辨率以匹配控制端屏幕比例与分辨率（全屏无黑边，断开自动恢复）
+    #[cbor(n(4), default)]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub match_client: bool,
 }
 
 impl ClientDisplayPref {
@@ -1544,6 +1548,24 @@ mod tests {
         )
         .unwrap();
         assert!(!old.draw_cursor);
+        let pref_old: ClientDisplayPref =
+            serde_json::from_value(json!({ "width": 3096, "height": 2064, "dpi": 400, "refreshHz": 120 }))
+                .unwrap();
+        assert!(!pref_old.match_client);
+        let pref_adaptive = ClientDisplayPref {
+            width: 3096,
+            height: 2064,
+            dpi: 400,
+            refresh_hz: 120,
+            match_client: true,
+        };
+        assert_eq!(
+            serde_json::to_value(pref_adaptive).unwrap(),
+            json!({ "width": 3096, "height": 2064, "dpi": 400, "refreshHz": 120, "matchClient": true })
+        );
+        let pref_back: ClientDisplayPref =
+            minicbor::decode(&minicbor::to_vec(&pref_adaptive).unwrap()).unwrap();
+        assert_eq!(pref_back, pref_adaptive);
         let events = vec![
             InputEvent::MouseMove {
                 x: 0.5,

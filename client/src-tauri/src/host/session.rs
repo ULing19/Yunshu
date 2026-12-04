@@ -260,6 +260,8 @@ struct Desktop {
     privacy_sent: Option<Privacy>,
     /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: bool,
+    /// 控制端在握手里传来的显示偏好（含自适应分辨率开关）：确认握手后再生效
+    display_pref_at_start: Option<airhand_proto::session::ClientDisplayPref>,
     /// 会话期间不熄屏、不睡眠
     _awake: Option<Awake>,
     /// macOS：远程控制期间暂停 AWDL（见 `crate::awdl`），控制端确认了握手才拿
@@ -387,6 +389,7 @@ impl Desktop {
             screens,
             privacy_sent: None,
             privacy_at_start: false,
+            display_pref_at_start: None,
             _awake: None,
             #[cfg(target_os = "macos")]
             _wifi: None,
@@ -575,22 +578,26 @@ impl Desktop {
         Ok(())
     }
 
-    /// 首帧前若因防窥虚拟显示器隔离而暂缓了初始采集，在虚拟显示器就绪（或失败/超时）后拉起最终分辨率的采集与编码管线。
+    /// 首帧前若因防窥或自适应分辨率虚拟显示器隔离而暂缓了初始采集，在虚拟显示器就绪（或失败/超时）后拉起最终分辨率的采集与编码管线。
     async fn maybe_start_deferred_view(&mut self, force: bool) -> Result<()> {
         if self.pending_privacy_view.is_none() {
             return Ok(());
         }
         let state = self.screens.privacy().map(|p| p.state);
         let ready = force
-            || matches!(
-                state,
-                Some(
-                    PrivacyState::On
-                        | PrivacyState::Failed
-                        | PrivacyState::Unavailable
-                        | PrivacyState::NotAllowed
-                ) | None
-            );
+            || if self.privacy_at_start {
+                matches!(
+                    state,
+                    Some(
+                        PrivacyState::On
+                            | PrivacyState::Failed
+                            | PrivacyState::Unavailable
+                            | PrivacyState::NotAllowed
+                    ) | None
+                )
+            } else {
+                self.screens.adaptive_ready()
+            };
         if !ready {
             return Ok(());
         }
@@ -646,9 +653,11 @@ impl Platform for Desktop {
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy;
+        self.display_pref_at_start = start.display;
         self.hdr_allowed = start.caps & CAP_HDR10 != 0;
         if let Some(pref) = start.display {
-            self.screens.set_preferred_display(pref);
+            // 握手确认前仅更新目标分辨率缓存，不主动切换显示器拓扑（confirmed() 时再生效 match_client）
+            self.screens.set_preferred_display(pref, false);
         }
         let dark = start.privacy && cfg!(windows);
         if !dark {
@@ -726,10 +735,15 @@ impl Platform for Desktop {
         let defer_for_privacy = start.privacy
             && self.screens.will_isolate_for_privacy()
             && self.screens.privacy().map(|p| p.state) != Some(PrivacyState::On);
-        if defer_for_privacy {
+        let defer_for_adaptive = start.display.is_some_and(|d| d.match_client)
+            && self.screens.will_isolate_for_adaptive()
+            && !self.screens.adaptive_ready();
+        if defer_for_privacy || defer_for_adaptive {
             info!(
                 session_id = self.session_id,
-                "deferring initial capture until privacy virtual display stabilizes"
+                defer_for_privacy,
+                defer_for_adaptive,
+                "deferring initial capture until virtual display stabilizes"
             );
             self.pending_privacy_view = Some(view);
             self.privacy_defer_deadline =
@@ -760,6 +774,9 @@ impl Platform for Desktop {
             gate.admitted(self.session_id, ip, &admitted);
         }
         self.presence.confirmed(self.session_id);
+        if let Some(pref) = self.display_pref_at_start {
+            self.screens.set_preferred_display(pref, true);
+        }
         if self.privacy_at_start {
             self.screens.set_privacy(true);
         }
@@ -822,7 +839,11 @@ impl Platform for Desktop {
                 }
             }
             Request::DisplayPref(pref) => {
-                self.screens.set_preferred_display(pref);
+                self.presence.confirmed(self.session_id);
+                self.screens.set_preferred_display(pref, true);
+                if !pref.match_client && !self.privacy_at_start {
+                    self.maybe_start_deferred_view(true).await?;
+                }
             }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;

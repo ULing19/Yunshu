@@ -224,10 +224,10 @@ class VideoDecoder(
             }
         }
         if (changed || codec == null) {
-            if (!p.key) {
+            if (!p.key || (p.codec == Codec.AV1 && !Av1Obu.hasSequenceHeader(p.data, p.offset, p.length))) {
                 p.ack()
                 needKey = true
-                askKeyframe()
+                askKeyframe(force = p.key)
                 return
             }
             if (!fits(p.codec, p.width, p.height)) {
@@ -392,7 +392,8 @@ class VideoDecoder(
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
             setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
             setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
-            setInteger("vendor.mtk.ext.vdec.waitkeyframeforplay", 0)
+            // 不设置 vendor.mtk.ext.vdec.waitkeyframeforplay=0：联发科 c2.mtk.av1.decoder.lowlatency 关闭等待关键帧后
+            // 一旦首帧或切换后遇到无有效参考的帧会持续解出粉红/灰色马赛克花屏且在无限 GOP 下无法自愈
             setInteger("vendor.sec-dec-output.buffers.usage.notsync", 1)
             setInteger("vendor.low-latency.enable", 1)
         }
@@ -876,5 +877,43 @@ object AnnexB {
         }
         if (start in offset until end) out += start until end
         return out
+    }
+}
+
+/** AV1 Low-Overhead Bitstream (OBU) 轻量校验：新建/重建 AV1 解码器前确认首帧携带 OBU_SEQUENCE_HEADER (type=1)。 */
+internal object Av1Obu {
+    private const val OBU_SEQUENCE_HEADER = 1
+
+    fun hasSequenceHeader(data: ByteArray, offset: Int, length: Int): Boolean {
+        val end = (offset + length).coerceAtMost(data.size)
+        var i = offset.coerceAtLeast(0)
+        while (i < end) {
+            val header = data[i].toInt() and 0xFF
+            if (header and 0x80 != 0) return false // obu_forbidden_bit must be 0
+            val obuType = (header ushr 3) and 0x0F
+            if (obuType == OBU_SEQUENCE_HEADER) return true
+            val hasExt = (header and 0x04) != 0
+            val hasSize = (header and 0x02) != 0
+            i++
+            if (hasExt) {
+                if (i >= end) return false
+                i++
+            }
+            if (!hasSize) return false
+            // leb128 obu_size
+            var size = 0L
+            var shift = 0
+            var more = true
+            while (more) {
+                if (i >= end || shift >= 56) return false
+                val b = data[i++].toInt() and 0xFF
+                size = size or ((b and 0x7F).toLong() shl shift)
+                more = (b and 0x80) != 0
+                shift += 7
+            }
+            if (size < 0 || size > (end - i).toLong()) return false
+            i += size.toInt()
+        }
+        return false
     }
 }

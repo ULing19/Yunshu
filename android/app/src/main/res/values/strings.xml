@@ -398,6 +398,8 @@
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
     <string name="auto_privacy">Auto-enable privacy mode</string>
     <string name="auto_privacy_desc">Automatically turn on privacy mode when connecting to a supported Windows or Mac host</string>
+    <string name="adaptive_resolution">Adaptive resolution (fullscreen)</string>
+    <string name="adaptive_resolution_desc">Match the Windows host display to this screen\'s aspect ratio and resolution for full-screen viewing; automatically restores when disconnected</string>
     <string name="p2p_diag_copied">P2P diagnostic copied</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->

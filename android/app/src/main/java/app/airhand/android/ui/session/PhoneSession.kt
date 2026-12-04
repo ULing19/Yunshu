@@ -113,6 +113,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
+import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.UnlockMethod
@@ -267,6 +268,7 @@ private fun PhoneSessionControls(
     LaunchedEffect(cursor) { view.setCursor(cursor) }
     LaunchedEffect(mouseLock) { view.mouseLock = mouseLock }
     LaunchedEffect(settings.localCursor) { view.localCursor = settings.localCursor }
+    LaunchedEffect(settings.phoneScale) { view.scaleMode = settings.phoneScale }
     LaunchedEffect(settings.reverseWheel, settings.wheelSpeed, settings.wheelMode, settings.smoothWheel) {
         view.setWheel(settings.reverseWheel, settings.wheelSpeed, settings.wheelMode, settings.smoothWheel)
     }
@@ -1240,7 +1242,8 @@ private fun sliderToKbps(t: Float): Int {
 private fun formatBitrate(kbps: Int): String =
     if (kbps % 1000 == 0) "${kbps / 1000} Mbps" else "%.1f Mbps".format(Locale.US, kbps / 1000.0)
 
-/** 分类 1：视频与画面（状态浮窗、自动旋转、适应屏幕、画质/编码、多屏切换、防窥模式） */
+/** 分类 1：视频与画面（状态浮窗、自动旋转、自适应分辨率、画面缩放、画质/编码、多屏切换、防窥模式） */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VideoCategoryPage(
     session: RemoteSession,
@@ -1252,6 +1255,7 @@ private fun VideoCategoryPage(
 ) {
     val displays by session.displays.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val adaptiveRes by session.adaptiveResolution.collectAsState()
 
     ToggleRow(
         title = stringResource(R.string.show_stats),
@@ -1263,6 +1267,32 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.auto_rotate_desc),
         checked = settings.autoRotate,
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
+    if (os == OsKind.WINDOWS) {
+        ToggleRow(
+            title = stringResource(R.string.adaptive_resolution),
+            desc = stringResource(R.string.adaptive_resolution_desc),
+            checked = adaptiveRes,
+        ) { v -> session.setAdaptiveResolution(v) }
+    }
+    Text(
+        stringResource(R.string.tv_scale),
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 4.dp),
+    )
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ScaleMode.entries.forEach { m ->
+            val labelRes = when (m) {
+                ScaleMode.FIT -> R.string.tv_scale_fit
+                ScaleMode.FILL -> R.string.tv_scale_fill
+                ScaleMode.STRETCH -> R.string.tv_scale_stretch
+            }
+            FilterChip(
+                selected = settings.phoneScale == m,
+                onClick = { onUpdate { it.copy(phoneScale = m) } },
+                label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
     if (view.zoomed) {
         MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc)) {
             view.fit()

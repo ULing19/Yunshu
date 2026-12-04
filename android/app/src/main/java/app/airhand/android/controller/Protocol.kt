@@ -210,17 +210,18 @@ object Commands {
             .put("privacy", privacy)
             .apply { if (display != null) put("display", display) }
 
-    /** 客户端显示参数（像素、DPI、刷新率），随握手预协商或运行中旋转/分屏重协商发送 */
-    fun displaySpec(width: Int, height: Int, dpi: Int, refreshHz: Int): JSONObject =
+    /** 客户端显示参数（像素、DPI、刷新率、是否匹配控制端全屏），随握手预协商或运行中旋转/分屏重协商发送 */
+    fun displaySpec(width: Int, height: Int, dpi: Int, refreshHz: Int, matchClient: Boolean = false): JSONObject =
         JSONObject()
             .put("width", width.coerceAtLeast(0))
             .put("height", height.coerceAtLeast(0))
             .put("dpi", dpi.coerceAtLeast(0))
             .put("refreshHz", refreshHz.coerceAtLeast(0))
+            .apply { if (matchClient) put("matchClient", true) }
 
-    /** 运行中重协商客户端显示参数（旋转/分屏），不销毁 Surface */
-    fun displayPref(sid: Int, width: Int, height: Int, dpi: Int, refreshHz: Int): JSONObject =
-        cmd("displayPref", sid).put("display", displaySpec(width, height, dpi, refreshHz))
+    /** 运行中重协商客户端显示参数（旋转/分屏/自适应分辨率开关），不销毁 Surface */
+    fun displayPref(sid: Int, width: Int, height: Int, dpi: Int, refreshHz: Int, matchClient: Boolean = false): JSONObject =
+        cmd("displayPref", sid).put("display", displaySpec(width, height, dpi, refreshHz, matchClient))
 
     fun input(sid: Int, events: JSONArray): JSONObject = cmd("input", sid).put("events", events)
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
