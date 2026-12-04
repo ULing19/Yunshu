@@ -10,7 +10,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.5.0"
+        default: "0.6.0"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -261,12 +261,13 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Android updates** continue after Android grants install permission and open the installer from the foreground app. Published APKs use the repository signing key.
-          - **Android video** limits stale frames on direct and relayed connections, shows receive-to-decode time separately from RTT, and defaults to a single cursor when dragging windows.
-          - **Android** adds system screen pinning during sessions and refines four-finger workspace swipes and three-finger dragging. Open the session menu to show the keyboard.
-          - **Startup** mounts the video surface first. Session controls and audio start once the first frame arrives.
-          - **Windows** checks that the physical display is active before disabling the virtual display after privacy mode. The tray opens Windows sign-in options for on-device Windows Hello.
-          - **Networking** supports choosing a Windows network adapter in \`config.toml\` with \`network_interface\`. See the [setup instructions](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/deploy.md#relay-server).
+          - **Per-Stage Latency HUD (T0)**: Tracks frame-level timestamps (`capture → encode → send → recv → decode → present`) with RTT/2 clock calibration, P50/P95 breakdown, target vs actual bitrate/fps, drop reasons, and active NIC on Desktop, Web, and Android.
+          - **Display Topology Transaction (T5)**: Atomically persists physical display layout before privacy/virtual-display switches and restores via an idempotent transaction (physical primary → verify active → disable virtual display → close curtain) with Extend/Clone fallback, panic hook, Drop guard, startup self-check, and 95s watchdog.
+          - **TUN / Global Proxy Bypass (T3)**: Auto-detects TUN/Wintun/`198.18.0.0/15` Fake-IP proxies, binds UDP sockets to the default-gateway physical NIC (`IP_UNICAST_IF` / `IP_BOUND_IF`), performs direct DNS resolution over the physical NIC when Fake-IP is returned, and surfaces DIRECT rule hints in the HUD.
+          - **Pre-Negotiated First Frame (T4)**: Exchanges client screen pixel size/DPI/refresh rate in handshake, defers initial capture until Windows privacy virtual display stabilizes so frame 1 is final-resolution IDR, shows a 4-stage 100% opaque cover on Android, and supports runtime rotation/split-screen renegotiation without destroying the Surface.
+          - **Unified RateController & Fixed Bitrate (T2)**: Consolidates bitrate/fps control into a single `RateController` source of truth, fixes `FlowState::window_bytes()` throttling fixed-bitrate mode, removes unconditional per-frame FEC sleep stalls on clean LAN links, and tightens NVENC/MF/OpenH264 runtime bitrate & VBV control.
+          - **End-to-End Latency Compression (T6)**: Marks UDP sockets with DSCP EF (`0xB8`), disables NVENC lookahead explicitly, prefers Android `FEATURE_LowLatency` hardware decoders, tightens low-latency decoder queue budget to ≤ 2 frames, locks max screen refresh rate, and lowers AudioTrack buffer floor with `USAGE_GAME`.
+          - **macOS-Aligned Trackpad Gestures (T1)**: Adds 40ms finger-count stabilization, committed gesture locking against stray finger brushes, and 16dp left/right bezel palm rejection on top of the 3-segment S-curve pointer acceleration and multi-finger gestures.
 
           ### Downloads
           | Platform | File |
