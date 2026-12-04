@@ -598,10 +598,7 @@ pub fn ingest_remote_offer(
             let Ok(dest) = allocate_unique_path(&dir, &name) else {
                 continue;
             };
-            let Ok(mut rf) = offer.open(entry.path.clone(), 0, entry.size, entry.mtime).await else {
-                warn!(name, "DropSink failed to open remote file");
-                continue;
-            };
+            let mut rf = offer.open(entry.path.clone(), entry.size, entry.mtime);
             let mut out = match tokio::fs::File::create(&dest).await {
                 Ok(f) => f,
                 Err(e) => {
@@ -611,17 +608,18 @@ pub fn ingest_remote_offer(
             };
             let mut total = 0u64;
             let mut failed = false;
+            let mut buf = vec![0u8; 64 * 1024];
             loop {
-                match rf.next().await {
-                    Ok(Some(chunk)) => {
+                match rf.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
                         use tokio::io::AsyncWriteExt;
-                        if out.write_all(&chunk).await.is_err() {
+                        if out.write_all(&buf[..n]).await.is_err() {
                             failed = true;
                             break;
                         }
-                        total += chunk.len() as u64;
+                        total += n as u64;
                     }
-                    Ok(None) => break,
                     Err(e) => {
                         warn!(name, "DropSink stream read failed: {e:?}");
                         failed = true;

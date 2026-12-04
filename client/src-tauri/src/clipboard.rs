@@ -103,13 +103,13 @@ pub fn set_local_files(paths: &[std::path::PathBuf]) -> anyhow::Result<u32> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Foundation::{GlobalFree, HANDLE};
         use windows::Win32::System::DataExchange::{
             CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
             SetClipboardData,
         };
         use windows::Win32::System::Memory::{
-            GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock,
+            GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
         };
         use windows::Win32::System::Ole::CF_HDROP;
         use windows::Win32::UI::Shell::DROPFILES;
@@ -586,7 +586,7 @@ impl ClipSync {
         self.last_seq = seq;
         let clip = clip?;
         let h = hash_clip(&clip);
-        if matches!(clip, Clip::Text(_)) && SYNCED_DROP_TEXT_HASH.load(Ordering::Acquire) == h {
+        if matches!(&*clip, Clip::Text(_)) && SYNCED_DROP_TEXT_HASH.load(Ordering::Acquire) == h {
             self.synced.store(h, Ordering::Release);
             return None;
         }
