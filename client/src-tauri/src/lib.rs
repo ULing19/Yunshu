@@ -1458,9 +1458,9 @@ fn hook_mark_text_synced(hash: u64) {
         && let Some(Hosting::Service(link)) = &app.state::<AppState>().services.lock().unwrap().host
     {
         link.send(winsvc::ipc::ToAgent::MarkClipboardSynced { hash });
+        return;
     }
-    #[cfg(not(windows))]
-    let _ = hash;
+    crate::clipboard::mark_hash_synced(hash);
 }
 
 fn hook_inject_paste() {

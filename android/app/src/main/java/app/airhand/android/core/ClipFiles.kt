@@ -316,9 +316,8 @@ object ClipFiles {
                     pfd.close()
                 }
 
-                val decoded = context.contentResolver.openInputStream(uri)?.use { ins ->
-                    android.graphics.BitmapFactory.decodeStream(ins)
-                } ?: return@runCatching
+                val decoded = decodeBitmapSafe(context, uri, if (originalQuality) null else 2048)
+                    ?: return@runCatching
                 val rotated = applyExifOrientation(decoded, orientation)
                 val finalBmp = if (!originalQuality) scaleLongestEdge(rotated, 2048) else rotated
 
@@ -343,7 +342,32 @@ object ClipFiles {
         if (files.length() == 0) return false
         val hint = JSONObject().put("autoPaste", autoPaste)
         if (!batchDir.isNullOrBlank()) hint.put("batchDir", batchDir)
-        return send(files, hint)
+        val ok = send(files, hint)
+        if (!ok) closeFds(files)
+        return ok
+    }
+
+    private fun decodeBitmapSafe(context: Context, uri: Uri, maxEdge: Int?): android.graphics.Bitmap? {
+        val opts = android.graphics.BitmapFactory.Options()
+        if (maxEdge != null) {
+            opts.inJustDecodeBounds = true
+            context.contentResolver.openInputStream(uri)?.use { ins ->
+                android.graphics.BitmapFactory.decodeStream(ins, null, opts)
+            }
+            var sample = 1
+            var w = opts.outWidth
+            var h = opts.outHeight
+            while (maxOf(w, h) / 2 >= maxEdge) {
+                sample *= 2
+                w /= 2
+                h /= 2
+            }
+            opts.inJustDecodeBounds = false
+            opts.inSampleSize = sample
+        }
+        return context.contentResolver.openInputStream(uri)?.use { ins ->
+            android.graphics.BitmapFactory.decodeStream(ins, null, opts)
+        }
     }
 
     private fun applyExifOrientation(bmp: android.graphics.Bitmap, orientation: Int): android.graphics.Bitmap {

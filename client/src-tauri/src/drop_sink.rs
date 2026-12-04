@@ -254,12 +254,12 @@ pub fn allocate_unique_path(dir: &Path, raw_name: &str) -> Result<PathBuf> {
     anyhow::bail!("too many duplicate files in {}", dir.display())
 }
 
-pub fn target_dir_for_item(name: &str, batch_dir: Option<&str>, from_scandrop: bool) -> PathBuf {
+pub fn target_dir_for_item(name: &str, batch_dir: Option<&str>, _from_scandrop: bool) -> PathBuf {
     let root = downloads_root();
     if let Some(batch) = batch_dir.filter(|s| !s.trim().is_empty()) {
         return root.join(sanitize_filename(batch));
     }
-    if from_scandrop && is_supported_image_name(name) && !is_dangerous_filename(name) {
+    if is_supported_image_name(name) && !is_dangerous_filename(name) {
         return temp_root();
     }
     root

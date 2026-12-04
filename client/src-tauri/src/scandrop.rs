@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -30,6 +30,8 @@ use tracing::{debug, info, warn};
 const WINDOW_LABEL: &str = "scandrop";
 const IDLE_DESTROY: Duration = Duration::from_secs(5 * 60);
 const CHUNK_SIZE: usize = 256 * 1024;
+const DATA_CHANNEL_CAP: usize = 16;
+const MAX_OOS_CHUNKS: usize = 64;
 const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
 
 static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
@@ -126,7 +128,8 @@ struct RoomState {
     auto_send_on_join: bool,
     auto_sent_once: bool,
     last_activity: Instant,
-    out_tx: Option<mpsc::UnboundedSender<Message>>,
+    ctrl_tx: Option<mpsc::UnboundedSender<Message>>,
+    data_tx: Option<mpsc::Sender<Message>>,
     stop: Arc<AtomicBool>,
     wake: Arc<Notify>,
 }
@@ -423,7 +426,8 @@ fn start_or_refresh_room() {
             auto_send_on_join: false,
             auto_sent_once: false,
             last_activity: Instant::now(),
-            out_tx: None,
+            ctrl_tx: None,
+            data_tx: None,
             stop: stop.clone(),
             wake: wake.clone(),
         });
@@ -569,11 +573,25 @@ pub fn send_clipboard_now() -> Result<()> {
 }
 
 pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
-    for p in paths {
-        if p.is_file() {
-            send_disk_file_to_room(&p)?;
-        }
+    let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+    if files.is_empty() {
+        return Ok(());
     }
+    let (key, tx) = {
+        let mut guard = active_room().lock().unwrap();
+        let r = guard.as_mut().context("ScanDrop room is not active")?;
+        r.last_activity = Instant::now();
+        let tx = r.data_tx.clone().context("ScanDrop WebSocket not connected")?;
+        (r.key_bytes, tx)
+    };
+    tauri::async_runtime::spawn(async move {
+        for path in files {
+            if let Err(e) = stream_disk_file_to_room(&path, key, &tx).await {
+                warn!(path = %path.display(), "ScanDrop send file failed: {e:#}");
+                break;
+            }
+        }
+    });
     Ok(())
 }
 
@@ -582,7 +600,7 @@ fn send_text_to_room(text: &str) -> Result<()> {
         let mut guard = active_room().lock().unwrap();
         let r = guard.as_mut().context("ScanDrop room is not active")?;
         r.last_activity = Instant::now();
-        let tx = r.out_tx.clone().context("ScanDrop WebSocket not connected")?;
+        let tx = r.ctrl_tx.clone().context("ScanDrop WebSocket not connected")?;
         (r.key_bytes, tx)
     };
     let payload = encrypt_payload(&key, text.as_bytes())?;
@@ -600,11 +618,15 @@ fn send_memory_file_to_room(name: &str, mime: &str, data: &[u8]) -> Result<()> {
         let mut guard = active_room().lock().unwrap();
         let r = guard.as_mut().context("ScanDrop room is not active")?;
         r.last_activity = Instant::now();
-        let tx = r.out_tx.clone().context("ScanDrop WebSocket not connected")?;
+        let tx = r.data_tx.clone().context("ScanDrop WebSocket not connected")?;
         (r.key_bytes, tx)
     };
     let transfer_id = format!("ah-{}", NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed));
-    let total_chunks = (data.len().div_ceil(CHUNK_SIZE)).max(1) as u32;
+    let total_chunks = if data.is_empty() {
+        0
+    } else {
+        data.len().div_ceil(CHUNK_SIZE) as u32
+    };
     let meta = FileMeta {
         name: name.to_string(),
         size: data.len() as u64,
@@ -612,48 +634,60 @@ fn send_memory_file_to_room(name: &str, mime: &str, data: &[u8]) -> Result<()> {
         total_chunks,
     };
     let enc_meta = encrypt_payload(&key, &serde_json::to_vec(&meta)?)?;
-    tx.send(Message::Text(
-        serde_json::json!({
-            "type": "file-start",
-            "transferId": transfer_id,
-            "meta": enc_meta,
-        })
-        .to_string()
-        .into(),
-    ))?;
-
-    for (idx, chunk) in data.chunks(CHUNK_SIZE).enumerate() {
-        let (iv, ct) = encrypt_bytes(&key, chunk)?;
-        let frame = pack_chunk_frame(&transfer_id, idx as u32, &iv, &ct);
-        tx.send(Message::Binary(frame.into()))?;
-    }
-    tx.send(Message::Text(
-        serde_json::json!({
-            "type": "file-end",
-            "transferId": transfer_id,
-        })
-        .to_string()
-        .into(),
-    ))?;
+    let owned = data.to_vec();
+    tauri::async_runtime::spawn(async move {
+        let start_msg = Message::Text(
+            serde_json::json!({
+                "type": "file-start",
+                "transferId": transfer_id,
+                "meta": enc_meta,
+            })
+            .to_string()
+            .into(),
+        );
+        if tx.send(start_msg).await.is_err() {
+            return;
+        }
+        for (idx, chunk) in owned.chunks(CHUNK_SIZE).enumerate() {
+            let Ok((iv, ct)) = encrypt_bytes(&key, chunk) else {
+                return;
+            };
+            let frame = pack_chunk_frame(&transfer_id, idx as u32, &iv, &ct);
+            if tx.send(Message::Binary(frame.into())).await.is_err() {
+                return;
+            }
+        }
+        let _ = tx
+            .send(Message::Text(
+                serde_json::json!({
+                    "type": "file-end",
+                    "transferId": transfer_id,
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+    });
     Ok(())
 }
 
-fn send_disk_file_to_room(path: &Path) -> Result<()> {
+async fn stream_disk_file_to_room(
+    path: &Path,
+    key: [u8; 32],
+    tx: &mpsc::Sender<Message>,
+) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file")
         .to_string();
-    let size = std::fs::metadata(path)?.len();
-    let (key, tx) = {
-        let mut guard = active_room().lock().unwrap();
-        let r = guard.as_mut().context("ScanDrop room is not active")?;
-        r.last_activity = Instant::now();
-        let tx = r.out_tx.clone().context("ScanDrop WebSocket not connected")?;
-        (r.key_bytes, tx)
-    };
+    let size = tokio::fs::metadata(path).await?.len();
     let transfer_id = format!("ah-{}", NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed));
-    let total_chunks = (size.div_ceil(CHUNK_SIZE as u64)).max(1) as u32;
+    let total_chunks = if size == 0 {
+        0
+    } else {
+        size.div_ceil(CHUNK_SIZE as u64) as u32
+    };
     let meta = FileMeta {
         name,
         size,
@@ -669,19 +703,24 @@ fn send_disk_file_to_room(path: &Path) -> Result<()> {
         })
         .to_string()
         .into(),
-    ))?;
+    ))
+    .await
+    .context("ScanDrop channel closed")?;
 
-    let mut file = File::open(path)?;
+    let mut file = tokio::fs::File::open(path).await?;
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut idx = 0u32;
     loop {
-        let n = file.read(&mut buf)?;
+        use tokio::io::AsyncReadExt;
+        let n = file.read(&mut buf).await?;
         if n == 0 {
             break;
         }
         let (iv, ct) = encrypt_bytes(&key, &buf[..n])?;
         let frame = pack_chunk_frame(&transfer_id, idx, &iv, &ct);
-        tx.send(Message::Binary(frame.into()))?;
+        tx.send(Message::Binary(frame.into()))
+            .await
+            .context("ScanDrop channel closed")?;
         idx += 1;
     }
     tx.send(Message::Text(
@@ -691,7 +730,9 @@ fn send_disk_file_to_room(path: &Path) -> Result<()> {
         })
         .to_string()
         .into(),
-    ))?;
+    ))
+    .await
+    .context("ScanDrop channel closed")?;
     Ok(())
 }
 
@@ -703,7 +744,8 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                 attempt = 0;
                 info!(room = %room_id, "ScanDrop WebSocket connected");
                 let (mut ws_write, mut ws_read) = ws_stream.split();
-                let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+                let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<Message>();
+                let (data_tx, mut data_rx) = mpsc::channel::<Message>(DATA_CHANNEL_CAP);
 
                 let key_fp = {
                     let mut guard = active_room().lock().unwrap();
@@ -713,7 +755,8 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     r.ws_connected = true;
                     r.error_text = None;
                     r.status_text = "已连接中继，等待手机加入…".into();
-                    r.out_tx = Some(out_tx.clone());
+                    r.ctrl_tx = Some(ctrl_tx.clone());
+                    r.data_tx = Some(data_tx.clone());
                     r.key_fp.clone()
                 };
                 emit_snapshot();
@@ -725,17 +768,18 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     "noRtc": true,
                     "reply": false,
                 });
-                let _ = out_tx.send(Message::Text(hello.to_string().into()));
+                let _ = ctrl_tx.send(Message::Text(hello.to_string().into()));
 
                 let mut incoming: HashMap<String, IncomingTransfer> = HashMap::new();
                 loop {
                     tokio::select! {
+                        biased;
                         _ = wake.notified() => {
                             if stop.load(Ordering::Acquire) {
                                 break;
                             }
                         }
-                        Some(msg) = out_rx.recv() => {
+                        Some(msg) = ctrl_rx.recv() => {
                             if ws_write.send(msg).await.is_err() {
                                 break;
                             }
@@ -743,16 +787,28 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                         frame = ws_read.next() => {
                             match frame {
                                 Some(Ok(Message::Text(txt))) => {
-                                    handle_ws_text(&room_id, &txt, &out_tx, &mut incoming);
+                                    handle_ws_text(&room_id, &txt, &ctrl_tx, &mut incoming);
                                 }
                                 Some(Ok(Message::Binary(bin))) => {
-                                    handle_ws_binary(&room_id, &bin, &out_tx, &mut incoming);
+                                    handle_ws_binary(&room_id, &bin, &ctrl_tx, &mut incoming);
                                 }
                                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                                 _ => {}
                             }
                         }
+                        Some(msg) = data_rx.recv() => {
+                            if let Some(r) = active_room().lock().unwrap().as_mut().filter(|r| r.room_id == room_id) {
+                                r.last_activity = Instant::now();
+                            }
+                            if ws_write.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
                     }
+                }
+                for (_, tr) in incoming.drain() {
+                    drop(tr.file);
+                    let _ = std::fs::remove_file(&tr.dest);
                 }
             }
             Err(e) => {
@@ -760,7 +816,8 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                 let mut guard = active_room().lock().unwrap();
                 if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
                     r.ws_connected = false;
-                    r.out_tx = None;
+                    r.ctrl_tx = None;
+                    r.data_tx = None;
                     r.error_text = Some(format!("连接中继失败：{e}"));
                 }
                 emit_snapshot();
@@ -922,6 +979,24 @@ fn handle_ws_text(
             let Some(tid) = val.get("transferId").and_then(|v| v.as_str()) else {
                 return;
             };
+            if let Some(existing) = incoming.get(tid) {
+                let sender_id = val
+                    .get("from")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&existing.sender_id);
+                let _ = out_tx.send(Message::Text(
+                    serde_json::json!({
+                        "type": "file-ack",
+                        "to": sender_id,
+                        "transferId": tid,
+                        "receivedIndex": -1,
+                        "contiguousIndex": existing.next_contiguous as i64 - 1,
+                    })
+                    .to_string()
+                    .into(),
+                ));
+                return;
+            }
             let Some(meta_val) = val.get("meta") else {
                 return;
             };
@@ -988,7 +1063,7 @@ fn handle_ws_text(
             if let Some(mut tr) = incoming.remove(tid) {
                 let _ = tr.file.flush();
                 drop(tr.file);
-                if tr.received_chunks >= tr.total_chunks {
+                if tr.next_contiguous == tr.total_chunks && tr.oos.is_empty() {
                     let _ = crate::drop_sink::ingest_saved_files(
                         vec![crate::drop_sink::ReceivedFile {
                             name: tr.name,
@@ -998,6 +1073,15 @@ fn handle_ws_text(
                         false,
                     );
                     emit_snapshot();
+                } else {
+                    warn!(
+                        tid,
+                        contiguous = tr.next_contiguous,
+                        total = tr.total_chunks,
+                        oos = tr.oos.len(),
+                        "ScanDrop incomplete transfer discarded"
+                    );
+                    let _ = std::fs::remove_file(&tr.dest);
                 }
             }
         }
@@ -1043,8 +1127,11 @@ fn handle_ws_binary(
             }
             tr.next_contiguous += 1;
         }
-    } else {
+    } else if tr.oos.len() < MAX_OOS_CHUNKS {
         tr.oos.insert(idx, plain);
+    } else {
+        warn!(tid = %tr.id, idx, "ScanDrop OOS buffer full, dropping out-of-order chunk");
+        return;
     }
     let _ = out_tx.send(Message::Text(
         serde_json::json!({

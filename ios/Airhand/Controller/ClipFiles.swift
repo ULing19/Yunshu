@@ -177,6 +177,12 @@ enum ClipFiles {
         }
         if session.offerFiles(files, dropHint: hint) {
             AppModel.shared.show(L.t("files_sent"))
+        } else {
+            for item in files {
+                if let fd = item["fd"] as? Int32, fd >= 0 {
+                    close(fd)
+                }
+            }
         }
     }
 
