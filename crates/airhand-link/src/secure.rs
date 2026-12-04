@@ -263,13 +263,25 @@ impl Opener {
     }
 }
 
-/// 最近 128 个计数里收过哪些（RFC 4303 的做法）
-#[derive(Default)]
+/// 防重放滑动窗口宽度（位）：4096 个包足以覆盖 120fps 高码率下直连与中转 80ms+ 跨路径时延差
+const REPLAY_WINDOW_BITS: u64 = 4096;
+const REPLAY_WORDS: usize = (REPLAY_WINDOW_BITS / 64) as usize;
+
+/// 最近 4096 个计数里收过哪些（RFC 4303 位图环，O(1) 零堆分配）
 struct ReplayWindow {
     /// 收到过的最大计数 + 1（0 表示还没收到过）
     top: u64,
-    /// 第 i 位：top - 1 - i 收到过
-    seen: u128,
+    /// 位图：`seen[(c % 4096) / 64]` 的 `(c % 64)` 位记录对应计数是否已收过
+    seen: [u64; REPLAY_WORDS],
+}
+
+impl Default for ReplayWindow {
+    fn default() -> Self {
+        Self {
+            top: 0,
+            seen: [0; REPLAY_WORDS],
+        }
+    }
 }
 
 impl ReplayWindow {
@@ -278,18 +290,28 @@ impl ReplayWindow {
             return true;
         }
         let back = self.top - 1 - c;
-        back < 128 && self.seen & (1 << back) == 0
+        if back >= REPLAY_WINDOW_BITS {
+            return false;
+        }
+        let slot = (c % REPLAY_WINDOW_BITS) as usize;
+        self.seen[slot / 64] & (1u64 << (slot % 64)) == 0
     }
 
     fn accept(&mut self, c: u64) {
         if c >= self.top {
-            let shift = c - self.top + 1;
-            self.seen = if shift >= 128 { 0 } else { self.seen << shift };
-            self.seen |= 1;
+            let advance = c - self.top + 1;
+            if advance >= REPLAY_WINDOW_BITS {
+                self.seen = [0; REPLAY_WORDS];
+            } else {
+                for seq in self.top..=c {
+                    let slot = (seq % REPLAY_WINDOW_BITS) as usize;
+                    self.seen[slot / 64] &= !(1u64 << (slot % 64));
+                }
+            }
             self.top = c.saturating_add(1);
-        } else {
-            self.seen |= 1 << (self.top - 1 - c);
         }
+        let slot = (c % REPLAY_WINDOW_BITS) as usize;
+        self.seen[slot / 64] |= 1u64 << (slot % 64);
     }
 }
 
@@ -1521,5 +1543,32 @@ mod tests {
         assert_eq!(a.public(), b.public());
         assert_eq!(unhex32(&hex(a.public())), Some(*a.public()));
         assert_eq!(unhex32("zz"), None);
+    }
+}
+
+#[cfg(test)]
+mod replay_window_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_4096_out_of_order_and_rejects_duplicates_or_stale() {
+        let mut w = ReplayWindow::default();
+        assert!(w.fresh(0));
+        w.accept(0);
+        assert!(!w.fresh(0));
+
+        // 模拟直连领先中转 2000 个分片
+        assert!(w.fresh(2000));
+        w.accept(2000);
+        assert!(w.fresh(1500), "lagging relay shard within 4096 window must be accepted");
+        w.accept(1500);
+        assert!(!w.fresh(1500), "duplicate shard must be rejected");
+
+        // 模拟直连继续推进到 4096，此时计数 0 刚好滑出窗口，计数 1 仍在窗口内
+        w.accept(4096);
+        assert!(!w.fresh(0), "counter 4096 behind top must be rejected");
+        assert!(w.fresh(1), "counter 4095 behind top must still be accepted");
+        w.accept(1);
+        assert!(!w.fresh(1));
     }
 }

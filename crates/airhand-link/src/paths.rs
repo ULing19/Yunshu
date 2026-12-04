@@ -33,14 +33,24 @@ pub(crate) async fn send_datagram(
     d: Bytes,
     wait: Duration,
 ) -> Result<(), SendDatagramError> {
+    send_datagram_checked(conn, d, wait).await.map(|_| ())
+}
+
+/// 发一个数据报，返回 `Ok(true)` 表示触发了本地发送缓冲阻塞（供共享瓶颈熔断器感知）
+pub(crate) async fn send_datagram_checked(
+    conn: &Connection,
+    d: Bytes,
+    wait: Duration,
+) -> Result<bool, SendDatagramError> {
     if conn.datagram_send_buffer_space() >= d.len() {
-        return conn.send_datagram(d);
+        conn.send_datagram(d)?;
+        return Ok(false);
     }
     match tokio::time::timeout(wait, conn.send_datagram_wait(d)).await {
-        Ok(r) => r,
+        Ok(r) => r.map(|()| true),
         Err(_) => {
             debug!("the datagram send buffer stayed full, dropped a datagram");
-            Ok(())
+            Ok(true)
         }
     }
 }
@@ -49,9 +59,58 @@ pub(crate) async fn send_datagram(
 #[derive(Clone)]
 pub struct Paths(Arc<Shared>);
 
+/// 共享瓶颈熔断器（Shared Bottleneck Detection Fuse）：
+/// 当本地 Wi-Fi / 上行宽带饱和时，自动熔断跨路径 FEC 冗余，防止双路互踩反噬延迟。
+const SBD_STALL_WINDOW: Duration = Duration::from_millis(200);
+const SBD_STALL_LIMIT: u32 = 3;
+const SBD_COOLDOWN: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct SbdFuse {
+    window_start: Option<Instant>,
+    wait_stalls: u32,
+    both_degraded_ticks: u8,
+    cool_down_until: Option<Instant>,
+}
+
+impl SbdFuse {
+    fn record_stall(&mut self, now: Instant) {
+        if self
+            .window_start
+            .is_none_or(|t| now.saturating_duration_since(t) > SBD_STALL_WINDOW)
+        {
+            self.window_start = Some(now);
+            self.wait_stalls = 0;
+        }
+        self.wait_stalls += 1;
+        if self.wait_stalls >= SBD_STALL_LIMIT {
+            self.cool_down_until = Some(now + SBD_COOLDOWN);
+            self.wait_stalls = 0;
+            self.window_start = None;
+        }
+    }
+
+    fn record_path_health(&mut self, direct_degraded: bool, relay_degraded: bool, now: Instant) {
+        if direct_degraded && relay_degraded {
+            self.both_degraded_ticks = self.both_degraded_ticks.saturating_add(1);
+            if self.both_degraded_ticks >= 2 {
+                self.cool_down_until = Some(now + SBD_COOLDOWN);
+                self.both_degraded_ticks = 0;
+            }
+        } else {
+            self.both_degraded_ticks = 0;
+        }
+    }
+
+    fn is_tripped(&self, now: Instant) -> bool {
+        self.cool_down_until.is_some_and(|until| now < until)
+    }
+}
+
 struct Shared {
     relay: Connection,
     state: Mutex<State>,
+    sbd: Mutex<SbdFuse>,
     /// 往现在这条直连上写画面失败了几次（[`Paths::report_broken`]）
     broken: watch::Sender<u64>,
 }
@@ -87,6 +146,7 @@ impl Paths {
         Self(Arc::new(Shared {
             relay,
             state: Mutex::default(),
+            sbd: Mutex::default(),
             broken: watch::Sender::new(0),
         }))
     }
@@ -223,6 +283,32 @@ impl Paths {
         }
     }
 
+    /// 记录一次本地数据报发送缓冲阻塞（200ms 内达到 3 次自动熔断跨路冗余 5 秒）
+    pub(crate) fn record_datagram_stall(&self) {
+        self.0.sbd.lock().unwrap().record_stall(Instant::now());
+    }
+
+    /// 记录双路健康度（连续 2 个周期双路同步劣化则判定共享瓶颈并熔断跨路冗余）
+    #[allow(dead_code)]
+    pub(crate) fn record_path_health(&self, direct_degraded: bool, relay_degraded: bool) {
+        self.0
+            .sbd
+            .lock()
+            .unwrap()
+            .record_path_health(direct_degraded, relay_degraded, Instant::now());
+    }
+
+    /// 共享瓶颈熔断器是否处于冷却期
+    pub(crate) fn sbd_tripped(&self) -> bool {
+        self.0.sbd.lock().unwrap().is_tripped(Instant::now())
+    }
+
+    /// 当前是否允许通过中转发送跨路径 RS 校验分片（仅直连常态且未触发共享瓶颈熔断时开启）
+    pub(crate) fn cross_path_parity_enabled(&self) -> bool {
+        let st = self.0.state.lock().unwrap();
+        matches!(st.plan, MediaPlan::Direct) && st.direct.is_some() && !self.sbd_tripped()
+    }
+
     /// [`Paths::report_broken`] 报告的失败，从现在起（之前报告的不算）
     pub(crate) fn broken(&self) -> watch::Receiver<u64> {
         self.0.broken.subscribe()
@@ -316,5 +402,27 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(55)).await;
         let (d, r) = paths.media_plan();
         assert!(d.is_none() && r, "after overlap expires should converge to Relay only");
+    }
+
+    #[test]
+    fn sbd_fuse_trips_on_stalls_and_simultaneous_degradation() {
+        let mut fuse = SbdFuse::default();
+        let t0 = Instant::now();
+        assert!(!fuse.is_tripped(t0));
+
+        fuse.record_stall(t0);
+        fuse.record_stall(t0 + Duration::from_millis(20));
+        assert!(!fuse.is_tripped(t0 + Duration::from_millis(20)));
+        fuse.record_stall(t0 + Duration::from_millis(40));
+        assert!(fuse.is_tripped(t0 + Duration::from_millis(40)));
+        assert!(!fuse.is_tripped(t0 + Duration::from_secs(6)));
+
+        let t1 = t0 + Duration::from_secs(10);
+        fuse.record_path_health(true, false, t1);
+        assert!(!fuse.is_tripped(t1));
+        fuse.record_path_health(true, true, t1 + Duration::from_millis(100));
+        assert!(!fuse.is_tripped(t1 + Duration::from_millis(100)));
+        fuse.record_path_health(true, true, t1 + Duration::from_millis(200));
+        assert!(fuse.is_tripped(t1 + Duration::from_millis(200)));
     }
 }

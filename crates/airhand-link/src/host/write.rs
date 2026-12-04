@@ -26,7 +26,7 @@ use super::queue::LaneReceiver;
 use crate::audio::Bundler;
 use crate::fec;
 use crate::lanes::open_lane;
-use crate::paths::{Paths, send_datagram};
+use crate::paths::{Paths, send_datagram, send_datagram_checked};
 use crate::secure::Sealer;
 use crate::tasks::try_join_all;
 use crate::transport::{WRITE_TIMEOUT, seal, write_lane};
@@ -179,6 +179,7 @@ fn fec_pacing_plan(shards: usize, raw_loss: f64) -> (usize, Duration) {
 /// `Err` 表示直连已断。
 async fn try_write_fec(
     conn: &quinn::Connection,
+    paths: &Paths,
     session_id: u64,
     stream: u8,
     seq: u32,
@@ -187,16 +188,30 @@ async fn try_write_fec(
     sealer: &Mutex<Sealer>,
     raw_loss: f64,
 ) -> Result<bool> {
-    let max_dgram = conn
-        .max_datagram_size()
-        .unwrap_or(datagram::MAX)
-        .min(datagram::DIRECT_MAX);
+    let relay = paths.relay();
+    let cross_path = paths.cross_path_parity_enabled()
+        && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
+    // 跨路径 RS 协同时强制按中转保守 MTU (1000B) 对齐所有数据片与校验片；单直连态保持 DIRECT_MAX (1200B)
+    let max_dgram = if cross_path {
+        conn.max_datagram_size()
+            .unwrap_or(datagram::MAX)
+            .min(relay.max_datagram_size().unwrap_or(datagram::MAX))
+            .min(datagram::MAX)
+    } else {
+        conn.max_datagram_size()
+            .unwrap_or(datagram::MAX)
+            .min(datagram::DIRECT_MAX)
+    };
     let overhead = datagram::HEADER + SEAL_OVERHEAD + fec_dgram::HEADER_LEN;
     if max_dgram <= overhead + 64 {
         return Ok(false);
     }
     let max_shard = max_dgram - overhead;
-    let parity_ratio = fec::adaptive_parity_ratio(raw_loss);
+    let parity_ratio = if cross_path {
+        fec::adaptive_parity_ratio(raw_loss).clamp(0.15, 0.25)
+    } else {
+        fec::adaptive_parity_ratio(raw_loss)
+    };
     let Some(shards) = fec::split_frame(stream, seq, plain_frame, max_shard, parity_ratio, is_key)
     else {
         return Ok(false);
@@ -206,17 +221,38 @@ async fn try_write_fec(
     let (batch_size, pace_step) = fec_pacing_plan(n, raw_loss);
 
     for (i, shard_plain) in shards.into_iter().enumerate() {
+        let is_parity = fec_dgram::FecShardHeader::decode(&shard_plain)
+            .is_some_and(|(hdr, _)| hdr.shard_idx >= hdr.data_shards);
         let sealed = {
             let mut s = sealer.lock().unwrap();
             s.seal_datagram_max(session_id, datagram::VIDEO_FEC, &shard_plain, max_dgram)?
         };
-        match send_datagram(conn, Bytes::from(sealed), FEC_WAIT).await {
-            Ok(()) => {}
-            Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
-            Err(SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled) => {
-                return Ok(false);
+        let payload = Bytes::from(sealed);
+        if cross_path && is_parity {
+            // 校验片走中转形成跨路径空间冗余；若中转瞬时写失败则优雅退回直连
+            match send_datagram_checked(relay, payload.clone(), FEC_WAIT).await {
+                Ok(stalled) => {
+                    if stalled {
+                        paths.record_datagram_stall();
+                    }
+                }
+                Err(_) => {
+                    let _ = send_datagram(conn, payload, FEC_WAIT).await;
+                }
             }
-            Err(SendDatagramError::TooLarge) => return Ok(false),
+        } else {
+            match send_datagram_checked(conn, payload, FEC_WAIT).await {
+                Ok(stalled) => {
+                    if stalled {
+                        paths.record_datagram_stall();
+                    }
+                }
+                Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
+                Err(SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled) => {
+                    return Ok(false);
+                }
+                Err(SendDatagramError::TooLarge) => return Ok(false),
+            }
         }
         if !pace_step.is_zero() && (i + 1) % batch_size == 0 && i + 1 < n {
             tokio::time::sleep(pace_step).await;
@@ -273,6 +309,7 @@ async fn write_frames(
                 let loss = f32::from_bits(raw_loss.load(Ordering::Relaxed)) as f64;
                 match try_write_fec(
                     conn,
+                    &paths,
                     session_id,
                     stream,
                     seq,
