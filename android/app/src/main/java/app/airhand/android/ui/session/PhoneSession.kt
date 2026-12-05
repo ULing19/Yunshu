@@ -2416,12 +2416,39 @@ private fun DropCategoryPage(session: RemoteSession) {
         }
     }
 
-    fun launchCamera(isBurst: Boolean) {
+    fun launchCameraNow(isBurst: Boolean) {
         burstMode = isBurst
-        val file = app.airhand.android.core.ClipFiles.newCameraDropFile(ctx)
-        val uri = app.airhand.android.core.ClipFiles.cameraDropUri(ctx, file)
+        val file = ClipFiles.newCameraDropFile(ctx)
+        val uri = ClipFiles.cameraDropUri(ctx, file)
         pendingCamUri = uri
-        takePicture.launch(uri)
+        runCatching { takePicture.launch(uri) }.onFailure {
+            pendingCamUri = null
+            android.widget.Toast.makeText(ctx, R.string.qr_scanner_camera_denied, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    var pendingBurstAfterPerm by remember { mutableStateOf<Boolean?>(null) }
+    val requestCameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val burst = pendingBurstAfterPerm
+        pendingBurstAfterPerm = null
+        if (granted && burst != null) {
+            launchCameraNow(burst)
+        } else if (!granted) {
+            android.widget.Toast.makeText(ctx, R.string.qr_scanner_camera_denied, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun launchCamera(isBurst: Boolean) {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            ctx,
+            android.Manifest.permission.CAMERA,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraNow(isBurst)
+        } else {
+            pendingBurstAfterPerm = isBurst
+            requestCameraPerm.launch(android.Manifest.permission.CAMERA)
+        }
     }
 
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
