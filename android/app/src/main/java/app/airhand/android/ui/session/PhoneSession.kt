@@ -1900,7 +1900,8 @@ private fun NoticePill(text: String, onDismiss: () -> Unit) {
 
 @Composable
 private fun DropCategoryPage(session: RemoteSession) {
-    val settings by AirhandApp.instance.settings.flow.collectAsState()
+    val airhandApp = AirhandApp.instance
+    val settings by airhandApp.settings.flow.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val originalQuality = settings.dropOriginalQuality
@@ -2005,11 +2006,11 @@ private fun DropCategoryPage(session: RemoteSession) {
             title = stringResource(R.string.drop_original_quality),
             desc = stringResource(R.string.drop_original_quality_desc),
             checked = originalQuality,
-        ) { v -> app.updateSettings { it.copy(dropOriginalQuality = v) } }
+        ) { v -> airhandApp.updateSettings { it.copy(dropOriginalQuality = v) } }
         ToggleRow(
             title = stringResource(R.string.drop_auto_paste),
             desc = stringResource(R.string.drop_auto_paste_desc),
             checked = autoPaste,
-        ) { v -> app.updateSettings { it.copy(dropAutoPaste = v) } }
+        ) { v -> airhandApp.updateSettings { it.copy(dropAutoPaste = v) } }
     }
 }
