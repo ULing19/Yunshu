@@ -32,6 +32,7 @@ const IDLE_DESTROY: Duration = Duration::from_secs(5 * 60);
 const CHUNK_SIZE: usize = 256 * 1024;
 const DATA_CHANNEL_CAP: usize = 16;
 const MAX_OOS_CHUNKS: usize = 64;
+const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
 
 static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
@@ -382,7 +383,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
     }
 }
 
-fn start_or_refresh_room() {
+pub fn start_or_refresh_room() {
     let cfg = crate::config::drop_settings();
     let preview = read_clipboard_preview_once();
     let room_id = random_room_id();
@@ -402,16 +403,17 @@ fn start_or_refresh_room() {
     let wake = Arc::new(Notify::new());
     let should_spawn = !ws_url.is_empty();
     let status_text = if should_spawn {
-        "等待手机扫码加入…".to_string()
+        "正在连接中继…".to_string()
     } else {
         "请先填写 ScanDrop 服务地址".to_string()
     };
 
     {
         let mut guard = active_room().lock().unwrap();
-        if let Some(old) = guard.take() {
+        if let Some(mut old) = guard.take() {
             old.stop.store(true, Ordering::Release);
-            old.wake.notify_waiters();
+            old.key_bytes.fill(0);
+            old.wake.notify_one();
         }
         *guard = Some(RoomState {
             room_id: room_id.clone(),
@@ -449,7 +451,7 @@ pub fn destroy_room_and_window(app: &AppHandle) {
         if let Some(mut old) = guard.take() {
             old.stop.store(true, Ordering::Release);
             old.key_bytes.fill(0);
-            old.wake.notify_waiters();
+            old.wake.notify_one();
         }
     }
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
@@ -496,7 +498,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
             if let Some(mut old) = guard.take() {
                 old.stop.store(true, Ordering::Release);
                 old.key_bytes.fill(0);
-                old.wake.notify_waiters();
+                old.wake.notify_one();
             }
             if let Some(w) = app_for_close.get_webview_window(WINDOW_LABEL) {
                 let _ = w.destroy();
@@ -745,8 +747,13 @@ async fn stream_disk_file_to_room(
 async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wake: Arc<Notify>) {
     let mut attempt = 0usize;
     while !stop.load(Ordering::Acquire) {
-        match tokio_tungstenite::connect_async(&ws_url).await {
-            Ok((ws_stream, _)) => {
+        let connection = tokio::select! {
+            biased;
+            _ = wake.notified() => break,
+            result = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&ws_url)) => result,
+        };
+        let connect_error = match connection {
+            Ok(Ok((ws_stream, _))) => {
                 attempt = 0;
                 info!(room = %room_id, "ScanDrop WebSocket connected");
                 let (mut ws_write, mut ws_read) = ws_stream.split();
@@ -818,33 +825,33 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     drop(tr.file);
                     let _ = std::fs::remove_file(&tr.dest);
                 }
+                None
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 debug!(room = %room_id, "ScanDrop WS connect failed: {e}");
-                let mut guard = active_room().lock().unwrap();
-                if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
-                    r.ws_connected = false;
-                    r.ctrl_tx = None;
-                    r.data_tx = None;
-                    r.error_text = Some(format!("连接中继失败：{e}"));
-                }
-                emit_snapshot();
+                Some(format!("连接中继失败：{e}"))
             }
-        }
+            Err(_) => Some("连接中继超时".into()),
+        };
 
         if stop.load(Ordering::Acquire) {
             break;
         }
         {
             let mut guard = active_room().lock().unwrap();
-            if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
-                r.ws_connected = false;
-                r.ctrl_tx = None;
-                r.data_tx = None;
-                r.status_text = "正在重连中继…".into();
-            }
-            emit_snapshot();
+            let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+                return;
+            };
+            r.ws_connected = false;
+            r.self_client_id = None;
+            r.peers.clear();
+            r.ctrl_tx = None;
+            r.data_tx = None;
+            r.status_text = "正在重连中继…".into();
+            r.error_text = connect_error;
         }
+        // 状态快照也需要房间锁，必须在解锁后发送。
+        emit_snapshot();
         let delay = Duration::from_millis(BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)]);
         attempt = attempt.saturating_add(1);
         tokio::select! {
@@ -956,7 +963,7 @@ fn handle_ws_text(
                 if !remote_e2ee || (!remote_fp.is_empty() && remote_fp != r.key_fp) {
                     r.error_text = Some("端到端密钥不匹配，已拒绝明文降级，请重新扫码".into());
                     r.stop.store(true, Ordering::Release);
-                    r.wake.notify_waiters();
+                    r.wake.notify_one();
                     drop(guard);
                     emit_snapshot();
                     return;

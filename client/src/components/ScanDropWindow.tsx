@@ -193,7 +193,7 @@ export function ScanDropWindow() {
       : snap.wsConnected
         ? "等待手机扫码"
         : snap.configured
-          ? "连接中继…"
+          ? snap.statusText
           : "未配置";
 
   return (

@@ -1499,6 +1499,7 @@ fn scandrop_save_settings(
     scandrop_hotkey: String,
     drop_temp_days: u32,
 ) -> Result<(), String> {
+    let relay_changed = config::drop_settings().scandrop_url != scandrop_url.trim();
     let is_service = {
         #[cfg(windows)]
         {
@@ -1532,7 +1533,9 @@ fn scandrop_save_settings(
             .map_err(|e| format!("{e:#}"))?;
     }
     register_scandrop_hotkey(&app, &scandrop_hotkey);
-    scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))?;
+    if relay_changed {
+        scandrop::start_or_refresh_room();
+    }
     Ok(())
 }
 
@@ -1553,9 +1556,8 @@ fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn scandrop_refresh(app: AppHandle) -> Result<(), String> {
-    scandrop::destroy_room_and_window(&app);
-    scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))
+fn scandrop_refresh() {
+    scandrop::start_or_refresh_room();
 }
 
 #[tauri::command]
