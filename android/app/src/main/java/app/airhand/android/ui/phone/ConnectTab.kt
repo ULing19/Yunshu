@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +15,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,7 +59,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -72,6 +77,8 @@ import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.CodeInput
+import app.airhand.android.ui.ContentMaxWidth
+import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
@@ -144,10 +151,15 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
 
-    LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(
+        modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(bottom = 28.dp),
+    ) {
         item {
             Row(
                 Modifier
+                    .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -162,12 +174,14 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         item {
             Card(
                 Modifier
+                    .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = cardBorder(),
             ) {
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(20.dp).animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
                     Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -219,6 +233,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         Button(
                             onClick = { connect(code) },
                             enabled = code.length == 6 && busyCode == null,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
                         ) {
                             if (busyCode != null && busyCode == Code.parse(code)) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
@@ -252,13 +268,14 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             }
         }
 
-        item { SectionTitle(stringResource(R.string.my_devices)) }
+        item { SectionTitle(stringResource(R.string.my_devices), modifier = Modifier.widthIn(max = ContentMaxWidth), count = devices.size.takeIf { it > 0 }) }
         if (devices.isEmpty()) {
             item { EmptyDevices() }
         }
         items(devices, key = { it.code }) { d ->
             DeviceRow(
                 d,
+                modifier = Modifier.animateItem(),
                 connecting = busyCode == d.code,
                 waiting = waitingCode == d.code,
                 error = if (errorCode == d.code && code != d.code) error else null,
@@ -371,6 +388,7 @@ private fun ActiveSessionCard(name: String, os: String, onOpen: () -> Unit, onDi
     Card(
         onClick = onOpen,
         modifier = Modifier
+            .widthIn(max = ContentMaxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp),
@@ -392,6 +410,7 @@ private fun ActiveSessionCard(name: String, os: String, onOpen: () -> Unit, onDi
 private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
     Card(
         Modifier
+            .widthIn(max = ContentMaxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp),
@@ -411,30 +430,41 @@ private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
 
 @Composable
 private fun EmptyDevices() {
-    Column(
-        Modifier
+    Surface(
+        modifier = Modifier
+            .widthIn(max = ContentMaxWidth)
             .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = cardBorder(alpha = 0.6f),
     ) {
-        Icon(
-            Icons.Outlined.DevicesOther,
-            null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            modifier = Modifier.size(48.dp),
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            stringResource(R.string.my_devices_empty),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                Icons.Outlined.DevicesOther,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(40.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                stringResource(R.string.my_devices_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
 @Composable
 private fun DeviceRow(
     d: SavedDevice,
+    modifier: Modifier = Modifier,
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
@@ -447,13 +477,20 @@ private fun DeviceRow(
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    Surface(
+        modifier = modifier
+            .widthIn(max = ContentMaxWidth)
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = cardBorder(),
+    ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OsAvatar(d.hostOs)
@@ -511,6 +548,7 @@ private fun DeviceRow(
                 }
             }
         }
+    }
     }
 }
 

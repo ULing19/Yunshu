@@ -13,13 +13,23 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +92,8 @@ import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
 import app.airhand.android.ui.ConfirmDialog
+import app.airhand.android.ui.ContentMaxWidth
+import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.serverColor
@@ -137,10 +149,17 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         if (needed.isNotEmpty()) runtime.launch(needed.toTypedArray()) else askProjection()
     }
 
-    Column(
+    Box(
         modifier
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+    Column(
+        Modifier
+            .widthIn(max = ContentMaxWidth)
+            .fillMaxWidth()
+            .padding(bottom = 28.dp),
     ) {
         Text(
             stringResource(R.string.share_title),
@@ -148,19 +167,33 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
         )
 
-        if (!st.running) {
+        AnimatedContent(
+            targetState = st.running,
+            transitionSpec = {
+                (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                    scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.97f))
+                    .togetherWith(
+                        fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                            scaleOut(tween(180, easing = FastOutSlowInEasing), targetScale = 0.98f),
+                    )
+            },
+            label = "shareStateTransition",
+        ) { running ->
+        Column(Modifier.fillMaxWidth()) {
+        if (!running) {
             Card(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = cardBorder(),
             ) {
                 Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(22.dp))
                             .background(Brand.gradient),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -180,7 +213,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                     }
                     Spacer(Modifier.height(20.dp))
-                    Button(onClick = { start() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Button(onClick = { start() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(50.dp)) {
                         Text(stringResource(R.string.share_start), style = MaterialTheme.typography.titleSmall)
                     }
                 }
@@ -228,6 +261,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     .padding(horizontal = 16.dp),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = cardBorder(),
             ) {
                 if (st.viewers.isEmpty()) {
                     Text(
@@ -276,6 +310,8 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     Text(stringResource(R.string.share_stop))
                 }
             }
+        }
+        }
         }
 
         SectionTitle(stringResource(R.string.permissions))
@@ -326,6 +362,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 )
             }
         }
+    }
     }
 
     if (confirmStop) {
@@ -403,6 +440,7 @@ private fun PairingCard(
             .padding(start = 16.dp, end = 16.dp, top = 12.dp),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = cardBorder(),
     ) {
         Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

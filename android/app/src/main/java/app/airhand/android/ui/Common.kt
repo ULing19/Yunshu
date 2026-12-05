@@ -1,5 +1,12 @@
 package app.airhand.android.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,17 +96,37 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
     OsKind.UNKNOWN -> Icons.Outlined.Computer
 }
 
-/** 设备图标（按系统），放在圆形的底色里 */
+/** 平板/横屏内容区最大宽度，避免卡片在大屏上被拉成一整条 */
+val ContentMaxWidth: Dp = 680.dp
+
+/** 统一的细描边卡片边框：浅色/深色模式下都提供清晰层级边界 */
 @Composable
-fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary) {
+fun cardBorder(alpha: Float = 0.78f): BorderStroke =
+    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = alpha))
+
+fun osAccent(os: String?, fallback: Color): Color = when (OsKind.of(os)) {
+    OsKind.WINDOWS -> Color(0xFF3B82F6)
+    OsKind.MAC -> Color(0xFF8B5CF6)
+    OsKind.LINUX -> Color(0xFFF59E0B)
+    OsKind.ANDROID -> Color(0xFF10B981)
+    OsKind.IOS -> Color(0xFF6366F1)
+    OsKind.UNKNOWN -> fallback
+}
+
+/** 设备图标（按系统），圆角方徽章 + 系统主题色 */
+@Composable
+fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color? = null) {
+    val accent = tint ?: osAccent(os, MaterialTheme.colorScheme.primary)
+    val shape = RoundedCornerShape(size * 0.30f)
     Box(
         Modifier
             .size(size)
-            .clip(CircleShape)
-            .background(tint.copy(alpha = 0.14f)),
+            .clip(shape)
+            .background(accent.copy(alpha = 0.13f))
+            .border(1.dp, accent.copy(alpha = 0.24f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(osIcon(os), null, tint = tint, modifier = Modifier.size(size * 0.52f))
+        Icon(osIcon(os), null, tint = accent, modifier = Modifier.size(size * 0.52f))
     }
 }
 
@@ -109,7 +136,7 @@ fun serverColor(s: ServerState): Color = when (s) {
     is ServerState.Disconnected -> Brand.bad
 }
 
-/** 与服务器的连接状态：小圆点 + 文字 */
+/** 与服务器的连接状态：小圆点 + 语义色胶囊 */
 @Composable
 fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     val text = when (state) {
@@ -117,15 +144,27 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
         ServerState.Connecting -> stringResource(R.string.server_connecting)
         is ServerState.Disconnected -> stringResource(R.string.server_offline)
     }
+    val dotColor by animateColorAsState(
+        targetValue = serverColor(state),
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "serverDotColor",
+    )
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
+        color = dotColor.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.28f)),
+        modifier = (if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier)
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(state)))
-            Spacer(Modifier.width(8.dp))
-            Text(text, style = MaterialTheme.typography.labelMedium)
+            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }
@@ -134,13 +173,33 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
 fun snapPercent(raw: Float, min: Int, max: Int, step: Int): Int = ((raw / step).roundToInt() * step).coerceIn(min, max)
 
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
-    )
+fun SectionTitle(text: String, modifier: Modifier = Modifier, count: Int? = null) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (count != null) {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Text(
+                    count.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -181,23 +240,50 @@ fun CodeInput(
         decorationBox = { inner ->
             Box {
                 Box(Modifier.size(1.dp)) { inner() }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                     for (i in 0 until 6) {
-                        if (i == 3) Spacer(Modifier.width(6.dp))
+                        if (i == 3) {
+                            Box(
+                                Modifier
+                                    .width(8.dp)
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outlineVariant),
+                            )
+                        }
                         val c = value.getOrNull(i)
                         val active = i == value.length && enabled
-                        val border = when {
+                        val filled = c != null
+                        val targetBorder = when {
                             isError -> MaterialTheme.colorScheme.error
                             active -> MaterialTheme.colorScheme.primary
+                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                             else -> MaterialTheme.colorScheme.outlineVariant
                         }
+                        val targetFill = when {
+                            isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                            active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                        }
+                        val border by animateColorAsState(
+                            targetValue = targetBorder,
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            label = "codeSlotBorder",
+                        )
+                        val fill by animateColorAsState(
+                            targetValue = targetFill,
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            label = "codeSlotFill",
+                        )
+                        val slotShape = RoundedCornerShape(14.dp)
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(56.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f))
-                                .border(if (active || isError) 2.dp else 1.dp, border, RoundedCornerShape(12.dp)),
+                                .height(58.dp)
+                                .clip(slotShape)
+                                .background(fill)
+                                .border(if (active || isError) 1.8.dp else 1.dp, border, slotShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(

@@ -12,6 +12,17 @@ import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettin
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore, type Draft } from "../lib/store";
 
+/** 根据主机系统名归类，用于设备卡片头像的差异化色彩标识 */
+function osKey(os?: string): string {
+  const s = (os ?? "").toLowerCase();
+  if (s.includes("win")) return "win";
+  if (s.includes("mac") || s.includes("darwin") || s.includes("osx")) return "mac";
+  if (s.includes("linux") || s.includes("ubuntu") || s.includes("debian") || s.includes("arch")) return "linux";
+  if (s.includes("android")) return "android";
+  if (s.includes("ios") || s.includes("iphone") || s.includes("ipad")) return "ios";
+  return "other";
+}
+
 /** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
 import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconWarn } from "./Icons";
@@ -23,6 +34,7 @@ export function ConnectView() {
   const serverProblem = useStore((s) => s.serverProblem);
   const decoders = useStore((s) => s.decoders);
   const devices = useStore((s) => s.devices);
+  const devicesSaved = useStore((s) => s.devicesSaved);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
 
   // 新建连接标签总是有的时候才显示这一页；万一没有（例如状态不一致），补一个
@@ -86,13 +98,27 @@ export function ConnectView() {
   /** 我的设备：用上次的画质连（没记下画质的用默认预设） */
   const openDevice = (d: SavedDevice) => void openSession(d.code, d.quality ?? presetSettings(preset, codec));
 
+  const split = devicesSaved || devices.length > 0;
+  const serverShort =
+    server.state === "connected"
+      ? t("server.short.connected")
+      : server.state === "connecting"
+        ? t("server.short.connecting")
+        : t("server.short.offline");
+
   return (
     <div className="newtab">
-      <div className="nt-wrap">
+      <div className={`nt-wrap ${split ? "split" : ""}`}>
         <section className="nt-card">
           <div className="nt-head">
-            <div className="hero-icon">
-              <IconMonitor size={26} />
+            <div className="nt-head-top">
+              <div className="hero-icon">
+                <IconMonitor size={24} />
+              </div>
+              <div className={`nt-status-pill ${server.state}`} title={t(server.state === "connected" ? "server.connected" : server.state === "connecting" ? "server.connecting" : "server.disconnected")}>
+                <span className={`dot ${server.state === "connected" ? "live" : server.state === "connecting" ? "connecting" : "closed"}`} />
+                <span>{serverShort}</span>
+              </div>
             </div>
             <h1>{t("connect.title")}</h1>
             <p className="muted">{t("connect.hint")}</p>
@@ -258,13 +284,29 @@ function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; dis
 
   if (devices.length === 0 && !removed) {
     // 第一次用：告诉用户连过的电脑会出现在这里
-    return saved ? <p className="nt-empty muted small">{t("devices.empty")}</p> : null;
+    return saved ? (
+      <section className="nt-devices nt-devices-panel is-empty">
+        <div className="section-title">
+          <span>
+            <IconMonitor size={14} />
+            {t("devices.title")}
+            <span className="count">0</span>
+          </span>
+        </div>
+        <div className="nt-empty-card">
+          <div className="nt-empty-icon">
+            <IconMonitor size={24} />
+          </div>
+          <p className="nt-empty muted small">{t("devices.empty")}</p>
+        </div>
+      </section>
+    ) : null;
   }
   const open = new Map(sessions.map((s) => [s.code, s]));
   const shown = devices.filter((d) => matchDevice(d, query));
 
   return (
-    <section className="nt-devices">
+    <section className="nt-devices nt-devices-panel">
       <div className="section-title">
         <span>
           <IconMonitor size={14} />
@@ -366,7 +408,7 @@ function DeviceItem({
       onClick={() => !off && !editing && onOpen()}
       onKeyDown={(e) => e.key === "Enter" && !off && !editing && onOpen()}
     >
-      <span className="avatar">{title.slice(0, 1).toUpperCase()}</span>
+      <span className="avatar" data-os={osKey(d.os)}>{title.slice(0, 1).toUpperCase()}</span>
       <span className="device-meta">
         {editing ? (
           <input

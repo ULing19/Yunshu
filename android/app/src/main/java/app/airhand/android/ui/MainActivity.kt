@@ -5,6 +5,15 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Devices
@@ -15,7 +24,9 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -33,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
@@ -143,7 +155,9 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar {
+            Column {
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
                 NavigationBarItem(
                     selected = tab == MainActivity.TAB_CONNECT,
                     onClick = { onTab(MainActivity.TAB_CONNECT) },
@@ -168,13 +182,30 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     label = { Text(stringResource(R.string.tab_settings)) },
                 )
             }
+            }
         },
     ) { padding ->
         val m = Modifier.padding(padding)
-        when (tab) {
-            MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
-            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar)
-            else -> ConnectTab(m, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = {
+                val forward = targetState > initialState
+                val enterSlide = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) {
+                    if (forward) it / 10 else -it / 10
+                }
+                val exitSlide = slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) {
+                    if (forward) -it / 12 else it / 12
+                }
+                (enterSlide + fadeIn(tween(240, easing = FastOutSlowInEasing)))
+                    .togetherWith(exitSlide + fadeOut(tween(150, easing = FastOutSlowInEasing)))
+            },
+            label = "homeTabSharedAxis",
+        ) { activeTab ->
+            when (activeTab) {
+                MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
+                MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar)
+                else -> ConnectTab(m, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
+            }
         }
     }
 }

@@ -2,12 +2,28 @@ package app.airhand.android.ui.phone
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -91,6 +107,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -118,6 +135,8 @@ import app.airhand.android.data.WheelMode
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.ChoiceDialog
+import app.airhand.android.ui.ContentMaxWidth
+import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.KeyRemapSection
@@ -163,11 +182,8 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     var webdavProfiles by remember { mutableStateOf<List<WebDavSync.ProfileSummary>>(emptyList()) }
     var webdavBackups by remember { mutableStateOf<List<WebDavSync.BackupEntry>>(emptyList()) }
     var webdavSelectedBackup by remember { mutableStateOf<String?>(null) }
-    val scroll = rememberScrollState()
-
     BackHandler(enabled = category != null) { category = null }
     LaunchedEffect(category) {
-        scroll.scrollTo(0)
         if (category == SettingsCategory.CLOUD_SYNC && s.webdavUrl.isNotBlank() && webdavProfiles.isEmpty()) {
             withContext(Dispatchers.IO) {
                 WebDavSync.ensureProfileId(app)
@@ -179,12 +195,44 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
         }
     }
 
-    Column(
-        modifier
-            .verticalScroll(scroll)
-            .padding(bottom = 24.dp),
+    AnimatedContent(
+        targetState = category,
+        transitionSpec = {
+            val enteringDetail = targetState != null
+            if (enteringDetail) {
+                (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 6 } +
+                    fadeIn(tween(240, easing = FastOutSlowInEasing)))
+                    .togetherWith(
+                        scaleOut(tween(220, easing = FastOutSlowInEasing), targetScale = 0.96f) +
+                            slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 14 } +
+                            fadeOut(tween(160, easing = FastOutSlowInEasing)),
+                    )
+            } else {
+                (scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.96f) +
+                    slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 14 } +
+                    fadeIn(tween(240, easing = FastOutSlowInEasing)))
+                    .togetherWith(
+                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 6 } +
+                            fadeOut(tween(160, easing = FastOutSlowInEasing)),
+                    )
+            }
+        },
+        modifier = modifier.fillMaxSize(),
+        label = "settingsCategoryTransition",
+    ) { current ->
+    val pageScroll = rememberScrollState()
+    Box(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(pageScroll),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        val current = category
+    Column(
+        Modifier
+            .widthIn(max = ContentMaxWidth)
+            .fillMaxWidth()
+            .padding(bottom = 28.dp),
+    ) {
         if (current == null) {
             Text(
                 stringResource(R.string.tab_settings),
@@ -676,6 +724,8 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
         }
         Spacer(Modifier.height(8.dp))
     }
+    }
+    }
 
     when (dialog) {
         "server" -> EditTextDialog(
@@ -1150,17 +1200,51 @@ fun validServer(v: String): Boolean {
 
 @Composable
 private fun CategoryRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
-        supportingContent = { Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    val accent = MaterialTheme.colorScheme.primary
+    val badgeShape = RoundedCornerShape(12.dp)
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-    )
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = cardBorder(),
+    ) {
+        ListItem(
+            headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
+            supportingContent = {
+                Text(
+                    summary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            leadingContent = {
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(badgeShape)
+                        .background(accent.copy(alpha = 0.11f))
+                        .border(1.dp, accent.copy(alpha = 0.22f), badgeShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+                }
+            },
+            trailingContent = {
+                Icon(
+                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                )
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick),
+        )
+    }
 }
 
 @Composable
