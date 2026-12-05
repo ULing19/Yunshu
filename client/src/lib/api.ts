@@ -136,7 +136,7 @@ export type RemoteNotice =
   /** 锁屏自动解锁连续失败已触发防账户锁定冷却；retryAfterSecs == 0 表示撤下提示 */
   | { kind: "unlockCooldown"; retryAfterSecs: number };
 
-export interface ServerProfile {
+export interface ServerEntry {
   name: string;
   addr: string;
   fp: string;
@@ -159,7 +159,7 @@ export interface AppInfo {
   /** 是否已配置中转服务器（桌面端通用包首次启动为 false） */
   configured?: boolean;
   /** 已保存的多服务器列表 */
-  servers?: ServerProfile[];
+  servers?: ServerEntry[];
   /** 当前激活的服务器地址 */
   activeServer?: string;
   /** 被控端看到的本控制端名称（桌面版是计算机名） */
@@ -636,7 +636,7 @@ export interface Backend {
   readonly updates?: Updates;
   /** 修改中转服务器地址与证书指纹并立即热重连（只有桌面版） */
   readonly saveServer?: (server: string, serverFp: string) => Promise<AppInfo>;
-  readonly saveServers?: (servers: ServerProfile[], activeServer: string) => Promise<AppInfo>;
+  readonly saveServers?: (servers: ServerEntry[], activeServer: string) => Promise<AppInfo>;
   readonly parseServerInvite?: (input: string) => Promise<ParsedInvite>;
   readonly formatServerInvite?: (addr: string, fp: string, name?: string | null) => Promise<string>;
   readonly renderInviteQrSvg?: (uri: string) => Promise<string>;

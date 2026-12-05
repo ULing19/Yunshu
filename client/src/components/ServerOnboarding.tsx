@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
-import { api, type ParsedInvite, type ServerProfile } from "../lib/api";
+import { api, toProblem, type ParsedInvite, type ServerEntry } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { problemText, toProblem } from "../lib/messages";
+import { problemText } from "../lib/messages";
 import { store, useStore } from "../lib/store";
 import { IconServer, IconWarn } from "./Icons";
 
@@ -58,7 +58,7 @@ export function ServerOnboarding() {
     }
   };
 
-  const saveProfile = async (profile: ServerProfile) => {
+  const saveProfile = async (profile: ServerEntry) => {
     if (saving) return;
     setSaving(true);
     setErr(null);
