@@ -144,7 +144,9 @@ class AirhandApp : Application() {
     }
 
     /** 改设置。服务器、证书指纹、本机名称变了要重新连接（清掉第一次连接时记下的指纹也算） */
-    fun updateSettings(skipAutoSync: Boolean = false, f: (Settings) -> Settings) {
+    fun updateSettings(f: (Settings) -> Settings) = updateSettings(skipAutoSync = false, f = f)
+
+    fun updateSettings(skipAutoSync: Boolean, f: (Settings) -> Settings) {
         val old = settings.value
         settings.update(f)
         val now = settings.value
