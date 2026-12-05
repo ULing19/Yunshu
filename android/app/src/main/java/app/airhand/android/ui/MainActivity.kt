@@ -64,6 +64,7 @@ import app.airhand.android.ui.phone.ShareTab
 import app.airhand.android.ui.phone.TransferTab
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
+import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.tv.TvActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -282,7 +283,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                         onClick = { onTab(MainActivity.TAB_TRANSFER) },
                         colors = navColors,
                         icon = {
-                            BadgedBox(badge = { if (dropState.connected) Badge(containerColor = app.airhand.android.ui.theme.Brand.good) }) {
+                            BadgedBox(badge = { if (dropState.connected) Badge(containerColor = Brand.good) }) {
                                 Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder, null)
                             }
                         },
@@ -293,7 +294,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                         onClick = { onTab(MainActivity.TAB_SHARE) },
                         colors = navColors,
                         icon = {
-                            BadgedBox(badge = { if (host.running) Badge(containerColor = app.airhand.android.ui.theme.Brand.good) }) {
+                            BadgedBox(badge = { if (host.running) Badge(containerColor = Brand.good) }) {
                                 @Suppress("DEPRECATION")
                                 Icon(
                                     if (tab == MainActivity.TAB_SHARE) Icons.AutoMirrored.Filled.ScreenShare
