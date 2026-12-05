@@ -17,6 +17,7 @@ import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.annotation.RequiresApi
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -268,12 +269,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         // API 31+ 由 setAutoEnterEnabled(true) 接管手势丝滑缩入小窗；API 26-30 在此显式触发进入 PiP
-        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S && canAutoEnterPip()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && canAutoEnterPip()) {
             val params = buildPipParams() ?: return
             runCatching { enterPictureInPictureMode(params) }
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.O)
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPip.value = isInPictureInPictureMode

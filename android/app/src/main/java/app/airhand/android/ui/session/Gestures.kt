@@ -276,11 +276,15 @@ class Gestures(
         return x <= zone || x >= viewWidth - zone
     }
 
+    private fun isFirstEdgeNear(p: P): Boolean =
+        p.id == firstEdgeId &&
+            hypot(p.x - firstEdgeX, p.y - firstEdgeY) <= max(slop * 2.5f, DUAL_EDGE_MOVE_TOL_DP * density)
+
     private fun isDualEdgePair(ps: List<P>): Boolean {
         if (!dualEdgePinEnabled || mode == Mode.MULTITOUCH || turning || viewWidth <= 0f || ps.size != 2) return false
         val zone = dualEdgeZonePx()
-        val a = ps[0].x
-        val b = ps[1].x
+        val a = if (isFirstEdgeNear(ps[0])) firstEdgeX else ps[0].x
+        val b = if (isFirstEdgeNear(ps[1])) firstEdgeX else ps[1].x
         return (a <= zone && b >= viewWidth - zone) || (b <= zone && a >= viewWidth - zone)
     }
 

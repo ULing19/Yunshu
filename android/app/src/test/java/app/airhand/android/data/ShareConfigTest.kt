@@ -5,7 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets
-import java.util.Base64
 
 class ShareConfigTest {
     @Test
@@ -30,7 +29,7 @@ class ShareConfigTest {
         val token = ShareConfig.exportFrom(sensitive)
         assertTrue(token.startsWith(ShareConfig.PREFIX))
         val rawJson = String(
-            Base64.getUrlDecoder().decode(token.removePrefix(ShareConfig.PREFIX)),
+            requireNotNull(ShareConfig.decodeBase64Url(token.removePrefix(ShareConfig.PREFIX))),
             StandardCharsets.UTF_8,
         )
         assertFalse(rawJson.contains("deadbeef"))
@@ -64,8 +63,9 @@ class ShareConfigTest {
         assertTrue(ShareConfig.decode("") is ShareConfig.Result.Err)
         assertTrue(ShareConfig.decode("https://evil.com") is ShareConfig.Result.Err)
         assertTrue(ShareConfig.decode("${ShareConfig.PREFIX}!!!invalid!!!") is ShareConfig.Result.Err)
-        val v99 = ShareConfig.PREFIX + Base64.getUrlEncoder().withoutPadding()
-            .encodeToString("""{"v":99}""".toByteArray(StandardCharsets.UTF_8))
+        val v99 = ShareConfig.PREFIX + ShareConfig.encodeBase64Url(
+            """{"v":99}""".toByteArray(StandardCharsets.UTF_8),
+        )
         assertTrue(ShareConfig.decode(v99) is ShareConfig.Result.Err)
     }
 }

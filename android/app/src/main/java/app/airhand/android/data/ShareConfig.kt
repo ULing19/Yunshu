@@ -4,7 +4,6 @@ import app.airhand.android.core.Preset
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
-import java.util.Base64
 
 /**
  * 可安全分享给朋友的配置文本编解码（`airhand-cfg://v1/<base64url>`），与 Rust `airhand_link::share_cfg`
@@ -96,8 +95,7 @@ object ShareConfig {
             .put("dropOriginalQuality", s.dropOriginalQuality)
             .put("dropAutoPaste", s.dropAutoPaste)
         root.put("prefs", prefs)
-        val encoded = Base64.getUrlEncoder().withoutPadding()
-            .encodeToString(root.toString().toByteArray(StandardCharsets.UTF_8))
+        val encoded = encodeBase64Url(root.toString().toByteArray(StandardCharsets.UTF_8))
         return PREFIX + encoded
     }
 
@@ -109,11 +107,8 @@ object ShareConfig {
         if (!compact.startsWith(PREFIX)) return Result.Err("格式无效（应以 $PREFIX 开头）")
         val b64 = compact.removePrefix(PREFIX)
         if (b64.isEmpty()) return Result.Err("配置内容为空")
-        val bytes = try {
-            Base64.getUrlDecoder().decode(b64)
-        } catch (_: IllegalArgumentException) {
-            return Result.Err("Base64URL 解码失败，文本可能被截断或损坏")
-        }
+        val bytes = decodeBase64Url(b64)
+            ?: return Result.Err("Base64URL 解码失败，文本可能被截断或损坏")
         val root = try {
             JSONObject(String(bytes, StandardCharsets.UTF_8))
         } catch (_: Exception) {
@@ -239,5 +234,78 @@ object ShareConfig {
         val clean = raw.filterNot { it == ':' || it.isWhitespace() }.lowercase()
         if (clean.isEmpty()) return ""
         return clean.takeIf { HEX_64.matches(it) }
+    }
+
+    private const val B64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+    /** 纯 Kotlin RFC 4648 Base64URL（无填充）编码，兼容 minSdk 24 且无平台依赖 */
+    internal fun encodeBase64Url(input: ByteArray): String {
+        if (input.isEmpty()) return ""
+        val out = StringBuilder(((input.size + 2) / 3) * 4)
+        var i = 0
+        while (i < input.size) {
+            val b0 = input[i++].toInt() and 0xFF
+            out.append(B64URL_ALPHABET[b0 ushr 2])
+            if (i < input.size) {
+                val b1 = input[i++].toInt() and 0xFF
+                out.append(B64URL_ALPHABET[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+                if (i < input.size) {
+                    val b2 = input[i++].toInt() and 0xFF
+                    out.append(B64URL_ALPHABET[((b1 and 0x0F) shl 2) or (b2 ushr 6)])
+                    out.append(B64URL_ALPHABET[b2 and 0x3F])
+                } else {
+                    out.append(B64URL_ALPHABET[(b1 and 0x0F) shl 2])
+                }
+            } else {
+                out.append(B64URL_ALPHABET[(b0 and 0x03) shl 4])
+            }
+        }
+        return out.toString()
+    }
+
+    /** 纯 Kotlin RFC 4648 Base64URL 解码（支持无填充或标准 '=' 填充，非法字符或长度返回 null） */
+    internal fun decodeBase64Url(input: String): ByteArray? {
+        if (input.isEmpty()) return ByteArray(0)
+        var end = input.length
+        if (end % 4 == 0) {
+            if (input[end - 1] == '=') end--
+            if (end > 0 && input[end - 1] == '=') end--
+        }
+        val rem = end % 4
+        if (rem == 1) return null
+        val outLen = (end / 4) * 3 + when (rem) {
+            2 -> 1
+            3 -> 2
+            else -> 0
+        }
+        val out = ByteArray(outLen)
+        var outPos = 0
+        var i = 0
+        while (i < end) {
+            val c0 = decodeB64UrlChar(input[i++])
+            val c1 = decodeB64UrlChar(input[i++])
+            if (c0 < 0 || c1 < 0) return null
+            out[outPos++] = ((c0 shl 2) or (c1 ushr 4)).toByte()
+            if (i < end) {
+                val c2 = decodeB64UrlChar(input[i++])
+                if (c2 < 0) return null
+                out[outPos++] = (((c1 and 0x0F) shl 4) or (c2 ushr 2)).toByte()
+                if (i < end) {
+                    val c3 = decodeB64UrlChar(input[i++])
+                    if (c3 < 0) return null
+                    out[outPos++] = (((c2 and 0x03) shl 6) or c3).toByte()
+                }
+            }
+        }
+        return out
+    }
+
+    private fun decodeB64UrlChar(c: Char): Int = when (c) {
+        in 'A'..'Z' -> c.code - 'A'.code
+        in 'a'..'z' -> c.code - 'a'.code + 26
+        in '0'..'9' -> c.code - '0'.code + 52
+        '-' -> 62
+        '_' -> 63
+        else -> -1
     }
 }
