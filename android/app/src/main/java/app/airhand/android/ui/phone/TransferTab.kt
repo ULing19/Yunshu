@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,12 +38,12 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,7 +81,7 @@ import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.QrImportDialog
 import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.QrShareDialog
-import app.airhand.android.ui.cardBorder
+import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -118,6 +117,7 @@ fun TransferTab(
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
     var showRoomQr by remember { mutableStateOf(false) }
     var showPasteDialog by remember { mutableStateOf(false) }
+    var showPairModal by remember { mutableStateOf(false) }
     var channel by remember(liveSession != null, dropState.active) {
         mutableStateOf(
             if (liveSession != null && !dropState.active) TransferChannel.REMOTE else TransferChannel.SCANDROP,
@@ -205,14 +205,21 @@ fun TransferTab(
         horizontalAlignment = Alignment.CenterHorizontally,
         contentPadding = PaddingValues(bottom = 28.dp),
     ) {
-        // 统一顶栏
+        // 统一顶栏：右侧独立「扫码配对 / 房间」入口 + 下载目录
         item {
             PageHeader(
                 title = stringResource(R.string.tab_transfer),
                 actions = {
-                    IconButton(onClick = { scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
-                        Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.scandrop_scan_join))
+                    FilledTonalButton(
+                        onClick = { showPairModal = true },
+                        shape = RoundedCornerShape(11.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(stringResource(R.string.scandrop_pair_entry), style = MaterialTheme.typography.labelMedium)
                     }
+                    Spacer(Modifier.width(4.dp))
                     IconButton(onClick = {
                         if (!ClipFiles.openDownloadsFolder(ctx)) {
                             Toast.makeText(ctx, R.string.transfer_cannot_open, Toast.LENGTH_SHORT).show()
@@ -224,18 +231,13 @@ fun TransferTab(
             )
         }
 
-        // 模块 1：统一传输工作台卡片（远控直传与 ScanDrop 扫码快传二合一通道切换，消除双横幅与重复发文件按钮）
+        // 模块 1：主传输工作台（平时纯粹负责发文件、发图片、发剪贴板、发文字；配对与二维码归入独立入口）
         item {
-            Card(
-                Modifier
-                    .widthIn(max = ContentMaxWidth)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                border = cardBorder(),
-            ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val remoteReady = activeChannel == TransferChannel.REMOTE && liveSession != null
+            val canSend = if (remoteReady) true else dropState.wsConnected
+
+            SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (liveSession != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
@@ -251,93 +253,158 @@ fun TransferTab(
                         }
                     }
 
-                    if (activeChannel == TransferChannel.REMOTE && liveSession != null) {
-                        val hostName by liveSession.hostName.collectAsState()
-                        val label = hostName.ifBlank { Code.format(liveSession.code) }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(9.dp).clip(CircleShape).background(Brand.good))
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    stringResource(R.string.transfer_remote_ready, label),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    stringResource(R.string.transfer_direct_badge),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                    // 单行连接状态栏
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val dotColor = when {
+                            remoteReady || dropState.connected -> Brand.good
+                            dropState.wsConnected -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.outline
                         }
-
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { pickRemoteFiles.launch(arrayOf("*/*")) },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                        Spacer(Modifier.width(8.dp))
+                        if (remoteReady && liveSession != null) {
+                            val hostName by liveSession.hostName.collectAsState()
+                            val label = hostName.ifBlank { Code.format(liveSession.code) }
+                            Text(
+                                stringResource(R.string.transfer_remote_ready, label),
+                                style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.UploadFile, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.transfer_notif_action_file), maxLines = 1)
-                            }
-                            FilledTonalButton(
-                                onClick = { pickRemoteImages.launch("image/*") },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.transfer_notif_action_image), maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val clip = app.clipboard.read()
-                                    if (clip.isNullOrBlank()) {
-                                        Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        liveSession.sendClipboard(clip)
-                                        TransferHistory.record(
-                                            kind = TransferHistory.Kind.TEXT,
-                                            outgoing = true,
-                                            title = ctx.getString(R.string.transfer_hist_clipboard),
-                                            preview = clip.replace('\n', ' ').take(120),
-                                            source = TransferHistory.Source.REMOTE,
-                                            fullText = clip,
-                                        )
-                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
-                            }
-                        }
-
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = textDraft,
-                                onValueChange = { textDraft = it },
-                                placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Button(
-                                enabled = textDraft.isNotBlank(),
-                                onClick = {
-                                    val msg = textDraft.trim()
-                                    if (msg.isNotEmpty()) {
+                        } else if (dropState.active) {
+                            val statusText = when {
+                                dropState.connected -> stringResource(
+                                    R.string.scandrop_status_connected,
+                                    dropState.peerName ?: "${dropState.peerCount}",
+                                )
+                                dropState.wsConnected -> stringResource(R.string.scandrop_status_waiting, dropState.roomId)
+                                else -> stringResource(R.string.scandrop_status_connecting)
+                            }
+                            Text(
+                                statusText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(
+                                onClick = { app.scandrop.disconnect() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text(stringResource(R.string.scandrop_disconnect), color = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            Text(
+                                stringResource(R.string.drop_scandrop_not_connected),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(
+                                onClick = { showPairModal = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text(stringResource(R.string.scandrop_scan_join))
+                            }
+                        }
+                    }
+
+                    if (!remoteReady) {
+                        dropState.error?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        dropState.busyText?.let { busy ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Text(busy, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+
+                    // 统一发送按钮行：发文件 / 发图片 / 发剪贴板
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (remoteReady) pickRemoteFiles.launch(arrayOf("*/*"))
+                                else pickDropFiles.launch(arrayOf("*/*"))
+                            },
+                            enabled = canSend,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.UploadFile, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.transfer_notif_action_file), maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                if (remoteReady) pickRemoteImages.launch("image/*")
+                                else pickDropImages.launch("image/*")
+                            },
+                            enabled = canSend,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.transfer_notif_action_image), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val clip = app.clipboard.read()
+                                if (clip.isNullOrBlank()) {
+                                    Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
+                                } else if (remoteReady && liveSession != null) {
+                                    liveSession.sendClipboard(clip)
+                                    TransferHistory.record(
+                                        kind = TransferHistory.Kind.TEXT,
+                                        outgoing = true,
+                                        title = ctx.getString(R.string.transfer_hist_clipboard),
+                                        preview = clip.replace('\n', ' ').take(120),
+                                        source = TransferHistory.Source.REMOTE,
+                                        fullText = clip,
+                                    )
+                                    Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                } else if (app.scandrop.sendText(clip)) {
+                                    Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = canSend,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
+                        }
+                    }
+
+                    // 统一发送文字 / 链接行
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = textDraft,
+                            onValueChange = { textDraft = it },
+                            placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
+                            singleLine = true,
+                            enabled = canSend,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            enabled = canSend && textDraft.isNotBlank(),
+                            onClick = {
+                                val msg = textDraft.trim()
+                                if (msg.isNotEmpty()) {
+                                    if (remoteReady && liveSession != null) {
                                         liveSession.sendClipboard(msg)
                                         val isUrl = TransferHistory.isPureUrl(msg)
                                         TransferHistory.record(
@@ -350,201 +417,39 @@ fun TransferTab(
                                         )
                                         textDraft = ""
                                         Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(stringResource(R.string.transfer_send_text))
-                            }
-                        }
-                    } else if (!dropState.active) {
-                        Text(stringResource(R.string.scandrop_card_title), style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            stringResource(R.string.scandrop_card_idle_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.scandrop_scan_join), maxLines = 1)
-                            }
-                            if (settings.scandropUrl.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val err = app.scandrop.createRoom(settings.scandropUrl)
-                                        if (err != null) {
-                                            scope.launch { snackbar.showSnackbar(err) }
-                                        } else {
-                                            showRoomQr = true
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.scandrop_create_room), maxLines = 1)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = onOpenSettings,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(stringResource(R.string.open_settings), maxLines = 1)
-                                }
-                            }
-                        }
-                        TextButton(
-                            onClick = { showPasteDialog = true },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                        ) {
-                            Icon(Icons.Outlined.Link, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.scandrop_paste_link))
-                        }
-                    } else {
-                        // 已进入 ScanDrop 房间
-                        val dotColor = when {
-                            dropState.connected -> Brand.good
-                            dropState.wsConnected -> MaterialTheme.colorScheme.primary
-                            else -> Brand.warn
-                        }
-                        val statusText = when {
-                            dropState.connected -> stringResource(
-                                R.string.scandrop_status_connected,
-                                dropState.peerName ?: "${dropState.peerCount}",
-                            )
-                            dropState.wsConnected -> stringResource(R.string.scandrop_status_waiting, dropState.roomId)
-                            else -> stringResource(R.string.scandrop_status_connecting)
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(9.dp).clip(CircleShape).background(dotColor))
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(statusText, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    dropState.baseUrl,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(onClick = { showRoomQr = true }) {
-                                Icon(Icons.Outlined.QrCode2, stringResource(R.string.scandrop_share_room_qr))
-                            }
-                            TextButton(onClick = { app.scandrop.disconnect() }) {
-                                Text(stringResource(R.string.scandrop_disconnect), color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-
-                        dropState.error?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                        dropState.busyText?.let { busy ->
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                                Text(busy, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-
-                        // 发文件 / 发图片 / 发剪贴板
-                        val canSend = dropState.wsConnected
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { pickDropFiles.launch(arrayOf("*/*")) },
-                                enabled = canSend,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.UploadFile, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.transfer_notif_action_file), maxLines = 1)
-                            }
-                            FilledTonalButton(
-                                onClick = { pickDropImages.launch("image/*") },
-                                enabled = canSend,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.transfer_notif_action_image), maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val clip = app.clipboard.read()
-                                    if (clip.isNullOrBlank()) {
-                                        Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
-                                    } else if (app.scandrop.sendText(clip)) {
-                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                enabled = canSend,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
-                            }
-                        }
-
-                        // 直接发文字 / 链接
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = textDraft,
-                                onValueChange = { textDraft = it },
-                                placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
-                                singleLine = true,
-                                enabled = canSend,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
-                                enabled = canSend && textDraft.isNotBlank(),
-                                onClick = {
-                                    if (app.scandrop.sendText(textDraft)) {
+                                    } else if (app.scandrop.sendText(msg)) {
                                         textDraft = ""
                                         Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
                                     }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(stringResource(R.string.transfer_send_text))
-                            }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(stringResource(R.string.transfer_send_text))
                         }
                     }
                 }
             }
         }
 
-        // 模块 3：传输记录标题、筛选与操作
+        // 模块 2：传输记录标题、筛选与一行一行分组列表
         item {
             Column(
                 Modifier
                     .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                    .padding(top = 4.dp),
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         stringResource(R.string.transfer_history_title, history.size),
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
                     if (history.isNotEmpty()) {
@@ -559,7 +464,10 @@ fun TransferTab(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FilterChip(
                         selected = filter == HistoryFilter.ALL,
                         onClick = { filter = HistoryFilter.ALL },
@@ -581,35 +489,119 @@ fun TransferTab(
 
         if (filtered.isEmpty()) {
             item {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = ContentMaxWidth)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = cardBorder(alpha = 0.55f),
-                ) {
+                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth).padding(top = 6.dp)) {
                     Text(
                         stringResource(R.string.transfer_history_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(20.dp),
+                        modifier = Modifier.padding(18.dp),
                     )
                 }
             }
         } else {
-            items(filtered, key = { it.id }) { rec ->
-                Box(
-                    Modifier
-                        .widthIn(max = ContentMaxWidth)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    TransferRecordCard(rec)
+            item {
+                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth).padding(top = 6.dp)) {
+                    filtered.forEachIndexed { idx, rec ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                Modifier.padding(start = 56.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            )
+                        }
+                        TransferRecordCard(rec, grouped = true)
+                    }
                 }
             }
         }
+    }
+
+    if (showPairModal) {
+        AlertDialog(
+            onDismissRequest = { showPairModal = false },
+            title = { Text(stringResource(R.string.scandrop_card_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        stringResource(R.string.scandrop_card_idle_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            showPairModal = false
+                            scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.scandrop_scan_join))
+                    }
+                    if (dropState.active && dropState.qrUrl.isNotBlank()) {
+                        FilledTonalButton(
+                            onClick = {
+                                showPairModal = false
+                                showRoomQr = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.scandrop_share_room_qr))
+                        }
+                    } else if (settings.scandropUrl.isNotBlank()) {
+                        FilledTonalButton(
+                            onClick = {
+                                showPairModal = false
+                                val err = app.scandrop.createRoom(settings.scandropUrl)
+                                if (err != null) {
+                                    scope.launch { snackbar.showSnackbar(err) }
+                                } else {
+                                    showRoomQr = true
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.scandrop_create_room))
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                showPairModal = false
+                                onOpenSettings()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.open_settings))
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showPairModal = false
+                            showPasteDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.Link, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.scandrop_paste_link))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPairModal = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+        )
     }
 
     if (showRoomQr && dropState.qrUrl.isNotBlank()) {
@@ -642,7 +634,7 @@ fun TransferTab(
  * * 文本 / 链接：点击复制完整文本，链接支持直接打开。
  */
 @Composable
-fun TransferRecordCard(rec: TransferHistory.Record) {
+fun TransferRecordCard(rec: TransferHistory.Record, grouped: Boolean = false) {
     val ctx = LocalContext.current
     val app = AirhandApp.instance
     val canSaveOffer = !rec.outgoing && rec.offerKey != null && ClipFiles.hasOffer(rec.offerKey)
@@ -687,11 +679,11 @@ fun TransferRecordCard(rec: TransferHistory.Record) {
     ).joinToString(" · ")
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = if (grouped) RoundedCornerShape(0.dp) else RoundedCornerShape(14.dp),
+        color = if (grouped) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .then(if (grouped) Modifier else Modifier.clip(RoundedCornerShape(14.dp)))
             .clickable(enabled = !rec.saving) { primaryAction() },
     ) {
         Row(

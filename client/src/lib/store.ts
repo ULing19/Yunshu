@@ -18,6 +18,7 @@ import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
+import { THEME_MODES, THEME_STORAGE_KEY, applyThemeDom, loadThemeMode, type ThemeMode } from "./theme";
 
 /** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
@@ -100,6 +101,8 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  /** 界面外观主题：跟随系统（auto）/ 浅色（light）/ 深色（dark） */
+  themeMode: ThemeMode;
   /** 播放远程声音时是否默认静音被控端本机扬声器（所有会话通用） */
   muteHostAudio: boolean;
 }
@@ -187,6 +190,7 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  themeMode: loadThemeMode(),
   muteHostAudio: loadMuteHostAudio(),
 };
 
@@ -293,6 +297,12 @@ export const store = {
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
   },
+  /** 外观主题：自动 / 浅色 / 深色，立即更新 DOM 与 localStorage（跨窗口自动同步） */
+  setThemeMode: (themeMode: ThemeMode) => {
+    saveLocal(THEME_STORAGE_KEY, themeMode);
+    applyThemeDom(themeMode);
+    if (themeMode !== state.themeMode) set({ themeMode });
+  },
   /** 静音被控端本机扬声器（仅控制端播放）：记下来供新会话复用 */
   setMuteHostAudio: (muteHostAudio: boolean) => {
     if (muteHostAudio === state.muteHostAudio) return;
@@ -382,6 +392,7 @@ export function exportFrontendPrefs(): FrontendPrefs {
     desktop: {
       enhance: state.enhance,
       scrollStyle: state.scrollStyle,
+      themeMode: state.themeMode,
     },
   };
 }
@@ -401,6 +412,9 @@ export function applyFrontendPrefs(
     }
     if (typeof desktop.scrollStyle === "string" && SCROLL_STYLES.includes(desktop.scrollStyle as ScrollStyle)) {
       store.setScrollStyle(desktop.scrollStyle as ScrollStyle);
+    }
+    if (typeof desktop.themeMode === "string" && THEME_MODES.includes(desktop.themeMode as ThemeMode)) {
+      store.setThemeMode(desktop.themeMode as ThemeMode);
     }
   }
 }

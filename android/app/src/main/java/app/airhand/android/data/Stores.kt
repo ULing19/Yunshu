@@ -76,6 +76,15 @@ enum class SessionMenuStyle(val id: String) {
     }
 }
 
+/** 界面外观主题模式：跟随系统（默认）/ 浅色 / 深色 */
+enum class ThemeMode(val id: String) {
+    AUTO("auto"), LIGHT("light"), DARK("dark");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 /** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
 enum class UnlockMethod(val wire: String) {
     AUTO("auto"), PIN("pin"), PASSWORD("password");
@@ -193,6 +202,8 @@ data class Settings(
     val tabletAutoPip: Boolean = true,
     /** 远控切回桌面自动变小窗时强制保持横屏 16:9 比例 */
     val pipForceLandscape: Boolean = true,
+    /** 界面外观主题：跟随系统（AUTO）/ 浅色（LIGHT）/ 深色（DARK） */
+    val themeMode: ThemeMode = ThemeMode.AUTO,
     /** WebDAV 云同步配置（本地保存，密码绝不上传） */
     val webdavUrl: String = "",
     val webdavUser: String = "",
@@ -268,6 +279,7 @@ data class Settings(
         .put("sessionMenuStyle", sessionMenuStyle.id)
         .put("tabletAutoPip", tabletAutoPip)
         .put("pipForceLandscape", pipForceLandscape)
+        .put("themeMode", themeMode.id)
         .put("webdavUrl", webdavUrl)
         .put("webdavUser", webdavUser)
         .put("webdavPassword", webdavPassword)
@@ -363,6 +375,7 @@ data class Settings(
                 sessionMenuStyle = SessionMenuStyle.of(o.optStringOrNull("sessionMenuStyle")),
                 tabletAutoPip = o.optBoolean("tabletAutoPip", d.tabletAutoPip),
                 pipForceLandscape = o.optBoolean("pipForceLandscape", d.pipForceLandscape),
+                themeMode = ThemeMode.of(o.optStringOrNull("themeMode")),
                 webdavUrl = o.optString("webdavUrl", d.webdavUrl),
                 webdavUser = o.optString("webdavUser", d.webdavUser),
                 webdavPassword = o.optString("webdavPassword", d.webdavPassword),
@@ -460,7 +473,16 @@ data class SavedDevice(
     val autoUnlock: Boolean = false,
     /** 注入 PIN / 登录密码后若仍未解锁则自动按一次 Enter 提交（Windows Hello 数字 PIN 自动提交时会自动跳过） */
     val unlockAutoSubmit: Boolean = true,
-    /** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
+    /** 界面外观主题模式：跟随系统（默认）/ 浅色 / 深色 */
+enum class ThemeMode(val id: String) {
+    AUTO("auto"), LIGHT("light"), DARK("dark");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+/** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
     val unlockMethod: UnlockMethod = UnlockMethod.AUTO,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""

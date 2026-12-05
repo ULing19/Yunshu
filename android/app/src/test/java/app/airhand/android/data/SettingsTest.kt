@@ -114,6 +114,9 @@ class SettingsTest {
         assertEquals(custom, Settings.parse(custom.toJson()))
         assertFalse(Settings().adaptiveResolution)
         assertEquals(ScaleMode.FIT, Settings().phoneScale)
+        assertEquals(ThemeMode.AUTO, Settings().themeMode)
+        assertEquals(ThemeMode.LIGHT, Settings.parse(Settings(themeMode = ThemeMode.LIGHT).toJson()).themeMode)
+        assertEquals(ThemeMode.DARK, Settings.parse(Settings(themeMode = ThemeMode.DARK).toJson()).themeMode)
         assertEquals(100, Settings.parse(JSONObject().put("trackpadSensitivity", 999)).trackpadSensitivity)
     }
 }

@@ -27,6 +27,7 @@ import { problemText, updateProblemText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { formatScanDropServerInvite, formatWebDavInvite, parseAnyInvite } from "../lib/qrInvite";
 import { exportFrontendPrefs, serverStatus, store, useStore, type SettingsTab } from "../lib/store";
+import { THEME_MODES, type ThemeMode } from "../lib/theme";
 import {
   IconCheck,
   IconChevron,
@@ -168,6 +169,26 @@ export function LangSwitch() {
       {LANGS.map((l) => (
         <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => choose(l.id)}>
           {l.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ThemeSwitch() {
+  const t = useT();
+  const mode = useStore((s) => s.themeMode);
+  return (
+    <div className="segmented lang-switch" role="group" aria-label={t("menu.theme")}>
+      {THEME_MODES.map((m: ThemeMode) => (
+        <button
+          key={m}
+          type="button"
+          className={mode === m ? "active" : ""}
+          aria-pressed={mode === m}
+          onClick={() => store.setThemeMode(m)}
+        >
+          {t(`theme.${m}` as const)}
         </button>
       ))}
     </div>
@@ -377,6 +398,10 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
             <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>
               {app?.hostname || t("common.thisComputer")}
             </span>
+          </div>
+          <div className="st-row">
+            <span className="st-row-label">{t("menu.theme")}</span>
+            <ThemeSwitch />
           </div>
           <div className="st-row">
             <span className="st-row-label">{t("menu.language")}</span>

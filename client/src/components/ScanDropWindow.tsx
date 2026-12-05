@@ -85,10 +85,17 @@ function QrSvg({ text, size = 180 }: { text: string; size?: number }) {
 }
 
 /**
- * 内嵌在主窗口「文件快传」页中的完整文件传输面板：
- * 支持直接拖拽/选择文件、发送文字与剪贴板、扫码房间二维码和查看/打开历史记录，无需打开独立悬浮窗。
+ * 内嵌在主窗口「文件快传」页中的设置中心风格面板：
+ * - mode="transfer"（默认平时态）：专注文件拖拽/选择、剪贴板与文字发送，以及一行一行的最近传输记录；
+ * - mode="pair"（单独入口/选项）：独立展示房间二维码、服务地址二维码与更换房间操作，不在平时占满右侧空间。
  */
-export function EmbeddedDropPanel() {
+export function EmbeddedDropPanel({
+  mode = "transfer",
+  onSwitchMode,
+}: {
+  mode?: "transfer" | "pair";
+  onSwitchMode?: (m: "transfer" | "pair" | "settings") => void;
+} = {}) {
   const t = useT();
   const [snap, setSnap] = useState<ScanDropSnapshot | null>(null);
   const [pairQrKind, setPairQrKind] = useState<"room" | "server">("room");
@@ -199,145 +206,242 @@ export function EmbeddedDropPanel() {
   }
   const activeQrUri = pairQrKind === "server" && serverShareUri ? serverShareUri : snap.qrUrl;
 
-  return (
-    <div className="dp-grid">
-      {/* 左侧主传输区：整装面板，支持直接 HTML5 拖拽或点击选择文件、发文字、发剪贴板 */}
-      <div className="dp-main uu-panel">
-        <div className="dp-main-head">
-          <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
-          <span className="dp-main-status">
-            {hasRemote && !hasScanDrop
-              ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
-              : paired
-                ? t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })
-                : t("sd.noPeerBanner")}
-          </span>
-        </div>
-
-        <div
-          className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => fileInputRef.current?.click()}
-          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && fileInputRef.current?.click()}
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "copy";
-            if (!dragActive) setDragActive(true);
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget === e.target) setDragActive(false);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragActive(false);
-            const list = Array.from(e.dataTransfer.files || []);
-            void sendFilesList(list);
-          }}
-        >
-          <div className="sd-dropzone-icon">
-            <IconDrop size={22} />
-          </div>
-          <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
-          <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            style={{ display: "none" }}
-            onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
-          />
-        </div>
-
-        <div className="sd-text-row">
-          <input
-            className="sp-input"
-            value={textDraft}
-            onChange={(e) => setTextDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && paired) void sendText();
-            }}
-            placeholder={t("sd.textPlaceholder")}
-            disabled={!paired}
-          />
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={!paired || !textDraft.trim()}
-            onClick={() => void sendText()}
-          >
-            {t("sd.send")}
-          </button>
-        </div>
-
-        <div className="sd-card sd-clip">
-          <div className="sd-clip-top">
-            <div className="sd-clip-preview ellipsis" title={snap.clipPreview.summary}>
-              <span className="muted">{t("sd.clipboard")}：</span>
-              <span>{snap.clipPreview.summary}</span>
-            </div>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 24, height: 24 }}
-              onClick={() => void invoke("scandrop_refresh_clipboard")}
-              title={t("sd.clipRefresh")}
-            >
-              <IconRefresh size={13} />
-            </button>
-          </div>
-          <div className="sd-clip-bottom">
-            <label className="wd-check small">
-              <input
-                type="checkbox"
-                checked={snap.autoSendOnJoin}
-                onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
-              />
-              <span className="muted">{t("sd.autoSendClip")}</span>
-            </label>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={snap.clipPreview.kind === "none" || !paired}
-              onClick={() => void sendClipboard()}
-            >
-              {t("sd.sendClip")}
-            </button>
-          </div>
-        </div>
-
-        {busyMsg && <div className="sd-toast">{busyMsg}</div>}
-
-        {snap.records.length > 0 && (
-          <div className="sd-records">
-            <div className="sd-records-head">
-              <span className="muted small">{t("sd.recent", { count: snap.records.length })}</span>
-              <button
-                type="button"
-                className="text-btn sd-clear-btn"
-                onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
-              >
-                {t("sd.clearRecords")}
-              </button>
-            </div>
-            {snap.records.map((rec) => (
-              <div key={rec.id} className={`sd-rec ${rec.dangerous ? "danger" : ""}`}>
-                <div className="sd-rec-top">
-                  <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
-                    {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
-                  </span>
-                  <span className="sd-rec-title ellipsis">{rec.title}</span>
+  if (mode === "pair") {
+    return (
+      <div className="st-stack">
+        <section className="st-section">
+          <div className="st-section-title">{t("sd.tabPair")}</div>
+          <div className="st-card st-form-card dp-pair-card">
+            {snap.configured ? (
+              <div className="sd-pair">
+                <div className="muted small center">{t("sd.pairHint")}</div>
+                {serverShareUri && (
+                  <div className="segmented sd-qr-switch" style={{ maxWidth: 320 }}>
+                    <button
+                      type="button"
+                      className={pairQrKind === "room" ? "active" : ""}
+                      onClick={() => setPairQrKind("room")}
+                    >
+                      {t("sd.qrRoom")}
+                    </button>
+                    <button
+                      type="button"
+                      className={pairQrKind === "server" ? "active" : ""}
+                      onClick={() => setPairQrKind("server")}
+                    >
+                      {t("sd.qrServer")}
+                    </button>
+                  </div>
+                )}
+                <div className="sd-qr-wrap">
+                  <QrSvg text={activeQrUri} size={186} />
+                </div>
+                <div className="sd-room-meta small muted">
+                  {pairQrKind === "room" ? (
+                    <>
+                      <span>{t("sd.roomId")}</span>
+                      <code className="am-code">{snap.roomId}</code>
+                    </>
+                  ) : (
+                    <span>{t("sd.serverQrHint")}</span>
+                  )}
+                </div>
+                <div className="sd-pair-actions" style={{ maxWidth: 320 }}>
                   <button
                     type="button"
-                    className="icon-btn"
-                    style={{ width: 20, height: 20 }}
-                    title={t("sd.removeRecord")}
-                    onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      if (!activeQrUri) return;
+                      void navigator.clipboard.writeText(activeQrUri).then(() => {
+                        setCopiedLink(true);
+                        window.setTimeout(() => setCopiedLink(false), 1600);
+                      });
+                    }}
                   >
-                    <IconClose size={11} />
+                    {copiedLink ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                    <span>{copiedLink ? t("sd.copiedLink") : t("sd.copyLink")}</span>
                   </button>
+                  {pairQrKind === "room" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={() => void invoke("scandrop_refresh")}
+                    >
+                      <IconRefresh size={13} />
+                      <span>{t("sd.newRoom")}</span>
+                    </button>
+                  )}
                 </div>
-                <div className="sd-rec-preview">{rec.preview}</div>
+              </div>
+            ) : (
+              <div className="sd-empty-pair">
+                <IconQr size={28} className="muted" />
+                <p className="muted small">{t("sd.pairUnconfigured")}</p>
+                {onSwitchMode && (
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchMode("settings")}>
+                    {t("sd.goConfig")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="st-stack">
+      {/* 分组 1：连接状态与文件发送 */}
+      <section className="st-section">
+        <div className="st-section-title">{t("sd.tabTransfer")}</div>
+        <div className="st-card">
+          <div className="st-row">
+            <div className="dp-status-inline">
+              <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
+              <span className="st-row-title">
+                {hasRemote && !hasScanDrop
+                  ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
+                  : paired
+                    ? t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })
+                    : t("sd.noPeerBanner")}
+              </span>
+            </div>
+            {onSwitchMode && (
+              <button
+                type="button"
+                className={`btn btn-sm ${paired ? "" : "btn-primary"}`}
+                onClick={() => onSwitchMode(snap.configured ? "pair" : "settings")}
+              >
+                <IconQr size={13} />
+                <span>{snap.configured ? t("sd.tabPair") : t("sd.goConfig")}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="st-row st-row-col">
+            <div
+              className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && fileInputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "copy";
+                if (!dragActive) setDragActive(true);
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget === e.target) setDragActive(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const list = Array.from(e.dataTransfer.files || []);
+                void sendFilesList(list);
+              }}
+            >
+              <div className="sd-dropzone-icon">
+                <IconDrop size={22} />
+              </div>
+              <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
+              <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                style={{ display: "none" }}
+                onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
+              />
+            </div>
+
+            <div className="sd-text-row">
+              <input
+                className="sp-input"
+                value={textDraft}
+                onChange={(e) => setTextDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && paired) void sendText();
+                }}
+                placeholder={t("sd.textPlaceholder")}
+                disabled={!paired}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!paired || !textDraft.trim()}
+                onClick={() => void sendText()}
+              >
+                {t("sd.send")}
+              </button>
+            </div>
+          </div>
+
+          <div className="st-row">
+            <div className="st-row-main">
+              <span className="st-row-title">
+                {t("sd.clipboard")}：{snap.clipPreview.summary}
+              </span>
+              <label className="wd-check small" style={{ marginTop: 2 }}>
+                <input
+                  type="checkbox"
+                  checked={snap.autoSendOnJoin}
+                  onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
+                />
+                <span className="muted">{t("sd.autoSendClip")}</span>
+              </label>
+            </div>
+            <div className="am-btn-row" style={{ marginTop: 0 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void invoke("scandrop_refresh_clipboard")}
+                title={t("sd.clipRefresh")}
+              >
+                <IconRefresh size={13} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={snap.clipPreview.kind === "none" || !paired}
+                onClick={() => void sendClipboard()}
+              >
+                {t("sd.sendClip")}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {busyMsg && <div className="sd-toast">{busyMsg}</div>}
+
+      {/* 分组 2：最近传输记录（一行一行设置中心式列表） */}
+      {snap.records.length > 0 && (
+        <section className="st-section">
+          <div className="sd-records-head">
+            <span className="st-section-title">{t("sd.recent", { count: snap.records.length })}</span>
+            <button
+              type="button"
+              className="text-btn sd-clear-btn"
+              onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
+            >
+              {t("sd.clearRecords")}
+            </button>
+          </div>
+          <div className="st-card">
+            {snap.records.map((rec) => (
+              <div key={rec.id} className={`st-row dp-rec-row ${rec.dangerous ? "danger" : ""}`}>
+                <div className="dp-rec-main">
+                  <div className="sd-rec-top">
+                    <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
+                      {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
+                    </span>
+                    <span className="sd-rec-title ellipsis">{rec.title}</span>
+                  </div>
+                  <div className="sd-rec-preview ellipsis">{rec.preview}</div>
+                </div>
                 <div className="sd-rec-actions">
                   {rec.url && (
                     <button
@@ -373,85 +477,20 @@ export function EmbeddedDropPanel() {
                       <span>{t("sd.copy")}</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={t("sd.removeRecord")}
+                    onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
+                  >
+                    <IconClose size={12} />
+                  </button>
                 </div>
               </div>
             ))}
           </div>
-        )}
-      </div>
-
-      {/* 右侧扫码配对区 */}
-      <div className="dp-qr-col">
-        {snap.configured ? (
-          <div className="sd-pair">
-            <div className="muted small center">{t("sd.pairHint")}</div>
-            {serverShareUri && (
-              <div className="segmented sd-qr-switch">
-                <button
-                  type="button"
-                  className={pairQrKind === "room" ? "active" : ""}
-                  onClick={() => setPairQrKind("room")}
-                >
-                  {t("sd.qrRoom")}
-                </button>
-                <button
-                  type="button"
-                  className={pairQrKind === "server" ? "active" : ""}
-                  onClick={() => setPairQrKind("server")}
-                >
-                  {t("sd.qrServer")}
-                </button>
-              </div>
-            )}
-            <div className="sd-qr-wrap">
-              <QrSvg text={activeQrUri} size={170} />
-            </div>
-            <div className="sd-room-meta small muted">
-              {pairQrKind === "room" ? (
-                <>
-                  <span>{t("sd.roomId")}</span>
-                  <code className="am-code">{snap.roomId}</code>
-                </>
-              ) : (
-                <span>{t("sd.serverQrHint")}</span>
-              )}
-            </div>
-            <div className="sd-pair-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ flex: 1 }}
-                onClick={() => {
-                  if (!activeQrUri) return;
-                  void navigator.clipboard.writeText(activeQrUri).then(() => {
-                    setCopiedLink(true);
-                    window.setTimeout(() => setCopiedLink(false), 1600);
-                  });
-                }}
-              >
-                {copiedLink ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                <span>{copiedLink ? t("sd.copiedLink") : t("sd.copyLink")}</span>
-              </button>
-              {pairQrKind === "room" && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ flex: 1 }}
-                  onClick={() => void invoke("scandrop_refresh")}
-                >
-                  <IconRefresh size={13} />
-                  <span>{t("sd.newRoom")}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="sd-empty-pair">
-            <IconQr size={28} className="muted" />
-            <p className="muted small">{t("sd.pairUnconfigured")}</p>
-          </div>
-        )}
-      </div>
+        </section>
+      )}
     </div>
   );
 }

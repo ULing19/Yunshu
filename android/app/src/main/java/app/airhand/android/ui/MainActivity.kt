@@ -65,6 +65,7 @@ import app.airhand.android.ui.phone.TransferTab
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.resolveDarkTheme
 import app.airhand.android.ui.tv.TvActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -95,7 +96,8 @@ class MainActivity : ComponentActivity() {
         AirhandApp.instance.updater.observeInstallation(this)
         enableEdgeToEdge()
         setContent {
-            AirhandTheme {
+            val settings by AirhandApp.instance.settings.flow.collectAsState()
+            AirhandTheme(dark = resolveDarkTheme(settings.themeMode)) {
                 PhoneHome(tab.intValue) { tab.intValue = it }
             }
         }

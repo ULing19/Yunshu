@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
@@ -144,6 +145,7 @@ import app.airhand.android.core.UpdateState
 import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
 import app.airhand.android.data.ShareConfig
+import app.airhand.android.data.ThemeMode
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WebDavSync
 import app.airhand.android.data.WheelMode
@@ -268,7 +270,7 @@ fun SettingsTab(
             CategoryRow(
                 Icons.Outlined.HighQuality,
                 stringResource(R.string.cat_display_audio),
-                "${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}",
+                "${themeModeName(s.themeMode)} · ${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}",
             ) { category = SettingsCategory.DISPLAY_AUDIO }
             CategoryRow(
                 Icons.Outlined.Mouse,
@@ -319,6 +321,7 @@ fun SettingsTab(
                 SettingsCategory.DISPLAY_AUDIO -> {
                     SectionTitle(stringResource(R.string.cat_video))
                     SettingsGroupCard {
+                        Item(Icons.Outlined.DarkMode, stringResource(R.string.theme_mode), themeModeName(s.themeMode)) { dialog = "themeMode" }
                         Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
                         Toggle(Icons.Outlined.ScreenRotation, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                             app.updateSettings { it.copy(autoRotate = v) }
@@ -1212,6 +1215,17 @@ fun SettingsTab(
                 app.updateSettings { it.copy(floatingHandleOpacity = p) }
             },
         )
+        "themeMode" -> ChoiceDialog(
+            title = stringResource(R.string.theme_mode),
+            options = ThemeMode.entries,
+            selected = s.themeMode,
+            label = { m -> Text(themeModeName(m)) },
+            onDismiss = { dialog = null },
+            onSelect = { m ->
+                dialog = null
+                app.updateSettings { it.copy(themeMode = m) }
+            },
+        )
         "menuStyle" -> ChoiceDialog(
             title = stringResource(R.string.session_menu_style),
             options = SessionMenuStyle.entries,
@@ -1735,6 +1749,15 @@ private fun CheckRow(icon: ImageVector, title: String, desc: String, checked: Bo
             .padding(horizontal = 4.dp),
     )
 }
+
+@Composable
+fun themeModeName(m: ThemeMode): String = stringResource(
+    when (m) {
+        ThemeMode.AUTO -> R.string.theme_auto
+        ThemeMode.LIGHT -> R.string.theme_light
+        ThemeMode.DARK -> R.string.theme_dark
+    },
+)
 
 @Composable
 fun presetName(p: Preset): String = stringResource(

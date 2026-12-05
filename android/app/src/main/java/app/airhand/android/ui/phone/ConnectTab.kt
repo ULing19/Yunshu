@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -46,6 +45,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -102,6 +102,7 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
+import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
@@ -376,36 +377,58 @@ fun ConnectTab(
         }
         if (devices.isEmpty()) {
             item { EmptyDevices() }
-        }
-        items(filteredDevices, key = { it.code }) { d ->
-            DeviceRow(
-                d,
-                modifier = Modifier.animateItem(),
-                connecting = busyCode == d.code,
-                waiting = waitingCode == d.code,
-                error = if (errorCode == d.code && code != d.code) error else null,
-                onClick = {
-                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                    connect(d.code, monitorMode = false)
-                },
-                onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                    {
-                        if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                        connect(d.code, monitorMode = true)
+        } else if (filteredDevices.isEmpty()) {
+            item {
+                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                    Text(
+                        stringResource(R.string.my_devices_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                    )
+                }
+            }
+        } else {
+            item {
+                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                    filteredDevices.forEachIndexed { idx, d ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                Modifier.padding(start = 66.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            )
+                        }
+                        DeviceRow(
+                            d = d,
+                            connecting = busyCode == d.code,
+                            waiting = waitingCode == d.code,
+                            error = if (errorCode == d.code && code != d.code) error else null,
+                            onClick = {
+                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                connect(d.code, monitorMode = false)
+                            },
+                            onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                {
+                                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                    connect(d.code, monitorMode = true)
+                                }
+                            } else {
+                                null
+                            },
+                            onCancel = { app.endSession() },
+                            onRename = { renaming = d },
+                            onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
+                            onCopy = {
+                                app.clipboard.write(Code.format(d.code))
+                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                            },
+                            onShareQr = { sharingDevice = d },
+                            onDelete = { deleting = d },
+                        )
                     }
-                } else {
-                    null
-                },
-                onCancel = { app.endSession() },
-                onRename = { renaming = d },
-                onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
-                onCopy = {
-                    app.clipboard.write(Code.format(d.code))
-                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                },
-                onShareQr = { sharingDevice = d },
-                onDelete = { deleting = d },
-            )
+                }
+            }
         }
     }
 
@@ -633,28 +656,19 @@ private fun DeviceRow(
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    Surface(
-        modifier = modifier
-            .widthIn(max = ContentMaxWidth)
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 5.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = cardBorder(),
-    ) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+            .padding(start = 16.dp, top = 11.dp, bottom = 11.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OsAvatar(d.hostOs)
-        Spacer(Modifier.width(14.dp))
+        OsAvatar(d.hostOs, size = 38.dp)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 d.title().ifBlank { Code.format(d.code) },
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -672,8 +686,8 @@ private fun DeviceRow(
             }
         }
         when {
-            connecting -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            connecting -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             }
             waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             else -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -720,7 +734,6 @@ private fun DeviceRow(
                 }
             }
         }
-    }
     }
 }
 

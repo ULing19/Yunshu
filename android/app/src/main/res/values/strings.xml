@@ -933,5 +933,10 @@
     <string name="pip_force_landscape_desc">Always use a 16:9 landscape aspect ratio when entering Picture-in-Picture</string>
     <string name="auto_pip_all">Auto Picture-in-Picture on home</string>
     <string name="auto_pip_all_desc">Automatically shrink remote screen into a floating PiP window when returning to home screen</string>
+    <string name="theme_mode">Appearance</string>
+    <string name="theme_auto">System default</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="scandrop_pair_entry">Pair / Room QR</string>
 </resources>
 

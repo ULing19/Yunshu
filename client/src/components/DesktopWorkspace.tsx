@@ -1,6 +1,8 @@
-// 桌面端左侧边栏多页工作台（参考网易 UU 远程的极简双栏架构）：
-// - 左侧唯一固定导航栏：品牌标识 + 4 个零重叠核心一级页（远程控制 / 设备列表 / 文件快传 / 设置中心）+ 底部唯一服务器状态卡
-// - 彻底消除「本机被控」与主页重复、「常规设置」与「专业设置」割裂以及多处重复状态展示。
+// 桌面端左侧边栏多页工作台（全页面统一采用「设置中心」规整架构）：
+// - 所有主页面统一共享 PageShell 头部与容器规范；
+// - 远程控制：左右双卡片铺满整页，无底部最近连接，最小化留白；
+// - 设备列表：设置中心风格的一行一行分组列表（st-card + st-row）；
+// - 文件快传：主界面专注拖拽/选文件/发文字/发剪贴板与一行行记录，扫码配对与快传设置均通过顶部独立入口按需呼出。
 import { useState, type ReactNode } from "react";
 import { openSession } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
@@ -26,6 +28,7 @@ import {
   IconCloud,
   IconDrop,
   IconGrid,
+  IconQr,
   IconServer,
   IconSettings,
   IconShield,
@@ -92,7 +95,7 @@ export function DesktopWorkspace() {
     <div className="ws-shell">
       <aside className="ws-sidebar" aria-label="Workspace navigation">
         <div className="ws-brand">
-          <Logo size={30} />
+          <Logo size={28} />
           <div className="ws-brand-meta">
             <div className="ws-brand-name">Airhand</div>
             <div className="ws-brand-ver">{t(versionKey, { version: app?.version ?? "—" })}</div>
@@ -133,7 +136,7 @@ export function DesktopWorkspace() {
       </aside>
 
       <div className="ws-stage">
-        {activePage === "remote" && <ConnectView />}
+        {activePage === "remote" && <RemotePage />}
         {activePage === "devices" && <DevicesPage />}
         {activePage === "drop" && <DropPage />}
         {activePage === "settings" && <SettingsPage />}
@@ -147,17 +150,19 @@ function PageShell({
   subtitle,
   actions,
   subnav,
+  fillViewport = false,
   children,
 }: {
   title: string;
   subtitle?: string;
   actions?: ReactNode;
   subnav?: ReactNode;
+  fillViewport?: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className="ws-page">
-      <div className="ws-page-inner">
+    <div className={`ws-page ${fillViewport ? "ws-page-fill" : ""}`}>
+      <div className={`ws-page-inner ${fillViewport ? "ws-page-inner-fill" : ""}`}>
         <header className="ws-page-head">
           <div className="ws-page-head-text">
             <h1>{title}</h1>
@@ -169,6 +174,28 @@ function PageShell({
         {children}
       </div>
     </div>
+  );
+}
+
+function RemotePage() {
+  const t = useT();
+  const devicesCount = useStore((s) => s.devices.length);
+  return (
+    <PageShell
+      title={t("nav.remote")}
+      subtitle={t("nav.remoteSub")}
+      fillViewport
+      actions={
+        devicesCount > 0 ? (
+          <button type="button" className="btn btn-sm" onClick={() => store.setNavPage("devices")}>
+            <IconGrid size={14} />
+            <span>{t("nav.viewAllDevices", { count: devicesCount })}</span>
+          </button>
+        ) : undefined
+      }
+    >
+      <ConnectView />
+    </PageShell>
   );
 }
 
@@ -215,47 +242,72 @@ function DevicesPage() {
         </button>
       }
     >
-      <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} directoryMode />
+      <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} />
     </PageShell>
   );
 }
 
+type DropSubView = "transfer" | "pair" | "settings";
+
 function DropPage() {
   const t = useT();
-  const [showSettings, setShowSettings] = useState(false);
+  const [subView, setSubView] = useState<DropSubView>("transfer");
+
   return (
     <PageShell
       title={t("nav.drop")}
       subtitle={t("nav.dropSub")}
-      actions={
-        <>
+      subnav={
+        <div className="ws-subtabs" role="tablist" aria-label={t("nav.drop")}>
           <button
             type="button"
-            className={`btn btn-sm ${showSettings ? "btn-primary" : ""}`}
-            onClick={() => setShowSettings((v) => !v)}
+            role="tab"
+            aria-selected={subView === "transfer"}
+            className={`ws-subtab ${subView === "transfer" ? "active" : ""}`}
+            onClick={() => setSubView("transfer")}
+          >
+            <IconDrop size={14} />
+            <span>{t("sd.tabTransfer")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === "pair"}
+            className={`ws-subtab ${subView === "pair" ? "active" : ""}`}
+            onClick={() => setSubView("pair")}
+          >
+            <IconQr size={14} />
+            <span>{t("sd.tabPair")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === "settings"}
+            className={`ws-subtab ${subView === "settings" ? "active" : ""}`}
+            onClick={() => setSubView("settings")}
           >
             <IconSettings size={14} />
             <span>{t("drop.inlineSettings")}</span>
           </button>
-          {api.scandrop && (
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => void api.scandrop?.openWindow().catch(() => {})}
-            >
-              <IconDrop size={14} />
-              <span>{t("nav.openDropFloat")}</span>
-            </button>
-          )}
-        </>
+        </div>
+      }
+      actions={
+        api.scandrop ? (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+          >
+            <IconDrop size={14} />
+            <span>{t("nav.openDropFloat")}</span>
+          </button>
+        ) : undefined
       }
     >
-      <EmbeddedDropPanel />
-      {showSettings && (
-        <section className="st-section">
-          <div className="st-section-title">{t("drop.inlineSettings")}</div>
-          <DropSettingsTab compactHeader />
-        </section>
+      {subView === "settings" ? (
+        <DropSettingsTab compactHeader />
+      ) : (
+        <EmbeddedDropPanel mode={subView} onSwitchMode={(m) => setSubView(m)} />
       )}
     </PageShell>
   );

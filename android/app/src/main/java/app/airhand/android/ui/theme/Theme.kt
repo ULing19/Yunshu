@@ -1,17 +1,22 @@
 package app.airhand.android.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import app.airhand.android.data.ThemeMode
 
 /** 品牌色与磨砂浮层令牌：与桌面控制台深色极光玻璃风格保持一致 */
 object Brand {
@@ -87,7 +92,25 @@ private val Light = lightColorScheme(
 val Mono = FontFamily.Monospace
 
 @Composable
+fun resolveDarkTheme(mode: ThemeMode): Boolean = when (mode) {
+    ThemeMode.AUTO -> isSystemInDarkTheme()
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+}
+
+@Composable
 fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val win = (view.context as? Activity)?.window
+            if (win != null) {
+                val ctrl = WindowCompat.getInsetsController(win, view)
+                ctrl.isAppearanceLightStatusBars = !dark
+                ctrl.isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     val base = Typography()
     MaterialTheme(
         colorScheme = if (dark) Dark else Light,

@@ -926,5 +926,10 @@
     <string name="pip_force_landscape_desc">切回桌面自动变小窗时始终保持 16:9 横屏比例</string>
     <string name="auto_pip_all">切回桌面自动小窗（画中画）</string>
     <string name="auto_pip_all_desc">远程控制期间返回桌面或切换应用时，自动缩小为悬浮小窗继续看画面</string>
+    <string name="theme_mode">外观主题</string>
+    <string name="theme_auto">跟随系统</string>
+    <string name="theme_light">浅色模式</string>
+    <string name="theme_dark">深色模式</string>
+    <string name="scandrop_pair_entry">扫码配对 / 房间</string>
 </resources>
 

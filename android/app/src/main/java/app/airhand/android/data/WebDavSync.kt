@@ -430,6 +430,7 @@ object WebDavSync {
             .put("dropAutoPaste", s.dropAutoPaste)
             .put("updateChannel", s.updateChannel.id)
             .put("checkUpdates", s.checkUpdates)
+            .put("themeMode", s.themeMode.id)
 
         val devArr = JSONArray()
         for (d in localDevices) {
@@ -740,6 +741,7 @@ object WebDavSync {
                     dropAutoPaste = android.optBoolean("dropAutoPaste", next.dropAutoPaste),
                     updateChannel = UpdateChannel.of(android.optStringOrNull("updateChannel") ?: next.updateChannel.id),
                     checkUpdates = android.optBoolean("checkUpdates", next.checkUpdates),
+                    themeMode = ThemeMode.of(android.optStringOrNull("themeMode") ?: next.themeMode.id),
                 )
             }
         }
