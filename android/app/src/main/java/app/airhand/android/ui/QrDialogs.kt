@@ -141,7 +141,8 @@ fun QrImportDialog(
     var err by remember { mutableStateOf<String?>(null) }
 
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        val raw = res.data?.getStringExtra("SCAN_RESULT")
+        val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)
+            ?: res.data?.getStringExtra("SCAN_RESULT")
             ?: res.data?.getStringExtra("SCAN_RESULT_TEXT")
             ?: res.data?.dataString
         if (!raw.isNullOrBlank()) {
@@ -192,13 +193,7 @@ fun QrImportDialog(
                     }
                     OutlinedButton(
                         onClick = {
-                            val scanIntent = Intent("com.google.zxing.client.android.SCAN")
-                                .putExtra("SCAN_MODE", "QR_CODE_MODE")
-                            if (scanIntent.resolveActivity(ctx.packageManager) != null) {
-                                scanLauncher.launch(scanIntent)
-                            } else {
-                                err = ctx.getString(R.string.qr_use_system_camera_hint)
-                            }
+                            scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java))
                         },
                         modifier = Modifier.weight(1f),
                     ) {

@@ -161,13 +161,32 @@ export function encodeQrMatrix(text: string): boolean[][] {
 
   for (const ar of align) {
     for (const ac of align) {
-      if (fixed[ar][ac]) continue;
+      const nearTopLeft = ar <= 8 && ac <= 8;
+      const nearTopRight = ar <= 8 && ac >= size - 9;
+      const nearBottomLeft = ar >= size - 9 && ac <= 8;
+      if (nearTopLeft || nearTopRight || nearBottomLeft) continue;
       for (let dr = -2; dr <= 2; dr++) {
         for (let dc = -2; dc <= 2; dc++) {
           const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
           setFixed(ar + dr, ac + dc, dark ? 1 : 0);
         }
       }
+    }
+  }
+
+  // Version info (18-bit BCH(18, 6)) for version >= 7
+  if (ver >= 7) {
+    let rem = ver << 12;
+    for (let i = 17; i >= 12; i--) {
+      if ((rem >>> i) & 1) rem ^= 0x1f25 << (i - 12);
+    }
+    const vBits = (ver << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const dark = ((vBits >>> i) & 1) === 1 ? 1 : 0;
+      const a = Math.floor(i / 3);
+      const b = size - 11 + (i % 3);
+      setFixed(a, b, dark);
+      setFixed(b, a, dark);
     }
   }
 

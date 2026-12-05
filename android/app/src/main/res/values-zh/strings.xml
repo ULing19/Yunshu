@@ -854,5 +854,12 @@
     <string name="transfer_dir_in">收</string>
     <string name="transfer_hist_text">文本</string>
     <string name="transfer_hist_clipboard">剪贴板</string>
+    <string name="qr_scanner_title">扫描二维码</string>
+    <string name="qr_scanner_hint">将二维码对准框内即可自动识别（支持设备配对、服务器、WebDAV 与 ScanDrop）</string>
+    <string name="qr_scanner_gallery">相册选图</string>
+    <string name="qr_scanner_torch">手电筒</string>
+    <string name="qr_scanner_no_qr_in_image">所选图片中未识别到二维码</string>
+    <string name="qr_scanner_camera_denied">需要相机权限才能扫码，也可以直接从相册选取二维码截图识别</string>
+    <string name="qr_scanner_grant_camera">授予相机权限</string>
 </resources>
 

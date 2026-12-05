@@ -201,10 +201,13 @@ object QrCode {
             if (!reserved[i][6]) setMod(i, 6, i % 2 == 0)
         }
 
-        // Alignment patterns
+        // Alignment patterns (skip only the 3 finder corners; row/col 6 timing overlap is intentional per ISO 18004)
         for (ar in spec.align) {
             for (ac in spec.align) {
-                if (reserved[ar][ac]) continue
+                val nearTopLeft = ar <= 8 && ac <= 8
+                val nearTopRight = ar <= 8 && ac >= n - 9
+                val nearBottomLeft = ar >= n - 9 && ac <= 8
+                if (nearTopLeft || nearTopRight || nearBottomLeft) continue
                 for (dr in -2..2) {
                     for (dc in -2..2) {
                         val dark = maxOf(kotlin.math.abs(dr), kotlin.math.abs(dc)) != 1

@@ -861,5 +861,12 @@
     <string name="transfer_dir_in">Recv</string>
     <string name="transfer_hist_text">Text</string>
     <string name="transfer_hist_clipboard">Clipboard</string>
+    <string name="qr_scanner_title">Scan QR code</string>
+    <string name="qr_scanner_hint">Point camera at an Airhand QR code (device, server, WebDAV, or ScanDrop)</string>
+    <string name="qr_scanner_gallery">From gallery</string>
+    <string name="qr_scanner_torch">Flashlight</string>
+    <string name="qr_scanner_no_qr_in_image">No QR code found in the selected image</string>
+    <string name="qr_scanner_camera_denied">Camera permission is needed to scan QR codes, or pick a QR screenshot from gallery</string>
+    <string name="qr_scanner_grant_camera">Allow camera</string>
 </resources>
 
