@@ -130,6 +130,7 @@ fn label(app: &AppHandle, text: impl AsRef<str>) -> tauri::Result<MenuItem<Wry>>
 
 fn server_line(server: &ServerState) -> String {
     match server {
+        ServerState::Unconfigured => tr!("服务器：未配置（点击设置）", "Server: not configured (click to set up)"),
         ServerState::Connecting => tr!("服务器：连接中…", "Server: connecting…"),
         ServerState::Connected => tr!("服务器：已连接 ●", "Server: connected ●"),
         // 只显示原因的种类；详细的技术信息在日志里
@@ -869,6 +870,10 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
         (Mode::Controller, ServerState::Connected, _) => {
             tr!("Airhand · 控制端", "Airhand · Controller")
         }
+        (_, ServerState::Unconfigured, _) => tr!(
+            "Airhand · 尚未配置服务器",
+            "Airhand · Server not configured"
+        ),
         (_, ServerState::Connecting, _) => tr!(
             "Airhand · 正在连接服务器…",
             "Airhand · Connecting to server…"

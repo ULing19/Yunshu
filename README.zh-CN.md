@@ -84,14 +84,24 @@ flowchart LR
 - 一台两端都能访问到的机器，装好 Docker，开放 **UDP 4433**
 - 构建客户端用的 Rust、Node.js 20+ 和 CMake（各平台的依赖见[构建](docs/building.zh-CN.md#依赖)）
 
-### 1. 部署中转服务器
+### 1. 部署者：启动中转服务器并生成配置码
 
 ```bash
-git clone https://github.com/sqlpxc/airhand.git
+git clone https://github.com/learning-kai/airhand.git
 cd airhand
 docker compose up -d
-docker compose logs airhand | grep fingerprint   # 记下证书的 SHA-256 指纹
+# 生成一键导入配置码（airhand://server?...）和终端二维码（只读，不影响运行中的服务）
+docker compose exec airhand airhand-server invite relay.example.com:4433 "我的节点"
 ```
+
+也可以在 `docker-compose.yml`（或本地 `.env.local`）里配置 `AIRHAND_PUBLIC_ADDR` 和 `AIRHAND_SERVER_NAME`，启动日志就会直接输出配置码和可扫二维码。
+
+### 2. 普通用户 / 亲友：1 步接入（无需自己编译）
+
+直接从 GitHub Releases 下载通用安装包：
+
+- **桌面端（Windows / macOS / Linux）**：首次打开会自动进入引导页，粘贴部署者发来的 `airhand://server?...` 配置码即可连接；随时可在右上角服务器面板添加/切换多个服务器节点，或生成二维码分享给手机。
+- **移动端（Android / iOS）**：在设置里导入配置码或点击 `airhand://server?...` 链接确认接入。
 
 证书和控制码数据库都在 `data/` 目录里，**请保留这个目录**：证书换了，已经构建好的客户端就连不上了。服务器的配置项见[部署](docs/deploy.zh-CN.md#中转服务器)。
 

@@ -10,8 +10,10 @@ import type {
   AppInfo,
   Backend,
   FrontendPrefs,
+  ParsedInvite,
   PopoutFrames,
   SavedDevice,
+  ServerProfile,
   SyncActionResult,
   SyncSelection,
   UpdateStatus,
@@ -118,6 +120,18 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   readonly saveServer = (server: string, serverFp: string) =>
     invoke<AppInfo>("save_server", { server, serverFp });
+
+  readonly saveServers = (servers: ServerProfile[], activeServer: string) =>
+    invoke<AppInfo>("save_servers", { servers, activeServer });
+
+  readonly parseServerInvite = (input: string) =>
+    invoke<ParsedInvite>("parse_server_invite", { input });
+
+  readonly formatServerInvite = (addr: string, fp: string, name?: string | null) =>
+    invoke<string>("format_server_invite", { addr, fp, name: name ?? null });
+
+  readonly renderInviteQrSvg = (uri: string) =>
+    invoke<string>("render_invite_qr_svg", { uri });
 
   readonly onOpenServerPanel = (cb: () => void) =>
     unlistenLater(listen("open-server-panel", () => cb()));

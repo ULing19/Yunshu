@@ -68,3 +68,22 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
     let digest = Sha256::digest(cert.as_ref());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// 只读方式从现有证书文件计算 SHA-256 指纹（用于 `airhand-server invite`，不会生成新证书或写入磁盘）
+pub fn read_fingerprint(cert_path: &Path) -> Result<String> {
+    anyhow::ensure!(
+        cert_path.exists(),
+        "certificate not found at {} (start airhand-server once to generate it)",
+        cert_path.display()
+    );
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+        .with_context(|| format!("can't read the certificate: {}", cert_path.display()))?
+        .collect::<Result<_, _>>()
+        .context("can't parse the certificate")?;
+    anyhow::ensure!(
+        !chain.is_empty(),
+        "the certificate file is empty: {}",
+        cert_path.display()
+    );
+    Ok(fingerprint(&chain[0]))
+}

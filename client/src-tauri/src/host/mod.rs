@@ -160,20 +160,22 @@ pub(crate) fn missing_permission(e: &anyhow::Error) -> bool {
 /// 刚装好（还没有控制码）时每次都会领到一个新的，更换过控制码时又会把换掉的旧控制码取回来。
 /// 只在内存里：配置文件写不进去时，这次运行里也不会丢
 #[derive(Clone, Default)]
-pub struct HostCode(Arc<Mutex<Option<Option<Reclaim>>>>);
+pub struct HostCode(Arc<Mutex<std::collections::HashMap<String, Option<Reclaim>>>>);
 
 impl HostCode {
-    /// 现在的控制码，`None`：还没有（让服务器分配一个）。第一次用时从配置文件读。不在创建时读：
-    /// Windows 安装版的托盘也有一份但用不到，它解不开服务保存的密钥
-    fn current(&self) -> Option<Reclaim> {
-        *self.lock().get_or_insert_with(|| config::settings().code())
+    /// 指定中转服务器当前的控制码，`None`：还没有（让该服务器分配一个）。按 `server_key` 严格隔离，
+    /// 切换服务器时绝不会把旧服务器的控制码发给新服务器。
+    fn current_for(&self, server_key: &str) -> Option<Reclaim> {
+        let mut map = self.lock();
+        *map.entry(server_key.to_string())
+            .or_insert_with(|| config::code_for_server(server_key))
     }
 
-    fn set(&self, code: Option<Reclaim>) {
-        *self.lock() = Some(code);
+    fn set_for(&self, server_key: &str, code: Option<Reclaim>) {
+        self.lock().insert(server_key.to_string(), code);
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Option<Reclaim>>> {
+    fn lock(&self) -> MutexGuard<'_, std::collections::HashMap<String, Option<Reclaim>>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -259,19 +261,41 @@ async fn run(
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover_on_start).await;
-    let events = Arc::new(TrayStatus {
-        hub: hub.clone(),
-        gate: gate.clone(),
-        code: code.clone(),
-    });
     loop {
-        let reclaim = code.current();
+        let Some(link) = config::try_link() else {
+            hub.send_modify(|s| {
+                s.host.server = ServerState::Unconfigured;
+                s.host.code = None;
+                s.host.controllers.clear();
+            });
+            tokio::select! {
+                _ = reload.notified() => {
+                    info!("relay server configured, starting host");
+                    continue;
+                }
+                cmd = cmds.recv() => {
+                    if cmd.is_none() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+        };
+        let server_key = link.server.clone();
+        // 按当前中转服务器加载对应的固定控制码，避免热切换时把旧服务器的控制码发给新服务器
+        let reclaim = code.current_for(&server_key);
+        let events = Arc::new(TrayStatus {
+            hub: hub.clone(),
+            gate: gate.clone(),
+            code: code.clone(),
+            server_key: server_key.clone(),
+        });
         let (inner_tx, inner_rx) = mpsc::unbounded_channel();
         let host_fut = airhand_link::host::run(
-            config::link(),
+            link,
             config::persistent(),
             reclaim,
-            events.clone(),
+            events,
             {
                 let gate = gate.clone();
                 move |inc| {
@@ -317,11 +341,12 @@ struct TrayStatus {
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
+    server_key: String,
 }
 
-/// 保存控制码（找不到配置文件的位置时什么也不做）。写不进去只是下次启动时换一个控制码，不影响这次运行
-async fn save_code(code: Option<Reclaim>) {
-    let r = tokio::task::spawn_blocking(move || config::save_code(code)).await;
+/// 按签发服务器保存控制码（找不到配置文件的位置时什么也不做），避免热切换瞬间旧回调写串新节点
+async fn save_code(server_key: String, code: Option<Reclaim>) {
+    let r = tokio::task::spawn_blocking(move || config::save_code_for_server(&server_key, code)).await;
     if let Ok(Err(e)) = r {
         warn!("can't save the control code: {e:#}");
     }
@@ -338,16 +363,16 @@ impl HostEvents for TrayStatus {
 
     async fn registered(&self, code: Reclaim, changed: bool) {
         // 先记下来再保存：保存的时候被控端被停下（任务在这里被中止）也不丢
-        self.code.set(Some(code));
+        self.code.set_for(&self.server_key, Some(code));
         if changed {
-            save_code(Some(code)).await;
+            save_code(self.server_key.clone(), Some(code)).await;
         }
         self.hub.send_modify(|s| s.host.code = Some(code.code));
     }
 
     async fn released(&self) {
-        self.code.set(None);
-        save_code(None).await;
+        self.code.set_for(&self.server_key, None);
+        save_code(self.server_key.clone(), None).await;
     }
 
     fn ended(&self, session_id: u64) {

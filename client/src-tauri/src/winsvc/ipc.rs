@@ -106,6 +106,11 @@ pub enum ToAgent {
         server: String,
         server_fp: String,
     },
+    /// 控制台保存多服务器配置列表与当前激活节点（整表幂等写入 config.toml 并热重连）
+    SaveServers {
+        servers: Vec<crate::config::ServerProfile>,
+        active_server: String,
+    },
     /// ScanDrop / DropSink 设置：由托盘委托服务写入 config.toml
     SetDropSettings {
         scandrop_url: String,
@@ -322,6 +327,23 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't save the relay server: {e}"),
             }
         }
+        ToAgent::SaveServers {
+            servers,
+            active_server,
+        } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_servers(&servers, &active_server)
+            })
+            .await;
+            match r {
+                Ok(Ok((_, active))) => {
+                    info!(server = %active, "relay server profiles saved by host service, reconnecting");
+                    agent.reload.notify_one();
+                }
+                Ok(Err(e)) => warn!("can't save the relay server profiles: {e:#}"),
+                Err(e) => warn!("can't save the relay server profiles: {e}"),
+            }
+        }
         ToAgent::SetAutostart { on } => {
             let r = tokio::task::spawn_blocking(move || {
                 super::choose_autostart(on)?;
@@ -437,7 +459,7 @@ async fn run(
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
-                ToAgent::SetServer { .. } => server = Some(msg),
+                ToAgent::SetServer { .. } | ToAgent::SaveServers { .. } => server = Some(msg),
                 ToAgent::SetDropSettings { .. } => drop_cfg = Some(msg),
                 _ => {}
             }

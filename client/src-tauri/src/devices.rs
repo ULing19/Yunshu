@@ -74,6 +74,9 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 所属中转服务器（规范化 `host:port`），空表示兼容旧配置
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -98,8 +101,14 @@ fn clip(s: &str) -> String {
 pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
     list.retain(|d| valid_code(&d.code));
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
+    for d in &mut list {
+        d.server = d
+            .server
+            .as_deref()
+            .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
+    }
     let mut seen = std::collections::HashSet::new();
-    list.retain(|d| seen.insert(d.code.clone()));
+    list.retain(|d| seen.insert((d.server.clone(), d.code.clone())));
     list.truncate(MAX);
     for d in &mut list {
         d.name = clip(&d.name);
@@ -178,6 +187,10 @@ fn from_table(t: &Table) -> Option<Device> {
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
+        server: t
+            .get("server")
+            .and_then(Item::as_str)
+            .and_then(|s| airhand_link::invite::normalize_addr(s).ok()),
     })
 }
 
@@ -280,6 +293,13 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if let Some(k) = d.host_key.as_deref().and_then(host_key) {
         t["host_key"] = toml_edit::value(k);
     }
+    if let Some(srv) = d
+        .server
+        .as_deref()
+        .and_then(|s| airhand_link::invite::normalize_addr(s).ok())
+    {
+        t["server"] = toml_edit::value(srv);
+    }
     Some(t)
 }
 
@@ -371,6 +391,7 @@ mod tests {
             mouse: Some("game".into()),
             swap_ctrl_command: true,
             host_key: Some("ab".repeat(32)),
+            server: None,
         }
     }
 

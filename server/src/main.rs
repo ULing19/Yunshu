@@ -15,7 +15,12 @@
 //!   （不低于 `AIRHAND_MAX_SESSIONS`；带重连凭证的也算）
 //! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（可以写 `512KiB`、`2GiB`、字节数；
 //!   `0`：中转不传文件，只能走直连；`unlimited`：不限）。直连通着时不受它限制（见 `airhand_proto::files`）
+//! * `AIRHAND_PUBLIC_ADDR`   对外提供给客户端连接的公网 `host:port`（设置后启动时自动输出配置码和终端二维码）
+//! * `AIRHAND_SERVER_NAME`   写入配置码的可选节点名称
 //! * `RUST_LOG`              日志级别，默认 `info`
+//!
+//! 子命令：
+//! * `airhand-server invite <public_addr> [server_name]`  只读读取当前证书指纹，输出 `airhand://` 配置码与终端二维码（不影响正在运行的服务）
 
 mod broker;
 mod codes;
@@ -237,6 +242,11 @@ pub fn server_config(
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("invite") {
+        return run_invite_cmd(&args[2..]);
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -294,9 +304,7 @@ async fn main() -> Result<()> {
 
     let cert = tls::load_or_generate(&cert_path, &key_path, &names)?;
     info!("Certificate SHA-256 fingerprint: {}", cert.fingerprint);
-    info!(
-        "(to enable certificate pinning, set AIRHAND_SERVER_FP to this fingerprint when building the clients and when starting the web console; installed clients can also set it as server_fp in config.toml, or in Settings on Android)"
-    );
+    log_share_invite(&cert.fingerprint);
 
     // 收发缓冲区调大了的 socket（见 airhand_link::udp；Linux 上还要在宿主机上调大 net.core.rmem_max / wmem_max）
     let socket = airhand_link::udp::bind(listen, false)
@@ -374,6 +382,82 @@ async fn main() -> Result<()> {
     endpoint.close(VarInt::from_u32(0), b"server shutdown");
     let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.wait_idle()).await;
     broker.flush_bindings().await;
+    Ok(())
+}
+
+
+fn opt_env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// 将字符串渲染为终端可扫描的 Unicode 半块二维码
+fn render_qr_terminal(payload: &str) -> Result<String> {
+    use qrcode::render::unicode;
+    let code = qrcode::QrCode::new(payload.as_bytes()).context("failed to encode QR code")?;
+    Ok(code
+        .render::<unicode::Dense1x2>()
+        .dark_color(unicode::Dense1x2::Light)
+        .light_color(unicode::Dense1x2::Dark)
+        .quiet_zone(true)
+        .build())
+}
+
+/// 启动日志中输出客户端配置码与二维码（未配置 AIRHAND_PUBLIC_ADDR 时输出按需生成命令，不画假二维码）
+fn log_share_invite(fingerprint: &str) {
+    let Some(public_addr) = opt_env("AIRHAND_PUBLIC_ADDR") else {
+        info!(
+            "Share server config: set AIRHAND_PUBLIC_ADDR=<your-host:4433> or run:              docker compose exec airhand airhand-server invite <your-host:4433> [name]"
+        );
+        return;
+    };
+    let name = opt_env("AIRHAND_SERVER_NAME");
+    match airhand_link::invite::ServerInvite::new(&public_addr, fingerprint, name.as_deref()) {
+        Ok(invite) => {
+            let uri = invite.to_uri();
+            info!("Client invite URI: {uri}");
+            match render_qr_terminal(&uri) {
+                Ok(qr) => info!("Scan with Airhand mobile app:\n{qr}"),
+                Err(e) => tracing::warn!("failed to render QR code: {e:#}"),
+            }
+        }
+        Err(e) => {
+            tracing::warn!("invalid AIRHAND_PUBLIC_ADDR ({public_addr:?}): {e}");
+        }
+    }
+}
+
+/// 只读子命令：`airhand-server invite <public_addr> [server_name]`
+fn run_invite_cmd(args: &[String]) -> Result<()> {
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        println!("Usage: airhand-server invite <public_addr> [server_name]");
+        println!("Example: airhand-server invite relay.example.com:4433 \"My Relay\"");
+        println!("Reads AIRHAND_CERT (default: data/cert.pem) read-only without starting the server.");
+        return Ok(());
+    }
+
+    let addr = args
+        .first()
+        .cloned()
+        .or_else(|| opt_env("AIRHAND_PUBLIC_ADDR"))
+        .context("missing <public_addr> (e.g. airhand-server invite relay.example.com:4433 [name])")?;
+    let name = args
+        .get(1)
+        .cloned()
+        .or_else(|| opt_env("AIRHAND_SERVER_NAME"));
+
+    let data_dir = default_data_dir();
+    let cert_path = env_path("AIRHAND_CERT", data_dir.join("cert.pem"));
+    let fp = tls::read_fingerprint(&cert_path)?;
+    let invite = airhand_link::invite::ServerInvite::new(&addr, &fp, name.as_deref())
+        .context("invalid invite parameters")?;
+    let uri = invite.to_uri();
+    let qr = render_qr_terminal(&uri)?;
+
+    println!("Invite URI:\n{uri}\n");
+    println!("QR Code (scan with Airhand mobile app):\n{qr}");
     Ok(())
 }
 
@@ -583,6 +667,41 @@ mod size_tests {
         dpi_task.abort();
         accept_task.abort();
         endpoint.close(VarInt::from_u32(0), b"test end");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_fingerprint_is_read_only_and_matches_generated_cert() {
+        let dir = std::env::temp_dir().join(format!(
+            "airhand-invite-test-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+
+        // 证书不存在时必须报错，且绝不能偷偷创建文件
+        assert!(tls::read_fingerprint(&cert_path).is_err());
+        assert!(!cert_path.exists());
+
+        let loaded = tls::load_or_generate(
+            &cert_path,
+            &key_path,
+            &["localhost".into(), "airhand".into()],
+        )
+        .unwrap();
+        let read_only_fp = tls::read_fingerprint(&cert_path).unwrap();
+        assert_eq!(read_only_fp, loaded.fingerprint);
+
+        let inv = airhand_link::invite::ServerInvite::new(
+            "relay.example.com:4433",
+            &read_only_fp,
+            Some("测试节点"),
+        )
+        .unwrap();
+        let qr = render_qr_terminal(&inv.to_uri()).unwrap();
+        assert!(qr.lines().count() > 10);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

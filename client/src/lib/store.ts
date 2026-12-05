@@ -175,7 +175,11 @@ export const showGrid = (st: State) => st.sessions.length >= 2 || (st.view === "
  */
 export type ServerStatus = "connected" | "connecting" | "offline";
 export const serverStatus = (st: State): ServerStatus =>
-  st.server.state === "connected" ? "connected" : st.serverProblem ? "offline" : "connecting";
+  st.server.state === "connected"
+    ? "connected"
+    : st.server.state === "unconfigured" || st.serverProblem
+      ? "offline"
+      : "connecting";
 
 /** 标签栏从左到右的顺序 */
 export function tabOrder(st: State = state): View[] {
@@ -191,7 +195,7 @@ export const store = {
   setServer: (server: ServerState) => {
     const was = state.server.state;
     const serverProblem =
-      server.state === "disconnected" ? server.reason : server.state === "connected" ? null : state.serverProblem;
+      server.state === "disconnected" ? server.reason : server.state === "connected" || server.state === "unconfigured" ? null : state.serverProblem;
     set({ server, serverProblem });
     if (server.state === "connected" && was !== "connected") for (const s of state.sessions) s.serverConnected();
   },

@@ -71,6 +71,7 @@ pub mod secure;
 pub mod tasks;
 #[cfg(feature = "client")]
 pub mod transport;
+pub mod invite;
 pub mod obfs;
 pub mod udp;
 pub mod wire;

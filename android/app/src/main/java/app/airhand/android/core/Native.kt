@@ -59,4 +59,9 @@ object Native {
     @JvmStatic external fun filesClose(file: Long)
     /** 放进手机的剪贴板了（放不了也要说：对方在等） */
     @JvmStatic external fun filesReady(key: Long)
+
+    /** 解析 `airhand://server?...` 配置码或纯 `host:port`，返回 JSON */
+    @JvmStatic external fun parseServerInvite(input: String): String
+    /** 生成标准 `airhand://server?...` 配置码，返回 JSON */
+    @JvmStatic external fun formatServerInvite(addr: String, fp: String, name: String): String
 }

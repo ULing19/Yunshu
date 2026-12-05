@@ -116,28 +116,43 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     };
     let mut mode = state.hub.subscribe();
     let mut server_gen = state.server_gen.subscribe();
-    let setup = Setup {
-        link: config::link(),
-        identity,
-        info: serde_json::to_value(crate::app_info()).unwrap_or_default(),
-        report: Some(status::controller_reporter(&state.hub)),
-        clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
-        session: session_guard(),
-    };
+    let info = serde_json::to_value(crate::app_info()).unwrap_or_default();
+    let report = Some(status::controller_reporter(&state.hub));
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))
         .map(|m| m.map(from_tungstenite));
     info!("console connected");
-    tokio::select! {
-        r = console::serve(socket, setup) => match r {
-            Ok(()) => info!("console disconnected"),
-            Err(e) => info!("console disconnected: {e:#}"),
-        },
-        // 切回被控端：控制端服务和它的会话马上停下
-        _ = mode.wait_for(|s| s.mode != Mode::Controller) => {}
-        // 中转服务器配置修改：断开旧控制端连接，前端自动重连到新服务器
-        _ = server_gen.changed() => {
-            info!("relay server changed, restarting console link");
+    if let Some(link) = config::try_link() {
+        let setup = Setup {
+            link,
+            identity,
+            info,
+            report,
+            clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
+            session: session_guard(),
+        };
+        tokio::select! {
+            r = console::serve(socket, setup) => match r {
+                Ok(()) => info!("console disconnected"),
+                Err(e) => info!("console disconnected: {e:#}"),
+            },
+            // 切回被控端：控制端服务和它的会话马上停下
+            _ = mode.wait_for(|s| s.mode != Mode::Controller) => {}
+            // 中转服务器配置修改：断开旧控制端连接，前端自动重连到新服务器
+            _ = server_gen.changed() => {
+                info!("relay server changed, restarting console link");
+            }
+        }
+    } else {
+        tokio::select! {
+            r = console::serve_unconfigured(socket, info, report) => match r {
+                Ok(()) => info!("console disconnected (unconfigured)"),
+                Err(e) => info!("console disconnected (unconfigured): {e:#}"),
+            },
+            _ = mode.wait_for(|s| s.mode != Mode::Controller) => {}
+            _ = server_gen.changed() => {
+                info!("relay server configured, restarting console link");
+            }
         }
     }
 }

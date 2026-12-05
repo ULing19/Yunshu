@@ -539,3 +539,31 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostAudio(
     };
     guard((), || host.audio_hub().push(data, capture_us.max(0) as u64));
 }
+
+/// 解析 `airhand://server?...` 配置码或纯 `host:port`（返回统一 JSON，与桌面端共享解析逻辑）
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_parseServerInvite(
+    mut env: JNIEnv,
+    _: JClass,
+    input: JString,
+) -> jstring {
+    let input = get_string(&mut env, &input).unwrap_or_default();
+    let json = airhand_mobile::parse_server_invite_json(&input);
+    new_string(&mut env, Some(json))
+}
+
+/// 生成标准 `airhand://server?...` 配置码（返回统一 JSON）
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_formatServerInvite(
+    mut env: JNIEnv,
+    _: JClass,
+    addr: JString,
+    fp: JString,
+    name: JString,
+) -> jstring {
+    let addr = get_string(&mut env, &addr).unwrap_or_default();
+    let fp = get_string(&mut env, &fp).unwrap_or_default();
+    let name = get_string(&mut env, &name).filter(|s| !s.trim().is_empty());
+    let json = airhand_mobile::format_server_invite_json(&addr, &fp, name.as_deref());
+    new_string(&mut env, Some(json))
+}

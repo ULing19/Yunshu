@@ -508,3 +508,49 @@ pub unsafe extern "C" fn ah_host_audio(h: i64, data: *const u8, len: usize, capt
     let data = unsafe { bytes(data, len) };
     guard((), || host.audio_hub().push(data, capture_us.max(0) as u64));
 }
+
+/// 解析 `airhand://server?...` 配置码或纯 `host:port`（返回 JSON 字符串，调用方需用 `ah_string_free` 释放）
+///
+/// # Safety
+/// `input` 为空或指向合法的 NUL 结尾 UTF-8 字符串
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_parse_server_invite(input: *const c_char) -> *mut c_char {
+    let raw = if input.is_null() {
+        ""
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(input) }
+            .to_str()
+            .unwrap_or_default()
+    };
+    let json = airhand_mobile::parse_server_invite_json(raw);
+    CString::new(json).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
+}
+
+/// 生成标准 `airhand://server?...` 配置码（返回 JSON 字符串，调用方需用 `ah_string_free` 释放）
+///
+/// # Safety
+/// `addr`、`fp`、`name` 为空或指向合法的 NUL 结尾 UTF-8 字符串
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_format_server_invite(
+    addr: *const c_char,
+    fp: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
+    let read = |ptr: *const c_char| -> &str {
+        if ptr.is_null() {
+            ""
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(ptr) }
+                .to_str()
+                .unwrap_or_default()
+        }
+    };
+    let name_str = read(name);
+    let name_opt = if name_str.trim().is_empty() {
+        None
+    } else {
+        Some(name_str)
+    };
+    let json = airhand_mobile::format_server_invite_json(read(addr), read(fp), name_opt);
+    CString::new(json).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
+}

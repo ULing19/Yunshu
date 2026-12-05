@@ -54,6 +54,10 @@ void ah_host_video(int64_t h, const uint8_t *data, size_t len, int32_t flags, in
                    int32_t codec, int32_t width, int32_t height);
 void ah_host_audio(int64_t h, const uint8_t *data, size_t len, int64_t capture_us);
 
+// ── 服务器配置邀请码（返回的 JSON 字符串用 ah_string_free 释放） ──
+char *ah_parse_server_invite(const char *input);
+char *ah_format_server_invite(const char *addr, const char *fp, const char *name);
+
 #ifdef __cplusplus
 }
 #endif

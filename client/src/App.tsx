@@ -3,6 +3,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
 import { GridView } from "./components/GridView";
 import { Popouts } from "./components/PopoutView";
+import { ServerOnboarding } from "./components/ServerOnboarding";
 import { SessionView } from "./components/SessionView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
@@ -51,6 +52,7 @@ function Console() {
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
+  const app = useStore((s) => s.app);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -122,7 +124,9 @@ function Console() {
     <div className={`app ${immersive ? "immersive" : ""}`}>
       {!immersive && <TitleBar />}
       <main className="main">
-        {view === "grid" && sessions.length > 0 ? (
+        {api.kind === "desktop" && app && app.configured === false ? (
+          <ServerOnboarding />
+        ) : view === "grid" && sessions.length > 0 ? (
           <GridView />
         ) : active ? (
           <SessionView key={active.id} s={active} />

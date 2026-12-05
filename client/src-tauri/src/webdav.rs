@@ -232,6 +232,12 @@ pub struct ServerProfile {
     pub trusted_server: String,
     #[serde(default)]
     pub trusted_fp: String,
+    /// 多服务器配置列表（新版本写入，旧版本自动忽略）
+    #[serde(default)]
+    pub servers: Vec<crate::config::ServerProfile>,
+    /// 当前激活节点地址（新版本写入）
+    #[serde(default)]
+    pub active_server: String,
 }
 
 /// 跨端统一保存的被控设备条目（兼容 Desktop 与 Android 字段）
@@ -314,6 +320,7 @@ impl SyncDevice {
                 .clone()
                 .or_else(|| existing.and_then(|e| e.mouse.clone())),
             swap_ctrl_command: self.swap_ctrl_command,
+            server: existing.and_then(|e| e.server.clone()),
         }
     }
 }
@@ -1075,6 +1082,7 @@ pub fn build_local_profile(
 ) -> DeviceProfile {
     let (hostname, host_os) = crate::sysinfo::host_identity();
     let (server, fingerprint) = crate::config::server_config();
+    let (servers_list, active_server) = crate::config::server_profiles();
     let settings = crate::config::settings();
     let drop_cfg = crate::config::drop_settings();
 
@@ -1121,6 +1129,8 @@ pub fn build_local_profile(
             fingerprint,
             trusted_server: String::new(),
             trusted_fp: String::new(),
+            servers: servers_list,
+            active_server,
         }),
         shared: frontend.shared.clone(),
         desktop: Some(Value::Object(desktop_obj)),
@@ -1439,6 +1449,7 @@ mod tests {
             quality: None,
             mouse: Some("game".into()),
             swap_ctrl_command: false,
+            server: None,
         }];
 
         let merged = select_devices(
@@ -1554,6 +1565,7 @@ mod tests {
                 quality: None,
                 mouse: None,
                 swap_ctrl_command: false,
+                server: None,
             },
             Device {
                 code: "333333".into(),
@@ -1566,6 +1578,7 @@ mod tests {
                 quality: None,
                 mouse: None,
                 swap_ctrl_command: false,
+                server: None,
             },
         ];
         let a_res = backup_now(
@@ -1597,6 +1610,7 @@ mod tests {
                 quality: None,
                 mouse: None,
                 swap_ctrl_command: false,
+                server: None,
             },
             Device {
                 code: "333333".into(),
@@ -1609,6 +1623,7 @@ mod tests {
                 quality: None,
                 mouse: None,
                 swap_ctrl_command: false,
+                server: None,
             },
         ];
         let b_res = backup_now(

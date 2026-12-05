@@ -20,6 +20,8 @@ anyhow = "1"
 bytes = "1"
 rand = "0.9"
 sha2 = "0.10"
+# 终端打印配置二维码（纯 Rust，不依赖图片库）
+qrcode = { version = "0.14", default-features = false }
 # 固定控制码的绑定表（见 src/codes.rs）。bundled：静态编译 SQLite，不依赖系统库（镜像是 distroless）
 rusqlite = { version = "0.40", features = ["bundled"] }
 

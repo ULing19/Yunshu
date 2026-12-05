@@ -849,42 +849,111 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
   const server = useStore((s) => s.server);
   const problem = useStore((s) => s.serverProblem);
   const app = useStore((s) => s.app);
-  const canEdit = !!api.saveServer;
-  const [editing, setEditing] = useState(initialEditing && canEdit);
+  const canEdit = !!(api.saveServers || api.saveServer);
+  const [mode, setMode] = useState<"view" | "edit" | "import" | "share">(initialEditing && canEdit ? "import" : "view");
+  const [name, setName] = useState("");
   const [addr, setAddr] = useState(app?.server ?? "");
   const [fp, setFp] = useState(app?.serverFp ?? "");
+  const [inviteText, setInviteText] = useState("");
+  const [shareUri, setShareUri] = useState("");
+  const [shareSvg, setShareSvg] = useState("");
+  const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const nameId = useId();
   const addrId = useId();
   const fpId = useId();
 
+  const profiles = app?.servers ?? (app?.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
+
   useEffect(() => {
-    if (!editing && app) {
+    if (mode === "view" && app) {
       setAddr(app.server);
       setFp(app.serverFp ?? "");
     }
-  }, [app, editing]);
+  }, [app, mode]);
 
-  const startEdit = () => {
-    setAddr(app?.server ?? "");
-    setFp(app?.serverFp ?? "");
-    setErr(null);
-    setEditing(true);
-  };
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!api.saveServer || saving) return;
+  const persistServers = async (nextList: { name: string; addr: string; fp: string }[], nextActive: string) => {
+    if (saving) return;
     setSaving(true);
     setErr(null);
     try {
-      const next = await api.saveServer(addr.trim(), fp.trim());
-      store.setApp(next);
-      setEditing(false);
+      const next = api.saveServers
+        ? await api.saveServers(nextList, nextActive)
+        : api.saveServer
+          ? await api.saveServer(nextActive, nextList.find((p) => p.addr === nextActive)?.fp ?? "")
+          : null;
+      if (next) store.setApp(next);
+      setMode("view");
     } catch (ex) {
       setErr(problemText(toProblem(ex)));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const startManualEdit = (target?: { name: string; addr: string; fp: string }) => {
+    setName(target?.name ?? "");
+    setAddr(target?.addr ?? "");
+    setFp(target?.fp ?? "");
+    setErr(null);
+    setMode("edit");
+  };
+
+  const openShare = async (target: { name: string; addr: string; fp: string }) => {
+    if (!api.formatServerInvite) return;
+    setErr(null);
+    setCopied(false);
+    try {
+      const uri = await api.formatServerInvite(target.addr, target.fp, target.name === target.addr ? null : target.name);
+      setShareUri(uri);
+      const svg = api.renderInviteQrSvg ? await api.renderInviteQrSvg(uri) : "";
+      setShareSvg(svg);
+      setMode("share");
+    } catch (ex) {
+      setErr(problemText(toProblem(ex)));
+    }
+  };
+
+  const submitManual = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!addr.trim()) return;
+    const item = { name: name.trim() || addr.trim(), addr: addr.trim(), fp: fp.trim() };
+    const nextList = [...profiles.filter((p) => p.addr !== item.addr), item];
+    await persistServers(nextList, item.addr);
+  };
+
+  const submitImport = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!inviteText.trim() || !api.parseServerInvite) return;
+    setErr(null);
+    try {
+      const parsed = await api.parseServerInvite(inviteText.trim());
+      const item = { name: parsed.name || parsed.addr, addr: parsed.addr, fp: parsed.fp };
+      const nextList = [...profiles.filter((p) => p.addr !== item.addr), item];
+      setInviteText("");
+      await persistServers(nextList, item.addr);
+    } catch (ex) {
+      setErr(problemText(toProblem(ex)));
+    }
+  };
+
+  const pasteInvite = async () => {
+    try {
+      const text = await api.localClipboardText();
+      if (text.trim()) setInviteText(text.trim());
+    } catch (ex) {
+      setErr(problemText(toProblem(ex)));
+    }
+  };
+
+  const copyShareUri = async () => {
+    if (!shareUri) return;
+    try {
+      await navigator.clipboard.writeText(shareUri);
+      setCopied(true);
+    } catch {
+      setCopied(false);
     }
   };
 
@@ -903,7 +972,7 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
         </div>
       </div>
 
-      {problem && status !== "connected" && !editing && (
+      {problem && status !== "connected" && mode === "view" && (
         <div className="error-box left" role="alert">
           <IconWarn size={15} />
           <span>
@@ -913,8 +982,58 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
         </div>
       )}
 
-      {editing ? (
-        <form className="sp-form" onSubmit={(e) => void submit(e)}>
+      {mode === "import" && (
+        <form className="sp-form" onSubmit={(e) => void submitImport(e)}>
+          <div className="am-row-line">
+            <span className="am-label">{t("server.importInvite")}</span>
+            <button type="button" className="chip-btn" disabled={saving} onClick={() => void pasteInvite()}>
+              {t("server.pasteFromClipboard")}
+            </button>
+          </div>
+          <input
+            className="sp-input mono"
+            type="text"
+            value={inviteText}
+            onChange={(e) => setInviteText(e.target.value)}
+            placeholder={t("server.invitePlaceholder")}
+            spellCheck={false}
+            autoFocus
+            disabled={saving}
+          />
+          {err && (
+            <div className="error-box left" role="alert">
+              <IconWarn size={15} />
+              <span>{err}</span>
+            </div>
+          )}
+          <div className="sp-actions">
+            <button type="button" className="chip-btn" disabled={saving} onClick={() => startManualEdit()}>
+              {t("server.edit")}
+            </button>
+            <button type="button" className="chip-btn" disabled={saving} onClick={() => setMode("view")}>
+              {t("confirm.cancel")}
+            </button>
+            <button type="submit" className="chip-btn accent" disabled={saving || !inviteText.trim()}>
+              {t(saving ? "server.saving" : "server.save")}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {mode === "edit" && (
+        <form className="sp-form" onSubmit={(e) => void submitManual(e)}>
+          <label className="sp-input-group" htmlFor={nameId}>
+            <span className="am-label">{t("server.name")}</span>
+            <input
+              id={nameId}
+              className="sp-input"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("server.namePlaceholder")}
+              disabled={saving}
+            />
+          </label>
           <label className="sp-input-group" htmlFor={addrId}>
             <span className="am-label">{t("server.address")}</span>
             <input
@@ -949,7 +1068,7 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
             </div>
           )}
           <div className="sp-actions">
-            <button type="button" className="chip-btn" disabled={saving} onClick={() => setEditing(false)}>
+            <button type="button" className="chip-btn" disabled={saving} onClick={() => setMode("view")}>
               {t("confirm.cancel")}
             </button>
             <button type="submit" className="chip-btn accent" disabled={saving || !addr.trim()}>
@@ -957,30 +1076,90 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
             </button>
           </div>
         </form>
-      ) : (
-        app && (
-          <div className="sp-field">
-            <div className="am-row-line">
-              <span className="am-label">{t("server.address")}</span>
-              <div className="sp-field-tools">
-                {!app.pinned && (
-                  <span className="badge warn" title={t("server.unpinnedHint")}>
-                    {t("server.unpinned")}
-                  </span>
-                )}
-                {canEdit && (
-                  <button className="chip-btn" onClick={startEdit}>
-                    {t("server.edit")}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="sp-addr mono">{app.server}</div>
-          </div>
-        )
       )}
 
-      <p className="sp-hint">{t(editing ? "server.editHint" : "server.hint")}</p>
+      {mode === "share" && (
+        <div className="sp-form">
+          {shareSvg && <div className="sp-qr-box" dangerouslySetInnerHTML={{ __html: shareSvg }} />}
+          <div className="sp-addr mono">{shareUri}</div>
+          <p className="sp-hint">{t("server.shareHint")}</p>
+          <div className="sp-actions">
+            <button type="button" className="chip-btn" onClick={() => setMode("view")}>
+              {t("confirm.cancel")}
+            </button>
+            <button type="button" className="chip-btn accent" onClick={() => void copyShareUri()}>
+              {t(copied ? "server.copiedInvite" : "server.copyInvite")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "view" && app && (
+        <div className="sp-field">
+          <div className="am-row-line">
+            <span className="am-label">{t("server.profiles")}</span>
+            <div className="sp-field-tools">
+              {!app.pinned && app.configured !== false && (
+                <span className="badge warn" title={t("server.unpinnedHint")}>
+                  {t("server.unpinned")}
+                </span>
+              )}
+              {canEdit && (
+                <button className="chip-btn" onClick={() => { setErr(null); setMode("import"); }}>
+                  {t("server.add")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="sp-profile-list">
+            {profiles.map((p) => {
+              const isActive = p.addr === (app.activeServer || app.server);
+              return (
+                <div key={p.addr} className={`sp-profile-item ${isActive ? "active" : ""}`}>
+                  <button
+                    type="button"
+                    className="sp-profile-main"
+                    disabled={saving || isActive}
+                    onClick={() => void persistServers(profiles, p.addr)}
+                  >
+                    <span className="sp-profile-name">{p.name || p.addr}</span>
+                    <span className="sp-profile-addr mono">{p.addr}</span>
+                  </button>
+                  <div className="sp-profile-actions">
+                    {api.formatServerInvite && (
+                      <button type="button" className="chip-btn" onClick={() => void openShare(p)}>
+                        {t("server.share")}
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button type="button" className="chip-btn" onClick={() => startManualEdit(p)}>
+                        {t("server.edit")}
+                      </button>
+                    )}
+                    {canEdit && profiles.length > 1 && (
+                      <button
+                        type="button"
+                        className="chip-btn"
+                        disabled={saving}
+                        onClick={() => {
+                          const rest = profiles.filter((x) => x.addr !== p.addr);
+                          const nextActive = isActive ? (rest[0]?.addr ?? "") : (app.activeServer || app.server);
+                          void persistServers(rest, nextActive);
+                        }}
+                      >
+                        {t("server.delete")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {mode !== "share" && <p className="sp-hint">{t(mode === "view" ? "server.hint" : "server.editHint")}</p>}
     </Popover>
   );
 }

@@ -43,7 +43,7 @@ use crate::i18n::Lang;
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
 pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
     Some(v) => v,
-    None => "127.0.0.1:4433",
+    None => "",
 };
 
 /// 编译进程序的服务器证书 SHA-256 指纹（64 位十六进制，允许用 `:` 或空白分隔），`config.toml` 里没有设置时使用。
@@ -96,6 +96,17 @@ const KEEP_CHECK: Duration = if cfg!(test) {
     Duration::from_secs(3)
 };
 
+/// 一条可命名的中转服务器配置（以规范化 `addr` 作为去重键）
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProfile {
+    #[serde(default)]
+    pub name: String,
+    pub addr: String,
+    #[serde(default)]
+    pub fp: String,
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -103,6 +114,10 @@ pub struct Settings {
     pub server: String,
     /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）
     pub server_fp: String,
+    /// 已保存的多服务器配置列表（`[[servers]]`）
+    pub servers: Vec<ServerProfile>,
+    /// 当前激活的服务器地址（`active_server`，为空表示未配置态）
+    pub active_server: String,
     /// Windows 网卡名称。留空时由系统选路。
     #[cfg(windows)]
     pub network_interface: Option<String>,
@@ -149,9 +164,22 @@ pub fn default_scandrop_hotkey() -> &'static str {
 
 impl Default for Settings {
     fn default() -> Self {
+        let default_addr = airhand_link::invite::normalize_addr(DEFAULT_SERVER).unwrap_or_default();
+        let default_fp = airhand_link::invite::normalize_fingerprint(DEFAULT_SERVER_FP).unwrap_or_default();
+        let default_servers = if default_addr.is_empty() {
+            Vec::new()
+        } else {
+            vec![ServerProfile {
+                name: default_addr.clone(),
+                addr: default_addr.clone(),
+                fp: default_fp.clone(),
+            }]
+        };
         Self {
-            server: DEFAULT_SERVER.to_string(),
-            server_fp: DEFAULT_SERVER_FP.to_string(),
+            server: default_addr.clone(),
+            server_fp: default_fp,
+            servers: default_servers,
+            active_server: default_addr,
             #[cfg(windows)]
             network_interface: None,
             autostart: true,
@@ -323,37 +351,132 @@ fn parse(text: &str) -> Result<Settings> {
             s.saved_code = Some((code, secret.to_string()));
         }
     }
+
+    // 解析 [[servers]] 多服务器列表与 active_server；若无 [[servers]] 则从旧的 server / server_fp 无损迁移
+    let mut parsed_servers = Vec::new();
+    if let Some(arr) = doc.get("servers").and_then(|v| v.as_array_of_tables()) {
+        for t in arr.iter() {
+            let Some(raw_addr) = t.get("addr").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Ok(addr) = airhand_link::invite::normalize_addr(raw_addr) else {
+                continue;
+            };
+            let fp = t
+                .get("fp")
+                .and_then(|v| v.as_str())
+                .and_then(|f| airhand_link::invite::normalize_fingerprint(f).ok())
+                .unwrap_or_default();
+            let name = t
+                .get("name")
+                .and_then(|v| v.as_str())
+                .and_then(airhand_link::invite::sanitize_name)
+                .unwrap_or_else(|| addr.clone());
+            if !parsed_servers.iter().any(|p: &ServerProfile| p.addr == addr) {
+                parsed_servers.push(ServerProfile { name, addr, fp });
+            }
+        }
+    }
+
+    if !parsed_servers.is_empty() {
+        let active = doc
+            .get("active_server")
+            .and_then(|v| v.as_str())
+            .and_then(|a| airhand_link::invite::normalize_addr(a).ok())
+            .filter(|a| parsed_servers.iter().any(|p| p.addr == *a))
+            .unwrap_or_else(|| parsed_servers[0].addr.clone());
+        let cur = parsed_servers
+            .iter()
+            .find(|p| p.addr == active)
+            .cloned()
+            .unwrap();
+        s.servers = parsed_servers;
+        s.active_server = cur.addr.clone();
+        s.server = cur.addr;
+        s.server_fp = cur.fp;
+    } else if !s.server.trim().is_empty() {
+        if let Ok(addr) = airhand_link::invite::normalize_addr(&s.server) {
+            let fp = airhand_link::invite::normalize_fingerprint(&s.server_fp)
+                .unwrap_or_else(|_| s.server_fp.trim().to_string());
+            s.server = addr.clone();
+            s.server_fp = fp.clone();
+            s.active_server = addr.clone();
+            s.servers = vec![ServerProfile {
+                name: addr.clone(),
+                addr,
+                fp,
+            }];
+        }
+    } else {
+        s.servers.clear();
+        s.active_server.clear();
+        s.server.clear();
+        s.server_fp.clear();
+    }
+
     Ok(s)
 }
 
 struct ServerRuntime {
+    servers: Vec<ServerProfile>,
+    active_server: String,
     server: String,
     server_fp: String,
-    link: Arc<LinkConfig>,
+    link: Option<Arc<LinkConfig>>,
 }
 
-fn validate_server_addr(addr: &str) -> Result<String> {
-    let trimmed = addr.trim();
-    anyhow::ensure!(
-        !trimmed.is_empty() && !trimmed.chars().any(char::is_whitespace),
-        "server address must be host:port"
-    );
-    let (host, port) = trimmed
-        .rsplit_once(':')
-        .ok_or_else(|| anyhow::anyhow!("server address must be host:port"))?;
-    anyhow::ensure!(!host.is_empty(), "server host cannot be empty");
-    let port: u16 = port
-        .parse()
-        .map_err(|_| anyhow::anyhow!("invalid server port"))?;
-    anyhow::ensure!(port > 0, "server port must be between 1 and 65535");
-    Ok(trimmed.to_string())
+fn normalize_server_profiles(
+    servers: &[ServerProfile],
+    active_server: &str,
+) -> Result<(Vec<ServerProfile>, String)> {
+    let mut out: Vec<ServerProfile> = Vec::new();
+    for p in servers {
+        let addr = airhand_link::invite::normalize_addr(&p.addr)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let fp = airhand_link::invite::normalize_fingerprint(&p.fp)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let name = airhand_link::invite::sanitize_name(&p.name).unwrap_or_else(|| addr.clone());
+        if let Some(existing) = out.iter_mut().find(|e| e.addr == addr) {
+            existing.name = name;
+            existing.fp = fp;
+        } else {
+            out.push(ServerProfile { name, addr, fp });
+        }
+    }
+
+    let active = if active_server.trim().is_empty() {
+        out.first().map(|p| p.addr.clone()).unwrap_or_default()
+    } else {
+        let norm = airhand_link::invite::normalize_addr(active_server)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if out.iter().any(|p| p.addr == norm) {
+            norm
+        } else {
+            out.first().map(|p| p.addr.clone()).unwrap_or_default()
+        }
+    };
+    Ok((out, active))
 }
 
-fn build_server_runtime(server: &str, server_fp: &str) -> Result<ServerRuntime> {
-    let server = validate_server_addr(server)?;
-    let fp = server_fp.trim().to_string();
+fn build_server_runtime_from_list(
+    servers: Vec<ServerProfile>,
+    active_server: String,
+) -> Result<ServerRuntime> {
+    if active_server.is_empty() {
+        return Ok(ServerRuntime {
+            servers,
+            active_server: String::new(),
+            server: String::new(),
+            server_fp: String::new(),
+            link: None,
+        });
+    }
+    let active = servers
+        .iter()
+        .find(|p| p.addr == active_server)
+        .ok_or_else(|| anyhow::anyhow!("active server not found in servers list"))?;
     let (name, os) = crate::sysinfo::host_identity();
-    let link = LinkConfig::new(server.clone(), &fp, name, os)?
+    let link = LinkConfig::new(active.addr.clone(), &active.fp, name, os)?
         .with_store(Arc::new(FileTrust::default()));
     #[cfg(windows)]
     let link = LinkConfig {
@@ -361,9 +484,11 @@ fn build_server_runtime(server: &str, server_fp: &str) -> Result<ServerRuntime> 
         ..link
     };
     Ok(ServerRuntime {
-        server,
-        server_fp: fp,
-        link: Arc::new(link),
+        server: active.addr.clone(),
+        server_fp: active.fp.clone(),
+        servers,
+        active_server,
+        link: Some(Arc::new(link)),
     })
 }
 
@@ -371,25 +496,41 @@ fn server_runtime() -> &'static RwLock<ServerRuntime> {
     static RUNTIME: OnceLock<RwLock<ServerRuntime>> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         let s = settings();
-        let rt = build_server_runtime(&s.server, &s.server_fp).unwrap_or_else(|e| {
-            // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
-            error!("config.toml: invalid server settings ({e:#}), refusing to connect");
-            let (name, os) = crate::sysinfo::host_identity();
-            ServerRuntime {
-                server: s.server.clone(),
-                server_fp: s.server_fp.clone(),
-                link: Arc::new(LinkConfig {
-                    #[cfg(windows)]
-                    network_interface: s.network_interface.clone(),
+        let rt = build_server_runtime_from_list(s.servers.clone(), s.active_server.clone())
+            .unwrap_or_else(|e| {
+                // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
+                error!("config.toml: invalid server settings ({e:#}), refusing to connect");
+                let (name, os) = crate::sysinfo::host_identity();
+                ServerRuntime {
+                    servers: s.servers.clone(),
+                    active_server: s.active_server.clone(),
                     server: s.server.clone(),
-                    trust: Trust::Pinned([0; 32]),
-                    name,
-                    os,
-                }),
-            }
-        });
+                    server_fp: s.server_fp.clone(),
+                    link: if s.server.is_empty() {
+                        None
+                    } else {
+                        Some(Arc::new(LinkConfig {
+                            #[cfg(windows)]
+                            network_interface: s.network_interface.clone(),
+                            server: s.server.clone(),
+                            trust: Trust::Pinned([0; 32]),
+                            name,
+                            os,
+                        }))
+                    },
+                }
+            });
         RwLock::new(rt)
     })
+}
+
+/// 当前是否已配置中转服务器
+pub fn is_configured() -> bool {
+    server_runtime()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .link
+        .is_some()
 }
 
 /// 当前生效的中转服务器地址和指纹（修改后立即更新，无需重启）
@@ -398,40 +539,182 @@ pub fn server_config() -> (String, String) {
     (rt.server.clone(), rt.server_fp.clone())
 }
 
-/// 校验并仅在内存中更新中转服务器配置（Windows 安装版由托盘先校验并刷新控制端，写文件交给 SYSTEM 服务）
-pub fn apply_server_in_memory(server: &str, server_fp: &str) -> Result<(String, String)> {
-    let rt = build_server_runtime(server, server_fp)?;
-    let out = (rt.server.clone(), rt.server_fp.clone());
-    *server_runtime().write().unwrap_or_else(|e| e.into_inner()) = rt;
-    Ok(out)
+/// 当前已保存的多服务器列表与激活地址
+pub fn server_profiles() -> (Vec<ServerProfile>, String) {
+    let rt = server_runtime().read().unwrap_or_else(|e| e.into_inner());
+    (rt.servers.clone(), rt.active_server.clone())
 }
 
-/// 校验、写入 config.toml 并立即更新内存中的中转服务器配置。
-/// 服务器地址变更或改为固定指纹时清理旧的 `[server_trust]`，避免旧信任拦截新服务器。
-pub fn save_server(server: &str, server_fp: &str) -> Result<(String, String)> {
-    let rt = build_server_runtime(server, server_fp)?;
-    let out = (rt.server.clone(), rt.server_fp.clone());
-    let server_val = rt.server.clone();
-    let fp_val = rt.server_fp.clone();
+/// 校验并仅在内存中更新多服务器列表（Windows 安装版由托盘先校验并刷新控制端，写文件交给 SYSTEM 服务）
+pub fn apply_servers_in_memory(
+    servers: &[ServerProfile],
+    active_server: &str,
+) -> Result<(Vec<ServerProfile>, String)> {
+    let (norm_list, norm_active) = normalize_server_profiles(servers, active_server)?;
+    let rt = build_server_runtime_from_list(norm_list.clone(), norm_active.clone())?;
+    *server_runtime().write().unwrap_or_else(|e| e.into_inner()) = rt;
+    Ok((norm_list, norm_active))
+}
+
+/// 校验、写入 config.toml 并立即更新内存中的多服务器列表。
+/// 保留每个已有节点（按规范化 `addr` 匹配）的固定控制码 `code`/`code_secret` 与 `trusted_fp`。
+pub fn save_servers(
+    servers: &[ServerProfile],
+    active_server: &str,
+) -> Result<(Vec<ServerProfile>, String)> {
+    let (norm_list, norm_active) = normalize_server_profiles(servers, active_server)?;
+    let rt = build_server_runtime_from_list(norm_list.clone(), norm_active.clone())?;
+    let active_addr = rt.server.clone();
+    let active_fp = rt.server_fp.clone();
+
     edit(|doc| {
+        // 先收集旧 [[servers]] 中按 addr 保存的私有状态（固定控制码与 TOFU 指纹），升级/切换绝不丢失
+        let mut preserved: std::collections::HashMap<
+            String,
+            (Option<i64>, Option<String>, Option<String>),
+        > = std::collections::HashMap::new();
+        if let Some(arr) = doc.get("servers").and_then(|v| v.as_array_of_tables()) {
+            for t in arr.iter() {
+                if let Some(addr) = t
+                    .get("addr")
+                    .and_then(|v| v.as_str())
+                    .and_then(|a| airhand_link::invite::normalize_addr(a).ok())
+                {
+                    let code = t.get("code").and_then(|v| v.as_integer());
+                    let secret = t
+                        .get("code_secret")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    let trusted_fp = t
+                        .get("trusted_fp")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    preserved.insert(addr, (code, secret, trusted_fp));
+                }
+            }
+        }
+        // 兼容旧版顶层 [code]：若原 server 尚未在 [[servers]] 中，迁移其控制码
+        if let Some(prev_srv) = doc
+            .get("server")
+            .and_then(|v| v.as_str())
+            .and_then(|a| airhand_link::invite::normalize_addr(a).ok())
+        {
+            if !preserved.contains_key(&prev_srv) {
+                if let Some(t) = doc.get("code").and_then(|v| v.as_table_like()) {
+                    let code = t.get("code").and_then(|v| v.as_integer());
+                    let secret = t.get("secret").and_then(|v| v.as_str()).map(str::to_string);
+                    if code.is_some() && secret.is_some() {
+                        preserved.insert(prev_srv, (code, secret, None));
+                    }
+                }
+            }
+        }
+
         let prev_server = doc
             .get("server")
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string());
-        put_setting(doc, "server", toml_edit::value(server_val.as_str()), server_note);
+
+        // 同步顶层兼容字段 server / server_fp / active_server
+        put_setting(
+            doc,
+            "server",
+            toml_edit::value(active_addr.as_str()),
+            server_note,
+        );
         put_setting(
             doc,
             "server_fp",
-            toml_edit::value(fp_val.as_str()),
+            toml_edit::value(active_fp.as_str()),
             server_fp_note,
         );
-        if prev_server.as_deref() != Some(server_val.as_str()) || !fp_val.is_empty() {
+        put_setting(
+            doc,
+            "active_server",
+            toml_edit::value(norm_active.as_str()),
+            active_server_note,
+        );
+
+        // 重写 [[servers]] 表数组并回填每个节点保留的 code/code_secret/trusted_fp
+        doc.remove("servers");
+        if !norm_list.is_empty() {
+            let mut arr = toml_edit::ArrayOfTables::new();
+            for p in &norm_list {
+                let mut t = toml_edit::Table::new();
+                t["name"] = toml_edit::value(p.name.as_str());
+                t["addr"] = toml_edit::value(p.addr.as_str());
+                t["fp"] = toml_edit::value(p.fp.as_str());
+                if let Some((code, secret, trusted_fp)) = preserved.get(&p.addr) {
+                    if p.fp.is_empty() {
+                        if let Some(tfp) = trusted_fp.as_deref().filter(|s| !s.is_empty()) {
+                            t["trusted_fp"] = toml_edit::value(tfp);
+                        }
+                    }
+                    if let (Some(c), Some(sec)) = (code, secret) {
+                        t["code"] = toml_edit::value(*c);
+                        t["code_secret"] = toml_edit::value(sec.as_str());
+                    }
+                }
+                arr.push(t);
+            }
+            doc["servers"] = Item::ArrayOfTables(arr);
+        }
+
+        if prev_server.as_deref() != Some(active_addr.as_str()) || !active_fp.is_empty() {
             doc.remove("server_trust");
         }
         Ok(())
     })?;
+
     *server_runtime().write().unwrap_or_else(|e| e.into_inner()) = rt;
-    Ok(out)
+    Ok((norm_list, norm_active))
+}
+
+fn active_server_note() -> String {
+    tr!(
+        "# 当前激活的中转服务器地址（对应 [[servers]] 里的 addr）
+",
+        "# Active relay server address (matches `addr` in [[servers]])
+"
+    )
+}
+
+/// 校验并仅在内存中更新单条中转服务器配置（向后兼容旧接口）
+pub fn apply_server_in_memory(server: &str, server_fp: &str) -> Result<(String, String)> {
+    let addr = airhand_link::invite::normalize_addr(server).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let fp = airhand_link::invite::normalize_fingerprint(server_fp)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (mut list, _) = server_profiles();
+    if let Some(existing) = list.iter_mut().find(|p| p.addr == addr) {
+        existing.fp = fp.clone();
+    } else {
+        list.push(ServerProfile {
+            name: addr.clone(),
+            addr: addr.clone(),
+            fp: fp.clone(),
+        });
+    }
+    apply_servers_in_memory(&list, &addr)?;
+    Ok((addr, fp))
+}
+
+/// 校验、写入 config.toml 并立即更新内存中的中转服务器配置（向后兼容旧接口，自动 Upsert 进 [[servers]]）
+pub fn save_server(server: &str, server_fp: &str) -> Result<(String, String)> {
+    let addr = airhand_link::invite::normalize_addr(server).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let fp = airhand_link::invite::normalize_fingerprint(server_fp)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (mut list, _) = server_profiles();
+    if let Some(existing) = list.iter_mut().find(|p| p.addr == addr) {
+        existing.fp = fp.clone();
+    } else {
+        list.push(ServerProfile {
+            name: addr.clone(),
+            addr: addr.clone(),
+            fp: fp.clone(),
+        });
+    }
+    save_servers(&list, &addr)?;
+    Ok((addr, fp))
 }
 
 fn server_note() -> String {
@@ -448,8 +731,8 @@ fn server_fp_note() -> String {
     )
 }
 
-/// 连接中转服务器用的配置：服务器地址与指纹，加上本机名称（被控端和控制端共用）
-pub fn link() -> Arc<LinkConfig> {
+/// 连接中转服务器用的配置；未配置服务器时返回 `None`
+pub fn try_link() -> Option<Arc<LinkConfig>> {
     server_runtime()
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -457,9 +740,15 @@ pub fn link() -> Arc<LinkConfig> {
         .clone()
 }
 
+/// 连接中转服务器用的配置（保留给确定已配置的调用方）
+#[allow(dead_code)]
+pub fn link() -> Arc<LinkConfig> {
+    try_link().expect("relay server is not configured")
+}
+
 /// 是否配置了固定的服务器证书指纹（否则第一次连接时记下，控制台据此说明）
 pub fn pinned() -> bool {
-    link().pinned()
+    try_link().is_some_and(|l| l.pinned())
 }
 
 /// 第一次连上服务器时记下的证书指纹：存在 config.toml 的 `[server_trust]` 里（服务器地址 + 指纹，
@@ -490,17 +779,52 @@ impl TrustStore for FileTrust {
     }
 }
 
-/// `[server_trust]` 里为 `server` 记下的指纹
+/// 为 `server` 记下的 TOFU 指纹：优先查 `[[servers]]` 中对应节点，再回退旧 `[server_trust]`
 fn saved_trust(text: &str, server: &str) -> Option<[u8; 32]> {
     let doc: DocumentMut = text.parse().ok()?;
+    let norm = airhand_link::invite::normalize_addr(server).unwrap_or_else(|_| server.trim().to_string());
+    if let Some(arr) = doc.get("servers").and_then(|v| v.as_array_of_tables()) {
+        for t in arr.iter() {
+            let a = t
+                .get("addr")
+                .and_then(|v| v.as_str())
+                .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
+            if a.as_deref() == Some(norm.as_str()) {
+                if let Some(fp_str) = t.get("trusted_fp").and_then(|v| v.as_str()) {
+                    if let Ok(Some(fp)) = parse_fingerprint(fp_str) {
+                        return Some(fp);
+                    }
+                }
+            }
+        }
+    }
     let t = doc.get("server_trust")?.as_table_like()?;
-    if t.get("server")?.as_str()?.trim() != server {
+    let legacy = t
+        .get("server")?
+        .as_str()
+        .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
+    if legacy.as_deref() != Some(norm.as_str()) {
         return None;
     }
     parse_fingerprint(t.get("fp")?.as_str()?).ok()?
 }
 
 fn put_trust(doc: &mut DocumentMut, server: &str, fp: &[u8; 32]) {
+    let norm = airhand_link::invite::normalize_addr(server).unwrap_or_else(|_| server.trim().to_string());
+    let hex = format_fingerprint(fp);
+    if let Some(arr) = doc.get_mut("servers").and_then(|v| v.as_array_of_tables_mut()) {
+        for t in arr.iter_mut() {
+            let matches = t
+                .get("addr")
+                .and_then(|v| v.as_str())
+                .and_then(|s| airhand_link::invite::normalize_addr(s).ok())
+                .as_deref()
+                == Some(norm.as_str());
+            if matches {
+                t["trusted_fp"] = toml_edit::value(hex.as_str());
+            }
+        }
+    }
     let item = doc.entry("server_trust").or_insert_with(|| {
         let mut t = toml_edit::Table::new();
         t.decor_mut().set_prefix(format!("\n{}", trust_comment()));
@@ -509,8 +833,8 @@ fn put_trust(doc: &mut DocumentMut, server: &str, fp: &[u8; 32]) {
     if !item.is_table() {
         *item = Item::Table(toml_edit::Table::new());
     }
-    item["server"] = toml_edit::value(server);
-    item["fp"] = toml_edit::value(format_fingerprint(fp));
+    item["server"] = toml_edit::value(norm.as_str());
+    item["fp"] = toml_edit::value(hex.as_str());
 }
 
 /// 写在 `[server_trust]` 前面的说明
@@ -888,26 +1212,108 @@ pub fn freeze() {
     FROZEN.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// 保存服务器分配的控制码；`None` 表示放弃了原来的控制码（下次启动时重新分配）
-pub fn save_code(code: Option<Reclaim>) -> Result<()> {
-    edit(|doc| {
-        let table = doc
-            .entry("code")
-            .or_insert(toml_edit::table())
-            .as_table_mut()
-            .ok_or_else(|| anyhow::anyhow!("`code` in config.toml must be a table"))?;
-        match code {
-            Some(r) => {
-                table["code"] = toml_edit::value(i64::from(r.code));
-                table["secret"] = toml_edit::value(secret::seal(&r.secret)?);
+/// 读取指定中转服务器保存的固定控制码（按 `server_addr` 隔离，切换节点绝不串码）
+pub fn code_for_server(server_addr: &str) -> Option<Reclaim> {
+    let norm = airhand_link::invite::normalize_addr(server_addr).ok()?;
+    let text = read_text()?;
+    let doc: DocumentMut = text.parse().ok()?;
+    if let Some(arr) = doc.get("servers").and_then(|v| v.as_array_of_tables()) {
+        for t in arr.iter() {
+            let matches = t
+                .get("addr")
+                .and_then(|v| v.as_str())
+                .and_then(|s| airhand_link::invite::normalize_addr(s).ok())
+                .as_deref()
+                == Some(norm.as_str());
+            if matches {
+                let c = t.get("code").and_then(|v| v.as_integer())?;
+                let sec = t.get("code_secret").and_then(|v| v.as_str())?;
+                return match (u32::try_from(c), secret::open(sec)) {
+                    (Ok(code), Ok(secret)) => Some(Reclaim { code, secret }),
+                    _ => None,
+                };
             }
-            None => {
-                table.remove("code");
-                table.remove("secret");
+        }
+    }
+    // 兼容旧版顶层 [code]：仅当顶层 server 与当前目标一致时才回退读取
+    let legacy_srv = doc
+        .get("server")
+        .and_then(|v| v.as_str())
+        .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
+    if legacy_srv.as_deref() == Some(norm.as_str()) {
+        let t = doc.get("code").and_then(|v| v.as_table_like())?;
+        let c = t.get("code").and_then(|v| v.as_integer())?;
+        let sec = t.get("secret").and_then(|v| v.as_str())?;
+        return match (u32::try_from(c), secret::open(sec)) {
+            (Ok(code), Ok(secret)) => Some(Reclaim { code, secret }),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// 按指定 `server_addr` 保存服务器分配的控制码，避免热切换瞬间旧连接回调写串新节点
+pub fn save_code_for_server(server_addr: &str, code: Option<Reclaim>) -> Result<()> {
+    let norm = airhand_link::invite::normalize_addr(server_addr).ok();
+    let sealed = match code {
+        Some(r) => Some((i64::from(r.code), secret::seal(&r.secret)?)),
+        None => None,
+    };
+    edit(|doc| {
+        let mut wrote_in_profile = false;
+        if let (Some(target), Some(arr)) = (
+            norm.as_deref(),
+            doc.get_mut("servers").and_then(|v| v.as_array_of_tables_mut()),
+        ) {
+            for t in arr.iter_mut() {
+                let matches = t
+                    .get("addr")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| airhand_link::invite::normalize_addr(s).ok())
+                    .as_deref()
+                    == Some(target);
+                if matches {
+                    match &sealed {
+                        Some((c, sec)) => {
+                            t["code"] = toml_edit::value(*c);
+                            t["code_secret"] = toml_edit::value(sec.as_str());
+                        }
+                        None => {
+                            t.remove("code");
+                            t.remove("code_secret");
+                        }
+                    }
+                    wrote_in_profile = true;
+                }
+            }
+        }
+        // 同时镜像到顶层 [code]（仅当是当前激活服务器或尚未启用 [[servers]]）
+        let is_active = norm.as_deref() == Some(server_config().0.as_str()) || !wrote_in_profile;
+        if is_active {
+            let table = doc
+                .entry("code")
+                .or_insert(toml_edit::table())
+                .as_table_mut()
+                .ok_or_else(|| anyhow::anyhow!("`code` in config.toml must be a table"))?;
+            match &sealed {
+                Some((c, sec)) => {
+                    table["code"] = toml_edit::value(*c);
+                    table["secret"] = toml_edit::value(sec.as_str());
+                }
+                None => {
+                    table.remove("code");
+                    table.remove("secret");
+                }
             }
         }
         Ok(())
     })
+}
+
+/// 保存服务器分配的控制码；`None` 表示放弃了原来的控制码（下次启动时重新分配）
+pub fn save_code(code: Option<Reclaim>) -> Result<()> {
+    let active = server_config().0;
+    save_code_for_server(&active, code)
 }
 
 /// 保存开机自动启动的设置（macOS：登录时自动启动的记录）
@@ -1847,6 +2253,7 @@ mod tests {
             mouse: None,
             swap_ctrl_command: false,
             host_key: None,
+            server: None,
         }
     }
 
@@ -2185,28 +2592,28 @@ mod tests {
 
     #[test]
     fn save_server_validates_and_persists() {
-        assert!(validate_server_addr("").is_err());
-        assert!(validate_server_addr("example.com").is_err());
-        assert!(validate_server_addr("example.com:0").is_err());
-        assert!(validate_server_addr("example.com:70000").is_err());
-        assert!(validate_server_addr("has space:4433").is_err());
+        assert!(airhand_link::invite::normalize_addr("").is_err());
+        assert!(airhand_link::invite::normalize_addr("example.com").is_err());
+        assert!(airhand_link::invite::normalize_addr("example.com:0").is_err());
+        assert!(airhand_link::invite::normalize_addr("example.com:70000").is_err());
+        assert!(airhand_link::invite::normalize_addr("has space:4433").is_err());
         assert_eq!(
-            validate_server_addr(" 121.43.180.198:4433 ").unwrap(),
-            "121.43.180.198:4433"
+            airhand_link::invite::normalize_addr(" 203.0.113.10:4433 ").unwrap(),
+            "203.0.113.10:4433"
         );
-        assert_eq!(validate_server_addr("[::1]:4433").unwrap(), "[::1]:4433");
+        assert_eq!(airhand_link::invite::normalize_addr("[::1]:4433").unwrap(), "[::1]:4433");
 
         let root = std::env::temp_dir().join(format!("airhand-srv-{}", rand::random::<u64>()));
         let file = root.join(FILE_NAME);
         TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
         let fp = "55eb6103075a55d9cf97e3ca91bfcca36094dbdb4aee5ba070c2552541f94b47";
-        assert!(save_server("121.43.180.198:4433", "not-a-fp").is_err());
-        save_server("121.43.180.198:4433", fp).unwrap();
+        assert!(save_server("203.0.113.10:4433", "not-a-fp").is_err());
+        save_server("203.0.113.10:4433", fp).unwrap();
         let text = read_text().unwrap();
         let parsed = parse(&text).unwrap();
-        assert_eq!(parsed.server, "121.43.180.198:4433");
+        assert_eq!(parsed.server, "203.0.113.10:4433");
         assert_eq!(parsed.server_fp, fp);
-        assert_eq!(server_config(), ("121.43.180.198:4433".into(), fp.into()));
+        assert_eq!(server_config(), ("203.0.113.10:4433".into(), fp.into()));
         // 换服务器且清空指纹时，旧的 [server_trust] 不会残留
         save_server("relay.example.com:4433", "").unwrap();
         let text2 = read_text().unwrap();

@@ -191,6 +191,8 @@ pub fn parse_fingerprint(s: &str) -> Result<Option<[u8; 32]>> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum ServerState {
+    /// 尚未配置中转服务器（首次启动引导态，不发起连接）
+    Unconfigured,
     Connecting,
     Connected,
     /// 断开的原因（类型，由托盘 / 控制台按各自的界面语言显示）

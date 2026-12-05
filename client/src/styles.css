@@ -2649,8 +2649,9 @@ input[type="range"]::-webkit-slider-thumb {
   box-shadow: none;
 }
 
-/* 页面级平滑衔接：切标签 / 新建连接 / 多屏总览 / 会话视图之间的空间过渡（结束后 transform 归 none，不影响 fixed 定位层） */
-.newtab {
+/* 页面级平滑衔接：切标签 / 新建连接 / 多屏总览 / 会话视图 / 首次引导页之间的空间过渡（结束后 transform 归 none，不影响 fixed 定位层） */
+.newtab,
+.onboarding-shell {
   animation: page-enter 0.26s var(--ease-out);
 }
 .session-view,
@@ -2687,8 +2688,149 @@ input[type="range"]::-webkit-slider-thumb {
   }
 }
 
+/* 首次启动服务器引导页与多服务器列表 */
+.onboarding-shell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+}
+.onboarding-card {
+  width: min(460px, 100%);
+  padding: 24px;
+  border-radius: 16px;
+  background: var(--glass-2);
+  border: 1px solid var(--edge-2);
+  box-shadow: var(--shadow-soft), var(--sheen);
+  backdrop-filter: var(--blur);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.onboarding-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+}
+.onboarding-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.onboarding-preview {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.onboarding-preview-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+.onboarding-preview-addr {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.onboarding-divider {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  text-align: center;
+}
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: 12px;
+  text-decoration: underline;
+  transition: color 0.16s var(--ease-out);
+}
+.link-btn:hover {
+  color: var(--text);
+}
+.sp-profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.sp-profile-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--glass-1);
+  border: 1px solid var(--edge);
+  transition:
+    border-color 0.18s var(--ease-out),
+    background 0.18s var(--ease-out);
+}
+.sp-profile-item.active {
+  border-color: var(--accent);
+  background: rgba(124, 149, 255, 0.12);
+}
+.sp-profile-main {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+}
+.sp-profile-main:disabled {
+  cursor: default;
+}
+.sp-profile-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-profile-addr {
+  font-size: 11px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-profile-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.sp-qr-box {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  background: #ffffff;
+  border-radius: 10px;
+}
+.sp-qr-box svg {
+  width: 180px;
+  height: 180px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .newtab,
+  .onboarding-shell,
   .session-view,
   .grid-view,
   .nt-card,
@@ -2698,7 +2840,8 @@ input[type="range"]::-webkit-slider-thumb {
   .code-box,
   .device-item,
   .primary-btn,
-  .tab {
+  .tab,
+  .sp-profile-item {
     transition-duration: 0.01ms !important;
     transform: none !important;
   }

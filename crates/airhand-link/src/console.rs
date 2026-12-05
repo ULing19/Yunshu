@@ -481,6 +481,71 @@ impl SessionUi for ConsoleUi {
     }
 }
 
+/// 尚未配置中转服务器时的本地 WebSocket 服务：不建立 QUIC 连接，仅向控制台上报
+/// [`ServerState::Unconfigured`] 并响应 `AppInfo` / `Ping`，直到用户完成配置后由外层重启。
+pub async fn serve_unconfigured<S, E>(
+    socket: S,
+    info: Value,
+    report: Option<Report>,
+) -> Result<()>
+where
+    S: Stream<Item = Result<WsMessage, E>> + Sink<WsMessage, Error = E> + Unpin,
+    E: std::fmt::Display,
+{
+    let (mut sink, mut stream) = socket.split();
+    if let Some(r) = &report {
+        r(ServerState::Unconfigured);
+    }
+    let init = serde_json::to_string(&Out::Server {
+        state: &ServerState::Unconfigured,
+    })?;
+    if sink.send(WsMessage::Text(init)).await.is_err() {
+        return Ok(());
+    }
+    let mut ping = tokio::time::interval(PING_EVERY);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping.tick().await;
+    loop {
+        tokio::select! {
+            msg = tokio::time::timeout(IDLE_TIMEOUT, stream.next()) => {
+                let msg = match msg {
+                    Err(_) => bail!("the console stopped responding"),
+                    Ok(None) | Ok(Some(Err(_))) => return Ok(()),
+                    Ok(Some(Ok(m))) => m,
+                };
+                match msg {
+                    WsMessage::Text(text) => {
+                        if let Ok(req) = serde_json::from_str::<Request>(&text) {
+                            let res = match req.call {
+                                Call::AppInfo => Ok(info.clone()),
+                                Call::Ping => Ok(Value::Null),
+                                _ => Err(Problem::failed("relay server is not configured")),
+                            };
+                            if let Some(id) = req.id {
+                                let (ok, err) = match res {
+                                    Ok(v) => (Some(v), None),
+                                    Err(e) => (None, Some(e)),
+                                };
+                                let reply = serde_json::to_string(&Out::Reply { id, ok, err })?;
+                                if sink.send(WsMessage::Text(reply)).await.is_err() {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                    WsMessage::Close => return Ok(()),
+                    WsMessage::Binary(_) | WsMessage::Ping => {}
+                }
+            }
+            _ = ping.tick() => {
+                if sink.send(WsMessage::Ping).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
 struct Console {
     svc: Arc<ControllerService>,
     /// 控制台这边复制的文件：被控端来取时问控制台

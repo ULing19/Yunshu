@@ -652,6 +652,9 @@ struct AppInfo {
     server: String,
     server_fp: String,
     pinned: bool,
+    configured: bool,
+    servers: Vec<config::ServerProfile>,
+    active_server: String,
     hostname: String,
     lang: Lang,
     /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
@@ -660,15 +663,118 @@ struct AppInfo {
 
 fn app_info() -> AppInfo {
     let (server, server_fp) = config::server_config();
+    let (servers, active_server) = config::server_profiles();
     AppInfo {
         version: config::VERSION,
         server,
         server_fp,
         pinned: config::pinned(),
+        configured: config::is_configured(),
+        servers,
+        active_server,
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ParsedInvite {
+    addr: String,
+    fp: String,
+    name: Option<String>,
+    uri: String,
+}
+
+/// 解析 `airhand://server?...` 配置码或纯 `host:port`（复用 airhand-link 唯一解析器）
+#[tauri::command]
+fn parse_server_invite(input: String) -> Result<ParsedInvite, Problem> {
+    let inv = airhand_link::invite::ServerInvite::parse(&input)
+        .map_err(|e| Problem::failed(e.to_string()))?;
+    let uri = inv.to_uri();
+    Ok(ParsedInvite {
+        addr: inv.addr,
+        fp: inv.fp,
+        name: inv.name,
+        uri,
+    })
+}
+
+/// 构造标准 `airhand://server?...` 配置码
+#[tauri::command]
+fn format_server_invite(
+    addr: String,
+    fp: String,
+    name: Option<String>,
+) -> Result<String, Problem> {
+    let inv = airhand_link::invite::ServerInvite::new(&addr, &fp, name.as_deref())
+        .map_err(|e| Problem::failed(e.to_string()))?;
+    Ok(inv.to_uri())
+}
+
+/// 将配置码渲染为内联 SVG 二维码（本地生成，零外部网络请求）
+#[tauri::command]
+fn render_invite_qr_svg(uri: String) -> Result<String, Problem> {
+    use qrcode::render::svg;
+    let code = qrcode::QrCode::new(uri.as_bytes()).map_err(Problem::failed)?;
+    let image = code
+        .render::<svg::Color>()
+        .min_dimensions(200, 200)
+        .dark_color(svg::Color("#111827"))
+        .light_color(svg::Color("#ffffff"))
+        .quiet_zone(true)
+        .build();
+    Ok(image)
+}
+
+/// 保存多服务器配置列表与当前激活节点（整表幂等写入 config.toml，并热重连被控端与控制台）
+#[tauri::command]
+async fn save_servers(
+    state: tauri::State<'_, AppState>,
+    servers: Vec<config::ServerProfile>,
+    active_server: String,
+) -> Result<AppInfo, Problem> {
+    let (norm_servers, norm_active) = config::apply_servers_in_memory(&servers, &active_server)
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        let sent = {
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) if connected => {
+                    link.send(winsvc::ipc::ToAgent::SaveServers {
+                        servers: norm_servers.clone(),
+                        active_server: norm_active.clone(),
+                    });
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !sent {
+            return Err(Problem::failed(
+                "the Airhand service isn't reachable from this session",
+            ));
+        }
+        state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+        return Ok(app_info());
+    }
+
+    let s = norm_servers.clone();
+    let a = norm_active.clone();
+    tauri::async_runtime::spawn_blocking(move || config::save_servers(&s, &a))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+
+    if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
+        h.reload_server();
+    }
+    state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+    Ok(app_info())
 }
 
 /// 修改中转服务器地址与证书指纹：校验后写入 config.toml，并立即热重连被控端与控制台（无需重启）
@@ -969,7 +1075,33 @@ async fn apply_webdav_result(
         let _ = devices_save(state.clone(), devs.clone()).await;
     }
     if let Some(srv) = &res.applied_server {
-        if !srv.server.trim().is_empty() {
+        if !srv.servers.is_empty() {
+            let (mut merged, local_active) = config::server_profiles();
+            for remote in &srv.servers {
+                let Ok(addr) = airhand_link::invite::normalize_addr(&remote.addr) else {
+                    continue;
+                };
+                let fp = airhand_link::invite::normalize_fingerprint(&remote.fp).unwrap_or_default();
+                let name = airhand_link::invite::sanitize_name(&remote.name)
+                    .unwrap_or_else(|| addr.clone());
+                if let Some(existing) = merged.iter_mut().find(|p| p.addr == addr) {
+                    existing.name = name;
+                    if !fp.is_empty() {
+                        existing.fp = fp;
+                    }
+                } else {
+                    merged.push(config::ServerProfile { name, addr, fp });
+                }
+            }
+            let next_active = if !srv.active_server.trim().is_empty() {
+                srv.active_server.clone()
+            } else if !srv.server.trim().is_empty() {
+                srv.server.clone()
+            } else {
+                local_active
+            };
+            let _ = save_servers(state.clone(), merged, next_active).await;
+        } else if !srv.server.trim().is_empty() {
             let _ = save_server(state.clone(), srv.server.clone(), srv.fingerprint.clone()).await;
         }
     }
@@ -1186,6 +1318,10 @@ pub fn run() {
             devices_load,
             devices_save,
             save_server,
+            save_servers,
+            parse_server_invite,
+            format_server_invite,
+            render_invite_qr_svg,
             take_open_server_panel,
             update_status,
             update_check,
