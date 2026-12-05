@@ -700,6 +700,9 @@ private fun PhoneSessionControls(
     }
 
     if (menu) {
+        val menuAlpha = (settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f)
+        val panelAlpha = (0.35f + menuAlpha * 0.63f).coerceIn(0.45f, 0.98f)
+        val scrimAlpha = (menuAlpha * 0.52f).coerceIn(0.12f, 0.52f)
         if (settings.sessionMenuStyle == SessionMenuStyle.FLOATING) {
             BackHandler {
                 if (page != Page.MAIN) page = Page.MAIN else menu = false
@@ -707,7 +710,7 @@ private fun PhoneSessionControls(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = scrimAlpha))
                     .clickable(
                         indication = null,
                         interactionSource = remember { MutableInteractionSource() },
@@ -718,8 +721,8 @@ private fun PhoneSessionControls(
             ) {
                 Surface(
                     shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.95f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = panelAlpha),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                     shadowElevation = 18.dp,
                     modifier = Modifier
                         .widthIn(max = 460.dp)
@@ -739,8 +742,8 @@ private fun PhoneSessionControls(
                 onDismissRequest = { menu = false },
                 sheetState = sheet,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                scrimColor = Color.Black.copy(alpha = 0.56f),
+                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = panelAlpha),
+                scrimColor = Color.Black.copy(alpha = scrimAlpha),
                 dragHandle = {
                     BottomSheetDefaults.DragHandle(
                         width = 38.dp,
@@ -1016,7 +1019,8 @@ private fun MenuHandle(
     val baseOpacity = (opacityPct.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f)
     val handleAlpha by animateFloatAsState(
         targetValue = when {
-            drag != null || quickBarOpen -> 1f
+            drag != null -> 1f
+            quickBarOpen -> (baseOpacity + 0.12f).coerceAtMost(1f)
             isDocked -> (baseOpacity * 0.65f).coerceAtLeast(0.22f)
             else -> baseOpacity
         },

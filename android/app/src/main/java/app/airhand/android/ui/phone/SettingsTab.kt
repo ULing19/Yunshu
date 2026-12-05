@@ -332,17 +332,11 @@ fun SettingsTab(
                     ) { v ->
                         app.updateSettings { it.copy(floatingHandleAutoHide = v) }
                     }
-                    SliderSetting(
-                        icon = Icons.Outlined.Tune,
-                        title = stringResource(R.string.floating_handle_opacity),
-                        desc = stringResource(R.string.floating_handle_opacity_desc),
-                        value = s.floatingHandleOpacity,
-                        min = Settings.FLOAT_OPACITY_MIN,
-                        max = Settings.FLOAT_OPACITY_MAX,
-                        step = Settings.FLOAT_OPACITY_STEP,
-                    ) { v ->
-                        app.updateSettings { it.copy(floatingHandleOpacity = v) }
-                    }
+                    Item(
+                        Icons.Outlined.Tune,
+                        stringResource(R.string.floating_handle_opacity),
+                        stringResource(R.string.percent, s.floatingHandleOpacity),
+                    ) { dialog = "floatOpacity" }
                     Item(
                         Icons.Outlined.Smartphone,
                         stringResource(R.string.session_menu_style),
@@ -1160,6 +1154,18 @@ fun SettingsTab(
             onConfirm = {
                 dialog = null
                 app.forgetPaired()
+            },
+        )
+        "floatOpacity" -> PercentSliderDialog(
+            title = stringResource(R.string.floating_handle_opacity),
+            initial = s.floatingHandleOpacity,
+            min = Settings.FLOAT_OPACITY_MIN,
+            max = Settings.FLOAT_OPACITY_MAX,
+            step = Settings.FLOAT_OPACITY_STEP,
+            onDismiss = { dialog = null },
+            onSave = { p ->
+                dialog = null
+                app.updateSettings { it.copy(floatingHandleOpacity = p) }
             },
         )
         "menuStyle" -> ChoiceDialog(

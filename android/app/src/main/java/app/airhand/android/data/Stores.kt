@@ -460,16 +460,7 @@ data class SavedDevice(
     val autoUnlock: Boolean = false,
     /** 注入 PIN / 登录密码后若仍未解锁则自动按一次 Enter 提交（Windows Hello 数字 PIN 自动提交时会自动跳过） */
     val unlockAutoSubmit: Boolean = true,
-    /** 远控悬浮菜单展开风格：底部抽屉（默认）/ 可上下滚动的悬浮面板 */
-enum class SessionMenuStyle(val id: String) {
-    SHEET("sheet"), FLOATING("floating");
-
-    companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SHEET
-    }
-}
-
-/** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
+    /** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
     val unlockMethod: UnlockMethod = UnlockMethod.AUTO,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
