@@ -300,11 +300,13 @@ fun TransferTab(
                                         Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
                                     } else {
                                         liveSession.sendClipboard(clip)
-                                        TransferHistory.recordText(
-                                            text = clip,
+                                        TransferHistory.record(
+                                            kind = TransferHistory.Kind.TEXT,
                                             outgoing = true,
+                                            title = ctx.getString(R.string.transfer_hist_clipboard),
+                                            preview = clip.replace('\n', ' ').take(120),
                                             source = TransferHistory.Source.REMOTE,
-                                            fromClipboard = true,
+                                            fullText = clip,
                                         )
                                         Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
                                     }
@@ -337,11 +339,14 @@ fun TransferTab(
                                     val msg = textDraft.trim()
                                     if (msg.isNotEmpty()) {
                                         liveSession.sendClipboard(msg)
-                                        TransferHistory.recordText(
-                                            text = msg,
+                                        val isUrl = TransferHistory.isPureUrl(msg)
+                                        TransferHistory.record(
+                                            kind = TransferHistory.Kind.TEXT,
                                             outgoing = true,
+                                            title = ctx.getString(if (isUrl) R.string.transfer_hist_url else R.string.transfer_hist_text),
+                                            preview = msg.replace('\n', ' ').take(120),
                                             source = TransferHistory.Source.REMOTE,
-                                            fromClipboard = false,
+                                            fullText = msg,
                                         )
                                         textDraft = ""
                                         Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
