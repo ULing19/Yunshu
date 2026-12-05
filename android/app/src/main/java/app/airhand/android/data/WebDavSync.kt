@@ -420,6 +420,8 @@ object WebDavSync {
             .put("keyRemaps", JSONArray(s.keyRemaps.map { it.toJson() }))
             .put("threeFingerDrag", s.threeFingerDrag)
             .put("pinchRemoteZoom", s.pinchRemoteZoom)
+            .put("twoFingerSwipeNav", s.twoFingerSwipeNav)
+            .put("dualEdgePin", s.dualEdgePin)
             .put("trackpadSensitivity", s.trackpadSensitivity)
             .put("externalPointerToRemote", s.externalPointerToRemote)
             .put("externalKeyboardToRemote", s.externalKeyboardToRemote)
@@ -718,6 +720,8 @@ object WebDavSync {
                     keyRemaps = remaps,
                     threeFingerDrag = android.optBoolean("threeFingerDrag", next.threeFingerDrag),
                     pinchRemoteZoom = android.optBoolean("pinchRemoteZoom", next.pinchRemoteZoom),
+                    twoFingerSwipeNav = android.optBoolean("twoFingerSwipeNav", next.twoFingerSwipeNav),
+                    dualEdgePin = android.optBoolean("dualEdgePin", next.dualEdgePin),
                     trackpadSensitivity = android.optInt("trackpadSensitivity", next.trackpadSensitivity)
                         .takeIf { it in Settings.TRACKPAD_SENS_MIN..Settings.TRACKPAD_SENS_MAX } ?: next.trackpadSensitivity,
                     externalPointerToRemote = android.optBoolean("externalPointerToRemote", next.externalPointerToRemote),

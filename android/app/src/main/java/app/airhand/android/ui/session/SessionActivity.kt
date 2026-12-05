@@ -286,7 +286,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             if (screenPinState() == ActivityManager.LOCK_TASK_MODE_NONE) {
                 startLockTask()
                 screenPinnedByUs = true
-            } else if (screenPinnedByUs) {
+            } else {
                 stopLockTask()
                 screenPinnedByUs = false
             }
@@ -368,6 +368,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onWheel(dx: Int, dy: Int) {
         session?.wheel(dx, dy)
+    }
+
+    override fun onToggleScreenPin() {
+        toggleScreenPin()
     }
 
 }

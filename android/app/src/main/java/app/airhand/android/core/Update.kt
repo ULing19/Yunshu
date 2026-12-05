@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -150,7 +151,11 @@ sealed interface UpdateState {
     data class Downloading(override val release: UpdateRelease, val received: Long, val total: Long) : UpdateState
 
     /** 已交给系统。带确认界面时，由前台 Activity 打开 */
-    data class Installing(override val release: UpdateRelease, val confirmation: Intent? = null) : UpdateState
+    data class Installing(
+        override val release: UpdateRelease,
+        val confirmation: Intent? = null,
+        val externalInstaller: Boolean = false,
+    ) : UpdateState
     data class Failed(val problem: UpdateProblem, override val release: UpdateRelease?) : UpdateState
 
     /** 找到了的新版本 */
@@ -225,6 +230,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
     val state: StateFlow<UpdateState> = _state.asStateFlow()
     private var sessionId: Int? = null
     private var confirmationOpened = false
+    private var stagedFile: File? = null
 
     /** 上次自动检查的时间（[SystemClock.elapsedRealtime]），0 是还没查过 */
     @Volatile private var lastAuto = 0L
@@ -354,6 +360,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
                 _state.value = UpdateState.Failed(problem, release)
                 return@launch
             }
+            stagedFile = file
             _state.value = UpdateState.Installing(release)
             confirmationOpened = false
             try {
@@ -366,6 +373,15 @@ class Updater(context: Context, private val settings: SettingsStore) {
                     sessionId = null
                     withContext(Dispatchers.IO) { abandon(id) }
                 }
+                if (e is SecurityException && hasInstallPermission() && file.isFile) {
+                    val fallback = runCatching { fallbackViewInstall(file) }.getOrNull()
+                    if (fallback != null) {
+                        _state.value = UpdateState.Installing(release, confirmation = fallback, externalInstaller = true)
+                        return@launch
+                    }
+                }
+                stagedFile?.delete()
+                stagedFile = null
                 _state.value = UpdateState.Failed(UpdateProblem.Install(e.message ?: e.toString()), release)
             }
         }
@@ -497,7 +513,6 @@ class Updater(context: Context, private val settings: SettingsStore) {
                     s.fsync(out)
                 }
             }
-            file.delete()
             return id
         } catch (e: Exception) {
             abandon(id)
@@ -519,15 +534,37 @@ class Updater(context: Context, private val settings: SettingsStore) {
         runCatching { app.packageManager.packageInstaller.abandonSession(id) }
     }
 
+    private fun fallbackViewInstall(file: File): Intent {
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.dropprovider", file)
+        return Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
     private fun openInstallConfirmation(context: Context, installing: UpdateState.Installing) {
         val intent = installing.confirmation ?: return
         if (_state.value !== installing) return
         runCatching { context.startActivity(Intent(intent)) }
             .onSuccess {
                 confirmationOpened = true
-                _state.value = installing.copy(confirmation = null)
+                _state.value = if (installing.externalInstaller) {
+                    // 外部系统安装器（ACTION_VIEW）没有结果回调：确认安装会重启新版本，取消则回到可重试状态
+                    UpdateState.Available(installing.release)
+                } else {
+                    installing.copy(confirmation = null)
+                }
             }
-            .onFailure { Log.w(TAG, "can't open the system install confirmation", it) }
+            .onFailure {
+                Log.w(TAG, "can't open the system install confirmation", it)
+                if (installing.externalInstaller) {
+                    stagedFile?.delete()
+                    stagedFile = null
+                    _state.value = UpdateState.Failed(
+                        UpdateProblem.Install(it.message ?: it.toString()),
+                        installing.release,
+                    )
+                }
+            }
     }
 
     /** 系统的安装结果（[InstallReceiver]） */
@@ -541,9 +578,31 @@ class Updater(context: Context, private val settings: SettingsStore) {
         sessionId = null
         when (status) {
             // 一般收不到：装好的时候本进程已经被系统结束了
-            PackageInstaller.STATUS_SUCCESS -> _state.value = UpdateState.UpToDate
+            PackageInstaller.STATUS_SUCCESS -> {
+                stagedFile?.delete()
+                stagedFile = null
+                _state.value = UpdateState.UpToDate
+            }
             else -> {
                 Log.w(TAG, "installing the update failed: $status $message")
+                // HyperOS / MIUI 开启系统优化时会直接以 INSTALL_FAILED_ABORTED: Permission denied 拒绝 PackageInstaller 会话，
+                // 回退到 FileProvider + ACTION_VIEW 调起系统标准 APK 安装界面
+                val blockedBySystem = !confirmationOpened && (
+                    status == PackageInstaller.STATUS_FAILURE_ABORTED ||
+                        status == PackageInstaller.STATUS_FAILURE_BLOCKED ||
+                        message?.contains("Permission denied", ignoreCase = true) == true
+                    )
+                val fallbackFile = stagedFile?.takeIf { blockedBySystem && hasInstallPermission() && it.isFile }
+                if (fallbackFile != null) {
+                    val fallback = runCatching { fallbackViewInstall(fallbackFile) }.getOrNull()
+                    if (fallback != null) {
+                        Log.w(TAG, "falling back to ACTION_VIEW installer after PackageInstaller status=$status")
+                        _state.value = installing.copy(confirmation = fallback, externalInstaller = true)
+                        return
+                    }
+                }
+                stagedFile?.delete()
+                stagedFile = null
                 val problem = when {
                     !hasInstallPermission() -> UpdateProblem.InstallPermissionRequired
                     status == PackageInstaller.STATUS_FAILURE_ABORTED && confirmationOpened -> UpdateProblem.Declined

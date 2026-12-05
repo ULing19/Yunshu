@@ -541,8 +541,14 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     Toggle(Icons.Outlined.PanTool, stringResource(R.string.three_finger_drag), stringResource(R.string.three_finger_drag_desc), s.threeFingerDrag) { v ->
                         app.updateSettings { it.copy(threeFingerDrag = v) }
                     }
+                    Toggle(Icons.Outlined.Gesture, stringResource(R.string.two_finger_swipe_nav), stringResource(R.string.two_finger_swipe_nav_desc), s.twoFingerSwipeNav) { v ->
+                        app.updateSettings { it.copy(twoFingerSwipeNav = v) }
+                    }
                     Toggle(Icons.Outlined.ZoomIn, stringResource(R.string.pinch_remote_zoom), stringResource(R.string.pinch_remote_zoom_desc), s.pinchRemoteZoom) { v ->
                         app.updateSettings { it.copy(pinchRemoteZoom = v) }
+                    }
+                    Toggle(Icons.Outlined.Lock, stringResource(R.string.dual_edge_pin), stringResource(R.string.dual_edge_pin_desc), s.dualEdgePin) { v ->
+                        app.updateSettings { it.copy(dualEdgePin = v) }
                     }
                     SectionTitle(stringResource(R.string.scroll_section_mouse))
                     Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }

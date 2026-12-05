@@ -631,6 +631,10 @@
     <string name="three_finger_drag_desc">macOS-style drag with 3 fingers and 300ms relay window; turn off for 3-finger swipe gestures</string>
     <string name="pinch_remote_zoom">Pinch zooms remote content</string>
     <string name="pinch_remote_zoom_desc">Send Ctrl + wheel to zoom apps on the host; turn off to zoom the local viewport</string>
+    <string name="two_finger_swipe_nav">Two-finger horizontal swipe navigation</string>
+    <string name="two_finger_swipe_nav_desc">Swipe left/right with 2 fingers to go Forward/Back like macOS; turn off for horizontal scrolling</string>
+    <string name="dual_edge_pin">Long-press both edges to pin session</string>
+    <string name="dual_edge_pin_desc">Hold both left and right screen edges simultaneously to toggle Android screen pinning</string>
     <string name="g_three_drag">3-finger drag</string>
     <string name="g_three_drag_desc">Hold left button and drag (with 300ms relay)</string>
     <string name="g_four_swipe">4-finger swipe</string>

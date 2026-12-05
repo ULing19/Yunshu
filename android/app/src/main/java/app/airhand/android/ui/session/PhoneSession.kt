@@ -283,8 +283,22 @@ private fun PhoneSessionControls(
     LaunchedEffect(settings.touchScrollSpeed, settings.touchScrollFling) {
         view.setTouchScroll(settings.touchScrollSpeed, settings.touchScrollFling)
     }
-    LaunchedEffect(settings.threeFingerDrag, settings.pinchRemoteZoom, settings.trackpadSensitivity, os) {
-        view.setTrackpad(settings.threeFingerDrag, settings.pinchRemoteZoom, settings.trackpadSensitivity, os == OsKind.MAC)
+    LaunchedEffect(
+        settings.threeFingerDrag,
+        settings.pinchRemoteZoom,
+        settings.trackpadSensitivity,
+        settings.twoFingerSwipeNav,
+        settings.dualEdgePin,
+        os,
+    ) {
+        view.setTrackpad(
+            settings.threeFingerDrag,
+            settings.pinchRemoteZoom,
+            settings.trackpadSensitivity,
+            os == OsKind.MAC,
+            settings.twoFingerSwipeNav,
+            settings.dualEdgePin,
+        )
     }
     LaunchedEffect(settings.externalPointerToRemote) {
         view.externalPointerToRemote = settings.externalPointerToRemote
@@ -1439,6 +1453,11 @@ private fun MouseTouchCategoryPage(
         stringResource(R.string.screen_pin_desc),
         onPinScreen,
     )
+    ToggleRow(
+        title = stringResource(R.string.dual_edge_pin),
+        desc = stringResource(R.string.dual_edge_pin_desc),
+        checked = settings.dualEdgePin,
+    ) { v -> onUpdate { it.copy(dualEdgePin = v) } }
     PercentSliderRow(
         label = stringResource(R.string.trackpad_sensitivity),
         value = settings.trackpadSensitivity,
@@ -1451,6 +1470,11 @@ private fun MouseTouchCategoryPage(
         desc = stringResource(R.string.three_finger_drag_desc),
         checked = settings.threeFingerDrag,
     ) { v -> onUpdate { it.copy(threeFingerDrag = v) } }
+    ToggleRow(
+        title = stringResource(R.string.two_finger_swipe_nav),
+        desc = stringResource(R.string.two_finger_swipe_nav_desc),
+        checked = settings.twoFingerSwipeNav,
+    ) { v -> onUpdate { it.copy(twoFingerSwipeNav = v) } }
     ToggleRow(
         title = stringResource(R.string.pinch_remote_zoom),
         desc = stringResource(R.string.pinch_remote_zoom_desc),

@@ -71,6 +71,9 @@ class Gestures(
             for (c in codes) key(c, true)
             for (c in codes.asReversed()) key(c, false)
         }
+
+        /** 同时长按左右屏幕边缘触发开关固定会话 */
+        fun toggleScreenPin() {}
     }
 
     interface Timers {
@@ -114,6 +117,12 @@ class Gestures(
 
     /** 触控板双指捏合缩放远端内容（true = Ctrl + 精密滚轮；false = 缩放本地画面） */
     var pinchRemoteZoom = false
+
+    /** 触控板双指左右轻扫前进/后退（true = 类 macOS 导航快捷键；false = 水平滚轮） */
+    var twoFingerSwipeNav = true
+
+    /** 同时长按左右屏幕边缘开关固定会话 */
+    var dualEdgePinEnabled = false
 
     /** 被控端是否为 macOS（用于三/四指系统手势快捷键选择） */
     var hostIsMac = false
@@ -169,6 +178,17 @@ class Gestures(
     private var twoId1 = -1
     private val palmRejectedIds = HashSet<Int>()
 
+    // 左右双边同时长按开关固定会话
+    private var dualEdgePending = false
+    private var dualEdgeFired = false
+    private var dualEdgeId0 = -1
+    private var dualEdgeId1 = -1
+    private var dualEdgeStart0X = 0f
+    private var dualEdgeStart0Y = 0f
+    private var dualEdgeStart1X = 0f
+    private var dualEdgeStart1Y = 0f
+    private var dualEdgeTimer: Any? = null
+
     // 触控板物理速度 EMA 平滑 & 亚像素残差累加
     private var emaVelMmS = 0f
     private var emaInitialized = false
@@ -214,6 +234,7 @@ class Gestures(
     private var scrollLock = 0 // 0 未锁 1 纵轴锁 2 横轴锁
     private var scrollCumX = 0f
     private var scrollCumY = 0f
+    private var twoSwipeNavFired = false
     private var remotePinchMod: String? = null
     private var remotePinchAcc = 0f
     private var maxFingers = 0
@@ -243,7 +264,25 @@ class Gestures(
         return x < margin || x > viewWidth - margin
     }
 
+    private fun isDualEdgePair(ps: List<P>): Boolean {
+        if (!dualEdgePinEnabled || mode == Mode.MULTITOUCH || turning || viewWidth <= 0f || ps.size != 2) return false
+        val zone = min(DUAL_EDGE_ZONE_DP * density, viewWidth * 0.16f)
+        val a = ps[0].x
+        val b = ps[1].x
+        return (a <= zone && b >= viewWidth - zone) || (b <= zone && a >= viewWidth - zone)
+    }
+
+    private fun cancelDualEdge() {
+        timers.cancel(dualEdgeTimer)
+        dualEdgeTimer = null
+        dualEdgePending = false
+        dualEdgeFired = false
+        dualEdgeId0 = -1
+        dualEdgeId1 = -1
+    }
+
     fun down(p: P, t: Long) {
+        cancelDualEdge()
         palmRejectedIds.clear()
         if (isEdgePalm(p.x)) {
             palmRejectedIds.add(p.id)
@@ -285,6 +324,7 @@ class Gestures(
         threeDragActive = false
         threeSwipeFired = false
         fourSwipeFired = false
+        twoSwipeNavFired = false
 
         // 若正处于三指拖移 300ms 接力窗口：暂不立刻松开左键，等待看是三指接力还是单指轻点即松
         if (dragRelay) {
@@ -361,6 +401,40 @@ class Gestures(
     fun pointerDown(p: P, ps: List<P>, t: Long) {
         if (mode == Mode.MULTITOUCH) {
             touchDown(p)
+            return
+        }
+        if (dualEdgePending) {
+            cancelDualEdge()
+            kind = Kind.DONE
+            return
+        }
+        if (!gestureLocked && !dragging && !dragRelay && (kind == Kind.NONE || (kind == Kind.ONE && !moved)) && isDualEdgePair(ps)) {
+            timers.cancel(longTimer)
+            longTimer = null
+            if (pendingDown) {
+                pendingDown = false
+                timers.cancel(downTimer)
+                downTimer = null
+            }
+            palmRejectedIds.clear()
+            kind = Kind.DONE
+            gestureLocked = true
+            dualEdgePending = true
+            dualEdgeFired = false
+            dualEdgeId0 = ps[0].id
+            dualEdgeStart0X = ps[0].x
+            dualEdgeStart0Y = ps[0].y
+            dualEdgeId1 = ps[1].id
+            dualEdgeStart1X = ps[1].x
+            dualEdgeStart1Y = ps[1].y
+            dualEdgeTimer = timers.after(DUAL_EDGE_HOLD_MS) {
+                dualEdgeTimer = null
+                if (dualEdgePending && !dualEdgeFired) {
+                    dualEdgeFired = true
+                    out.haptic()
+                    out.toggleScreenPin()
+                }
+            }
             return
         }
         if (isEdgePalm(p.x)) {
@@ -450,6 +524,7 @@ class Gestures(
             scrollLock = 0
             scrollCumX = 0f
             scrollCumY = 0f
+            twoSwipeNavFired = false
             remotePinchAcc = 0f
             wheelAccX = 0f; wheelAccY = 0f
             velX = 0f; velY = 0f
@@ -458,6 +533,20 @@ class Gestures(
     }
 
     fun move(ps: List<P>, t: Long) {
+        if (dualEdgePending) {
+            if (!dualEdgeFired) {
+                val tol = max(slop * 2.5f, DUAL_EDGE_MOVE_TOL_DP * density)
+                val p0 = ps.firstOrNull { it.id == dualEdgeId0 }
+                val p1 = ps.firstOrNull { it.id == dualEdgeId1 }
+                if (p0 == null || p1 == null ||
+                    hypot(p0.x - dualEdgeStart0X, p0.y - dualEdgeStart0Y) > tol ||
+                    hypot(p1.x - dualEdgeStart1X, p1.y - dualEdgeStart1Y) > tol
+                ) {
+                    cancelDualEdge()
+                }
+            }
+            return
+        }
         if (mode == Mode.MULTITOUCH) {
             for (p in ps) {
                 val id = touchIds[p.id] ?: continue
@@ -612,6 +701,8 @@ class Gestures(
                 twoKind = 1
                 twoMoved = true
                 gestureLocked = true
+                scrollCumX = twoLastCx - twoStartCx
+                scrollCumY = twoLastCy - twoStartCy
                 if (dragRelay) finishDragRelay(emitUp = true)
             }
         }
@@ -626,22 +717,45 @@ class Gestures(
                 val ax = abs(scrollCumX)
                 val ay = abs(scrollCumY)
                 if (scrollLock == 0 && hypot(ax, ay) >= slop) {
+                    val horizTan = if (mode == Mode.TRACKPAD && twoFingerSwipeNav) TAN_22 else TAN_15
                     if (ax <= ay * TAN_15) scrollLock = 1
-                    else if (ay <= ax * TAN_15) scrollLock = 2
+                    else if (ay <= ax * horizTan) scrollLock = 2
                 } else if (scrollLock == 1 && ax > 12f * density && ax > ay * TAN_30) {
                     scrollLock = 0
                 } else if (scrollLock == 2 && ay > 12f * density && ay > ax * TAN_30) {
                     scrollLock = 0
                 }
-                val effDx = if (scrollLock == 1) 0f else dx
-                val effDy = if (scrollLock == 2) 0f else dy
+                if (mode == Mode.TRACKPAD && twoFingerSwipeNav && scrollLock == 2) {
+                    if (!twoSwipeNavFired) {
+                        val totalDx = cx - twoStartCx
+                        val totalDy = cy - twoStartCy
+                        if (abs(totalDx) >= TWO_SWIPE_NAV_DP * density && abs(totalDx) >= abs(totalDy) * 2f) {
+                            twoSwipeNavFired = true
+                            wheelAccX = 0f
+                            wheelAccY = 0f
+                            velX = 0f
+                            velY = 0f
+                            out.haptic()
+                            // 类 macOS 双指左右轻扫：右滑后退，左滑前进
+                            val codes = if (totalDx > 0f) {
+                                if (hostIsMac) listOf("MetaLeft", "BracketLeft") else listOf("AltLeft", "ArrowLeft")
+                            } else {
+                                if (hostIsMac) listOf("MetaLeft", "BracketRight") else listOf("AltLeft", "ArrowRight")
+                            }
+                            out.chord(codes)
+                        }
+                    }
+                } else if (!twoSwipeNavFired) {
+                    val effDx = if (scrollLock == 1) 0f else dx
+                    val effDy = if (scrollLock == 2) 0f else dy
 
-                val scale = wheelScale()
-                wheelAccY += effDy * scale
-                wheelAccX -= effDx * scale
-                flushWheel()
-                velX = 0.55f * velX + 0.45f * (effDx / dt)
-                velY = 0.55f * velY + 0.45f * (effDy / dt)
+                    val scale = wheelScale()
+                    wheelAccY += effDy * scale
+                    wheelAccX -= effDx * scale
+                    flushWheel()
+                    velX = 0.55f * velX + 0.45f * (effDx / dt)
+                    velY = 0.55f * velY + 0.45f * (effDy / dt)
+                }
             }
             2 -> {
                 if (mode == Mode.TRACKPAD && pinchRemoteZoom) {
@@ -791,6 +905,14 @@ class Gestures(
 
     /** 一个手指（`p`）抬起，还剩 `remaining` 个 */
     fun pointerUp(p: P, remaining: Int, t: Long) {
+        if (dualEdgePending) {
+            cancelDualEdge()
+            if (remaining <= 0) {
+                gestureLocked = false
+                kind = Kind.NONE
+            }
+            return
+        }
         if (mode == Mode.MULTITOUCH) {
             touchUp(p, UP)
             return
@@ -822,7 +944,7 @@ class Gestures(
                         out.toRemote(twoStartCx, twoStartCy)?.let { setCursor(it.first, it.second) }
                     }
                     if (mode != Mode.PASSTHROUGH) click(RIGHT)
-                } else if (twoKind == 1) {
+                } else if (twoKind == 1 && !twoSwipeNavFired) {
                     startFling(t)
                 }
                 gestureLocked = false
@@ -846,6 +968,7 @@ class Gestures(
     }
 
     fun up(p: P, t: Long) {
+        cancelDualEdge()
         if (palmRejectedIds.remove(p.id) && kind == Kind.NONE) {
             palmRejectedIds.clear()
             return
@@ -920,6 +1043,7 @@ class Gestures(
     }
 
     fun cancel() {
+        cancelDualEdge()
         stopFling()
         releaseRemotePinchCtrl()
         finishDragRelay(emitUp = false)
@@ -1075,7 +1199,12 @@ class Gestures(
         private const val FLING_MIN_DP = 0.45f
         private const val FLING_STOP_DP = 0.04f
         private const val SWIPE_THRESHOLD_DP = 18f
+        private const val TWO_SWIPE_NAV_DP = 40f
+        private const val DUAL_EDGE_ZONE_DP = 48f
+        private const val DUAL_EDGE_MOVE_TOL_DP = 14f
+        const val DUAL_EDGE_HOLD_MS = 650L
         private const val TAN_15 = 0.2679492f
+        private const val TAN_22 = 0.4040262f
         private const val TAN_30 = 0.57735026f
         private const val LN_2 = 0.6931472f
         private const val REMOTE_PINCH_WHEEL_PER_OCTAVE = 360f

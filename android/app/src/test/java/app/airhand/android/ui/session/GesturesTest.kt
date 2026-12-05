@@ -51,6 +51,10 @@ class GesturesTest {
         override fun chord(codes: List<String>) {
             log += "chord ${codes.joinToString("+")}"
         }
+
+        override fun toggleScreenPin() {
+            log += "togglePin"
+        }
     }
 
     class FakeTimers : Gestures.Timers {
@@ -747,5 +751,70 @@ class GesturesTest {
             assertTrue("gain[${samples[i]}] (${gains[i]}) >= gain[${samples[i - 1]}] (${gains[i - 1]})", gains[i] >= gains[i - 1])
         }
         assertTrue(gains.first() >= 0.42f && gains.last() <= 3.60f)
+    }
+
+    @Test
+    fun twoFingerHorizontalSwipeNavigatesLikeMacAndFallsBackWhenDisabled() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.twoFingerSwipeNav = true
+        g.hostIsMac = true
+
+        // 模拟 120Hz 多帧渐进右滑（含轻微 18° 倾角）-> macOS 后退且不漏出水平滚轮
+        g.down(p(300f, 200f, 0), 0)
+        g.pointerDown(p(360f, 200f, 1), listOf(p(300f, 200f, 0), p(360f, 200f, 1)), 10)
+        g.move(listOf(p(306f, 202f, 0), p(366f, 202f, 1)), 18)
+        g.move(listOf(p(314f, 204f, 0), p(374f, 204f, 1)), 26)
+        g.move(listOf(p(350f, 212f, 0), p(410f, 212f, 1)), 42)
+        g.pointerUp(p(410f, 212f, 1), 1, 50)
+        g.up(p(350f, 212f, 0), 60)
+        assertEquals(listOf("chord MetaLeft+BracketLeft"), log.filter { it.startsWith("chord") })
+        assertTrue("no horizontal wheel leaked: $log", log.none { it.startsWith("wheel") })
+
+        // 双指左滑 -> Windows 前进 (AltLeft+ArrowRight)
+        log.clear()
+        g.hostIsMac = false
+        g.down(p(400f, 200f, 0), 100)
+        g.pointerDown(p(460f, 200f, 1), listOf(p(400f, 200f, 0), p(460f, 200f, 1)), 110)
+        g.move(listOf(p(340f, 200f, 0), p(400f, 200f, 1)), 140)
+        g.pointerUp(p(400f, 200f, 1), 1, 150)
+        g.up(p(340f, 200f, 0), 160)
+        assertEquals(listOf("chord AltLeft+ArrowRight"), log.filter { it.startsWith("chord") })
+
+        // 关闭开关后恢复水平滚轮
+        log.clear()
+        g.twoFingerSwipeNav = false
+        g.down(p(300f, 200f, 0), 200)
+        g.pointerDown(p(360f, 200f, 1), listOf(p(300f, 200f, 0), p(360f, 200f, 1)), 210)
+        g.move(listOf(p(360f, 200f, 0), p(420f, 200f, 1)), 240)
+        g.pointerUp(p(420f, 200f, 1), 1, 250)
+        g.up(p(360f, 200f, 0), 260)
+        assertTrue("no nav chord when disabled", log.none { it.startsWith("chord") })
+        assertTrue("horizontal wheel emitted: $log", log.any { it.startsWith("wheel ") })
+    }
+
+    @Test
+    fun dualEdgeLongPressTogglesScreenPinWithoutLeakingInput() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.viewWidth = 1000f
+        g.dualEdgePinEnabled = true
+
+        // 左右边缘（含 16dp 掌缘防误触区内）同时按住 650ms -> 触发固定会话且不漏出任何点击
+        g.down(p(10f, 300f, 0), 0)
+        g.pointerDown(p(990f, 300f, 1), listOf(p(10f, 300f, 0), p(990f, 300f, 1)), 20)
+        timers.advance(Gestures.DUAL_EDGE_HOLD_MS)
+        g.pointerUp(p(990f, 300f, 1), 1, 700)
+        g.up(p(10f, 300f, 0), 710)
+        assertEquals(listOf("togglePin"), log.filter { it == "togglePin" })
+        assertTrue("no clicks or wheel leaked: $log", buttons().isEmpty() && log.none { it.startsWith("wheel") })
+
+        // 未到 650ms 提前松手不触发
+        log.clear()
+        g.down(p(20f, 300f, 0), 800)
+        g.pointerDown(p(980f, 300f, 1), listOf(p(20f, 300f, 0), p(980f, 300f, 1)), 810)
+        timers.advance(300L)
+        g.pointerUp(p(980f, 300f, 1), 1, 1110)
+        g.up(p(20f, 300f, 0), 1120)
+        timers.advance(500L)
+        assertTrue("early release must not toggle pin: $log", log.none { it == "togglePin" })
     }
 }

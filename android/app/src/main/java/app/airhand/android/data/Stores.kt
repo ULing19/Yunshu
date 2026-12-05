@@ -144,6 +144,10 @@ data class Settings(
     val threeFingerDrag: Boolean = true,
     /** 触控板模式双指捏合发送远端 Ctrl+滚轮缩放（关闭时缩放本地画面） */
     val pinchRemoteZoom: Boolean = false,
+    /** 触控板模式双指左右轻扫触发前进/后退（类 macOS，关闭时改为水平滚动） */
+    val twoFingerSwipeNav: Boolean = true,
+    /** 同时长按屏幕左右两侧边缘开关固定会话（Android 屏幕固定） */
+    val dualEdgePin: Boolean = false,
     /** 触控板指针灵敏度倍率：百分比，50..200 */
     val trackpadSensitivity: Int = 100,
     /** 启用 10-bit HDR10 串流（被控端 Windows 开启 HDR 且本机屏幕支持时生效） */
@@ -219,6 +223,8 @@ data class Settings(
         .put("autoPrivacy", autoPrivacy)
         .put("threeFingerDrag", threeFingerDrag)
         .put("pinchRemoteZoom", pinchRemoteZoom)
+        .put("twoFingerSwipeNav", twoFingerSwipeNav)
+        .put("dualEdgePin", dualEdgePin)
         .put("trackpadSensitivity", trackpadSensitivity)
         .put("hdr", hdr)
         .put("adaptiveResolution", adaptiveResolution)
@@ -299,6 +305,8 @@ data class Settings(
                 autoPrivacy = o.optBoolean("autoPrivacy", d.autoPrivacy),
                 threeFingerDrag = o.optBoolean("threeFingerDrag", d.threeFingerDrag),
                 pinchRemoteZoom = o.optBoolean("pinchRemoteZoom", d.pinchRemoteZoom),
+                twoFingerSwipeNav = o.optBoolean("twoFingerSwipeNav", d.twoFingerSwipeNav),
+                dualEdgePin = o.optBoolean("dualEdgePin", d.dualEdgePin),
                 trackpadSensitivity = o.optInt("trackpadSensitivity", d.trackpadSensitivity)
                     .takeIf { it in TRACKPAD_SENS_MIN..TRACKPAD_SENS_MAX } ?: d.trackpadSensitivity,
                 hdr = o.optBoolean("hdr", d.hdr),

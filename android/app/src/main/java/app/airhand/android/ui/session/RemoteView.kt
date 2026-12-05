@@ -71,6 +71,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         fun onMouseDelta(dx: Int, dy: Int) = onInput(listOf(Input.delta(dx, dy)), false)
         fun onMouseButton(button: String, down: Boolean) = onInput(listOf(Input.button(button, down)), true)
         fun onWheel(dx: Int, dy: Int) = onInput(listOf(Input.wheel(dx, dy)), false)
+        fun onToggleScreenPin() {}
         val isLive: Boolean
         val keyboard: KeyboardController
     }
@@ -180,6 +181,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
             override fun touch(id: Int, phase: String, nx: Float, ny: Float) =
                 host.onInput(listOf(Input.touch(id, phase, nx, ny)), phase != Gestures.MOVE)
+
+            override fun toggleScreenPin() = host.onToggleScreenPin()
         },
         timers = timers,
         slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
@@ -999,11 +1002,20 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         gestures.touchScrollFling = fling
     }
 
-    fun setTrackpad(threeFingerDrag: Boolean, pinchRemoteZoom: Boolean, sensitivityPercent: Int, hostIsMac: Boolean) {
+    fun setTrackpad(
+        threeFingerDrag: Boolean,
+        pinchRemoteZoom: Boolean,
+        sensitivityPercent: Int,
+        hostIsMac: Boolean,
+        twoFingerSwipeNav: Boolean = true,
+        dualEdgePin: Boolean = false,
+    ) {
         gestures.threeFingerDrag = threeFingerDrag
         gestures.pinchRemoteZoom = pinchRemoteZoom
         gestures.trackpadSensitivityPercent = sensitivityPercent
         gestures.hostIsMac = hostIsMac
+        gestures.twoFingerSwipeNav = twoFingerSwipeNav
+        gestures.dualEdgePinEnabled = dualEdgePin
     }
 
     private fun scroll(e: MotionEvent) {

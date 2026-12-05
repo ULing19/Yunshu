@@ -82,6 +82,8 @@ class SettingsTest {
         val def = Settings()
         assertTrue(def.threeFingerDrag)
         assertFalse(def.pinchRemoteZoom)
+        assertTrue(def.twoFingerSwipeNav)
+        assertFalse(def.dualEdgePin)
         assertEquals(100, def.trackpadSensitivity)
         assertFalse(def.hdr)
         val parsedEmpty = Settings.parse(JSONObject())
@@ -93,6 +95,8 @@ class SettingsTest {
         val custom = Settings(
             threeFingerDrag = false,
             pinchRemoteZoom = true,
+            twoFingerSwipeNav = false,
+            dualEdgePin = true,
             trackpadSensitivity = 140,
             hdr = true,
             adaptiveResolution = true,

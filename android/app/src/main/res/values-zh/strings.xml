@@ -624,6 +624,10 @@
     <string name="three_finger_drag_desc">类 macOS 三指拖动（带 300ms 接力窗口，单指轻点即松）；关闭后改为三指滑动切窗口</string>
     <string name="pinch_remote_zoom">双指捏合缩放远端内容</string>
     <string name="pinch_remote_zoom_desc">向对方发送 Ctrl + 精密滚轮缩放网页/文档；关闭时缩放本机画面</string>
+    <string name="two_finger_swipe_nav">双指左右滑前进 / 后退</string>
+    <string name="two_finger_swipe_nav_desc">类 macOS 双指右滑后退、左滑前进；关闭时改为水平滚动</string>
+    <string name="dual_edge_pin">长按两侧边缘开关固定会话</string>
+    <string name="dual_edge_pin_desc">同时长按屏幕左右两侧边缘即可固定或取消固定当前会话</string>
     <string name="g_three_drag">三指拖动</string>
     <string name="g_three_drag_desc">按住左键拖移（支持 300ms 接力）</string>
     <string name="g_four_swipe">四指滑动</string>
