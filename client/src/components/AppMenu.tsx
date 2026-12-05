@@ -29,7 +29,6 @@ import {
   IconCloudUpload,
   IconCopy,
   IconFileText,
-  IconGlobe,
   IconKeyboard,
   IconMonitor,
   IconQr,
@@ -206,14 +205,15 @@ function AppMenu({ onClose }: { onClose: () => void }) {
   return (
     <Popover className="app-menu" onClose={onClose}>
       <div className="am-head">
-        <Logo size={38} />
+        <Logo size={34} />
         <div className="am-head-text">
           <div className="am-name">Airhand</div>
           <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "—" })}</div>
         </div>
+        <LangSwitch />
       </div>
 
-      {/* 常用默认设置区：开箱即用，无复杂参数干扰 */}
+      {/* 本机状态与高频入口（精简清爽：已配对不重复展示配对码，直接提供本机二维码 / 文件快传 / 服务器入口） */}
       <div className="am-group">
         <div className="am-row">
           <span className="am-label am-label-icon">
@@ -224,29 +224,24 @@ function AppMenu({ onClose }: { onClose: () => void }) {
             {app?.hostname || t("common.thisComputer")}
           </span>
         </div>
-        <div className="am-row">
-          <span className="am-label am-label-icon">
-            <IconGlobe size={14} />
-            {t("menu.language")}
-          </span>
-          <LangSwitch />
-        </div>
-      </div>
-
-      {/* 与系统托盘同源的本机被控端状态与常用入口 */}
-      {!web && tray && (
-        <div className="am-group">
-          <div className="am-section-title">{t("tray.hostSection")}</div>
-          {tray.showsHost && tray.hostCode !== null && (
+        {!web && tray && tray.showsHost && tray.hostCode !== null && (
+          <div className="am-row">
+            <span className="am-label">{t("tray.hostCode")}</span>
+            <span className="am-code-wrap">
+              <code className="am-code">{formatHostCode(tray.hostCode)}</code>
+              <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
+            </span>
+          </div>
+        )}
+        {!web && tray && tray.showsHost && (
+          tray.pairingLocked ? (
+            <div className="small am-err">{t("tray.pairingLocked")}</div>
+          ) : tray.paired > 0 ? (
             <div className="am-row">
-              <span className="am-label">{t("tray.hostCode")}</span>
-              <span className="am-code-wrap">
-                <code className="am-code">{formatHostCode(tray.hostCode)}</code>
-                <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
-              </span>
+              <span className="am-label">{t("tray.pairingCode")}</span>
+              <span className="am-value">{t("tray.pairedReady", { count: tray.paired })}</span>
             </div>
-          )}
-          {tray.showsHost && tray.pairing && (
+          ) : tray.pairing ? (
             <div className="am-row">
               <span className="am-label">{t("tray.pairingCode")}</span>
               <span className="am-code-wrap">
@@ -254,17 +249,38 @@ function AppMenu({ onClose }: { onClose: () => void }) {
                 <CopyButton text={tray.pairing} />
               </span>
             </div>
-          )}
-          {tray.showsHost && tray.pairingLocked && (
-            <div className="small am-err">{t("tray.pairingLocked")}</div>
-          )}
-          {tray.showsHost && tray.controllerCount > 0 && (
-            <div className="am-row">
-              <span className="am-label">{t("tray.controllers")}</span>
-              <span className="am-value">{t("tray.controllersCount", { count: tray.controllerCount })}</span>
-            </div>
-          )}
-          {tray.autostart !== null && (
+          ) : null
+        )}
+        {!web && tray && tray.showsHost && tray.controllerCount > 0 && (
+          <div className="am-row">
+            <span className="am-label">{t("tray.controllers")}</span>
+            <span className="am-value">{t("tray.controllersCount", { count: tray.controllerCount })}</span>
+          </div>
+        )}
+        {!web && tray && (
+          <div className="am-btn-row">
+            {tray.showsHost && tray.hostCode !== null && (
+              <button type="button" className="btn btn-sm" onClick={() => runTray("host_qr", true)}>
+                <IconQr size={13} />
+                <span>{t("qr.shareHostBtn")}</span>
+              </button>
+            )}
+            {floatEnabled && (
+              <button type="button" className="btn btn-sm" onClick={() => runTray("scandrop", true)}>
+                {t("tray.scandrop")}
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={() => runTray("server_settings", true)}>
+              {t("tray.serverSettings")}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 常用开关 */}
+      {!web && (tray?.autostart !== null || api.scandrop) && (
+        <div className="am-group">
+          {tray && tray.autostart !== null && (
             <label className="am-toggle-row">
               <span className="am-label">{t("tray.autostart")}</span>
               <input
@@ -288,43 +304,12 @@ function AppMenu({ onClose }: { onClose: () => void }) {
               />
             </label>
           )}
-          <div className="am-btn-row">
-            {floatEnabled && (
-              <button type="button" className="btn btn-sm" onClick={() => runTray("scandrop", true)}>
-                {t("tray.scandrop")}
-              </button>
-            )}
-            <button type="button" className="btn btn-sm" onClick={() => runTray("server_settings", true)}>
-              {t("tray.serverSettings")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 安全白名单配置文本分享（导出 / 导入） */}
-      {!web && api.shareConfig && (
-        <div className="am-actions">
-          <button
-            className={`am-item ${shareOpen ? "open" : ""}`}
-            aria-expanded={shareOpen}
-            onClick={() => setShareOpen((v) => !v)}
-          >
-            <span className="am-item-icon">
-              <IconCopy size={16} />
-            </span>
-            <span className="am-item-text">
-              {t("shareCfg.title")}
-              <span className="muted small block">{t("shareCfg.subtitle")}</span>
-            </span>
-            <IconChevron size={15} className="am-chevron" />
-          </button>
-          {shareOpen && <ShareConfigPanel />}
         </div>
       )}
 
       <UpdateGroup />
 
-      {/* 专业设置区（默认折叠）：进阶托盘动作、配置文件路径、WebDAV 云同步与快捷键 */}
+      {/* 进阶与同步区（默认折叠：将配置分享、WebDAV 云同步、被控端低频项、配置文件与快捷键统一收拢，消除顶层杂乱） */}
       {!web && (
         <div className="am-actions">
           <button
@@ -344,6 +329,25 @@ function AppMenu({ onClose }: { onClose: () => void }) {
 
           {proOpen && (
             <div className="am-pro-body">
+              {api.shareConfig && (
+                <>
+                  <button
+                    className={`am-item ${shareOpen ? "open" : ""}`}
+                    aria-expanded={shareOpen}
+                    onClick={() => setShareOpen((v) => !v)}
+                  >
+                    <span className="am-item-icon">
+                      <IconCopy size={16} />
+                    </span>
+                    <span className="am-item-text">
+                      {t("shareCfg.title")}
+                      <span className="muted small block">{t("shareCfg.subtitle")}</span>
+                    </span>
+                    <IconChevron size={15} className="am-chevron" />
+                  </button>
+                  {shareOpen && <ShareConfigPanel />}
+                </>
+              )}
               {app?.configPath && (
                 <div className="am-row am-stack" title={t("menu.configHint")}>
                   <div className="am-row-line">

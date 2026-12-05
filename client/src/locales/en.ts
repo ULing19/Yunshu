@@ -563,6 +563,9 @@ const en: Record<MsgKey, Msg> = {
   "scandrop.floatTitle": "File-transfer floating window",
   "scandrop.floatHint": "Independent desktop floating window for drag-and-drop file/text/clipboard transfer",
   "scandrop.openFloat": "Open floating window",
+  "tray.pairedReady": "{count} device(s) paired",
+  "session.openScanDrop": "Open file-transfer floating window",
+  "session.openScanDropHint": "Drag & drop files, images, or text with your phone",
 };
 
 export default en;

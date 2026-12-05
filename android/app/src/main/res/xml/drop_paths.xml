@@ -2,4 +2,6 @@
 <paths>
     <cache-path name="airhand_drop" path="airhand_drop/" />
     <cache-path name="airhand_update" path="update/" />
+    <external-files-path name="airhand_downloads" path="Download/Airhand/" />
+    <files-path name="airhand_internal_downloads" path="Airhand/" />
 </paths>

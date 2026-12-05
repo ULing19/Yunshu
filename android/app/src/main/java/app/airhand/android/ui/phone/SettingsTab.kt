@@ -137,6 +137,7 @@ import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Preset
 import app.airhand.android.core.QrInvite
+import app.airhand.android.core.TransferHistory
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
@@ -165,28 +166,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 一级设置分类（与会话悬浮窗的分类完全对齐） */
+/** 一级设置分类（精简规整为 5 大清晰分组，零冗余且不丢失任何功能） */
 private enum class SettingsCategory {
-    VIDEO,
-    AUDIO,
-    MOUSE_TOUCH,
-    KEYBOARD,
-    ON_SCREEN_KEYS,
-    DROP,
-    CLOUD_SYNC,
-    NETWORK_DEVICE,
+    CONNECTION,
+    DISPLAY_AUDIO,
+    INPUT,
+    TRANSFER_SYNC,
     ABOUT,
 }
 
-/** "设置"页：一级分类导航 + 二级详情页，所有设置保存在应用私有目录里 */
+/** "设置"页：5 大清晰分类导航 + 二级详情页，所有设置保存在应用私有目录里 */
 @Composable
-fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
+fun SettingsTab(
+    modifier: Modifier,
+    snackbar: SnackbarHostState,
+    onScannedInvite: (AirhandInvite) -> String? = { null },
+) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s by app.settings.flow.collectAsState()
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
+    val transferHistory by TransferHistory.items.collectAsState()
     val host by HostState.flow.collectAsState()
     val paired = app.pairing.flow.collectAsState().value?.paired?.size ?: 0
     val crashes by CrashLog.summary.collectAsState()
@@ -197,12 +199,12 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     var webdavProfiles by remember { mutableStateOf<List<WebDavSync.ProfileSummary>>(emptyList()) }
     var webdavBackups by remember { mutableStateOf<List<WebDavSync.BackupEntry>>(emptyList()) }
     var webdavSelectedBackup by remember { mutableStateOf<String?>(null) }
-    var proTopExpanded by remember { mutableStateOf(false) }
+    var webdavExpanded by remember { mutableStateOf(false) }
     var proVideoExpanded by remember { mutableStateOf(false) }
     var proTouchExpanded by remember { mutableStateOf(false) }
     BackHandler(enabled = category != null) { category = null }
-    LaunchedEffect(category) {
-        if (category == SettingsCategory.CLOUD_SYNC && s.webdavUrl.isNotBlank() && webdavProfiles.isEmpty()) {
+    LaunchedEffect(category, webdavExpanded) {
+        if (category == SettingsCategory.TRANSFER_SYNC && webdavExpanded && s.webdavUrl.isNotBlank() && webdavProfiles.isEmpty()) {
             withContext(Dispatchers.IO) {
                 WebDavSync.ensureProfileId(app)
                 WebDavSync.testConnection(app.settings.value)
@@ -259,41 +261,30 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             )
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
-            val videoParts = buildList {
-                add(presetName(Preset.of(s.preset)))
-                add("${stringResource(R.string.auto_rotate)} ${if (s.autoRotate) onText else offText}")
-                if (s.autoPrivacy) add(stringResource(R.string.privacy_toggle))
-            }
-            CategoryRow(
-                Icons.Outlined.HighQuality,
-                stringResource(R.string.cat_video),
-                videoParts.joinToString(" · "),
-            ) { category = SettingsCategory.VIDEO }
-            CategoryRow(
-                Icons.AutoMirrored.Outlined.VolumeUp,
-                stringResource(R.string.cat_audio),
-                buildList {
-                    add("${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}")
-                    if (s.muteHostAudio) add(stringResource(R.string.mute_host_audio))
-                    if (s.avSync) add(stringResource(R.string.av_sync))
-                }.joinToString(" · "),
-            ) { category = SettingsCategory.AUDIO }
-            CategoryRow(
-                Icons.Outlined.Mouse,
-                stringResource(R.string.cat_mouse_touch),
-                "${touchModeName(s.touchMode)} · ${stringResource(R.string.percent, s.wheelSpeed)} / ${stringResource(R.string.percent, s.touchScrollSpeed)}",
-            ) { category = SettingsCategory.MOUSE_TOUCH }
             CategoryRow(
                 Icons.Outlined.Dns,
-                stringResource(R.string.cat_network_device),
-                "${s.server} · ${Messages.server(ctx, server)}",
-            ) { category = SettingsCategory.NETWORK_DEVICE }
+                stringResource(R.string.cat_connection),
+                "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}",
+            ) { category = SettingsCategory.CONNECTION }
             CategoryRow(
-                Icons.Outlined.Share,
-                stringResource(R.string.share_cfg_title),
-                stringResource(R.string.share_cfg_desc),
-            ) { dialog = "shareConfig" }
-            // 有崩溃日志时写在这里：首页提示"意外退出过"时点"查看"转到这一页
+                Icons.Outlined.HighQuality,
+                stringResource(R.string.cat_display_audio),
+                "${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}",
+            ) { category = SettingsCategory.DISPLAY_AUDIO }
+            CategoryRow(
+                Icons.Outlined.Mouse,
+                stringResource(R.string.cat_input_keys),
+                "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} ${if (s.autoShowKeyboard) onText else offText}",
+            ) { category = SettingsCategory.INPUT }
+            CategoryRow(
+                Icons.Outlined.CloudSync,
+                stringResource(R.string.cat_transfer_sync),
+                buildList {
+                    if (s.scandropUrl.isNotBlank()) add("ScanDrop")
+                    if (s.webdavUrl.isNotBlank()) add("WebDAV")
+                    if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
+                }.joinToString(" · "),
+            ) { category = SettingsCategory.TRANSFER_SYNC }
             CategoryRow(
                 Icons.Outlined.Info,
                 stringResource(R.string.cat_about_data),
@@ -305,49 +296,13 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
                 },
             ) { category = SettingsCategory.ABOUT }
-
-            ProSectionHeader(
-                expanded = proTopExpanded,
-                onToggle = { proTopExpanded = !proTopExpanded },
-            )
-            if (proTopExpanded) {
-                CategoryRow(
-                    Icons.Outlined.Keyboard,
-                    stringResource(R.string.cat_keyboard),
-                    "${stringResource(R.string.auto_show_keyboard)} ${if (s.autoShowKeyboard) onText else offText} · ${stringResource(R.string.key_remap_count, s.keyRemaps.size)}",
-                ) { category = SettingsCategory.KEYBOARD }
-                CategoryRow(
-                    Icons.Outlined.SportsEsports,
-                    stringResource(R.string.cat_on_screen_keys),
-                    "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
-                ) { category = SettingsCategory.ON_SCREEN_KEYS }
-                CategoryRow(
-                    Icons.Outlined.PhotoCamera,
-                    stringResource(R.string.cat_drop),
-                    "${stringResource(R.string.drop_original_quality)} ${if (s.dropOriginalQuality) onText else offText} · ${stringResource(R.string.drop_auto_paste)} ${if (s.dropAutoPaste) onText else offText}",
-                ) { category = SettingsCategory.DROP }
-                CategoryRow(
-                    Icons.Outlined.CloudSync,
-                    stringResource(R.string.cat_cloud_sync),
-                    if (s.webdavUrl.isBlank()) {
-                        stringResource(R.string.webdav_not_configured)
-                    } else {
-                        val last = if (s.webdavLastSyncAt > 0L) Messages.ago(ctx, s.webdavLastSyncAt) else stringResource(R.string.webdav_never_synced)
-                        stringResource(R.string.webdav_configured_summary, if (s.webdavAutoSync) onText else offText, last)
-                    },
-                ) { category = SettingsCategory.CLOUD_SYNC }
-            }
         } else {
             val title = stringResource(
                 when (current) {
-                    SettingsCategory.VIDEO -> R.string.cat_video
-                    SettingsCategory.AUDIO -> R.string.cat_audio
-                    SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
-                    SettingsCategory.KEYBOARD -> R.string.cat_keyboard
-                    SettingsCategory.ON_SCREEN_KEYS -> R.string.cat_on_screen_keys
-                    SettingsCategory.DROP -> R.string.cat_drop
-                    SettingsCategory.CLOUD_SYNC -> R.string.cat_cloud_sync
-                    SettingsCategory.NETWORK_DEVICE -> R.string.cat_network_device
+                    SettingsCategory.CONNECTION -> R.string.cat_connection
+                    SettingsCategory.DISPLAY_AUDIO -> R.string.cat_display_audio
+                    SettingsCategory.INPUT -> R.string.cat_input_keys
+                    SettingsCategory.TRANSFER_SYNC -> R.string.cat_transfer_sync
                     SettingsCategory.ABOUT -> R.string.cat_about_data
                 },
             )
@@ -362,7 +317,8 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             }
 
             when (current) {
-                SettingsCategory.VIDEO -> {
+                SettingsCategory.DISPLAY_AUDIO -> {
+                    SectionTitle(stringResource(R.string.cat_video))
                     Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
                     Toggle(Icons.Outlined.ScreenRotation, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                         app.updateSettings { it.copy(autoRotate = v) }
@@ -383,6 +339,16 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     ) { v ->
                         app.updateSettings { it.copy(tabletAutoPip = v) }
                     }
+                    SectionTitle(stringResource(R.string.cat_audio))
+                    Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
+                        app.updateSettings { it.copy(audio = v) }
+                    }
+                    Toggle(Icons.AutoMirrored.Outlined.VolumeOff, stringResource(R.string.mute_host_audio), stringResource(R.string.mute_host_audio_desc), s.muteHostAudio) { v ->
+                        app.updateSettings { it.copy(muteHostAudio = v) }
+                    }
+                    Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
+                        app.updateSettings { it.copy(avSync = v) }
+                    }
                     ProSectionHeader(
                         expanded = proVideoExpanded,
                         onToggle = { proVideoExpanded = !proVideoExpanded },
@@ -402,18 +368,8 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         }
                     }
                 }
-                SettingsCategory.AUDIO -> {
-                    Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
-                        app.updateSettings { it.copy(audio = v) }
-                    }
-                    Toggle(Icons.AutoMirrored.Outlined.VolumeOff, stringResource(R.string.mute_host_audio), stringResource(R.string.mute_host_audio_desc), s.muteHostAudio) { v ->
-                        app.updateSettings { it.copy(muteHostAudio = v) }
-                    }
-                    Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
-                        app.updateSettings { it.copy(avSync = v) }
-                    }
-                }
-                SettingsCategory.DROP -> {
+                SettingsCategory.TRANSFER_SYNC -> {
+                    SectionTitle(stringResource(R.string.cat_drop))
                     Toggle(
                         Icons.Outlined.PhotoCamera,
                         stringResource(R.string.transfer_float_menu),
@@ -467,8 +423,29 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         Icons.Outlined.QrCodeScanner,
                         stringResource(R.string.qr_scandrop_import),
                     ) { dialog = "scandropQrImport" }
-                }
-                SettingsCategory.CLOUD_SYNC -> {
+
+                    SectionTitle(stringResource(R.string.share_cfg_title))
+                    Item(
+                        Icons.Outlined.Share,
+                        stringResource(R.string.share_cfg_title),
+                        stringResource(R.string.share_cfg_desc),
+                    ) { dialog = "shareConfig" }
+
+                    SectionTitle(stringResource(R.string.cat_cloud_sync))
+                    val onText = stringResource(R.string.on)
+                    val offText = stringResource(R.string.off)
+                    val davSummary = if (s.webdavUrl.isBlank()) {
+                        stringResource(R.string.webdav_not_configured)
+                    } else {
+                        val last = if (s.webdavLastSyncAt > 0L) Messages.ago(ctx, s.webdavLastSyncAt) else stringResource(R.string.webdav_never_synced)
+                        stringResource(R.string.webdav_configured_summary, if (s.webdavAutoSync) onText else offText, last)
+                    }
+                    Item(
+                        if (webdavExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        stringResource(R.string.cat_cloud_sync),
+                        davSummary,
+                    ) { webdavExpanded = !webdavExpanded }
+                    if (webdavExpanded) {
                     SectionTitle(stringResource(R.string.webdav_section_server))
                     Item(
                         Icons.Outlined.Link,
@@ -665,29 +642,55 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                             }
                         }
                     }
+                    }
                 }
-                SettingsCategory.MOUSE_TOUCH -> {
+                SettingsCategory.INPUT -> {
+                    SectionTitle(stringResource(R.string.cat_mouse_touch))
                     Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
                     Item(Icons.Outlined.Speed, stringResource(R.string.trackpad_sensitivity), stringResource(R.string.percent, s.trackpadSensitivity)) { dialog = "trackpadSensitivity" }
                     Item(Icons.Outlined.TouchApp, stringResource(R.string.touch_scroll_speed), stringResource(R.string.percent, s.touchScrollSpeed)) { dialog = "touchScrollSpeed" }
                     Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }
+
+                    SectionTitle(stringResource(R.string.cat_keyboard))
+                    Toggle(
+                        Icons.Outlined.KeyboardAlt,
+                        stringResource(R.string.auto_show_keyboard),
+                        stringResource(R.string.auto_show_keyboard_desc),
+                        s.autoShowKeyboard,
+                    ) { v ->
+                        app.updateSettings { it.copy(autoShowKeyboard = v) }
+                    }
+                    Toggle(
+                        Icons.Outlined.Keyboard,
+                        stringResource(R.string.external_keyboard_to_remote),
+                        stringResource(
+                            if (s.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
+                            else R.string.external_keyboard_to_remote_off,
+                        ),
+                        s.externalKeyboardToRemote,
+                    ) { v ->
+                        app.updateSettings { it.copy(externalKeyboardToRemote = v) }
+                    }
+                    Toggle(
+                        Icons.Outlined.Mouse,
+                        stringResource(R.string.external_pointer_to_remote),
+                        stringResource(
+                            if (s.externalPointerToRemote) R.string.external_pointer_to_remote_on
+                            else R.string.external_pointer_to_remote_off,
+                        ),
+                        s.externalPointerToRemote,
+                    ) { v ->
+                        app.updateSettings { it.copy(externalPointerToRemote = v) }
+                    }
+                    Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
+                        app.updateSettings { it.copy(navKeys = v) }
+                    }
 
                     ProSectionHeader(
                         expanded = proTouchExpanded,
                         onToggle = { proTouchExpanded = !proTouchExpanded },
                     )
                     if (proTouchExpanded) {
-                        Toggle(
-                            Icons.Outlined.Mouse,
-                            stringResource(R.string.external_pointer_to_remote),
-                            stringResource(
-                                if (s.externalPointerToRemote) R.string.external_pointer_to_remote_on
-                                else R.string.external_pointer_to_remote_off,
-                            ),
-                            s.externalPointerToRemote,
-                        ) { v ->
-                            app.updateSettings { it.copy(externalPointerToRemote = v) }
-                        }
                         Toggle(Icons.Outlined.NearMe, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
                             app.updateSettings { it.copy(localCursor = v) }
                         }
@@ -716,47 +719,15 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         Toggle(Icons.Outlined.SwipeVertical, stringResource(R.string.touch_scroll_fling), stringResource(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
                             app.updateSettings { it.copy(touchScrollFling = v) }
                         }
+                        SectionTitle(stringResource(R.string.key_remap_section))
+                        KeyRemapSection(
+                            settings = s,
+                            onUpdate = { app.updateSettings(it) },
+                            horizontalPadding = 20,
+                        )
                     }
                 }
-                SettingsCategory.KEYBOARD -> {
-                    Toggle(
-                        Icons.Outlined.KeyboardAlt,
-                        stringResource(R.string.auto_show_keyboard),
-                        stringResource(R.string.auto_show_keyboard_desc),
-                        s.autoShowKeyboard,
-                    ) { v ->
-                        app.updateSettings { it.copy(autoShowKeyboard = v) }
-                    }
-                    Toggle(
-                        Icons.Outlined.Keyboard,
-                        stringResource(R.string.external_keyboard_to_remote),
-                        stringResource(
-                            if (s.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
-                            else R.string.external_keyboard_to_remote_off,
-                        ),
-                        s.externalKeyboardToRemote,
-                    ) { v ->
-                        app.updateSettings { it.copy(externalKeyboardToRemote = v) }
-                    }
-                    SectionTitle(stringResource(R.string.key_remap_section))
-                    KeyRemapSection(
-                        settings = s,
-                        onUpdate = { app.updateSettings(it) },
-                        horizontalPadding = 20,
-                    )
-                }
-                SettingsCategory.ON_SCREEN_KEYS -> {
-                    Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
-                        app.updateSettings { it.copy(navKeys = v) }
-                    }
-                    Text(
-                        stringResource(R.string.on_screen_keys_game_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
-                    )
-                }
-                SettingsCategory.NETWORK_DEVICE -> {
+                SettingsCategory.CONNECTION -> {
                     SectionTitle(stringResource(R.string.settings_server))
                     Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
                     val learned = s.learnedFp
@@ -803,6 +774,15 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 }
                 SettingsCategory.ABOUT -> {
                     SectionTitle(stringResource(R.string.settings_data))
+                    Item(
+                        Icons.Outlined.DeleteSweep,
+                        stringResource(R.string.settings_clear_transfer_history),
+                        stringResource(R.string.settings_clear_transfer_history_desc, transferHistory.size),
+                        enabled = transferHistory.isNotEmpty(),
+                    ) {
+                        TransferHistory.clear()
+                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.transfer_history_cleared)) }
+                    }
                     Item(
                         Icons.Outlined.DeleteSweep,
                         stringResource(R.string.clear_devices),
@@ -1033,15 +1013,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             onImport = { raw ->
                 val inv = QrInvite.parse(raw)
                 when (inv) {
-                    is AirhandInvite.ScanDropServer -> {
-                        app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = inv.url) }
-                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_imported)) }
-                        null
-                    }
-                    is AirhandInvite.ScanDropRoom -> {
-                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(inv.url))) }
-                        null
-                    }
+                    is AirhandInvite.ScanDropServer, is AirhandInvite.ScanDropRoom -> onScannedInvite(inv)
                     else -> ctx.getString(R.string.qr_invalid)
                 }
             },

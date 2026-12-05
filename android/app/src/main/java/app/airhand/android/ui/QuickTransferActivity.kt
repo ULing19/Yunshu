@@ -43,10 +43,15 @@ class QuickTransferActivity : ComponentActivity() {
         val app = AirhandApp.instance
         val liveSession = app.session.value?.takeIf { it.phase.value is RemoteSession.Phase.Live }
         val hostReady = HostService.canOfferFiles()
+        val dropReady = app.scandrop.canSend()
 
-        if (liveSession == null && !hostReady) {
+        if (liveSession == null && !hostReady && !dropReady) {
             Toast.makeText(this, R.string.transfer_no_active_session, Toast.LENGTH_SHORT).show()
-            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .putExtra(MainActivity.EXTRA_TAB, MainActivity.TAB_TRANSFER)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
             finish()
             return
         }
@@ -55,7 +60,7 @@ class QuickTransferActivity : ComponentActivity() {
             ACTION_PICK_FILES -> pickFiles.launch(arrayOf("*/*"))
             ACTION_PICK_IMAGES -> pickImages.launch("image/*")
             ACTION_SEND_CLIPBOARD -> {
-                if (liveSession == null) {
+                if (liveSession == null && !dropReady) {
                     Toast.makeText(this, R.string.transfer_no_active_session, Toast.LENGTH_SHORT).show()
                     finish()
                 } else {
@@ -72,20 +77,26 @@ class QuickTransferActivity : ComponentActivity() {
             pendingClipboard = false
             val app = AirhandApp.instance
             val session = app.session.value?.takeIf { it.phase.value is RemoteSession.Phase.Live }
+            val dropReady = app.scandrop.canSend()
             val text = app.clipboard.read()
-            if (session == null) {
+            if (session == null && !dropReady) {
                 Toast.makeText(this, R.string.transfer_no_active_session, Toast.LENGTH_SHORT).show()
             } else if (text.isNullOrEmpty()) {
                 Toast.makeText(this, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
-            } else {
+            } else if (session != null) {
                 session.sendClipboard(text)
                 TransferHistory.record(
                     kind = TransferHistory.Kind.TEXT,
                     outgoing = true,
                     title = getString(R.string.transfer_hist_clipboard),
-                    preview = text.take(100),
+                    preview = text.replace('\n', ' ').take(120),
+                    source = TransferHistory.Source.REMOTE,
+                    fullText = text,
                 )
                 Toast.makeText(this, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+            } else {
+                val ok = app.scandrop.sendText(text)
+                Toast.makeText(this, if (ok) R.string.clipboard_sent else R.string.clip_files_no_target, Toast.LENGTH_SHORT).show()
             }
             finish()
         }
@@ -102,6 +113,20 @@ class QuickTransferActivity : ComponentActivity() {
         val batchDir = if (uris.size > 1) {
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         } else null
+
+        if (session == null && !HostService.canOfferFiles() && app.scandrop.canSend()) {
+            app.scandrop.sendUris(applicationContext, uris) { sent ->
+                ioScope.launch(Dispatchers.Main) {
+                    Toast.makeText(
+                        applicationContext,
+                        if (sent > 0) R.string.drop_sent else R.string.clip_files_no_target,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    finish()
+                }
+            }
+            return
+        }
 
         ioScope.launch {
             val ok = if (session != null) {

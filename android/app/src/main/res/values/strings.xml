@@ -868,5 +868,53 @@
     <string name="qr_scanner_no_qr_in_image">No QR code found in the selected image</string>
     <string name="qr_scanner_camera_denied">Camera permission is needed to scan QR codes, or pick a QR screenshot from gallery</string>
     <string name="qr_scanner_grant_camera">Allow camera</string>
+
+    <!-- Native ScanDrop, Transfer tab & reorganized menus -->
+    <string name="tab_transfer">Transfer</string>
+    <string name="scandrop_invalid_key">Invalid ScanDrop encryption key</string>
+    <string name="scandrop_key_mismatch">End-to-end encryption key mismatch — please scan again</string>
+    <string name="scandrop_sending">Sending %1$s…</string>
+    <string name="scandrop_receiving">Receiving %1$s…</string>
+    <string name="scandrop_card_title">ScanDrop Direct Transfer</string>
+    <string name="scandrop_card_idle_desc">Scan the ScanDrop QR code on your computer to connect inside Airhand (server URL is saved automatically)</string>
+    <string name="scandrop_scan_join">Scan to connect</string>
+    <string name="scandrop_create_room">Create room</string>
+    <string name="scandrop_paste_link">Paste room or server link</string>
+    <string name="scandrop_status_connected">Connected · %1$s</string>
+    <string name="scandrop_status_waiting">Room %1$s · waiting for peer…</string>
+    <string name="scandrop_status_connecting">Connecting to relay…</string>
+    <string name="scandrop_room_qr_title">ScanDrop Room · %1$s</string>
+    <string name="scandrop_room_qr_subtitle">Scan with another device to join this end-to-end encrypted transfer room</string>
+    <string name="scandrop_joined_notice">Connected to ScanDrop room %1$s</string>
+    <string name="scandrop_share_room_qr">Share QR</string>
+    <string name="scandrop_disconnect">Disconnect</string>
+    <string name="transfer_hist_url">Link</string>
+    <string name="transfer_source_remote">Remote</string>
+    <string name="transfer_source_scandrop">ScanDrop</string>
+    <string name="transfer_tap_to_save">Tap to save &amp; open</string>
+    <string name="transfer_saved_in_downloads">Saved in Downloads/Airhand</string>
+    <string name="transfer_save_and_open">Save &amp; open</string>
+    <string name="transfer_saving">Saving…</string>
+    <string name="transfer_open">Open</string>
+    <string name="transfer_open_with">Open with</string>
+    <string name="transfer_open_downloads">Downloads folder</string>
+    <string name="transfer_open_link">Open link</string>
+    <string name="transfer_cannot_open">No app found to open this file</string>
+    <string name="transfer_offer_expired">File link expired (remote session changed)</string>
+    <string name="clip_files_saved_open">Saved to Downloads/Airhand · tap to open</string>
+    <string name="transfer_filter_all">All</string>
+    <string name="transfer_filter_in">Received</string>
+    <string name="transfer_filter_out">Sent</string>
+    <string name="transfer_history_empty">Files, images, and text transferred via ScanDrop or remote control appear here. Received files are saved in Downloads/Airhand.</string>
+    <string name="transfer_banner_received">Received: %1$s</string>
+    <string name="transfer_remote_ready">Remote session direct transfer · %1$s</string>
+    <string name="transfer_more_options">Transfer options</string>
+    <string name="cat_display_audio">Display &amp; audio</string>
+    <string name="cat_input_keys">Touch &amp; keyboard</string>
+    <string name="cat_transfer_sync">Transfer &amp; sync</string>
+    <string name="cat_help_info">Help &amp; info</string>
+    <string name="cat_connection">Connection &amp; device</string>
+    <string name="settings_clear_transfer_history">Clear transfer history</string>
+    <string name="settings_clear_transfer_history_desc">%1$d record(s) stored</string>
 </resources>
 

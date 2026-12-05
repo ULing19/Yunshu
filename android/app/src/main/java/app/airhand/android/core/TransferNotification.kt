@@ -36,6 +36,7 @@ object TransferNotification {
         val liveSession = session?.takeIf { it.phase.value is RemoteSession.Phase.Live }
         val host = HostState.flow.value
         val hostConnected = host.running && host.viewers.isNotEmpty()
+        val dropState = app.scandrop.state.value
 
         val title = context.getString(R.string.transfer_notif_title)
         val text = when {
@@ -44,13 +45,19 @@ object TransferNotification {
                 context.getString(R.string.transfer_notif_connected, target)
             }
             hostConnected -> context.getString(R.string.transfer_notif_host_connected, host.viewers.size)
+            dropState.connected -> context.getString(
+                R.string.transfer_notif_connected,
+                dropState.peerName ?: "ScanDrop",
+            )
             else -> context.getString(R.string.transfer_notif_idle)
         }
 
         val openAppIntent = PendingIntent.getActivity(
             context,
             100,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_TAB, MainActivity.TAB_TRANSFER)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 

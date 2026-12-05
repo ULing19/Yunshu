@@ -574,4 +574,7 @@ export default {
   "scandrop.floatTitle": "独立文件快传悬浮窗",
   "scandrop.floatHint": "开启桌面独立传文件悬浮窗，支持拖拽文件、文本与剪贴板互传",
   "scandrop.openFloat": "打开悬浮窗",
+  "tray.pairedReady": "已配对 {count} 台设备",
+  "session.openScanDrop": "打开文件快传悬浮窗",
+  "session.openScanDropHint": "拖拽任意文件、图片或文本与手机双向互传",
 } satisfies Record<string, Msg>;

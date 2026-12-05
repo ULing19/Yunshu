@@ -25,6 +25,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.TransferHistory
 import app.airhand.android.data.HostCode
 import app.airhand.android.data.Pairing
 import app.airhand.android.ui.MainActivity
@@ -219,7 +220,21 @@ class HostService : Service() {
                     audio = null
                 }
             }
-            "clipboard" -> app.clipboard.write(e.optString("text"))
+            "clipboard" -> {
+                val text = e.optString("text")
+                if (text.isNotEmpty()) {
+                    app.clipboard.write(text)
+                    val isUrl = TransferHistory.isPureUrl(text)
+                    TransferHistory.record(
+                        kind = TransferHistory.Kind.TEXT,
+                        outgoing = false,
+                        title = getString(if (isUrl) R.string.transfer_hist_url else R.string.transfer_hist_clipboard),
+                        preview = text.replace('\n', ' ').take(120),
+                        source = TransferHistory.Source.REMOTE,
+                        fullText = text,
+                    )
+                }
+            }
             // 控制端复制了文件：放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
             "clipboardFiles" -> e.optJSONArray("items")?.let { ClipFiles.apply(this, e.optLong("key"), it) }
             // 第一次连上服务器：记下它的证书指纹（不重新连接）

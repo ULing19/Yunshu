@@ -45,10 +45,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
@@ -126,6 +131,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
+import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.ExtendState
@@ -133,6 +139,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
+import app.airhand.android.core.TransferHistory
 import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.Settings
@@ -143,6 +150,7 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.phone.TransferRecordCard
 import app.airhand.android.ui.phone.WindowsUnlockDialog
 import app.airhand.android.ui.phone.presetDesc
 import app.airhand.android.ui.phone.presetName
@@ -172,7 +180,7 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
-private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, DROP, HELP }
+private enum class Page { MAIN, DISPLAY_AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, DROP, HELP }
 
 /**
  * 手机上的远程画面。
@@ -437,6 +445,28 @@ private fun PhoneSessionControls(
                         onConfigure = { unlockDialog = true },
                     )
                 }
+                val incomingFile by ClipFiles.incomingBanner.collectAsState()
+                incomingFile?.let { banner ->
+                    if (live && !covered) {
+                        IncomingFilePill(
+                            banner = banner,
+                            onAction = {
+                                when {
+                                    banner.savedUri != null -> {
+                                        ClipFiles.dismissIncomingBanner(banner.recordId)
+                                        if (!ClipFiles.openUri(ctx, banner.savedUri, banner.mimeType)) {
+                                            android.widget.Toast.makeText(ctx, R.string.transfer_cannot_open, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    banner.offerKey != null -> {
+                                        ClipFiles.save(ctx, banner.offerKey, banner.recordId, openAfter = true)
+                                    }
+                                }
+                            },
+                            onDismiss = { ClipFiles.dismissIncomingBanner(banner.recordId) },
+                        )
+                    }
+                }
             }
         }
 
@@ -543,7 +573,7 @@ private fun PhoneSessionControls(
                             confirmExit = true
                         },
                     )
-                    Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { page = Page.MAIN }) {
+                    Page.DISPLAY_AUDIO -> SubPage(stringResource(R.string.cat_display_audio), { page = Page.MAIN }) {
                         VideoCategoryPage(
                             session = session,
                             view = view,
@@ -552,8 +582,7 @@ private fun PhoneSessionControls(
                             onUpdate = { update -> app.updateSettings(update) },
                             onClose = { menu = false },
                         )
-                    }
-                    Page.AUDIO -> SubPage(stringResource(R.string.cat_audio), { page = Page.MAIN }) {
+                        MenuSection(stringResource(R.string.cat_audio))
                         AudioCategoryPage(session)
                     }
                     Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
@@ -617,7 +646,9 @@ private fun PhoneSessionControls(
                     Page.DROP -> SubPage(stringResource(R.string.cat_drop), { page = Page.MAIN }) {
                         DropCategoryPage(session)
                     }
-                    Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
+                    Page.HELP -> SubPage(stringResource(R.string.cat_help_info), { page = Page.MAIN }) {
+                        SessionInfoSection(session)
+                        MenuSection(stringResource(R.string.menu_help))
                         GestureHelp(gm)
                     }
                 }
@@ -718,6 +749,58 @@ private fun WindowsUnlockPill(
                         modifier = Modifier.size(16.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncomingFilePill(
+    banner: ClipFiles.IncomingBanner,
+    onAction: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                if (banner.savedUri != null) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.Download,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                stringResource(R.string.transfer_banner_received, banner.title),
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 170.dp),
+            )
+            TextButton(
+                onClick = onAction,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp),
+            ) {
+                Text(
+                    stringResource(if (banner.savedUri != null) R.string.transfer_open else R.string.transfer_save_and_open),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.close),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(15.dp),
+                )
             }
         }
     }
@@ -1031,12 +1114,9 @@ private fun MainMenu(
     val avSyncOn by session.avSyncOn.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     val hostOs by session.hostOs.collectAsState()
-    val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val extend by session.extendState.collectAsState()
-    val directDiag by session.directDiag.collectAsState()
     val app = AirhandApp.instance
-    val ctx = LocalContext.current
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -1048,41 +1128,15 @@ private fun MainMenu(
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
                 stats?.let { "${it.fps.roundToInt()} fps" },
                 stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
-                stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
-                // 画面走的路：收到画面之后才知道
                 stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
             )
             Text(
                 parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            // 安全码：对方显示的是同一个（电脑在托盘里，手机在"共享本机"页），不一样就是中间有人
-            safety?.let {
-                Text(
-                    stringResource(R.string.session_safety, it),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // P2P 实时穿透诊断：点击即可复制完整摘要，方便定位 NAT / IPv6 / 校园网防火墙问题
-            directDiag?.let { d ->
-                val summary = d.summary()
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable {
-                            app.clipboard.write(summary)
-                            android.widget.Toast.makeText(ctx, R.string.p2p_diag_copied, android.widget.Toast.LENGTH_SHORT).show()
-                        },
-                )
-            }
         }
         IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
     }
@@ -1112,23 +1166,32 @@ private fun MainMenu(
 
     HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
 
-    // 固定 6 个一级分类（2×3），与首页「设置」完全对齐，后续新增细分项不再膨胀主菜单
+    // 规整 2×3 网格（6 个清晰分类，无零散孤项）
     FlowRow(
         Modifier.padding(horizontal = 12.dp),
         maxItemsInEachRow = 3,
     ) {
         val cell = Modifier.weight(1f)
         val muteHostOn by session.muteHostAudioOn.collectAsState()
-        val showTransfer by app.settings.flow.collectAsState()
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || extend?.active == true) { onPage(Page.VIDEO) }
-        Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn || muteHostOn) && audioOn) { onPage(Page.AUDIO) }
+        val settings by app.settings.flow.collectAsState()
+        Action(
+            Icons.Outlined.HighQuality,
+            stringResource(R.string.cat_display_audio),
+            cell,
+            active = privacy?.active == true || extend?.active == true || ((avSyncOn || muteHostOn) && audioOn),
+        ) { onPage(Page.DISPLAY_AUDIO) }
+        if (settings.transferFloatMenu) {
+            Action(
+                Icons.Outlined.Description,
+                stringResource(R.string.cat_drop),
+                cell,
+                active = settings.transferNotificationPinned,
+            ) { onPage(Page.DROP) }
+        }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-        if (showTransfer.transferFloatMenu) {
-            Action(Icons.Outlined.Description, stringResource(R.string.cat_drop), cell, active = showTransfer.transferNotificationPinned) { onPage(Page.DROP) }
-        }
-        Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+        Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.cat_help_info), cell) { onPage(Page.HELP) }
     }
 }
 
@@ -2077,6 +2140,37 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
 }
 
 @Composable
+private fun SessionInfoSection(session: RemoteSession) {
+    val app = AirhandApp.instance
+    val ctx = LocalContext.current
+    val safety by session.safety.collectAsState()
+    val directDiag by session.directDiag.collectAsState()
+    Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        safety?.let {
+            Text(
+                stringResource(R.string.session_safety, it),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        directDiag?.let { d ->
+            val summary = d.summary()
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        app.clipboard.write(summary)
+                        android.widget.Toast.makeText(ctx, R.string.p2p_diag_copied, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun GestureHelp(mode: Gestures.Mode) {
     gestureList(mode).forEach { (g, a) ->
         Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
@@ -2272,6 +2366,7 @@ private fun DropCategoryPage(session: RemoteSession) {
     var burstMode by remember { mutableStateOf(false) }
     val burstUris = remember { mutableStateListOf<android.net.Uri>() }
     var textDraft by remember { mutableStateOf("") }
+    var optionsExpanded by remember { mutableStateOf(false) }
 
     fun sendUris(uris: List<android.net.Uri>, batchDir: String?, forceOriginal: Boolean = false) {
         if (uris.isEmpty()) return
@@ -2408,8 +2503,13 @@ private fun DropCategoryPage(session: RemoteSession) {
                         app.airhand.android.core.TransferHistory.record(
                             kind = app.airhand.android.core.TransferHistory.Kind.TEXT,
                             outgoing = true,
-                            title = ctx.getString(R.string.transfer_hist_text),
-                            preview = msg.take(100),
+                            title = ctx.getString(
+                                if (app.airhand.android.core.TransferHistory.isPureUrl(msg)) R.string.transfer_hist_url
+                                else R.string.transfer_hist_text,
+                            ),
+                            preview = msg.replace('\n', ' ').take(120),
+                            source = app.airhand.android.core.TransferHistory.Source.REMOTE,
+                            fullText = msg,
                         )
                         textDraft = ""
                         android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
@@ -2431,7 +2531,9 @@ private fun DropCategoryPage(session: RemoteSession) {
                         kind = app.airhand.android.core.TransferHistory.Kind.TEXT,
                         outgoing = true,
                         title = ctx.getString(R.string.transfer_hist_clipboard),
-                        preview = clip.take(100),
+                        preview = clip.replace('\n', ' ').take(120),
+                        source = app.airhand.android.core.TransferHistory.Source.REMOTE,
+                        fullText = clip,
                     )
                     android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
                 }
@@ -2443,19 +2545,29 @@ private fun DropCategoryPage(session: RemoteSession) {
             Text(stringResource(R.string.transfer_send_clipboard))
         }
 
-        // 传输记录（支持一键清理与单条删除）
-        if (history.isNotEmpty()) {
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        // 传输记录（支持一键保存/打开收到的文件、复制完整文本、打开下载目录与清理记录）
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.transfer_history_title, history.size),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = {
+                    if (!app.airhand.android.core.ClipFiles.openDownloadsFolder(ctx)) {
+                        android.widget.Toast.makeText(ctx, R.string.transfer_cannot_open, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.size(34.dp),
             ) {
-                Text(
-                    stringResource(R.string.transfer_history_title, history.size),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Icon(Icons.Outlined.FolderOpen, stringResource(R.string.transfer_open_downloads), Modifier.size(18.dp))
+            }
+            if (history.isNotEmpty()) {
                 TextButton(
                     onClick = {
                         app.airhand.android.core.TransferHistory.clear()
@@ -2465,70 +2577,68 @@ private fun DropCategoryPage(session: RemoteSession) {
                     Text(stringResource(R.string.transfer_history_clear), color = MaterialTheme.colorScheme.error)
                 }
             }
-            history.take(8).forEach { rec ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            stringResource(if (rec.outgoing) R.string.transfer_dir_out else R.string.transfer_dir_in),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (rec.outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(rec.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (rec.preview.isNotBlank() && rec.preview != rec.title) {
-                                Text(
-                                    rec.preview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { app.airhand.android.core.TransferHistory.remove(rec.id) },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(16.dp))
-                        }
-                    }
-                }
+        }
+        if (history.isEmpty()) {
+            Text(
+                stringResource(R.string.transfer_history_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+        } else {
+            history.take(12).forEach { rec ->
+                TransferRecordCard(rec)
             }
         }
 
+        // 折叠传输选项（保持远控传文件界面清爽）
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
-        ToggleRow(
-            title = stringResource(R.string.transfer_notif_pin),
-            desc = stringResource(R.string.transfer_notif_pin_desc),
-            checked = settings.transferNotificationPinned,
-        ) { v -> airhandApp.updateSettings { it.copy(transferNotificationPinned = v) } }
-        ToggleRow(
-            title = stringResource(R.string.drop_original_quality),
-            desc = stringResource(R.string.drop_original_quality_desc),
-            checked = originalQuality,
-        ) { v -> airhandApp.updateSettings { it.copy(dropOriginalQuality = v) } }
-        ToggleRow(
-            title = stringResource(R.string.drop_auto_paste),
-            desc = stringResource(R.string.drop_auto_paste_desc),
-            checked = autoPaste,
-        ) { v -> airhandApp.updateSettings { it.copy(dropAutoPaste = v) } }
-        OutlinedButton(
-            onClick = {
-                if (session.openScanDrop()) {
-                    android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { optionsExpanded = !optionsExpanded }
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.drop_open_scandrop))
+            Text(
+                stringResource(R.string.transfer_more_options),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (optionsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (optionsExpanded) {
+            ToggleRow(
+                title = stringResource(R.string.transfer_notif_pin),
+                desc = stringResource(R.string.transfer_notif_pin_desc),
+                checked = settings.transferNotificationPinned,
+            ) { v -> airhandApp.updateSettings { it.copy(transferNotificationPinned = v) } }
+            ToggleRow(
+                title = stringResource(R.string.drop_original_quality),
+                desc = stringResource(R.string.drop_original_quality_desc),
+                checked = originalQuality,
+            ) { v -> airhandApp.updateSettings { it.copy(dropOriginalQuality = v) } }
+            ToggleRow(
+                title = stringResource(R.string.drop_auto_paste),
+                desc = stringResource(R.string.drop_auto_paste_desc),
+                checked = autoPaste,
+            ) { v -> airhandApp.updateSettings { it.copy(dropAutoPaste = v) } }
+            OutlinedButton(
+                onClick = {
+                    if (session.openScanDrop()) {
+                        android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.drop_open_scandrop))
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 package app.airhand.android.core
 
+import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,10 +13,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.AtomicFile
 import android.util.Log
+import android.webkit.MimeTypeMap
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
 import app.airhand.android.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,58 +35,204 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-/** 传输记录（内存驻留，支持单条删除与一键清理记录） */
+/**
+ * 持久化传输记录（保存于 `filesDir/transfer_history.json`，覆盖 ScanDrop 与远程控制收发记录）：
+ * * 支持点击直接打开已保存文件、从远控按需拉取并保存打开、复制完整文本、打开链接、单条删除与一键清理。
+ */
 object TransferHistory {
+    private const val TAG = "TransferHistory"
+    private const val FILE_NAME = "transfer_history.json"
+    private const val MAX_ITEMS = 80
+
     enum class Kind { FILE, IMAGE, TEXT }
+    enum class Source { REMOTE, SCANDROP }
 
     data class Record(
         val id: Long,
         val kind: Kind,
+        val source: Source = Source.REMOTE,
         val outgoing: Boolean,
         val title: String,
         val preview: String,
+        val fullText: String? = null,
+        val savedUri: String? = null,
+        val mimeType: String? = null,
+        val sizeBytes: Long = 0L,
+        /** 远控发来的延迟拉取文件 offer key（仅当次会话存活，保存落盘后清零） */
+        val offerKey: Long? = null,
+        val saving: Boolean = false,
         val timestampMs: Long,
     )
 
-    private const val MAX_ITEMS = 30
     private val nextId = AtomicLong(1L)
     private val _items = MutableStateFlow<List<Record>>(emptyList())
     val items: StateFlow<List<Record>> = _items.asStateFlow()
 
+    @Volatile
+    private var storeFile: File? = null
+
     @Synchronized
-    fun record(kind: Kind, outgoing: Boolean, title: String, preview: String) {
+    fun init(context: Context) {
+        val f = File(context.applicationContext.filesDir, FILE_NAME)
+        storeFile = f
+        if (!f.exists()) return
+        val loaded = runCatching {
+            val raw = String(AtomicFile(f).readFully(), Charsets.UTF_8)
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                runCatching { parseRecord(arr.getJSONObject(i)) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+        if (loaded.isNotEmpty()) {
+            val maxId = loaded.maxOf { it.id }
+            nextId.set(maxOf(nextId.get(), maxId + 1L))
+            _items.value = loaded.take(MAX_ITEMS)
+        }
+    }
+
+    @Synchronized
+    fun record(
+        kind: Kind,
+        outgoing: Boolean,
+        title: String,
+        preview: String,
+        source: Source = Source.REMOTE,
+        fullText: String? = null,
+        savedUri: String? = null,
+        mimeType: String? = null,
+        sizeBytes: Long = 0L,
+        offerKey: Long? = null,
+    ): Long {
+        val id = nextId.getAndIncrement()
         val entry = Record(
-            id = nextId.getAndIncrement(),
+            id = id,
             kind = kind,
+            source = source,
             outgoing = outgoing,
             title = title,
             preview = preview,
+            fullText = fullText,
+            savedUri = savedUri,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            offerKey = offerKey,
+            saving = false,
             timestampMs = System.currentTimeMillis(),
         )
         _items.value = (listOf(entry) + _items.value).take(MAX_ITEMS)
+        persistLocked()
+        return id
     }
+
+    @Synchronized
+    fun update(id: Long, transform: (Record) -> Record) {
+        var changed = false
+        val next = _items.value.map { r ->
+            if (r.id == id) {
+                changed = true
+                transform(r)
+            } else {
+                r
+            }
+        }
+        if (changed) {
+            _items.value = next
+            persistLocked()
+        }
+    }
+
+    @Synchronized
+    fun findByOfferKey(offerKey: Long): Record? =
+        _items.value.firstOrNull { it.offerKey == offerKey }
 
     @Synchronized
     fun remove(id: Long) {
         _items.value = _items.value.filterNot { it.id == id }
+        persistLocked()
     }
 
     @Synchronized
     fun clear() {
         _items.value = emptyList()
+        persistLocked()
     }
+
+    fun isPureUrl(text: String?): Boolean {
+        val t = text?.trim().orEmpty()
+        return t.isNotEmpty() &&
+            !t.contains('\n') &&
+            !t.contains('\r') &&
+            t.none { it.isWhitespace() } &&
+            (t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true))
+    }
+
+    fun formatSize(bytes: Long): String = when {
+        bytes <= 0L -> ""
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    private fun persistLocked() {
+        val f = storeFile ?: return
+        val arr = JSONArray()
+        for (r in _items.value) {
+            arr.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("kind", r.kind.name)
+                    .put("source", r.source.name)
+                    .put("outgoing", r.outgoing)
+                    .put("title", r.title)
+                    .put("preview", r.preview)
+                    .put("fullText", r.fullText ?: JSONObject.NULL)
+                    .put("savedUri", r.savedUri ?: JSONObject.NULL)
+                    .put("mimeType", r.mimeType ?: JSONObject.NULL)
+                    .put("sizeBytes", r.sizeBytes)
+                    .put("timestampMs", r.timestampMs),
+            )
+        }
+        runCatching {
+            val af = AtomicFile(f)
+            val out = af.startWrite()
+            try {
+                out.write(arr.toString().toByteArray(Charsets.UTF_8))
+                af.finishWrite(out)
+            } catch (e: Exception) {
+                af.failWrite(out)
+                throw e
+            }
+        }.onFailure { Log.w(TAG, "can't persist transfer history", it) }
+    }
+
+    private fun parseRecord(o: JSONObject): Record = Record(
+        id = o.getLong("id"),
+        kind = runCatching { Kind.valueOf(o.optString("kind", "FILE")) }.getOrDefault(Kind.FILE),
+        source = runCatching { Source.valueOf(o.optString("source", "REMOTE")) }.getOrDefault(Source.REMOTE),
+        outgoing = o.optBoolean("outgoing", false),
+        title = o.optString("title", ""),
+        preview = o.optString("preview", ""),
+        fullText = o.optStringOrNull("fullText"),
+        savedUri = o.optStringOrNull("savedUri"),
+        mimeType = o.optStringOrNull("mimeType"),
+        sizeBytes = o.optLong("sizeBytes", 0L),
+        offerKey = null,
+        saving = false,
+        timestampMs = o.optLong("timestampMs", 0L),
+    )
 }
 
 /**
  * 剪贴板里的文件（见 Rust 端的 `airhand_link::files`、`android/native/src/files.rs`）：复制时只发清单，粘贴时才传。
  *
  * * 对方复制的文件（[apply]）：放进手机的剪贴板（content URI，[ClipFilesProvider] 提供：别的应用读的时候才经 Rust
- *   向对方取），再弹一条通知，可以"保存到下载"（文件夹也行；剪贴板里放不了文件夹，只能保存）；
- * * 手机上的文件：分享给 Airhand（[ShareFilesActivity]），公告给正在控制的电脑、正在控制本机的设备，
- *   它们粘贴时才来取（[offer]）。只有文件，分享菜单给不了文件夹。
+ *   向对方取），写入 [TransferHistory]，同时弹出通知和远控顶栏快捷条，一键"保存并打开"到 `下载/Airhand`；
+ * * 手机上的文件：通过远控悬浮菜单、通知栏或系统分享发给对方。
  */
 object ClipFiles {
     private const val TAG = "ClipFiles"
@@ -88,6 +241,34 @@ object ClipFiles {
     const val ACTION_SAVE = "app.airhand.android.SAVE_CLIP_FILES"
     const val EXTRA_KEY = "key"
     private const val CHUNK = 1 shl 20
+
+    /** 远控画面顶部可一键处理的最新收到文件提示 */
+    data class IncomingBanner(
+        val recordId: Long,
+        val title: String,
+        val offerKey: Long?,
+        val savedUri: String?,
+        val mimeType: String?,
+        val timestampMs: Long = System.currentTimeMillis(),
+    )
+
+    private val _incomingBanner = MutableStateFlow<IncomingBanner?>(null)
+    val incomingBanner: StateFlow<IncomingBanner?> = _incomingBanner.asStateFlow()
+
+    fun dismissIncomingBanner(recordId: Long? = null) {
+        val cur = _incomingBanner.value ?: return
+        if (recordId == null || cur.recordId == recordId) _incomingBanner.value = null
+    }
+
+    fun postIncomingBanner(
+        recordId: Long,
+        title: String,
+        offerKey: Long? = null,
+        savedUri: String? = null,
+        mimeType: String? = null,
+    ) {
+        _incomingBanner.value = IncomingBanner(recordId, title, offerKey, savedUri, mimeType)
+    }
 
     /** 一项（[FileEntry] 的 JSON） */
     data class Entry(val path: List<String>, val kind: String, val size: Long, val mtime: Long) {
@@ -109,8 +290,11 @@ object ClipFiles {
     /** 对方的公告：key → 那几项（[ClipFilesProvider] 按它回答文件名、大小） */
     private val offers = ConcurrentHashMap<Long, List<Entry>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun entry(key: Long, path: List<String>): Entry? = offers[key]?.find { it.path == path }
+
+    fun hasOffer(key: Long): Boolean = offers.containsKey(key)
 
     fun authority(context: Context) = "${context.packageName}.clipfiles"
 
@@ -118,7 +302,32 @@ object ClipFiles {
         Uri.Builder().scheme("content").authority(authority(context)).appendPath(key.toString())
             .apply { for (p in e.path) appendPath(p) }.build()
 
-    /** 对方复制了文件：放进剪贴板、弹通知，告诉对方放好了 */
+    fun inferMimeType(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext.isNotEmpty()) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+        }
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "pdf" -> "application/pdf"
+            "txt", "log", "md", "json", "csv" -> "text/plain"
+            "mp4", "mkv", "mov" -> "video/*"
+            "mp3", "wav", "flac", "m4a" -> "audio/*"
+            "apk" -> "application/vnd.android.package-archive"
+            "zip" -> "application/zip"
+            else -> "application/octet-stream"
+        }
+    }
+
+    fun isImageFilename(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        return ext in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
+    }
+
+    /** 对方复制了文件：放进剪贴板、记入传输记录、弹通知并在远控顶部显示一键保存提示 */
     fun apply(context: Context, key: Long, items: JSONArray) {
         val entries = (0 until items.length()).map { Entry.parse(items.getJSONObject(it)) }
         offers[key] = entries
@@ -134,26 +343,42 @@ object ClipFiles {
         }.onFailure { Log.w(TAG, "can't put the files on the clipboard", it) }
         Native.filesReady(key)
         if (entries.isNotEmpty()) {
-            val first = entries.first().name
-            val title = if (entries.size == 1) first else "$first +${entries.size - 1}"
-            val isImg = entries.size == 1 && isImageFilename(first)
-            TransferHistory.record(
+            val first = entries.first()
+            val title = if (entries.size == 1) first.name else "${first.name} +${entries.size - 1}"
+            val totalBytes = entries.sumOf { it.size.coerceAtLeast(0L) }
+            val isImg = entries.size == 1 && isImageFilename(first.name)
+            val mime = if (entries.size == 1 && first.kind == "file") inferMimeType(first.name) else null
+            val preview = buildList {
+                if (totalBytes > 0L) add(TransferHistory.formatSize(totalBytes))
+                if (entries.size > 1) add(entries.take(3).joinToString("、") { it.name })
+            }.joinToString(" · ")
+            val recordId = TransferHistory.record(
                 kind = if (isImg) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
                 outgoing = false,
                 title = title,
-                preview = entries.take(3).joinToString("、") { it.name },
+                preview = preview.ifBlank { context.getString(R.string.transfer_tap_to_save) },
+                source = TransferHistory.Source.REMOTE,
+                mimeType = mime,
+                sizeBytes = totalBytes,
+                offerKey = key,
             )
+            postIncomingBanner(recordId = recordId, title = title, offerKey = key, mimeType = mime)
         }
         notifyOffer(context, key, entries)
     }
 
-    private fun notifyOffer(context: Context, key: Long, entries: List<Entry>) {
+    private fun ensureChannel(context: Context): NotificationManager {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, context.getString(R.string.clip_files_channel), NotificationManager.IMPORTANCE_DEFAULT),
             )
         }
+        return nm
+    }
+
+    private fun notifyOffer(context: Context, key: Long, entries: List<Entry>) {
+        val nm = ensureChannel(context)
         val save = PendingIntent.getBroadcast(
             context,
             key.toInt(),
@@ -173,18 +398,79 @@ object ClipFiles {
         runCatching { nm.notify(NOTIFICATION, n) }
     }
 
-    /** 把对方的公告 `key` 里的东西都保存到"下载/Airhand"（文件夹里的也是）。在后台做 */
-    fun save(context: Context, key: Long) {
-        val entries = offers[key] ?: return
+    /** 通知已收到并保存到 `下载/Airhand` 的文件（点击通知可直接打开） */
+    fun notifySavedFile(context: Context, title: String, uri: Uri?, mime: String?) {
+        val nm = ensureChannel(context)
+        val openIntent = if (uri != null) {
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime ?: "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            (System.currentTimeMillis() and 0x7fff).toInt(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val body = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.getString(R.string.clip_files_saved_open)
+        } else {
+            context.getString(R.string.clip_files_saved_app, legacyDir(context).absolutePath)
+        }
+        val n = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_airhand)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(NOTIFICATION, n) }
+    }
+
+    /** 把对方的公告 `key` 里的东西都保存到"下载/Airhand"（文件夹里的也是）；保存后更新记录并可选立即打开 */
+    fun save(context: Context, key: Long, recordId: Long? = null, openAfter: Boolean = false) {
+        val entries = offers[key]
         val app = context.applicationContext
+        val targetRecordId = recordId ?: TransferHistory.findByOfferKey(key)?.id
+        if (entries == null) {
+            if (targetRecordId != null) {
+                TransferHistory.update(targetRecordId) { it.copy(offerKey = null, saving = false) }
+            }
+            mainHandler.post {
+                Toast.makeText(app, R.string.transfer_offer_expired, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (targetRecordId != null) {
+            TransferHistory.update(targetRecordId) { it.copy(saving = true) }
+        }
         scope.launch {
             var failed: String? = null
+            var firstSavedUri: Uri? = null
+            var firstSavedMime: String? = null
+            var savedCount = 0
             for (item in entries) {
                 when (item.kind) {
-                    "file" -> if (!saveFile(app, key, item, item.path)) failed = item.name
+                    "file" -> {
+                        val saved = saveFile(app, key, item, item.path)
+                        if (saved != null) {
+                            savedCount++
+                            if (firstSavedUri == null) {
+                                firstSavedUri = saved
+                                firstSavedMime = inferMimeType(item.name)
+                            }
+                        } else {
+                            failed = item.name
+                        }
+                    }
                     "dir" -> {
-                        val r = JSONObject(Native.filesList(key, JSONArray(item.path).toString(), true))
-                        val list = r.optJSONArray("entries")
+                        val r = runCatching {
+                            JSONObject(Native.filesList(key, JSONArray(item.path).toString(), true))
+                        }.getOrNull()
+                        val list = r?.optJSONArray("entries")
                         if (list == null) {
                             failed = item.name
                             continue
@@ -193,66 +479,205 @@ object ClipFiles {
                             val e = Entry.parse(list.getJSONObject(i))
                             if (e.kind != "file") continue
                             val full = item.path + e.path
-                            if (!saveFile(app, key, e.copy(path = full), full)) failed = e.name
+                            val saved = saveFile(app, key, e.copy(path = full), full)
+                            if (saved != null) {
+                                savedCount++
+                                if (firstSavedUri == null) {
+                                    firstSavedUri = saved
+                                    firstSavedMime = inferMimeType(e.name)
+                                }
+                            } else {
+                                failed = e.name
+                            }
                         }
                     }
                 }
             }
-            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val n = NotificationCompat.Builder(app, CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_airhand)
-                .setContentTitle(
-                    when {
-                        failed != null -> app.getString(R.string.clip_files_failed, failed)
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> app.getString(R.string.clip_files_saved)
-                        else -> app.getString(R.string.clip_files_saved_app, legacyDir(app).absolutePath)
-                    },
-                )
-                .setAutoCancel(true)
-                .build()
-            runCatching { nm.notify(NOTIFICATION, n) }
+            if (targetRecordId != null) {
+                TransferHistory.update(targetRecordId) { r ->
+                    if (firstSavedUri != null) {
+                        r.copy(
+                            savedUri = firstSavedUri.toString(),
+                            mimeType = firstSavedMime ?: r.mimeType,
+                            offerKey = null,
+                            saving = false,
+                            preview = buildList {
+                                if (r.sizeBytes > 0L) add(TransferHistory.formatSize(r.sizeBytes))
+                                add(app.getString(R.string.transfer_saved_in_downloads))
+                            }.joinToString(" · "),
+                        )
+                    } else {
+                        r.copy(saving = false)
+                    }
+                }
+            }
+            if (firstSavedUri != null) {
+                dismissIncomingBanner(targetRecordId)
+            }
+            if (failed != null) {
+                val nm = ensureChannel(app)
+                val n = NotificationCompat.Builder(app, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_airhand)
+                    .setContentTitle(app.getString(R.string.clip_files_failed, failed))
+                    .setAutoCancel(true)
+                    .build()
+                runCatching { nm.notify(NOTIFICATION, n) }
+                if (openAfter) {
+                    mainHandler.post {
+                        Toast.makeText(app, app.getString(R.string.clip_files_failed, failed), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else {
+                val firstTitle = entries.firstOrNull()?.name ?: app.getString(R.string.clip_files_saved)
+                val title = if (savedCount <= 1) firstTitle else "$firstTitle +${savedCount - 1}"
+                notifySavedFile(app, title, firstSavedUri, firstSavedMime)
+                if (openAfter && firstSavedUri != null) {
+                    mainHandler.post {
+                        if (!openUri(app, firstSavedUri.toString(), firstSavedMime)) {
+                            Toast.makeText(app, R.string.clip_files_saved, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else if (openAfter) {
+                    mainHandler.post {
+                        Toast.makeText(app, R.string.clip_files_saved, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
         }
     }
 
-    /** 一个文件存到"下载/Airhand/对方的路径"。阻塞 */
-    private fun saveFile(context: Context, key: Long, e: Entry, path: List<String>): Boolean {
-        val dirs = path.dropLast(1)
+    /** 将流写入 `下载/Airhand/<dirs>/<name>` 并返回可打开的 `content://` URI */
+    fun saveStreamToDownloads(
+        context: Context,
+        dirs: List<String>,
+        rawName: String,
+        mime: String? = null,
+        write: (OutputStream) -> Unit,
+    ): Uri? {
+        val safeName = sanitizeFilename(rawName)
+        val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: inferMimeType(safeName)
         return runCatching {
-            val (out, done) = open(context, dirs, e.name)
-            out.use { copy(key, path, e, it) }
-            done()
-            true
-        }.getOrElse {
-            Log.w(TAG, "saving ${e.name} failed", it)
-            false
-        }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rel = (listOf(Environment.DIRECTORY_DOWNLOADS, "Airhand") + dirs).joinToString("/")
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("can't create $safeName")
+                try {
+                    val out = resolver.openOutputStream(uri) ?: error("can't write $safeName")
+                    out.use(write)
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uri
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+            } else {
+                val dir = File(legacyDir(context), dirs.joinToString(File.separator)).apply { mkdirs() }
+                val dest = allocateUniqueFile(dir, safeName)
+                try {
+                    dest.outputStream().use(write)
+                    FileProvider.getUriForFile(context, "${context.packageName}.dropprovider", dest)
+                } catch (e: Exception) {
+                    dest.delete()
+                    throw e
+                }
+            }
+        }.onFailure { Log.w(TAG, "saving $safeName failed", it) }.getOrNull()
     }
 
-    /** 下载目录里的一个新文件：写的地方，写完时调用的（Android 10 起经 MediaStore，之前写进应用自己的下载目录） */
-    private fun open(context: Context, dirs: List<String>, name: String): Pair<OutputStream, () -> Unit> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val rel = (listOf(Environment.DIRECTORY_DOWNLOADS, "Airhand") + dirs).joinToString("/")
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+    fun sanitizeFilename(raw: String): String {
+        val last = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+        val cleaned = last.map { c ->
+            when {
+                c in listOf('\u0000', '<', '>', ':', '"', '/', '\\', '|', '?', '*') -> '_'
+                c.isISOControl() -> '_'
+                else -> c
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("can't create $name")
-            val out = resolver.openOutputStream(uri) ?: error("can't write $name")
-            return Pair(out) {
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
+        }.joinToString("").trim('.', ' ')
+        return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "file" else cleaned
+    }
+
+    private fun allocateUniqueFile(dir: File, name: String): File {
+        var f = File(dir, name)
+        if (!f.exists()) return f
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        for (i in 1..9999) {
+            f = File(dir, "$stem ($i)$ext")
+            if (!f.exists()) return f
         }
-        val dir = File(legacyDir(context), dirs.joinToString(File.separator)).apply { mkdirs() }
-        return Pair(File(dir, name).outputStream()) {}
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
+    /** 一个文件存到"下载/Airhand/对方的路径"。阻塞，返回保存后的 URI */
+    private fun saveFile(context: Context, key: Long, e: Entry, path: List<String>): Uri? {
+        val dirs = path.dropLast(1)
+        return saveStreamToDownloads(context, dirs, e.name, inferMimeType(e.name)) { out ->
+            copy(key, path, e, out)
+        }
     }
 
     /** Android 9 及更早存在哪里（应用自己的下载目录，不要存储权限） */
     private fun legacyDir(context: Context) =
         File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "Airhand")
+
+    /** 打开已保存文件（系统默认应用或应用选择器） */
+    fun openUri(context: Context, uriString: String, mimeType: String? = null): Boolean {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        val mime = mimeType?.takeIf { it.isNotBlank() } ?: "*/*"
+        val view = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(view) }.isSuccess) return true
+        val fallback = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(fallback, context.getString(R.string.transfer_open_with))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(chooser) }.isSuccess
+    }
+
+    /** 通过系统分享菜单转发已保存文件 */
+    fun shareUri(context: Context, uriString: String, mimeType: String? = null): Boolean {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType?.takeIf { it.isNotBlank() } ?: "*/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(chooser) }.isSuccess
+    }
+
+    /** 打开系统“下载”目录查看已接收的文件 */
+    fun openDownloadsFolder(context: Context): Boolean {
+        val dl = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(dl) }.isSuccess) return true
+        val docs = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FAirhand"), "vnd.android.document/directory")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(docs) }.isSuccess
+    }
+
+    /** 打开文本中的 HTTP(S) 链接 */
+    fun openUrl(context: Context, url: String): Boolean {
+        if (!TransferHistory.isPureUrl(url)) return false
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(i) }.isSuccess
+    }
 
     /** 把对方的文件一块一块取下来写进 out */
     private fun copy(key: Long, path: List<String>, e: Entry, out: OutputStream) {
@@ -281,6 +706,8 @@ object ClipFiles {
      */
     fun offer(context: Context, uris: List<Uri>, send: (JSONArray) -> Boolean): Boolean {
         val files = JSONArray()
+        var firstUri: Uri? = null
+        var totalSize = 0L
         for (uri in uris) {
             runCatching {
                 var name = uri.lastPathSegment ?: "file"
@@ -297,6 +724,8 @@ object ClipFiles {
                     pfd.close()
                     return@runCatching
                 }
+                if (firstUri == null) firstUri = uri
+                totalSize += size
                 files.put(JSONObject().put("name", name.replace('/', '_')).put("size", size).put("fd", pfd.detachFd()))
             }.onFailure { Log.w(TAG, "can't open a shared file", it) }
         }
@@ -310,7 +739,13 @@ object ClipFiles {
                 kind = if (names.size == 1 && isImageFilename(first)) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
                 outgoing = true,
                 title = title,
-                preview = names.take(3).joinToString("、"),
+                preview = buildList {
+                    if (totalSize > 0L) add(TransferHistory.formatSize(totalSize))
+                    if (names.size > 1) add(names.take(3).joinToString("、"))
+                }.joinToString(" · "),
+                source = TransferHistory.Source.REMOTE,
+                mimeType = inferMimeType(first),
+                sizeBytes = totalSize,
             )
         }
         return ok
@@ -343,12 +778,7 @@ object ClipFiles {
     }
 
     fun cameraDropUri(context: Context, file: File): Uri =
-        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.dropprovider", file)
-
-    private fun isImageFilename(name: String): Boolean {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        return ext in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
-    }
+        FileProvider.getUriForFile(context, "${context.packageName}.dropprovider", file)
 
     private fun isImageUri(context: Context, uri: Uri, name: String): Boolean {
         val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
@@ -373,6 +803,7 @@ object ClipFiles {
         val cacheDir = dropCacheDir(context)
         val sentNames = ArrayList<String>()
         var allImages = true
+        var totalSize = 0L
 
         uris.forEachIndexed { idx, uri ->
             runCatching {
@@ -394,6 +825,7 @@ object ClipFiles {
                         val safeName = name.replace('/', '_')
                         files.put(JSONObject().put("name", safeName).put("size", size).put("fd", pfd.detachFd()))
                         sentNames.add(safeName)
+                        totalSize += size
                         return@runCatching
                     }
                     pfd.close()
@@ -417,6 +849,7 @@ object ClipFiles {
                         val safeName = name.replace('/', '_')
                         files.put(JSONObject().put("name", safeName).put("size", size).put("fd", pfd.detachFd()))
                         sentNames.add(safeName)
+                        totalSize += size
                         return@runCatching
                     }
                     pfd.close()
@@ -424,13 +857,13 @@ object ClipFiles {
 
                 val decoded = decodeBitmapSafe(context, uri, if (originalQuality) null else 2048)
                 if (decoded == null) {
-                    // 解码失败时兜底按原始文件直传（例如 HEIC/SVG/RAW）
                     val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching
                     if (size < 0) size = pfd.statSize
                     if (size >= 0) {
                         val safeName = name.replace('/', '_')
                         files.put(JSONObject().put("name", safeName).put("size", size).put("fd", pfd.detachFd()))
                         sentNames.add(safeName)
+                        totalSize += size
                     } else {
                         pfd.close()
                     }
@@ -457,6 +890,7 @@ object ClipFiles {
                         .put("fd", pfd.detachFd()),
                 )
                 sentNames.add(finalName)
+                totalSize += outFile.length()
             }.onFailure { Log.w(TAG, "can't prepare drop item", it) }
         }
         if (files.length() == 0) return false
@@ -466,12 +900,19 @@ object ClipFiles {
         if (!ok) {
             closeFds(files)
         } else if (sentNames.isNotEmpty()) {
-            val title = if (sentNames.size == 1) sentNames[0] else "${sentNames[0]} +${sentNames.size - 1}"
+            val first = sentNames[0]
+            val title = if (sentNames.size == 1) first else "$first +${sentNames.size - 1}"
             TransferHistory.record(
                 kind = if (allImages) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
                 outgoing = true,
                 title = title,
-                preview = sentNames.take(3).joinToString("、"),
+                preview = buildList {
+                    if (totalSize > 0L) add(TransferHistory.formatSize(totalSize))
+                    if (sentNames.size > 1) add(sentNames.take(3).joinToString("、"))
+                }.joinToString(" · "),
+                source = TransferHistory.Source.REMOTE,
+                mimeType = inferMimeType(first),
+                sizeBytes = totalSize,
             )
         }
         return ok

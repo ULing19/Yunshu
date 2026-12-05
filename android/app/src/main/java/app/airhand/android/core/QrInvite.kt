@@ -30,7 +30,12 @@ sealed interface AirhandInvite {
     ) : AirhandInvite
 
     data class ScanDropServer(val url: String) : AirhandInvite
-    data class ScanDropRoom(val url: String, val roomId: String) : AirhandInvite
+    data class ScanDropRoom(
+        val url: String,
+        val roomId: String,
+        val baseUrl: String = "",
+        val keyB64: String = "",
+    ) : AirhandInvite
 }
 
 object QrInvite {
@@ -143,10 +148,15 @@ object QrInvite {
         if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
             val uri = runCatching { URI(raw) }.getOrNull() ?: return null
             val params = parseQuery(uri.rawQuery.orEmpty())
-            val room = params["room"]?.trim().orEmpty()
+            val room = params["room"]?.trim()?.lowercase().orEmpty()
             val frag = uri.rawFragment.orEmpty()
-            if (room.isNotEmpty() && frag.contains("k=")) {
-                return AirhandInvite.ScanDropRoom(raw, room)
+            val fragParams = parseQuery(frag)
+            val keyB64 = fragParams["k"]?.trim().orEmpty()
+            if (room.isNotEmpty() && keyB64.isNotEmpty()) {
+                val noFrag = raw.substringBefore('#')
+                val noQuery = noFrag.substringBefore('?')
+                val baseUrl = if (noQuery.endsWith('/')) noQuery else "$noQuery/"
+                return AirhandInvite.ScanDropRoom(raw, room, baseUrl, keyB64)
             }
         }
         return null

@@ -16,8 +16,6 @@ import {
   IconFit,
   IconGamepad,
   IconKeyboard,
-  IconMic,
-  IconMicOff,
   IconMonitor,
   IconMouse,
   IconPointer,
@@ -99,7 +97,7 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions" | "hud";
+type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "privacy" | "sessions" | "hud";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -470,6 +468,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
 
           <div className="menu-anchor">
+            <button
+              className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
+              title={t("scale.title")}
+              onClick={() => toggleMenu("scale")}
+            >
+              <IconFit size={17} />
+            </button>
+            {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
+          </div>
+          <span className="tb-sep" />
+          <div className="menu-anchor">
             <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
             </button>
@@ -565,6 +574,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <span className="muted small block">{t("session.clipTypeHint")}</span>
                   </span>
                 </button>
+                {api.scandrop && (
+                  <>
+                    <div className="dd-sep" />
+                    <button
+                      className="dd-item"
+                      onClick={() => {
+                        closeMenu();
+                        void api.scandrop?.openWindow().catch((e) => setToast(errorText(e)));
+                      }}
+                    >
+                      <span>
+                        {t("session.openScanDrop")}
+                        <span className="muted small block">{t("session.openScanDropHint")}</span>
+                      </span>
+                    </button>
+                  </>
+                )}
               </Dropdown>
             )}
           </div>
@@ -575,10 +601,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
               onClick={() => toggleMenu("audio")}
             >
               {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
-              {s.audioEnabled && s.audioError !== null ? (
+              {(s.audioEnabled && s.audioError !== null) || (s.micState !== null && s.micState !== "unsupported" && micProblem(s)) ? (
                 <span className="tb-dot warn" />
               ) : (
-                s.audioEnabled && (s.avSync || s.muteHostAudio) && <span className="tb-dot" />
+                ((s.audioEnabled && (s.avSync || s.muteHostAudio)) || s.micLive) && <span className="tb-dot" />
               )}
             </button>
             {menu === "audio" && (
@@ -622,38 +648,26 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     onChange={(e) => s.setAvSync(e.target.checked)}
                   />
                 </label>
+                {s.micState !== null && s.micState !== "unsupported" && (
+                  <>
+                    <div className="dd-sep" />
+                    <label className="dd-item toggle">
+                      <span>
+                        {t("mic.send")}
+                        <span className="muted small block">{micHint(s)}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={s.micEnabled}
+                        onChange={(e) => s.setMicEnabled(e.target.checked)}
+                      />
+                    </label>
+                  </>
+                )}
               </Dropdown>
             )}
           </div>
-          {s.micState !== null && s.micState !== "unsupported" && (
-            // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
-            <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "mic" ? "on" : ""}`}
-                title={s.micLive ? t("session.micOn") : t("session.mic")}
-                onClick={() => toggleMenu("mic")}
-              >
-                {s.micEnabled ? <IconMic size={17} /> : <IconMicOff size={17} />}
-                {micProblem(s) ? <span className="tb-dot warn" /> : s.micLive && <span className="tb-dot" />}
-              </button>
-              {menu === "mic" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className="dd-item toggle">
-                    <span>
-                      {t("mic.send")}
-                      <span className="muted small block">{micHint(s)}</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
-                      checked={s.micEnabled}
-                      onChange={(e) => s.setMicEnabled(e.target.checked)}
-                    />
-                  </label>
-                </Dropdown>
-              )}
-            </div>
-          )}
           {s.privacyState !== null && (
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
             <div className="menu-anchor">
@@ -707,16 +721,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
-              title={t("scale.title")}
-              onClick={() => toggleMenu("scale")}
-            >
-              <IconFit size={17} />
-            </button>
-            {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
-          </div>
+          <span className="tb-sep" />
           <button
             className={`tb-btn icon ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}

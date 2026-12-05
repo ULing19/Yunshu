@@ -815,6 +815,11 @@ export function ScanDropWindow() {
                           打开链接
                         </button>
                       )}
+                      {rec.path && !rec.dangerous && (
+                        <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_file", { path: rec.path })}>
+                          打开文件
+                        </button>
+                      )}
                       {rec.path && (
                         <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_folder", { path: rec.path })}>
                           打开目录

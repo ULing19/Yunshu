@@ -53,7 +53,40 @@ class QrCodeTest {
 
         val room = QrInvite.parse("https://drop.example.com/?room=abcd1234#k=secret")
         assertNotNull(room)
-        assertEquals(AirhandInvite.ScanDropRoom("https://drop.example.com/?room=abcd1234#k=secret", "abcd1234"), room)
+        assertEquals(
+            AirhandInvite.ScanDropRoom(
+                url = "https://drop.example.com/?room=abcd1234#k=secret",
+                roomId = "abcd1234",
+                baseUrl = "https://drop.example.com/",
+                keyB64 = "secret",
+            ),
+            room,
+        )
+    }
+
+    @Test
+    fun scandropCryptoAndChunkFrameRoundTrip() {
+        val key = ScanDropCrypto.randomKey()
+        assertEquals(32, key.size)
+        val b64 = ScanDropCrypto.encodeBase64Url(key)
+        assertTrue(ScanDropCrypto.decodeBase64Url(b64).contentEquals(key))
+
+        val plain = "你好 Airhand ScanDrop https://drop.example.com/?room=abc12345".toByteArray(Charsets.UTF_8)
+        val encPayload = ScanDropCrypto.encryptPayloadJson(key, plain)
+        assertTrue(encPayload.getBoolean("enc"))
+        val decPlain = ScanDropCrypto.decryptPayloadJson(key, encPayload)
+        assertTrue(decPlain.contentEquals(plain))
+
+        val (iv, ct) = ScanDropCrypto.encryptBytes(key, plain)
+        val frame = ScanDropCrypto.packChunkFrame("and-42", 7, iv, ct)
+        val unpacked = ScanDropCrypto.unpackChunkFrame(frame)
+        assertEquals("and-42", unpacked.transferId)
+        assertEquals(7, unpacked.chunkIndex)
+        assertTrue(unpacked.iv.contentEquals(iv))
+        assertTrue(ScanDropCrypto.decryptBytes(key, unpacked.iv, unpacked.cipher).contentEquals(plain))
+
+        val ws = ScanDropCrypto.buildWsUrl("https://drop.example.com", "AbCd1234", "Pixel 9")
+        assertEquals("wss://drop.example.com/ws?room=abcd1234&device=Pixel%209&kind=mobile", ws)
     }
 
     @Test

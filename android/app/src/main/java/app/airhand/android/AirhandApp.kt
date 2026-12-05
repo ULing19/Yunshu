@@ -60,6 +60,10 @@ class AirhandApp : Application() {
     lateinit var updater: Updater
         private set
 
+    /** 原生 ScanDrop 端到端加密文件快传客户端（扫码直接接入应用内，无需跳转浏览器） */
+    lateinit var scandrop: app.airhand.android.core.ScanDropClient
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
@@ -90,6 +94,8 @@ class AirhandApp : Application() {
         controller = ControllerClient(this, settings)
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
+        app.airhand.android.core.TransferHistory.init(this)
+        scandrop = app.airhand.android.core.ScanDropClient(this)
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
 

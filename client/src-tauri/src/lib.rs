@@ -1611,6 +1611,7 @@ pub fn run() {
             scandrop_remove_record,
             scandrop_refresh,
             scandrop_open_folder,
+            scandrop_open_file,
             scandrop_open_url,
             scandrop_copy_record,
             scandrop_p2p_attach,
@@ -2251,6 +2252,24 @@ fn scandrop_open_folder(path: String) {
     let _ = std::process::Command::new("open").arg(&target).spawn();
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+}
+
+#[tauri::command]
+fn scandrop_open_file(path: String) {
+    let p = PathBuf::from(&path);
+    if !p.is_file() {
+        return;
+    }
+    let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if drop_sink::is_dangerous_filename(name) {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(&p).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(&p).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
 }
 
 #[tauri::command]

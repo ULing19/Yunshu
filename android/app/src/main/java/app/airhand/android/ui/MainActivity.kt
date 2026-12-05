@@ -2,6 +2,7 @@ package app.airhand.android.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,11 +17,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -41,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -56,21 +60,21 @@ import app.airhand.android.host.HostState
 import app.airhand.android.ui.phone.ConnectTab
 import app.airhand.android.ui.phone.SettingsTab
 import app.airhand.android.ui.phone.ShareTab
+import app.airhand.android.ui.phone.TransferTab
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.tv.TvActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 手机 / 平板的主界面：三个页签
- *
- * * **远程**：输入控制码连接别的设备，下面是连接过的设备，点一下就连；
- * * **共享本机**：让别人看 / 操作这台手机（控制码、谁在看、权限）；
- * * **设置**：服务器、本机名称、默认画质和操作方式等。
- *
- * 从电视的桌面打开（或者在电视上点了手机图标）时转到 [TvActivity]。
+ * 手机 / 平板主界面（4 个清晰职责分离页签）：
+ * * **远程**：连接控制码、无线副屏、常用设备列表；
+ * * **传文件**：原生 ScanDrop 扫码快传（不跳浏览器）、远控直连状态、可点击打开的持久化传输记录；
+ * * **共享**：被控端控制码、配对分享与系统权限；
+ * * **设置**：5 大规整分类设置。
  */
 class MainActivity : ComponentActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
@@ -104,57 +108,89 @@ class MainActivity : ComponentActivity() {
     private fun handleInviteIntent(intent: Intent) {
         val raw = intent.dataString ?: return
         val inv = QrInvite.parse(raw) ?: return
-        val app = AirhandApp.instance
-        when (inv) {
-            is AirhandInvite.Server -> {
-                app.updateSettings {
-                    it.copy(server = inv.addr, fingerprint = inv.fp, trustedServer = "", trustedFp = "")
-                }
-                android.widget.Toast.makeText(this, R.string.qr_server_imported, android.widget.Toast.LENGTH_SHORT).show()
-                tab.intValue = TAB_SETTINGS
-            }
-            is AirhandInvite.Device -> {
-                if (!inv.server.isNullOrBlank() && inv.server != app.settings.value.server) {
-                    app.updateSettings {
-                        it.copy(
-                            server = inv.server,
-                            fingerprint = inv.fp ?: "",
-                            trustedServer = "",
-                            trustedFp = "",
-                        )
-                    }
-                }
-                tab.intValue = TAB_CONNECT
-                app.startSession(inv.code, viewOnly = false, pairing = inv.pairing)
-            }
-            is AirhandInvite.WebDav -> {
-                app.updateSettings(skipAutoSync = true) {
-                    it.copy(
-                        webdavUrl = inv.url,
-                        webdavUser = inv.username ?: it.webdavUser,
-                        webdavPassword = inv.password ?: it.webdavPassword,
-                        webdavRemoteFile = inv.remoteFile ?: it.webdavRemoteFile,
-                    )
-                }
-                android.widget.Toast.makeText(this, R.string.qr_webdav_imported, android.widget.Toast.LENGTH_SHORT).show()
-                tab.intValue = TAB_SETTINGS
-            }
-            is AirhandInvite.ScanDropServer -> {
-                app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = inv.url) }
-                android.widget.Toast.makeText(this, R.string.qr_scandrop_imported, android.widget.Toast.LENGTH_SHORT).show()
-                tab.intValue = TAB_SETTINGS
-            }
-            is AirhandInvite.ScanDropRoom -> {
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(inv.url))) }
-            }
+        val err = applyAirhandInvite(
+            context = this,
+            invite = inv,
+            onSwitchTab = { tab.intValue = it },
+            onMessage = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+        )
+        if (err != null) {
+            Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
         }
     }
 
     companion object {
         const val EXTRA_TAB = "tab"
         const val TAB_CONNECT = 0
-        const val TAB_SHARE = 1
-        const val TAB_SETTINGS = 2
+        const val TAB_TRANSFER = 1
+        const val TAB_SHARE = 2
+        const val TAB_SETTINGS = 3
+    }
+}
+
+/**
+ * 全应用统一二维码/配置码导入处理：
+ * * ScanDrop 房间码直接写入手机端并接入内置客户端（不再跳转外部浏览器）；
+ * * 同时自动保存 ScanDrop 服务地址，后续可直接创建房间。
+ */
+fun applyAirhandInvite(
+    context: android.content.Context,
+    invite: AirhandInvite,
+    onSwitchTab: (Int) -> Unit,
+    onMessage: (String) -> Unit,
+): String? {
+    val app = AirhandApp.instance
+    return when (invite) {
+        is AirhandInvite.Server -> {
+            app.updateSettings {
+                it.copy(server = invite.addr, fingerprint = invite.fp, trustedServer = "", trustedFp = "")
+            }
+            onMessage(context.getString(R.string.qr_server_imported))
+            null
+        }
+        is AirhandInvite.Device -> {
+            if (!invite.server.isNullOrBlank() && invite.server != app.settings.value.server) {
+                app.updateSettings {
+                    it.copy(
+                        server = invite.server,
+                        fingerprint = invite.fp ?: "",
+                        trustedServer = "",
+                        trustedFp = "",
+                    )
+                }
+            }
+            onSwitchTab(MainActivity.TAB_CONNECT)
+            app.startSession(invite.code, viewOnly = false, pairing = invite.pairing)
+            null
+        }
+        is AirhandInvite.WebDav -> {
+            app.updateSettings(skipAutoSync = true) {
+                it.copy(
+                    webdavUrl = invite.url,
+                    webdavUser = invite.username ?: it.webdavUser,
+                    webdavPassword = invite.password ?: it.webdavPassword,
+                    webdavRemoteFile = invite.remoteFile ?: it.webdavRemoteFile,
+                )
+            }
+            onMessage(context.getString(R.string.qr_webdav_imported))
+            null
+        }
+        is AirhandInvite.ScanDropServer -> {
+            app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = invite.url) }
+            onMessage(context.getString(R.string.qr_scandrop_imported))
+            onSwitchTab(MainActivity.TAB_TRANSFER)
+            null
+        }
+        is AirhandInvite.ScanDropRoom -> {
+            val err = app.scandrop.joinRoom(invite)
+            if (err != null) {
+                err
+            } else {
+                onMessage(context.getString(R.string.scandrop_joined_notice, invite.roomId))
+                onSwitchTab(MainActivity.TAB_TRANSFER)
+                null
+            }
+        }
     }
 }
 
@@ -162,9 +198,22 @@ class MainActivity : ComponentActivity() {
 private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val host by HostState.flow.collectAsState()
+    val dropState by app.scandrop.state.collectAsState()
     val session by app.session.collectAsState()
+
+    val handleInvite: (AirhandInvite) -> String? = remember(ctx, onTab, snackbar, scope) {
+        { inv ->
+            applyAirhandInvite(
+                context = ctx,
+                invite = inv,
+                onSwitchTab = onTab,
+                onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+            )
+        }
+    }
 
     // 连上了（或者在等对方上线时对方上线了）：打开远程画面
     LaunchedEffect(session) {
@@ -178,7 +227,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    // 自动检查更新（打开了的话，最多 6 小时一次）。自动检查找到了新版本：提示一次，点"更新"就下载安装
+    // 自动检查更新（打开了的话，最多 6 小时一次）
     LaunchedEffect(Unit) {
         app.updater.autoCheck()
         app.updater.state.collect { st ->
@@ -194,7 +243,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    // 之前意外退出过（闪退、无响应、正在用的时候被系统杀掉，见 CrashLog）：提示一次，可以去设置里复制崩溃日志反馈
+    // 之前意外退出过：提示查看崩溃日志
     LaunchedEffect(Unit) {
         CrashLog.unseen.first { it }
         withContext(Dispatchers.IO) { CrashLog.markSeen() }
@@ -211,32 +260,46 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column {
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_CONNECT,
-                    onClick = { onTab(MainActivity.TAB_CONNECT) },
-                    icon = { Icon(if (tab == 0) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
-                    label = { Text(stringResource(R.string.tab_connect)) },
-                )
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_SHARE,
-                    onClick = { onTab(MainActivity.TAB_SHARE) },
-                    icon = {
-                        BadgedBox(badge = { if (host.running) Badge() }) {
-                            @Suppress("DEPRECATION")
-                            Icon(if (tab == 1) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare, null)
-                        }
-                    },
-                    label = { Text(stringResource(R.string.tab_share)) },
-                )
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_SETTINGS,
-                    onClick = { onTab(MainActivity.TAB_SETTINGS) },
-                    icon = { Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
-                    label = { Text(stringResource(R.string.tab_settings)) },
-                )
-            }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_CONNECT,
+                        onClick = { onTab(MainActivity.TAB_CONNECT) },
+                        icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
+                        label = { Text(stringResource(R.string.tab_connect)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_TRANSFER,
+                        onClick = { onTab(MainActivity.TAB_TRANSFER) },
+                        icon = {
+                            BadgedBox(badge = { if (dropState.connected) Badge() }) {
+                                Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder, null)
+                            }
+                        },
+                        label = { Text(stringResource(R.string.tab_transfer)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_SHARE,
+                        onClick = { onTab(MainActivity.TAB_SHARE) },
+                        icon = {
+                            BadgedBox(badge = { if (host.running) Badge() }) {
+                                @Suppress("DEPRECATION")
+                                Icon(
+                                    if (tab == MainActivity.TAB_SHARE) Icons.AutoMirrored.Filled.ScreenShare
+                                    else Icons.AutoMirrored.Outlined.ScreenShare,
+                                    null,
+                                )
+                            }
+                        },
+                        label = { Text(stringResource(R.string.tab_share)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_SETTINGS,
+                        onClick = { onTab(MainActivity.TAB_SETTINGS) },
+                        icon = { Icon(if (tab == MainActivity.TAB_SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
+                        label = { Text(stringResource(R.string.tab_settings)) },
+                    )
+                }
             }
         },
     ) { padding ->
@@ -257,9 +320,20 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             label = "homeTabSharedAxis",
         ) { activeTab ->
             when (activeTab) {
+                MainActivity.TAB_TRANSFER -> TransferTab(
+                    modifier = m,
+                    snackbar = snackbar,
+                    onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
+                    onScannedInvite = handleInvite,
+                )
                 MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
-                MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar)
-                else -> ConnectTab(m, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
+                MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, onScannedInvite = handleInvite)
+                else -> ConnectTab(
+                    modifier = m,
+                    snackbar = snackbar,
+                    onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
+                    onScannedInvite = handleInvite,
+                )
             }
         }
     }

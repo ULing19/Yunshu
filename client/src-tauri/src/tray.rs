@@ -159,32 +159,14 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
+    // 1. 状态概要与主要操作
     match st.service {
-        Some(svc) => service_items(app, &menu, st, svc)?,
-        // Windows 仅为当前用户安装、调试构建：被控端在本进程里，和服务里的一样一直运行，打开控制台也不停
+        Some(svc) => service_top_items(app, &menu, st, svc)?,
         None if HOST_WITH_CONSOLE => {
-            host_items(app, &menu, st)?;
+            host_top_items(app, &menu, st)?;
             menu.append(&PredefinedMenuItem::separator(app)?)?;
             menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-            scandrop_tray_items(app, &menu)?;
-            menu.append(&item(
-                app,
-                "server_settings",
-                tr!("中转服务器设置…", "Relay server settings…"),
-            )?)?;
-            #[cfg(windows)]
-            if let Some(on) = st.user_autostart {
-                menu.append(&CheckMenuItem::with_id(
-                    app,
-                    "autostart",
-                    tr!("登录时自动启动", "Start when you sign in"),
-                    true,
-                    on,
-                    None::<&str>,
-                )?)?;
-            }
         }
-        // macOS / Linux：被控端和控制端轮流运行
         None => {
             let mode = match st.mode {
                 Mode::Host => tr!("当前模式：被控端", "Mode: Host"),
@@ -192,12 +174,11 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             };
             menu.append(&label(app, mode)?)?;
             if st.mode == Mode::Host {
-                host_items(app, &menu, st)?;
+                host_top_items(app, &menu, st)?;
             } else {
                 menu.append(&label(app, server_line(&st.controller))?)?;
             }
             menu.append(&PredefinedMenuItem::separator(app)?)?;
-            scandrop_tray_items(app, &menu)?;
             match st.mode {
                 Mode::Host => {
                     menu.append(&item(
@@ -205,19 +186,9 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                         "to_controller",
                         tr!("切换为控制端", "Switch to controller"),
                     )?)?;
-                    menu.append(&item(
-                        app,
-                        "server_settings",
-                        tr!("中转服务器设置…", "Relay server settings…"),
-                    )?)?;
                 }
                 Mode::Controller => {
                     menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-                    menu.append(&item(
-                        app,
-                        "server_settings",
-                        tr!("中转服务器设置…", "Relay server settings…"),
-                    )?)?;
                     menu.append(&item(
                         app,
                         "to_host",
@@ -225,58 +196,33 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                     )?)?;
                 }
             }
-            #[cfg(target_os = "macos")]
-            if let Some(s) = st.login_item {
-                menu.append(&login_item_entry(app, s)?)?;
-            }
         }
     }
-    // 被控端的设置：被控端在运行（Windows 安装版：连上了服务里的被控端）、知道现在的设置时才有
-    if st.shows_host()
-        && let Some(on) = st.host.lock_on_end
-    {
-        menu.append(&CheckMenuItem::with_id(
-            app,
-            "lock_on_end",
-            tr!("结束远程后锁屏", "Lock screen when remote control ends"),
-            true,
-            on,
-            None::<&str>,
-        )?)?;
-    }
-    #[cfg(windows)]
-    if st.shows_host() {
+
+    let float_on = crate::config::drop_settings().scandrop_float_enabled;
+    if float_on {
         menu.append(&item(
             app,
-            "windows_sign_in",
-            tr!("Windows 登录选项", "Windows sign-in options"),
+            "scandrop",
+            tr!("打开文件快传悬浮窗…", "Open file-transfer floating window…"),
         )?)?;
     }
-    // 不自动睡眠（macOS，见 host::power）：同上，只在被控端在运行、知道现在的设置时才有
-    if st.shows_host()
-        && let Some(on) = st.host.prevent_sleep
-    {
-        menu.append(&CheckMenuItem::with_id(
-            app,
-            "prevent_sleep",
-            tr!("不自动睡眠", "Prevent automatic sleeping"),
-            true,
-            on,
-            None::<&str>,
-        )?)?;
-    }
-    // 远程控制时暂停隔空投送（macOS，见 crate::awdl）：本机被控制、控制别人都算，两种模式里都有
-    #[cfg(target_os = "macos")]
-    awdl_items(app, &menu)?;
     #[cfg(target_os = "macos")]
     {
         let (id, title, enabled) = crate::clipfiles::macos::menu_item();
         menu.append(&MenuItem::with_id(app, id, title, enabled, None::<&str>)?)?;
     }
-    if st.update.enabled {
-        menu.append(&update_menu(app, &st.update)?)?;
+
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+
+    // 2. 分组子菜单：被控端与配对（仅被控端激活时出现）
+    if st.shows_host() {
+        menu.append(&host_manage_submenu(app, st)?)?;
     }
-    menu.append(&language_menu(app)?)?;
+
+    // 3. 分组子菜单：偏好与设置（开机启动、悬浮窗开关、中转服务器、更新、语言）
+    menu.append(&preferences_submenu(app, st, float_on)?)?;
+
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     // macOS 的 App 没有卸载程序：在这里一次清理干净（见 crate::uninstall）。直接运行可执行文件（开发时）不提供
     #[cfg(target_os = "macos")]
@@ -291,10 +237,153 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
-/// 文件快传悬浮窗开关与打开入口（各运行模式共用）
-fn scandrop_tray_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
-    let float_on = crate::config::drop_settings().scandrop_float_enabled;
-    menu.append(&CheckMenuItem::with_id(
+/// 顶层精简被控端状态与最常用操作（控制码、复制、二维码、当前控制端安全警示）
+fn host_top_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
+    menu.append(&label(app, server_line(&st.host.server))?)?;
+    #[cfg(target_os = "macos")]
+    permission_items(app, menu)?;
+    #[cfg(windows)]
+    windows_to_go_items(app, menu)?;
+    if let (ServerState::Connected, Some(code)) = (&st.host.server, st.host.code) {
+        let code = airhand_proto::format_code(code);
+        menu.append(&label(app, tr!("控制码：{code}", "Control code: {code}"))?)?;
+        menu.append(&item(
+            app,
+            "copy_code",
+            tr!("复制控制码", "Copy control code"),
+        )?)?;
+        menu.append(&item(
+            app,
+            "host_qr",
+            tr!("本机配对二维码…", "Device pairing QR code…"),
+        )?)?;
+        if st.host.pairing_locked {
+            menu.append(&item(
+                app,
+                "new_pairing",
+                tr!(
+                    "⚠ 配对已暂停（点击换新配对码）",
+                    "⚠ Pairing paused (click for new code)"
+                ),
+            )?)?;
+        }
+    }
+    if !st.host.controllers.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+        menu.append(&label(
+            app,
+            format!("⚠ {}", controlled_by(st.host.controllers.len())),
+        )?)?;
+        for c in st.host.controllers.iter().take(5) {
+            let name = if c.peer.name.is_empty() {
+                tr!("未知设备", "Unknown device")
+            } else {
+                c.peer.name.clone()
+            };
+            let line = match &c.safety {
+                Some(s) => tr!(
+                    "    {name} ({ip}) · 安全码 {s}",
+                    "    {name} ({ip}) · safety code {s}",
+                    ip = c.peer.ip
+                ),
+                None => format!("    {name} ({})", c.peer.ip),
+            };
+            menu.append(&label(app, line)?)?;
+        }
+        menu.append(&item(
+            app,
+            "kick_all",
+            tr!("断开所有控制端", "Disconnect all controllers"),
+        )?)?;
+    }
+    Ok(())
+}
+
+/// 子菜单：被控端与配对管理（收拢低频配对、换码、锁屏与防休眠选项，避免顶层菜单冗长）
+fn host_manage_submenu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Submenu<Wry>> {
+    let sub = Submenu::new(app, tr!("被控端与配对", "Host & pairing"), true)?;
+    if let Some(pairing) = &st.host.pairing {
+        if st.host.pairing_locked {
+            sub.append(&item(
+                app,
+                "new_pairing",
+                tr!("⚠ 更换配对码（配对已暂停）", "⚠ Change pairing code (paused)"),
+            )?)?;
+        } else {
+            let p = format!("{} {}", &pairing[..3], &pairing[3..]);
+            sub.append(&label(
+                app,
+                tr!("配对码：{p}", "Pairing code: {p}"),
+            )?)?;
+            sub.append(&item(
+                app,
+                "copy_pairing",
+                tr!("复制配对码", "Copy pairing code"),
+            )?)?;
+            sub.append(&item(
+                app,
+                "new_pairing",
+                tr!("更换配对码", "Change pairing code"),
+            )?)?;
+        }
+        if st.host.paired > 0 {
+            let n = st.host.paired;
+            sub.append(&item(
+                app,
+                "forget_paired",
+                tr!("忘掉已配对设备（{n} 台）", "Forget {n} paired device(s)"),
+            )?)?;
+        }
+    }
+    if matches!((&st.host.server, st.host.code), (ServerState::Connected, Some(_))) {
+        sub.append(&item(
+            app,
+            "new_code",
+            tr!("更换控制码（旧码与配对作废）", "Change control code (revokes pairings)"),
+        )?)?;
+    }
+    let has_host_opts = st.host.lock_on_end.is_some() || st.host.prevent_sleep.is_some() || cfg!(windows);
+    if has_host_opts {
+        sub.append(&PredefinedMenuItem::separator(app)?)?;
+    }
+    if let Some(on) = st.host.lock_on_end {
+        sub.append(&CheckMenuItem::with_id(
+            app,
+            "lock_on_end",
+            tr!("结束远程后锁屏", "Lock screen when remote control ends"),
+            true,
+            on,
+            None::<&str>,
+        )?)?;
+    }
+    #[cfg(windows)]
+    sub.append(&item(
+        app,
+        "windows_sign_in",
+        tr!("Windows 登录选项", "Windows sign-in options"),
+    )?)?;
+    if let Some(on) = st.host.prevent_sleep {
+        sub.append(&CheckMenuItem::with_id(
+            app,
+            "prevent_sleep",
+            tr!("不自动睡眠", "Prevent automatic sleeping"),
+            true,
+            on,
+            None::<&str>,
+        )?)?;
+    }
+    Ok(sub)
+}
+
+/// 子菜单：偏好与设置
+fn preferences_submenu(app: &AppHandle, st: &AppStatus, float_on: bool) -> tauri::Result<Submenu<Wry>> {
+    let sub = Submenu::new(app, tr!("设置与偏好", "Settings"), true)?;
+    sub.append(&item(
+        app,
+        "server_settings",
+        tr!("中转服务器设置…", "Relay server settings…"),
+    )?)?;
+    sub.append(&CheckMenuItem::with_id(
         app,
         "toggle_scandrop_float",
         tr!("启用文件快传悬浮窗", "Enable file-transfer floating window"),
@@ -302,25 +391,51 @@ fn scandrop_tray_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
         float_on,
         None::<&str>,
     )?)?;
-    if float_on {
-        menu.append(&item(
+    if let Some(svc) = st.service {
+        sub.append(&CheckMenuItem::with_id(
             app,
-            "scandrop",
-            tr!("打开文件快传悬浮窗…", "Open file-transfer floating window…"),
+            "autostart",
+            tr!("开机自动启动", "Start with Windows"),
+            svc.connected,
+            svc.autostart,
+            None::<&str>,
         )?)?;
+    } else {
+        #[cfg(windows)]
+        if let Some(on) = st.user_autostart {
+            sub.append(&CheckMenuItem::with_id(
+                app,
+                "autostart",
+                tr!("登录时自动启动", "Start when you sign in"),
+                true,
+                on,
+                None::<&str>,
+            )?)?;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(s) = st.login_item {
+            sub.append(&login_item_entry(app, s)?)?;
+        }
     }
-    Ok(())
+    #[cfg(target_os = "macos")]
+    awdl_sub_items(app, &sub)?;
+    sub.append(&PredefinedMenuItem::separator(app)?)?;
+    if st.update.enabled {
+        sub.append(&update_menu(app, &st.update)?)?;
+    }
+    sub.append(&language_menu(app)?)?;
+    Ok(sub)
 }
 
-/// Windows 安装版：被控端在系统服务里一直运行，控制台随时可以打开
-fn service_items(
+/// Windows 安装版顶层状态：被控端在系统服务里一直运行，控制台随时可以打开
+fn service_top_items(
     app: &AppHandle,
     menu: &Menu<Wry>,
     st: &AppStatus,
     svc: ServiceStatus,
 ) -> tauri::Result<()> {
     if svc.connected {
-        host_items(app, menu, st)?;
+        host_top_items(app, menu, st)?;
     } else if !svc.running {
         menu.append(&label(
             app,
@@ -347,20 +462,6 @@ fn service_items(
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-    scandrop_tray_items(app, &menu)?;
-    menu.append(&item(
-        app,
-        "server_settings",
-        tr!("中转服务器设置…", "Relay server settings…"),
-    )?)?;
-    menu.append(&CheckMenuItem::with_id(
-        app,
-        "autostart",
-        tr!("开机自动启动", "Start with Windows"),
-        svc.connected,
-        svc.autostart,
-        None::<&str>,
-    )?)?;
     Ok(())
 }
 
@@ -396,7 +497,7 @@ fn login_item_entry(
 /// macOS：远程控制时暂停隔空投送（见 [`crate::awdl`]）。打开着的话下面再说现在怎么样：暂停着，
 /// 或者没做成（助手没有了、旧了、连不上，点一下重新安装）
 #[cfg(target_os = "macos")]
-fn awdl_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
+fn awdl_sub_items(app: &AppHandle, menu: &Submenu<Wry>) -> tauri::Result<()> {
     use crate::awdl::Installed;
     let v = crate::awdl::view();
     menu.append(&CheckMenuItem::with_id(
@@ -446,119 +547,6 @@ fn awdl_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
             tr!(
                 "    隔空投送已暂停，远程控制结束后恢复",
                 "    AirDrop is paused until the remote control ends"
-            ),
-        )?)?;
-    }
-    Ok(())
-}
-
-/// 被控端：服务器状态、控制码、正在控制本机的控制端
-fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
-    menu.append(&label(app, server_line(&st.host.server))?)?;
-    {
-        #[cfg(target_os = "macos")]
-        permission_items(app, menu)?;
-        #[cfg(windows)]
-        windows_to_go_items(app, menu)?;
-        if let (ServerState::Connected, Some(code)) = (&st.host.server, st.host.code) {
-            let code = airhand_proto::format_code(code);
-            menu.append(&label(app, tr!("控制码：{code}", "Control code: {code}"))?)?;
-            menu.append(&item(
-                app,
-                "copy_code",
-                tr!("复制控制码", "Copy control code"),
-            )?)?;
-            menu.append(&item(
-                app,
-                "host_qr",
-                tr!("本机配对二维码…", "Device pairing QR code…"),
-            )?)?;
-            menu.append(&item(
-                app,
-                "new_code",
-                tr!(
-                    "更换控制码（旧码立即失效，配对也全部作废）",
-                    "Change control code (old code stops working, all pairings are revoked)"
-                ),
-            )?)?;
-            pairing_items(app, menu, st)?;
-        }
-        if !st.host.controllers.is_empty() {
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-            menu.append(&label(
-                app,
-                format!("⚠ {}", controlled_by(st.host.controllers.len())),
-            )?)?;
-            for c in st.host.controllers.iter().take(5) {
-                let name = if c.peer.name.is_empty() {
-                    tr!("未知设备", "Unknown device")
-                } else {
-                    c.peer.name.clone()
-                };
-                // 安全码：控制端显示的是同一个，两边的人可以对一下（见 airhand_proto::handshake）
-                let line = match &c.safety {
-                    Some(s) => tr!(
-                        "    {name} ({ip}) · 安全码 {s}",
-                        "    {name} ({ip}) · safety code {s}",
-                        ip = c.peer.ip
-                    ),
-                    None => format!("    {name} ({})", c.peer.ip),
-                };
-                menu.append(&label(app, line)?)?;
-            }
-            menu.append(&item(
-                app,
-                "kick_all",
-                tr!("断开所有控制端", "Disconnect all controllers"),
-            )?)?;
-        }
-    }
-    Ok(())
-}
-
-/// 配对（见 [`crate::host::gate`]）：配对码，暂停了的话提示换一个；配对过的控制端可以全部忘掉。
-/// 还不知道配对码（托盘还没连上服务里的被控端）时什么也不显示
-fn pairing_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
-    let Some(pairing) = &st.host.pairing else {
-        return Ok(());
-    };
-    if st.host.pairing_locked {
-        menu.append(&item(
-            app,
-            "new_pairing",
-            tr!(
-                "⚠ 有人多次输错配对码，配对已暂停（点击换一个配对码）",
-                "⚠ Pairing paused after too many wrong codes (click for a new pairing code)"
-            ),
-        )?)?;
-    } else {
-        let p = format!("{} {}", &pairing[..3], &pairing[3..]);
-        menu.append(&label(
-            app,
-            tr!(
-                "配对码：{p}（第一次连接本机时要输入）",
-                "Pairing code: {p} (needed the first time a controller connects)"
-            ),
-        )?)?;
-        menu.append(&item(
-            app,
-            "copy_pairing",
-            tr!("复制配对码", "Copy pairing code"),
-        )?)?;
-        menu.append(&item(
-            app,
-            "new_pairing",
-            tr!("更换配对码", "Change pairing code"),
-        )?)?;
-    }
-    if st.host.paired > 0 {
-        let n = st.host.paired;
-        menu.append(&item(
-            app,
-            "forget_paired",
-            tr!(
-                "忘掉已配对的 {n} 个控制端（下次要重新输入配对码）",
-                "Forget {n} paired controller(s) (they'll need the pairing code again)"
             ),
         )?)?;
     }

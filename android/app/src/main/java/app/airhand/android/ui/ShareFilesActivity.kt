@@ -28,17 +28,21 @@ class ShareFilesActivity : Activity() {
         // 先定下交给谁：文件描述符交出去一次就不归这里了（见 ClipFiles.offer），不能失败了再换一个
         val session = app.session.value?.takeIf { it.canOfferFiles() }
         if (uris.isEmpty() && sharedText != null) {
-            val ok = if (session != null) {
-                session.sendClipboard(sharedText)
-                TransferHistory.record(
-                    kind = TransferHistory.Kind.TEXT,
-                    outgoing = true,
-                    title = getString(R.string.transfer_hist_text),
-                    preview = sharedText.take(100),
-                )
-                true
-            } else {
-                false
+            val ok = when {
+                session != null -> {
+                    session.sendClipboard(sharedText)
+                    TransferHistory.record(
+                        kind = TransferHistory.Kind.TEXT,
+                        outgoing = true,
+                        title = getString(R.string.transfer_hist_text),
+                        preview = sharedText.replace('\n', ' ').take(120),
+                        source = TransferHistory.Source.REMOTE,
+                        fullText = sharedText,
+                    )
+                    true
+                }
+                app.scandrop.canSend() -> app.scandrop.sendText(sharedText)
+                else -> false
             }
             Toast.makeText(
                 this,
@@ -52,6 +56,12 @@ class ShareFilesActivity : Activity() {
             session != null -> { files -> session.offerFiles(files) }
             HostService.canOfferFiles() -> { files -> HostService.offerFiles(files) }
             else -> null
+        }
+        if (send == null && uris.isNotEmpty() && app.scandrop.canSend()) {
+            app.scandrop.sendUris(applicationContext, uris)
+            Toast.makeText(this, R.string.drop_sent, Toast.LENGTH_LONG).show()
+            finish()
+            return
         }
         val ok = send != null && uris.isNotEmpty() && ClipFiles.offer(this, uris, send)
         Toast.makeText(

@@ -861,5 +861,53 @@
     <string name="qr_scanner_no_qr_in_image">所选图片中未识别到二维码</string>
     <string name="qr_scanner_camera_denied">需要相机权限才能扫码，也可以直接从相册选取二维码截图识别</string>
     <string name="qr_scanner_grant_camera">授予相机权限</string>
+
+    <!-- 原生 ScanDrop、传文件页签与菜单整理 -->
+    <string name="tab_transfer">传文件</string>
+    <string name="scandrop_invalid_key">ScanDrop 加密密钥格式无效</string>
+    <string name="scandrop_key_mismatch">端到端密钥不匹配，请重新扫码</string>
+    <string name="scandrop_sending">正在发送 %1$s…</string>
+    <string name="scandrop_receiving">正在接收 %1$s…</string>
+    <string name="scandrop_card_title">ScanDrop 扫码快传</string>
+    <string name="scandrop_card_idle_desc">扫描电脑端 ScanDrop 二维码直接接入手机端（无需跳浏览器，服务地址自动保存）</string>
+    <string name="scandrop_scan_join">扫码连接</string>
+    <string name="scandrop_create_room">创建房间</string>
+    <string name="scandrop_paste_link">粘贴房间或服务链接</string>
+    <string name="scandrop_status_connected">已连接 · %1$s</string>
+    <string name="scandrop_status_waiting">房间 %1$s · 等待对方加入…</string>
+    <string name="scandrop_status_connecting">正在连接中继…</string>
+    <string name="scandrop_room_qr_title">ScanDrop 房间 · %1$s</string>
+    <string name="scandrop_room_qr_subtitle">用另一台设备扫码即可加入当前端到端加密传输房间</string>
+    <string name="scandrop_joined_notice">已接入 ScanDrop 房间 %1$s</string>
+    <string name="scandrop_share_room_qr">分享二维码</string>
+    <string name="scandrop_disconnect">断开</string>
+    <string name="transfer_hist_url">链接</string>
+    <string name="transfer_source_remote">远控</string>
+    <string name="transfer_source_scandrop">ScanDrop</string>
+    <string name="transfer_tap_to_save">点击保存并打开</string>
+    <string name="transfer_saved_in_downloads">已存至 下载/Airhand</string>
+    <string name="transfer_save_and_open">保存并打开</string>
+    <string name="transfer_saving">保存中…</string>
+    <string name="transfer_open">打开</string>
+    <string name="transfer_open_with">打开方式</string>
+    <string name="transfer_open_downloads">下载目录</string>
+    <string name="transfer_open_link">打开链接</string>
+    <string name="transfer_cannot_open">未找到可打开此文件的应用</string>
+    <string name="transfer_offer_expired">文件来源已失效（远控会话已切换或结束）</string>
+    <string name="clip_files_saved_open">已保存到 下载/Airhand · 点击打开</string>
+    <string name="transfer_filter_all">全部</string>
+    <string name="transfer_filter_in">已接收</string>
+    <string name="transfer_filter_out">已发送</string>
+    <string name="transfer_history_empty">通过 ScanDrop 或远程控制收发的文件、图片与文本会保存在这里，接收的文件存放在「下载/Airhand」。</string>
+    <string name="transfer_banner_received">收到文件：%1$s</string>
+    <string name="transfer_remote_ready">远控直连已就绪 · %1$s</string>
+    <string name="transfer_more_options">传输选项</string>
+    <string name="cat_display_audio">画面与声音</string>
+    <string name="cat_input_keys">触控与键盘</string>
+    <string name="cat_transfer_sync">传文件与同步</string>
+    <string name="cat_help_info">帮助与信息</string>
+    <string name="cat_connection">连接与设备</string>
+    <string name="settings_clear_transfer_history">清理传输记录</string>
+    <string name="settings_clear_transfer_history_desc">当前保存 %1$d 条记录</string>
 </resources>
 

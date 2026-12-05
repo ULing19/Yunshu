@@ -1,9 +1,12 @@
 package app.airhand.android.ui.phone
 
+import android.app.Activity
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -86,6 +89,7 @@ import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.QrImportDialog
+import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.ConfirmDialog
@@ -107,7 +111,12 @@ import kotlinx.coroutines.launch
  * 连接过的设备不在线时，在设备上显示"等待上线"，对方一上线就自动连上。
  */
 @Composable
-fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
+fun ConnectTab(
+    modifier: Modifier,
+    snackbar: SnackbarHostState,
+    onOpenSettings: () -> Unit,
+    onScannedInvite: (AirhandInvite) -> String?,
+) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -130,6 +139,20 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var importQrOpen by remember { mutableStateOf(false) }
     var sharingDevice by remember { mutableStateOf<SavedDevice?>(null) }
     val clipHasText = rememberClipHasText()
+
+    val directScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
+        if (raw.isEmpty()) return@rememberLauncherForActivityResult
+        val inv = QrInvite.parse(raw)
+        if (inv == null) {
+            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_invalid)) }
+            return@rememberLauncherForActivityResult
+        }
+        if (inv is AirhandInvite.Device) code = inv.code
+        val err = onScannedInvite(inv)
+        if (err != null) scope.launch { snackbar.showSnackbar(err) }
+    }
 
     fun nativeMonitorSpec(hostOs: OsKind? = null): VirtualDisplaySpec {
         val dm = ctx.resources.displayMetrics
@@ -194,6 +217,9 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 Logo(32.dp)
                 Spacer(Modifier.width(12.dp))
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
+                    Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
+                }
                 ServerPill(server) { serverDetails = true }
             }
         }
@@ -240,52 +266,57 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         )
                     }
                     Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (clipHasText && busyCode == null) {
-                            TextButton(onClick = {
-                                val found = Code.find(app.clipboard.read())
-                                if (found != null) {
-                                    code = found
-                                    connect(found)
-                                } else {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
-                                }
-                            }) {
-                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.connect_paste))
-                            }
-                        }
-                        if (busyCode == null) {
-                            TextButton(onClick = { importQrOpen = true }) {
-                                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.qr_import_btn))
-                            }
-                        }
-                        Spacer(Modifier.weight(1f))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { connect(code, monitorMode = true) },
                             enabled = code.length == 6 && busyCode == null,
                             shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).height(46.dp),
                         ) {
                             Icon(Icons.Outlined.Monitor, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.connect_second_monitor))
+                            Text(stringResource(R.string.connect_second_monitor), maxLines = 1)
                         }
-                        Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = { connect(code, monitorMode = false) },
                             enabled = code.length == 6 && busyCode == null,
                             shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                            modifier = Modifier.weight(1f).height(46.dp),
                         ) {
                             if (busyCode != null && busyCode == Code.parse(code)) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                Spacer(Modifier.width(10.dp))
-                                Text(stringResource(R.string.connecting))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.connecting), maxLines = 1)
                             } else {
-                                Text(stringResource(R.string.connect))
+                                Text(stringResource(R.string.connect), maxLines = 1)
+                            }
+                        }
+                    }
+                    if (busyCode == null) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (clipHasText) {
+                                TextButton(onClick = {
+                                    val found = Code.find(app.clipboard.read())
+                                    if (found != null) {
+                                        code = found
+                                        connect(found)
+                                    } else {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
+                                    }
+                                }) {
+                                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.connect_paste))
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { importQrOpen = true }) {
+                                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.qr_import_btn))
                             }
                         }
                     }
@@ -448,53 +479,9 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             hint = stringResource(R.string.qr_import_hint),
             placeholder = "airhand://device?code=...",
             onImport = { raw ->
-                val inv = QrInvite.parse(raw)
-                when (inv) {
-                    is AirhandInvite.Device -> {
-                        if (!inv.server.isNullOrBlank() && inv.server != app.settings.value.server) {
-                            app.updateSettings {
-                                it.copy(
-                                    server = inv.server,
-                                    fingerprint = inv.fp ?: "",
-                                    trustedServer = "",
-                                    trustedFp = "",
-                                )
-                            }
-                        }
-                        code = inv.code
-                        app.startSession(inv.code, viewOnly = false, pairing = inv.pairing)
-                        null
-                    }
-                    is AirhandInvite.Server -> {
-                        app.updateSettings {
-                            it.copy(server = inv.addr, fingerprint = inv.fp, trustedServer = "", trustedFp = "")
-                        }
-                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_server_imported)) }
-                        null
-                    }
-                    is AirhandInvite.WebDav -> {
-                        app.updateSettings(skipAutoSync = true) {
-                            it.copy(
-                                webdavUrl = inv.url,
-                                webdavUser = inv.username ?: it.webdavUser,
-                                webdavPassword = inv.password ?: it.webdavPassword,
-                                webdavRemoteFile = inv.remoteFile ?: it.webdavRemoteFile,
-                            )
-                        }
-                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_webdav_imported)) }
-                        null
-                    }
-                    is AirhandInvite.ScanDropServer -> {
-                        app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = inv.url) }
-                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_imported)) }
-                        null
-                    }
-                    is AirhandInvite.ScanDropRoom -> {
-                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(inv.url))) }
-                        null
-                    }
-                    null -> ctx.getString(R.string.qr_invalid)
-                }
+                val inv = QrInvite.parse(raw) ?: return@QrImportDialog ctx.getString(R.string.qr_invalid)
+                if (inv is AirhandInvite.Device) code = inv.code
+                onScannedInvite(inv)
             },
             onDismiss = { importQrOpen = false },
         )
@@ -673,13 +660,6 @@ private fun DeviceRow(
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        if (onMonitor != null) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.connect_second_monitor)) },
-                                leadingIcon = { Icon(Icons.Outlined.Monitor, null) },
-                                onClick = { menu = false; onMonitor() },
-                            )
-                        }
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.device_rename)) },
                             leadingIcon = { Icon(Icons.Outlined.Edit, null) },

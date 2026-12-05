@@ -736,11 +736,14 @@ class RemoteSession(
                 if (monitorMode) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
+                    val isUrl = TransferHistory.isPureUrl(text)
                     TransferHistory.record(
                         kind = TransferHistory.Kind.TEXT,
                         outgoing = false,
-                        title = app.getString(R.string.transfer_hist_clipboard),
-                        preview = text.take(100),
+                        title = app.getString(if (isUrl) R.string.transfer_hist_url else R.string.transfer_hist_clipboard),
+                        preview = text.replace('\n', ' ').take(120),
+                        source = TransferHistory.Source.REMOTE,
+                        fullText = text,
                     )
                     scope.launch {
                         app.clipboard.write(text)
