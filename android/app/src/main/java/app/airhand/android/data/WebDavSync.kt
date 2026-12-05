@@ -565,15 +565,20 @@ object WebDavSync {
             val pid = prof.optString("profileId", "")
             val hc = prof.optStringOrNull("hostCode")
             if (pid != selfProfileId && hc != null && isValidCode(hc) && hc != selfHostCode) {
+                val localDev = localMap[hc]
                 putCandidate(
                     SavedDevice(
                         code = hc,
-                        alias = localMap[hc]?.alias,
+                        alias = localDev?.alias,
                         hostName = prof.optString("deviceName", ""),
                         hostOs = prof.optString("hostOs", ""),
-                        resume = localMap[hc]?.resume,
+                        resume = localDev?.resume,
                         lastUsed = minOf(prof.optLong("updatedAt", 0L), nowMs),
-                        hostKey = localMap[hc]?.hostKey,
+                        hostKey = localDev?.hostKey,
+                        swapCtrlCommand = localDev?.swapCtrlCommand ?: false,
+                        autoUnlock = localDev?.autoUnlock ?: false,
+                        unlockAutoSubmit = localDev?.unlockAutoSubmit ?: true,
+                        unlockMethod = localDev?.unlockMethod ?: UnlockMethod.AUTO,
                     ),
                 )
             }
@@ -597,11 +602,15 @@ object WebDavSync {
             val cur = out[code]
             out[code] = if (cur == null) {
                 remote
-            } else if (remote.lastUsed >= cur.lastUsed) {
+            } else if (remote.lastUsed > cur.lastUsed) {
+                // 解锁凭据仅加密存放在本机 AndroidKeyStore，不经云端同步；合并同步时必须保留本机解锁偏好，防止被云端旧记录或电脑端档案覆盖回 false
                 remote.copy(
                     resume = cur.resume,
                     alias = remote.alias ?: cur.alias,
                     hostKey = remote.hostKey ?: cur.hostKey,
+                    autoUnlock = if (mergeWithLocal) cur.autoUnlock else remote.autoUnlock,
+                    unlockAutoSubmit = if (mergeWithLocal) cur.unlockAutoSubmit else remote.unlockAutoSubmit,
+                    unlockMethod = if (mergeWithLocal) cur.unlockMethod else remote.unlockMethod,
                 )
             } else {
                 cur.copy(

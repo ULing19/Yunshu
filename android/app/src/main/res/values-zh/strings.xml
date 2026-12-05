@@ -695,7 +695,7 @@
     <string name="win_unlock_method_pin">PIN</string>
     <string name="win_unlock_method_password">密码</string>
     <string name="win_unlock_method_desc">自动识别会在人脸/指纹锁屏或输入框不匹配时自动打开 Windows「登录选项」并切换至 PIN 或密码</string>
-    <string name="cat_drop">拍照 / 传图</string>
+    <string name="cat_drop">文件快传</string>
     <string name="drop_single_shot">单拍发送</string>
     <string name="drop_burst_shot">连拍多张（已拍 %1$d 张）</string>
     <string name="drop_burst_finish">完成发送连拍（%1$d 张）</string>
@@ -911,5 +911,11 @@
     <string name="cat_connection">连接与设备</string>
     <string name="settings_clear_transfer_history">清理传输记录</string>
     <string name="settings_clear_transfer_history_desc">当前保存 %1$d 条记录</string>
+    <string name="drop_channel_remote">远控直传</string>
+    <string name="drop_channel_scandrop">ScanDrop 房间</string>
+    <string name="drop_sending_files">正在发送 %1$d 个文件…</string>
+    <string name="drop_sending_failed">发送失败，请确认连接状态</string>
+    <string name="drop_scandrop_not_connected">尚未接入 ScanDrop 房间，可直接扫码加入或一键唤起电脑浮窗</string>
+    <string name="drop_scandrop_open_pc">唤起电脑快传浮窗</string>
 </resources>
 

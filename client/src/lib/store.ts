@@ -43,6 +43,9 @@ export interface Recent {
 /** 等用户确认的操作：关闭控制台 / 切换为被控端都会断开所有会话 */
 export type Confirm = null | { kind: "close" | "toHost"; sessions: number };
 
+/** 桌面控制台主页面导航（左侧边栏切换，参考 UU 远程 / FlClash 的多页工作台布局） */
+export type NavPage = "remote" | "devices" | "drop" | "host" | "settings" | "pro";
+
 /** 设置中心当前激活的分类标签；null 表示未打开 */
 export type SettingsTab = "general" | "host" | "server" | "drop" | "sync" | "updates";
 
@@ -75,6 +78,8 @@ interface State {
   app: AppInfo | null;
   /** 托盘同源状态（桌面版由 App 统一订阅，供标题栏、主页本机卡片与设置中心共享） */
   tray: TraySnapshot | null;
+  /** 左侧主导航当前页面（仅在非远程会话视图时生效） */
+  navPage: NavPage;
   /** 设置中心当前打开的分类，null 表示关闭 */
   settingsTab: SettingsTab | null;
   /** 全局二维码分享弹窗 */
@@ -169,6 +174,7 @@ let state: State = {
   serverProblem: null,
   app: null,
   tray: null,
+  navPage: "remote",
   settingsTab: null,
   qrModal: null,
   update: null,
@@ -235,7 +241,22 @@ export const store = {
   },
   setApp: (app: AppInfo) => set({ app }),
   setTray: (tray: TraySnapshot | null) => set({ tray }),
-  openSettings: (tab: SettingsTab = "general") => set({ settingsTab: tab }),
+  setNavPage: (navPage: NavPage) => set({ navPage, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
+  openSettings: (tab: SettingsTab = "general") => {
+    if (tab === "host") {
+      set({ navPage: "host", settingsTab: null, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
+      return;
+    }
+    if (tab === "drop") {
+      set({ navPage: "drop", settingsTab: null, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
+      return;
+    }
+    if (tab === "server" || tab === "sync") {
+      set({ navPage: "pro", settingsTab: tab, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
+      return;
+    }
+    set({ navPage: "settings", settingsTab: tab, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
+  },
   closeSettings: () => set({ settingsTab: null }),
   openQrModal: (qrModal: QrModalData) => set({ qrModal }),
   closeQrModal: () => set({ qrModal: null }),

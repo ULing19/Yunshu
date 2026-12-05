@@ -467,7 +467,13 @@ export function ConnectView() {
 
         <div className="nt-side">
           {showHostCard && <ThisPcCard onShowQr={() => void openHostQr()} />}
-          <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} />
+          <MyDevices
+            onOpen={openDevice}
+            onShare={shareDevice}
+            disabled={busy || !online}
+            maxItems={4}
+            onViewAll={() => store.setNavPage("devices")}
+          />
         </div>
       </div>
     </div>
@@ -633,14 +639,18 @@ function ThisPcCard({ onShowQr }: { onShowQr: () => void }) {
 const SEARCH_FROM = 7;
 
 /** 我的设备：连接过的电脑，最近连过的在前面。点一下就连；可以重命名、移除（能撤销） */
-function MyDevices({
+export function MyDevices({
   onOpen,
   onShare,
   disabled,
+  maxItems,
+  onViewAll,
 }: {
   onOpen: (d: SavedDevice) => void;
   onShare: (d: SavedDevice) => void;
   disabled: boolean;
+  maxItems?: number;
+  onViewAll?: () => void;
 }) {
   const t = useT();
   const devices = useStore((s) => s.devices);
@@ -678,17 +688,23 @@ function MyDevices({
     ) : null;
   }
   const open = new Map(sessions.map((s) => [s.code, s]));
-  const shown = devices.filter((d) => matchDevice(d, query));
+  const filtered = devices.filter((d) => matchDevice(d, query));
+  const shown = maxItems && !query.trim() ? filtered.slice(0, maxItems) : filtered;
+  const hasMore = !!maxItems && !query.trim() && filtered.length > maxItems;
 
   return (
     <section className="nt-devices nt-devices-panel">
       <div className="section-title">
         <span>
           <IconMonitor size={14} />
-          {t("devices.title")}
+          {maxItems ? t("nav.recentDevices") : t("devices.title")}
           <span className="count">{devices.length}</span>
         </span>
-        {devices.length >= SEARCH_FROM ? (
+        {onViewAll && devices.length > 0 ? (
+          <button type="button" className="text-btn" onClick={onViewAll}>
+            {t("nav.viewAllDevices", { count: devices.length })}
+          </button>
+        ) : devices.length >= SEARCH_FROM || !maxItems ? (
           <label className="nt-search">
             <IconSearch size={14} />
             <input
@@ -737,6 +753,11 @@ function MyDevices({
         ))}
       </div>
       {shown.length === 0 && <p className="nt-empty muted small">{t("devices.noMatch")}</p>}
+      {hasMore && onViewAll && (
+        <button type="button" className="btn btn-sm" style={{ alignSelf: "flex-start" }} onClick={onViewAll}>
+          {t("nav.viewAllDevices", { count: devices.length })}
+        </button>
+      )}
     </section>
   );
 }

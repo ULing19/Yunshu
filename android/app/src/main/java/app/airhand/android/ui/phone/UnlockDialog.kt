@@ -63,13 +63,13 @@ fun WindowsUnlockDialog(
     onSaved: (hasCredential: Boolean, autoUnlock: Boolean) -> Unit = { _, _ -> },
 ) {
     val app = AirhandApp.instance
-    var secret by remember { mutableStateOf("") }
-    var visible by remember { mutableStateOf(false) }
-    var autoUnlock by remember { mutableStateOf(initialAutoUnlock) }
-    var autoSubmit by remember { mutableStateOf(initialAutoSubmit) }
-    var method by remember { mutableStateOf(initialMethod) }
-    var savedCred by remember { mutableStateOf(hasSavedCredential) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var secret by remember(code, hostKey) { mutableStateOf("") }
+    var visible by remember(code, hostKey) { mutableStateOf(false) }
+    var autoUnlock by remember(code, hostKey, initialAutoUnlock) { mutableStateOf(initialAutoUnlock) }
+    var autoSubmit by remember(code, hostKey, initialAutoSubmit) { mutableStateOf(initialAutoSubmit) }
+    var method by remember(code, hostKey, initialMethod) { mutableStateOf(initialMethod) }
+    var savedCred by remember(code, hostKey, hasSavedCredential) { mutableStateOf(hasSavedCredential) }
+    var errorText by remember(code, hostKey) { mutableStateOf<String?>(null) }
 
     val canStore = !hostKey.isNullOrBlank()
     val hasAnySecret = savedCred || secret.isNotEmpty()
@@ -241,6 +241,8 @@ fun WindowsUnlockDialog(
                         autoUnlock = finalAuto,
                         unlockAutoSubmit = autoSubmit,
                         unlockMethod = method,
+                        hostKey = hk,
+                        hostName = deviceTitle,
                     )
                     onSaved(nowHasCred, finalAuto)
                     onDismiss()

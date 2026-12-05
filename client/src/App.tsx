@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
-import { SettingsModal } from "./components/AppMenu";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { ConnectView } from "./components/ConnectView";
+import { DesktopWorkspace } from "./components/DesktopWorkspace";
 import { GridView } from "./components/GridView";
 import { Popouts } from "./components/PopoutView";
 import { QrShareModal } from "./components/QrModal";
@@ -159,11 +158,10 @@ function Console() {
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (
-          <ConnectView />
+          <DesktopWorkspace />
         )}
       </main>
       <ConfirmDialog />
-      <SettingsModal />
       {qrModal && (
         <QrShareModal
           title={qrModal.title}

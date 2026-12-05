@@ -700,6 +700,28 @@ const en: Record<MsgKey, Msg> = {
   "sd.toastSaved": "Settings saved",
   "sd.toastSaveFail": "Save failed: {err}",
   "sd.goTransfer": "Go to transfer",
+
+  // Desktop sidebar & multi-page workspace (UU Remote / FlClash inspired)
+  "nav.sectionMain": "Workspace",
+  "nav.sectionManage": "Settings & Pro",
+  "nav.remote": "Remote",
+  "nav.remoteSub": "Connect via control code or share this PC",
+  "nav.devices": "My Devices",
+  "nav.devicesSub": "One-click reconnect, search, rename & share QR",
+  "nav.drop": "Quick Drop",
+  "nav.dropSub": "Cross-device file/text transfer & floating window",
+  "nav.host": "This PC",
+  "nav.hostSub": "Control code, pairing, security & active viewers",
+  "nav.settings": "General",
+  "nav.settingsSub": "Language, startup, updates & app lifecycle",
+  "nav.pro": "Pro Studio",
+  "nav.proSub": "Multi-relay servers, WebDAV cloud sync & config export",
+  "nav.proBadge": "PRO",
+  "nav.proBanner": "Everything works out of the box for everyday users. Power users can manage custom relay servers, WebDAV cloud sync, and config sharing here.",
+  "nav.recentDevices": "Recent devices",
+  "nav.viewAllDevices": "All devices ({count})",
+  "nav.openDropFloat": "Launch floating window",
+  "nav.dropFloatDesc": "Always-on-top drop window for dragging files, images, and clipboard across devices",
 };
 
 export default en;

@@ -72,12 +72,16 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -143,6 +147,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
+import app.airhand.android.core.AirhandInvite
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
@@ -150,6 +155,7 @@ import app.airhand.android.core.ExtendState
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
+import app.airhand.android.core.QrInvite
 import app.airhand.android.core.SystemAction
 import app.airhand.android.core.TransferHistory
 import app.airhand.android.core.VirtualDisplaySpec
@@ -162,6 +168,8 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.QrScannerActivity
+import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.phone.TransferRecordCard
 import app.airhand.android.ui.phone.WindowsUnlockDialog
 import app.airhand.android.ui.phone.presetDesc
@@ -2690,31 +2698,91 @@ private fun NoticePill(text: String, onDismiss: () -> Unit) {
 private fun DropCategoryPage(session: RemoteSession) {
     val airhandApp = AirhandApp.instance
     val settings by airhandApp.settings.flow.collectAsState()
-    val history by app.airhand.android.core.TransferHistory.items.collectAsState()
+    val dropState by airhandApp.scandrop.state.collectAsState()
+    val history by TransferHistory.items.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val originalQuality = settings.dropOriginalQuality
     val autoPaste = settings.dropAutoPaste
+
+    // 双通道切换：0 = 当前远控直传（免配对），1 = ScanDrop 加密房间
+    var channel by remember { mutableIntStateOf(0) }
     var pendingCamUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var burstMode by remember { mutableStateOf(false) }
     val burstUris = remember { mutableStateListOf<android.net.Uri>() }
     var textDraft by remember { mutableStateOf("") }
+    var sendingText by remember { mutableStateOf<String?>(null) }
     var optionsExpanded by remember { mutableStateOf(false) }
+    var showRoomQr by remember { mutableStateOf(false) }
+    var historyFilter by remember { mutableIntStateOf(0) } // 0=全部 1=已收 2=已发
+
+    val useScanDrop = channel == 1
+    val canSendCurrent = if (useScanDrop) dropState.wsConnected else session.canOfferFiles()
 
     fun sendUris(uris: List<android.net.Uri>, batchDir: String?, forceOriginal: Boolean = false) {
         if (uris.isEmpty()) return
+        if (useScanDrop) {
+            if (!dropState.wsConnected) {
+                android.widget.Toast.makeText(ctx, R.string.clip_files_no_target, android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            sendingText = ctx.getString(R.string.drop_sending_files, uris.size)
+            airhandApp.scandrop.sendUris(ctx, uris) { sent ->
+                scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                    sendingText = null
+                    android.widget.Toast.makeText(
+                        ctx,
+                        if (sent > 0) R.string.drop_sent else R.string.drop_sending_failed,
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            return
+        }
+        sendingText = ctx.getString(R.string.drop_sending_files, uris.size)
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val ok = app.airhand.android.core.ClipFiles.offerAnyDropUris(
+            val ok = ClipFiles.offerAnyDropUris(
                 context = ctx,
                 uris = uris,
                 originalQuality = forceOriginal || originalQuality,
                 autoPaste = autoPaste,
                 batchDir = batchDir,
             ) { files, hint -> session.offerFiles(files, hint) }
-            if (ok) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    android.widget.Toast.makeText(ctx, R.string.drop_sent, android.widget.Toast.LENGTH_SHORT).show()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                sendingText = null
+                android.widget.Toast.makeText(
+                    ctx,
+                    if (ok) R.string.drop_sent else R.string.drop_sending_failed,
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    val scanDropQr = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
+        if (raw.isEmpty()) return@rememberLauncherForActivityResult
+        when (val inv = QrInvite.parse(raw)) {
+            is AirhandInvite.ScanDropRoom -> {
+                val err = airhandApp.scandrop.joinRoom(inv)
+                if (err != null) {
+                    android.widget.Toast.makeText(ctx, err, android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    channel = 1
+                    android.widget.Toast.makeText(
+                        ctx,
+                        ctx.getString(R.string.scandrop_joined_notice, inv.roomId),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
                 }
+            }
+            is AirhandInvite.ScanDropServer -> {
+                airhandApp.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = inv.url) }
+                android.widget.Toast.makeText(ctx, R.string.qr_scandrop_imported, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            else -> {
+                android.widget.Toast.makeText(ctx, R.string.qr_invalid, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -2734,7 +2802,7 @@ private fun DropCategoryPage(session: RemoteSession) {
     val pickAnyFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             val batch = if (uris.size > 1) {
-                java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date())
             } else null
             sendUris(uris, batch, forceOriginal = true)
         }
@@ -2743,7 +2811,7 @@ private fun DropCategoryPage(session: RemoteSession) {
     val pickGallery = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) {
             val batch = if (uris.size > 1) {
-                java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date())
             } else null
             sendUris(uris, batch)
         }
@@ -2784,50 +2852,241 @@ private fun DropCategoryPage(session: RemoteSession) {
         }
     }
 
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 远控直连标识：明确提示无需额外配对
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                stringResource(R.string.transfer_direct_badge),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+    val filteredHistory = remember(history, historyFilter) {
+        when (historyFilter) {
+            1 -> history.filter { !it.outgoing }
+            2 -> history.filter { it.outgoing }
+            else -> history
+        }
+    }
+
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 顶部通道分段切换：远控直传（默认免配对） / ScanDrop 房间
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = !useScanDrop,
+                onClick = { channel = 0 },
+                label = { Text(stringResource(R.string.drop_channel_remote)) },
+                leadingIcon = {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (session.canOfferFiles()) Brand.good else Brand.warn),
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+            FilterChip(
+                selected = useScanDrop,
+                onClick = { channel = 1 },
+                label = { Text(stringResource(R.string.drop_channel_scandrop)) },
+                leadingIcon = {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    dropState.connected -> Brand.good
+                                    dropState.wsConnected -> Brand.c3
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                },
+                            ),
+                    )
+                },
+                modifier = Modifier.weight(1f),
             )
         }
 
-        // 发送任意文件 + 相册选图
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { pickAnyFiles.launch(arrayOf("*/*")) },
-                modifier = Modifier.weight(1f),
+        // 通道状态卡
+        if (!useScanDrop) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(stringResource(R.string.transfer_send_any_file))
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.transfer_direct_badge),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            if (session.openScanDrop()) {
+                                android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(30.dp),
+                    ) {
+                        Text(stringResource(R.string.drop_scandrop_open_pc), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
-            OutlinedButton(
-                onClick = { pickGallery.launch("image/*") },
-                modifier = Modifier.weight(1f),
+        } else {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(stringResource(R.string.drop_gallery))
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (dropState.active) {
+                        val sdStatus = when {
+                            dropState.connected -> stringResource(
+                                R.string.scandrop_status_connected,
+                                dropState.peerName ?: "${dropState.peerCount}",
+                            )
+                            dropState.wsConnected -> stringResource(R.string.scandrop_status_waiting, dropState.roomId)
+                            else -> stringResource(R.string.scandrop_status_connecting)
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(sdStatus, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (dropState.baseUrl.isNotBlank()) {
+                                    Text(
+                                        dropState.baseUrl,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (dropState.qrUrl.isNotBlank()) {
+                                IconButton(onClick = { showRoomQr = true }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.QrCode2, stringResource(R.string.scandrop_share_room_qr), Modifier.size(18.dp))
+                                }
+                            }
+                            TextButton(
+                                onClick = { airhandApp.scandrop.disconnect() },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text(stringResource(R.string.scandrop_disconnect), color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        dropState.error?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    } else {
+                        Text(
+                            stringResource(R.string.drop_scandrop_not_connected),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { scanDropQr.launch(android.content.Intent(ctx, QrScannerActivity::class.java)) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(stringResource(R.string.scandrop_scan_join), maxLines = 1)
+                            }
+                            if (settings.scandropUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val err = airhandApp.scandrop.createRoom(settings.scandropUrl)
+                                        if (err != null) {
+                                            android.widget.Toast.makeText(ctx, err, android.widget.Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            showRoomQr = true
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(stringResource(R.string.scandrop_create_room), maxLines = 1)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (session.openScanDrop()) {
+                                            android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(stringResource(R.string.drop_scandrop_open_pc), maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // 拍照 / 连拍
+        // 进行中进度提示
+        val activeBusy = sendingText ?: dropState.busyText
+        if (activeBusy != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                Text(activeBusy, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        // 核心 2×2 快捷动作：发文件 / 相册 / 拍照 / 发剪贴板
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { pickAnyFiles.launch(arrayOf("*/*")) },
+                enabled = canSendCurrent,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) {
+                Icon(Icons.Outlined.UploadFile, null, Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.transfer_send_any_file), maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { pickGallery.launch("image/*") },
+                enabled = canSendCurrent,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) {
+                Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.drop_gallery), maxLines = 1)
+            }
+        }
+
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { launchCamera(false) },
-                modifier = Modifier.weight(1f),
+                enabled = canSendCurrent,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).height(42.dp),
             ) {
-                Text(stringResource(R.string.drop_single_shot))
+                Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(stringResource(R.string.drop_single_shot), maxLines = 1)
             }
             OutlinedButton(
                 onClick = { launchCamera(true) },
-                modifier = Modifier.weight(1f),
+                enabled = canSendCurrent,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).height(42.dp),
             ) {
-                Text(stringResource(R.string.drop_burst_shot, burstUris.size))
+                Text(stringResource(R.string.drop_burst_shot, burstUris.size), maxLines = 1)
             }
         }
         if (burstUris.isNotEmpty()) {
@@ -2836,43 +3095,54 @@ private fun DropCategoryPage(session: RemoteSession) {
                     val list = burstUris.toList()
                     burstUris.clear()
                     burstMode = false
-                    val batch = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                    val batch = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date())
                     sendUris(list, batch)
                 },
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.drop_burst_finish, burstUris.size))
             }
         }
 
-        // 发送文字 + 剪贴板同步
+        // 发送文字 + 剪贴板一键发
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = textDraft,
                 onValueChange = { textDraft = it },
                 placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
                 singleLine = true,
+                enabled = canSendCurrent,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1f),
             )
             Button(
-                enabled = textDraft.isNotBlank(),
+                enabled = canSendCurrent && textDraft.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
                 onClick = {
                     val msg = textDraft.trim()
                     if (msg.isNotEmpty()) {
-                        session.sendClipboard(msg)
-                        app.airhand.android.core.TransferHistory.record(
-                            kind = app.airhand.android.core.TransferHistory.Kind.TEXT,
-                            outgoing = true,
-                            title = ctx.getString(
-                                if (app.airhand.android.core.TransferHistory.isPureUrl(msg)) R.string.transfer_hist_url
-                                else R.string.transfer_hist_text,
-                            ),
-                            preview = msg.replace('\n', ' ').take(120),
-                            source = app.airhand.android.core.TransferHistory.Source.REMOTE,
-                            fullText = msg,
-                        )
-                        textDraft = ""
-                        android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+                        if (useScanDrop) {
+                            if (airhandApp.scandrop.sendText(msg)) {
+                                textDraft = ""
+                                android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            session.sendClipboard(msg)
+                            TransferHistory.record(
+                                kind = TransferHistory.Kind.TEXT,
+                                outgoing = true,
+                                title = ctx.getString(
+                                    if (TransferHistory.isPureUrl(msg)) R.string.transfer_hist_url
+                                    else R.string.transfer_hist_text,
+                                ),
+                                preview = msg.replace('\n', ' ').take(120),
+                                source = TransferHistory.Source.REMOTE,
+                                fullText = msg,
+                            )
+                            textDraft = ""
+                            android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
             ) {
@@ -2881,18 +3151,24 @@ private fun DropCategoryPage(session: RemoteSession) {
         }
 
         OutlinedButton(
+            enabled = canSendCurrent,
+            shape = RoundedCornerShape(14.dp),
             onClick = {
                 val clip = airhandApp.clipboard.read()
                 if (clip.isNullOrEmpty()) {
                     android.widget.Toast.makeText(ctx, R.string.problem_no_clipboard_text, android.widget.Toast.LENGTH_SHORT).show()
+                } else if (useScanDrop) {
+                    if (airhandApp.scandrop.sendText(clip)) {
+                        android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     session.sendClipboard(clip)
-                    app.airhand.android.core.TransferHistory.record(
-                        kind = app.airhand.android.core.TransferHistory.Kind.TEXT,
+                    TransferHistory.record(
+                        kind = TransferHistory.Kind.TEXT,
                         outgoing = true,
                         title = ctx.getString(R.string.transfer_hist_clipboard),
                         preview = clip.replace('\n', ' ').take(120),
-                        source = app.airhand.android.core.TransferHistory.Source.REMOTE,
+                        source = TransferHistory.Source.REMOTE,
                         fullText = clip,
                     )
                     android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
@@ -2905,8 +3181,8 @@ private fun DropCategoryPage(session: RemoteSession) {
             Text(stringResource(R.string.transfer_send_clipboard))
         }
 
-        // 传输记录（支持一键保存/打开收到的文件、复制完整文本、打开下载目录与清理记录）
-        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        // 传输记录与筛选（全部 / 已收 / 已发）
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -2919,7 +3195,7 @@ private fun DropCategoryPage(session: RemoteSession) {
             )
             IconButton(
                 onClick = {
-                    if (!app.airhand.android.core.ClipFiles.openDownloadsFolder(ctx)) {
+                    if (!ClipFiles.openDownloadsFolder(ctx)) {
                         android.widget.Toast.makeText(ctx, R.string.transfer_cannot_open, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -2930,7 +3206,7 @@ private fun DropCategoryPage(session: RemoteSession) {
             if (history.isNotEmpty()) {
                 TextButton(
                     onClick = {
-                        app.airhand.android.core.TransferHistory.clear()
+                        TransferHistory.clear()
                         android.widget.Toast.makeText(ctx, R.string.transfer_history_cleared, android.widget.Toast.LENGTH_SHORT).show()
                     },
                 ) {
@@ -2938,7 +3214,26 @@ private fun DropCategoryPage(session: RemoteSession) {
                 }
             }
         }
-        if (history.isEmpty()) {
+        if (history.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = historyFilter == 0,
+                    onClick = { historyFilter = 0 },
+                    label = { Text(stringResource(R.string.transfer_filter_all)) },
+                )
+                FilterChip(
+                    selected = historyFilter == 1,
+                    onClick = { historyFilter = 1 },
+                    label = { Text(stringResource(R.string.transfer_filter_in)) },
+                )
+                FilterChip(
+                    selected = historyFilter == 2,
+                    onClick = { historyFilter = 2 },
+                    label = { Text(stringResource(R.string.transfer_filter_out)) },
+                )
+            }
+        }
+        if (filteredHistory.isEmpty()) {
             Text(
                 stringResource(R.string.transfer_history_empty),
                 style = MaterialTheme.typography.bodySmall,
@@ -2946,13 +3241,13 @@ private fun DropCategoryPage(session: RemoteSession) {
                 modifier = Modifier.padding(vertical = 4.dp),
             )
         } else {
-            history.take(12).forEach { rec ->
+            filteredHistory.take(12).forEach { rec ->
                 TransferRecordCard(rec)
             }
         }
 
-        // 折叠传输选项（保持远控传文件界面清爽）
-        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        // 折叠高级传输选项
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
         Row(
             Modifier
                 .fillMaxWidth()
@@ -2989,16 +3284,15 @@ private fun DropCategoryPage(session: RemoteSession) {
                 desc = stringResource(R.string.drop_auto_paste_desc),
                 checked = autoPaste,
             ) { v -> airhandApp.updateSettings { it.copy(dropAutoPaste = v) } }
-            OutlinedButton(
-                onClick = {
-                    if (session.openScanDrop()) {
-                        android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.drop_open_scandrop))
-            }
         }
+    }
+
+    if (showRoomQr && dropState.qrUrl.isNotBlank()) {
+        QrShareDialog(
+            title = stringResource(R.string.scandrop_room_qr_title, dropState.roomId),
+            subtitle = stringResource(R.string.scandrop_room_qr_subtitle),
+            uri = dropState.qrUrl,
+            onDismiss = { showRoomQr = false },
+        )
     }
 }

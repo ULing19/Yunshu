@@ -562,16 +562,37 @@ class DeviceStore(
         autoUnlock: Boolean,
         unlockAutoSubmit: Boolean,
         unlockMethod: UnlockMethod = UnlockMethod.AUTO,
+        hostKey: String? = null,
+        hostName: String = "",
     ) {
-        set(_flow.value.map {
-            if (it.code == code) {
-                it.copy(
-                    autoUnlock = autoUnlock,
-                    unlockAutoSubmit = unlockAutoSubmit,
-                    unlockMethod = unlockMethod,
-                )
-            } else it
-        })
+        val now = System.currentTimeMillis()
+        val cur = _flow.value
+        val exists = cur.any { it.code == code }
+        val next = if (exists) {
+            cur.map {
+                if (it.code == code) {
+                    it.copy(
+                        autoUnlock = autoUnlock,
+                        unlockAutoSubmit = unlockAutoSubmit,
+                        unlockMethod = unlockMethod,
+                        hostKey = hostKey?.takeIf { k -> k.isNotBlank() } ?: it.hostKey,
+                        lastUsed = maxOf(it.lastUsed, now),
+                    )
+                } else it
+            }
+        } else {
+            cur + SavedDevice(
+                code = code,
+                hostName = hostName,
+                hostOs = "Windows",
+                lastUsed = now,
+                hostKey = hostKey?.takeIf { it.isNotBlank() },
+                autoUnlock = autoUnlock,
+                unlockAutoSubmit = unlockAutoSubmit,
+                unlockMethod = unlockMethod,
+            )
+        }
+        set(next)
     }
 
     @Synchronized

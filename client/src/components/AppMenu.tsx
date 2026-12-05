@@ -219,21 +219,21 @@ export function QuickDropButton() {
   );
 }
 
-/** 设置中心入口齿轮（有新版本时带提示小点） */
+/** 设置入口齿轮：点击直接跳到左侧导航的「常规设置」页，不再挤小弹窗 */
 export function SettingsButton() {
   const t = useT();
-  const settingsTab = useStore((s) => s.settingsTab);
-  const open = settingsTab !== null;
+  const navPage = useStore((s) => s.navPage);
+  const view = useStore((s) => s.view);
+  const active = view === "new" && (navPage === "settings" || navPage === "pro");
   const update = useStore((s) => (s.update?.enabled && s.update.state === "available" ? s.update.release.version : null));
   const title = update ? `${t("menu.title")} · ${t("update.badge", { version: update })}` : t("menu.title");
   return (
     <button
       type="button"
-      className={`title-btn ${open ? "on" : ""}`}
+      className={`title-btn ${active ? "on" : ""}`}
       title={title}
       aria-label={title}
-      aria-expanded={open}
-      onClick={() => (open ? store.closeSettings() : store.openSettings("general"))}
+      onClick={() => store.setNavPage(active ? "remote" : "settings")}
     >
       <IconSettings size={17} />
       {update && <span className="title-dot" />}
@@ -356,7 +356,7 @@ export function SettingsModal() {
 
 // ── Tab 1: 通用与快捷键 ──
 
-function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
+export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const t = useT();
   const app = useStore((s) => s.app);
   const tray = useStore((s) => s.tray);
@@ -508,7 +508,7 @@ function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
 
 // ── Tab 2: 本机被控端 ──
 
-function HostSettingsTab() {
+export function HostSettingsTab() {
   const t = useT();
   const tray = useStore((s) => s.tray);
   const lockId = useId();
@@ -710,7 +710,7 @@ function HostSettingsTab() {
 
 // ── Tab 3: 中转服务器（复用 ServerManager） ──
 
-function ServerSettingsTab() {
+export function ServerSettingsTab() {
   return (
     <div className="st-stack">
       <ServerManager compact={false} />
@@ -720,7 +720,7 @@ function ServerSettingsTab() {
 
 // ── Tab 4: 文件快传（ScanDrop） ──
 
-function DropSettingsTab() {
+export function DropSettingsTab() {
   const t = useT();
   const sd = api.scandrop;
   const [form, setForm] = useState<ScanDropSettings>({
@@ -895,7 +895,7 @@ function DropSettingsTab() {
 
 // ── Tab 5: 云同步与配置分享 ──
 
-function SyncSettingsTab() {
+export function SyncSettingsTab() {
   const t = useT();
   return (
     <div className="st-stack">
@@ -1522,7 +1522,7 @@ function WebDavPanel() {
 
 const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
 
-function UpdateSettingsTab() {
+export function UpdateSettingsTab() {
   const t = useT();
   const u = useStore((s) => s.update);
   const updates = api.updates;

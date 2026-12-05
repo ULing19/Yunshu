@@ -702,7 +702,7 @@
     <string name="win_unlock_method_pin">PIN</string>
     <string name="win_unlock_method_password">Password</string>
     <string name="win_unlock_method_desc">Auto opens Windows Sign-in options when needed (e.g. Face/Fingerprint) and picks PIN for numeric codes or Password otherwise</string>
-    <string name="cat_drop">Photo / Drop</string>
+    <string name="cat_drop">Quick Drop</string>
     <string name="drop_single_shot">Take a photo &amp; send</string>
     <string name="drop_burst_shot">Burst shot (%1$d)</string>
     <string name="drop_burst_finish">Send burst (%1$d)</string>
@@ -918,5 +918,11 @@
     <string name="cat_connection">Connection &amp; device</string>
     <string name="settings_clear_transfer_history">Clear transfer history</string>
     <string name="settings_clear_transfer_history_desc">%1$d record(s) stored</string>
+    <string name="drop_channel_remote">Remote direct</string>
+    <string name="drop_channel_scandrop">ScanDrop room</string>
+    <string name="drop_sending_files">Sending %1$d item(s)…</string>
+    <string name="drop_sending_failed">Transfer failed, check connection</string>
+    <string name="drop_scandrop_not_connected">Not in a ScanDrop room yet — scan a QR code or open Quick Drop on PC</string>
+    <string name="drop_scandrop_open_pc">Open PC Quick Drop</string>
 </resources>
 
