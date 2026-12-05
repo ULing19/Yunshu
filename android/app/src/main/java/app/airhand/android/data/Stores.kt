@@ -168,6 +168,10 @@ data class Settings(
     val muteHostAudio: Boolean = false,
     /** 在电脑上点击输入框时，手机/平板自动弹出输入法软键盘（连接物理外接键盘且控制远端时自动避让） */
     val autoShowKeyboard: Boolean = true,
+    /** 会话内右侧/左侧浮动菜单圆钮静止后自动贴边收起为半透明小条，避免遮挡画面和误触 */
+    val floatingHandleAutoHide: Boolean = true,
+    /** 平板设备（最小宽度 >= 600dp）在远程画面切到后台时自动进入系统小窗（PiP） */
+    val tabletAutoPip: Boolean = true,
     /** WebDAV 云同步配置（本地保存，密码绝不上传） */
     val webdavUrl: String = "",
     val webdavUser: String = "",
@@ -235,6 +239,8 @@ data class Settings(
         .put("dropAutoPaste", dropAutoPaste)
         .put("muteHostAudio", muteHostAudio)
         .put("autoShowKeyboard", autoShowKeyboard)
+        .put("floatingHandleAutoHide", floatingHandleAutoHide)
+        .put("tabletAutoPip", tabletAutoPip)
         .put("webdavUrl", webdavUrl)
         .put("webdavUser", webdavUser)
         .put("webdavPassword", webdavPassword)
@@ -318,6 +324,8 @@ data class Settings(
                 dropAutoPaste = o.optBoolean("dropAutoPaste", d.dropAutoPaste),
                 muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
+                floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
+                tabletAutoPip = o.optBoolean("tabletAutoPip", d.tabletAutoPip),
                 webdavUrl = o.optString("webdavUrl", d.webdavUrl),
                 webdavUser = o.optString("webdavUser", d.webdavUser),
                 webdavPassword = o.optString("webdavPassword", d.webdavPassword),

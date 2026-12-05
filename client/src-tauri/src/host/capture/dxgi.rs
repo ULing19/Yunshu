@@ -677,11 +677,13 @@ impl Capturer for DxgiCapturer {
         }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
-        if let Err(e) = unsafe {
-            self.dup
-                .AcquireNextFrame(timeout.as_millis() as u32, &mut info, &mut res)
-        } {
+        let poll = timeout <= Duration::from_millis(1);
+        let driver_wait = if poll { 0 } else { timeout.as_millis() as u32 };
+        if let Err(e) = unsafe { self.dup.AcquireNextFrame(driver_wait, &mut info, &mut res) } {
             if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                if poll && !timeout.is_zero() {
+                    std::thread::sleep(timeout);
+                }
                 return Ok(CaptureUpdate::default());
             }
             return Err(anyhow!("AcquireNextFrame: {e}"));

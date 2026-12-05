@@ -11,6 +11,7 @@ import {
   type BackupEntry,
   type RemoteProfileSummary,
   type SyncSelection,
+  type TraySnapshot,
   type UpdateChannel,
   type UpdateStatus,
   type WebDavConfig,
@@ -76,12 +77,116 @@ export function SettingsButton() {
   );
 }
 
+function useTraySnapshot(): TraySnapshot | null {
+  const [snap, setSnap] = useState<TraySnapshot | null>(null);
+  useEffect(() => {
+    const tray = api.tray;
+    if (!tray) return;
+    let alive = true;
+    void tray.state().then((s) => {
+      if (alive) setSnap(s);
+    });
+    const off = tray.onChanged((s) => setSnap(s));
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+  return snap;
+}
+
+function formatHostCode(code: number): string {
+  const s = String(code).padStart(6, "0");
+  return `${s.slice(0, 3)} ${s.slice(3)}`;
+}
+
+function ShareConfigPanel() {
+  const t = useT();
+  const sc = api.shareConfig;
+  const [raw, setRaw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  if (!sc) return null;
+
+  const onExport = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const text = await sc.exportText();
+      await navigator.clipboard.writeText(text);
+      setNotice({ ok: true, text: t("shareCfg.exported") });
+    } catch (e) {
+      setNotice({ ok: false, text: problemText(toProblem(e)) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onImport = async () => {
+    if (!raw.trim()) {
+      setNotice({ ok: false, text: t("shareCfg.needText") });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await sc.importText(raw);
+      store.setApp(res.app);
+      setRaw("");
+      setNotice({
+        ok: true,
+        text: t(res.scandropUpdated ? "shareCfg.importedDrop" : "shareCfg.imported", {
+          servers: res.serversImported,
+        }),
+      });
+    } catch (e) {
+      setNotice({ ok: false, text: problemText(toProblem(e)) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="am-subpanel">
+      <div className="muted small">{t("shareCfg.safeNote")}</div>
+      <div className="am-btn-row">
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void onExport()}>
+          <IconCopy size={13} />
+          <span>{t("shareCfg.export")}</span>
+        </button>
+      </div>
+      <textarea
+        className="am-textarea"
+        rows={3}
+        value={raw}
+        onChange={(e) => setRaw(e.target.value)}
+        placeholder={t("shareCfg.placeholder")}
+      />
+      <div className="am-btn-row">
+        <button type="button" className="btn btn-sm btn-primary" disabled={busy || !raw.trim()} onClick={() => void onImport()}>
+          <span>{t("shareCfg.import")}</span>
+        </button>
+      </div>
+      {notice && <div className={`small ${notice.ok ? "am-ok" : "am-err"}`}>{notice.text}</div>}
+    </div>
+  );
+}
+
 function AppMenu({ onClose }: { onClose: () => void }) {
   const t = useT();
   const app = useStore((s) => s.app);
   const web = api.kind === "web";
+  const tray = useTraySnapshot();
+  const [proOpen, setProOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [keys, setKeys] = useState(false);
   const [cloud, setCloud] = useState(false);
+  const [confirmQuit, setConfirmQuit] = useState(false);
+
+  const runTray = (action: string, closeMenu = false) => {
+    if (closeMenu) onClose();
+    void api.tray?.action(action);
+  };
 
   return (
     <Popover className="app-menu" onClose={onClose}>
@@ -93,6 +198,7 @@ function AppMenu({ onClose }: { onClose: () => void }) {
         </div>
       </div>
 
+      {/* 常用默认设置区：开箱即用，无复杂参数干扰 */}
       <div className="am-group">
         <div className="am-row">
           <span className="am-label am-label-icon">
@@ -110,77 +216,247 @@ function AppMenu({ onClose }: { onClose: () => void }) {
           </span>
           <LangSwitch />
         </div>
-        {/* 设置、本机的控制码、我的设备都在这个文件里 */}
-        {app?.configPath && (
-          <div className="am-row am-stack" title={t("menu.configHint")}>
-            <div className="am-row-line">
-              <span className="am-label am-label-icon">
-                <IconFileText size={14} />
-                {t("menu.config")}
-              </span>
-              <CopyButton text={app.configPath} />
-            </div>
-            <div className="am-path">{breakablePath(app.configPath)}</div>
-          </div>
-        )}
       </div>
 
-      <UpdateGroup />
-
-      {/* 网页版没有被控端模式，浏览器也会拦下这些快捷键 */}
-      {!web && (
-        <div className="am-actions">
-          {api.webdav && (
-            <>
-              <button
-                className={`am-item ${cloud ? "open" : ""}`}
-                aria-expanded={cloud}
-                onClick={() => setCloud((c) => !c)}
-              >
-                <span className="am-item-icon">
-                  <IconCloud size={16} />
-                </span>
-                <span className="am-item-text">
-                  {t("webdav.title")}
-                  <span className="muted small block">{t("webdav.subtitle")}</span>
-                </span>
-                <IconChevron size={15} className="am-chevron" />
-              </button>
-              {cloud && <WebDavPanel />}
-            </>
+      {/* 与系统托盘同源的本机被控端状态与常用入口 */}
+      {!web && tray && (
+        <div className="am-group">
+          <div className="am-section-title">{t("tray.hostSection")}</div>
+          {tray.showsHost && tray.hostCode !== null && (
+            <div className="am-row">
+              <span className="am-label">{t("tray.hostCode")}</span>
+              <span className="am-code-wrap">
+                <code className="am-code">{formatHostCode(tray.hostCode)}</code>
+                <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
+              </span>
+            </div>
           )}
+          {tray.showsHost && tray.pairing && (
+            <div className="am-row">
+              <span className="am-label">{t("tray.pairingCode")}</span>
+              <span className="am-code-wrap">
+                <code className="am-code">{tray.pairing}</code>
+                <CopyButton text={tray.pairing} />
+              </span>
+            </div>
+          )}
+          {tray.showsHost && tray.pairingLocked && (
+            <div className="small am-err">{t("tray.pairingLocked")}</div>
+          )}
+          {tray.showsHost && tray.controllerCount > 0 && (
+            <div className="am-row">
+              <span className="am-label">{t("tray.controllers")}</span>
+              <span className="am-value">{t("tray.controllersCount", { count: tray.controllerCount })}</span>
+            </div>
+          )}
+          {tray.autostart !== null && (
+            <label className="am-toggle-row">
+              <span className="am-label">{t("tray.autostart")}</span>
+              <input
+                type="checkbox"
+                checked={tray.autostart}
+                onChange={() => runTray("autostart")}
+              />
+            </label>
+          )}
+          <div className="am-btn-row">
+            <button type="button" className="btn btn-sm" onClick={() => runTray("scandrop", true)}>
+              {t("tray.scandrop")}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => runTray("server_settings", true)}>
+              {t("tray.serverSettings")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 安全白名单配置文本分享（导出 / 导入） */}
+      {!web && api.shareConfig && (
+        <div className="am-actions">
           <button
-            className="am-item"
-            onClick={() => {
-              onClose();
-              requestToHost();
-            }}
+            className={`am-item ${shareOpen ? "open" : ""}`}
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen((v) => !v)}
           >
             <span className="am-item-icon">
-              <IconSwap size={16} />
+              <IconCopy size={16} />
             </span>
             <span className="am-item-text">
-              {t("menu.toHost")}
-              <span className="muted small block">{t("menu.toHostHint")}</span>
-            </span>
-          </button>
-          <button className={`am-item ${keys ? "open" : ""}`} aria-expanded={keys} onClick={() => setKeys((k) => !k)}>
-            <span className="am-item-icon">
-              <IconKeyboard size={16} />
-            </span>
-            <span className="am-item-text">
-              {t("menu.shortcuts")}
-              <span className="muted small block">{t("menu.shortcutsHint")}</span>
+              {t("shareCfg.title")}
+              <span className="muted small block">{t("shareCfg.subtitle")}</span>
             </span>
             <IconChevron size={15} className="am-chevron" />
           </button>
-          {keys && (
-            <div className="am-keys">
-              <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
-              <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
-              <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
-              <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
-              <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+          {shareOpen && <ShareConfigPanel />}
+        </div>
+      )}
+
+      <UpdateGroup />
+
+      {/* 专业设置区（默认折叠）：进阶托盘动作、配置文件路径、WebDAV 云同步与快捷键 */}
+      {!web && (
+        <div className="am-actions">
+          <button
+            className={`am-item ${proOpen ? "open" : ""}`}
+            aria-expanded={proOpen}
+            onClick={() => setProOpen((p) => !p)}
+          >
+            <span className="am-item-icon">
+              <IconSettings size={16} />
+            </span>
+            <span className="am-item-text">
+              {t("menu.proTitle")}
+              <span className="muted small block">{t("menu.proHint")}</span>
+            </span>
+            <IconChevron size={15} className="am-chevron" />
+          </button>
+
+          {proOpen && (
+            <div className="am-pro-body">
+              {app?.configPath && (
+                <div className="am-row am-stack" title={t("menu.configHint")}>
+                  <div className="am-row-line">
+                    <span className="am-label am-label-icon">
+                      <IconFileText size={14} />
+                      {t("menu.config")}
+                    </span>
+                    <CopyButton text={app.configPath} />
+                  </div>
+                  <div className="am-path">{breakablePath(app.configPath)}</div>
+                </div>
+              )}
+
+              {tray && (
+                <div className="am-pro-tray">
+                  {tray.showsHost && tray.lockOnEnd !== null && (
+                    <label className="am-toggle-row">
+                      <span className="am-label">{t("tray.lockOnEnd")}</span>
+                      <input
+                        type="checkbox"
+                        checked={tray.lockOnEnd}
+                        onChange={() => runTray("lock_on_end")}
+                      />
+                    </label>
+                  )}
+                  {tray.showsHost && tray.preventSleep !== null && (
+                    <label className="am-toggle-row">
+                      <span className="am-label">{t("tray.preventSleep")}</span>
+                      <input
+                        type="checkbox"
+                        checked={tray.preventSleep}
+                        onChange={() => runTray("prevent_sleep")}
+                      />
+                    </label>
+                  )}
+                  {tray.showsHost && tray.pauseAwdl !== null && (
+                    <label className="am-toggle-row">
+                      <span className="am-label">{t("tray.pauseAwdl")}</span>
+                      <input
+                        type="checkbox"
+                        checked={tray.pauseAwdl}
+                        onChange={() => runTray("pause_awdl")}
+                      />
+                    </label>
+                  )}
+                  <div className="am-btn-row">
+                    {tray.showsHost && (
+                      <>
+                        <button type="button" className="btn btn-sm" onClick={() => runTray("new_code")}>
+                          {t("tray.newCode")}
+                        </button>
+                        <button type="button" className="btn btn-sm" onClick={() => runTray("new_pairing")}>
+                          {t("tray.newPairing")}
+                        </button>
+                        {tray.paired > 0 && (
+                          <button type="button" className="btn btn-sm" onClick={() => runTray("forget_paired")}>
+                            {t("tray.forgetPaired", { count: tray.paired })}
+                          </button>
+                        )}
+                        {tray.controllerCount > 0 && (
+                          <button type="button" className="btn btn-sm" onClick={() => runTray("kick_all")}>
+                            {t("tray.kickAll", { count: tray.controllerCount })}
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {tray.serviceMode && !tray.serviceRunning && (
+                      <button type="button" className="btn btn-sm" onClick={() => runTray("start_service")}>
+                        {t("tray.startService")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {api.webdav && (
+                <>
+                  <button
+                    className={`am-item ${cloud ? "open" : ""}`}
+                    aria-expanded={cloud}
+                    onClick={() => setCloud((c) => !c)}
+                  >
+                    <span className="am-item-icon">
+                      <IconCloud size={16} />
+                    </span>
+                    <span className="am-item-text">
+                      {t("webdav.title")}
+                      <span className="muted small block">{t("webdav.subtitle")}</span>
+                    </span>
+                    <IconChevron size={15} className="am-chevron" />
+                  </button>
+                  {cloud && <WebDavPanel />}
+                </>
+              )}
+
+              <button
+                className="am-item"
+                onClick={() => {
+                  onClose();
+                  requestToHost();
+                }}
+              >
+                <span className="am-item-icon">
+                  <IconSwap size={16} />
+                </span>
+                <span className="am-item-text">
+                  {t("menu.toHost")}
+                  <span className="muted small block">{t("menu.toHostHint")}</span>
+                </span>
+              </button>
+
+              <button className={`am-item ${keys ? "open" : ""}`} aria-expanded={keys} onClick={() => setKeys((k) => !k)}>
+                <span className="am-item-icon">
+                  <IconKeyboard size={16} />
+                </span>
+                <span className="am-item-text">
+                  {t("menu.shortcuts")}
+                  <span className="muted small block">{t("menu.shortcutsHint")}</span>
+                </span>
+                <IconChevron size={15} className="am-chevron" />
+              </button>
+              {keys && (
+                <div className="am-keys">
+                  <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
+                  <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
+                  <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
+                  <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
+                  <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+                </div>
+              )}
+
+              {api.tray && (
+                <div className="am-btn-row am-quit-row">
+                  {confirmQuit ? (
+                    <button type="button" className="btn btn-sm btn-danger" onClick={() => runTray("quit", true)}>
+                      {t("tray.quitConfirm")}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-sm" onClick={() => setConfirmQuit(true)}>
+                      {t("tray.quit")}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -744,4 +744,24 @@
     <string name="webdav_failed">WebDAV error: %1$s</string>
     <string name="webdav_select_one_scope">Select at least one item to sync or restore</string>
     <string name="webdav_need_url">Please enter a WebDAV URL first</string>
+    <!-- High-refresh HUD, floating handle auto-hide, tablet PiP, Pro settings & shareable config text -->
+    <string name="hud_display_hz">Display</string>
+    <string name="floating_handle_auto_hide">Auto-hide floating handle</string>
+    <string name="floating_handle_auto_hide_desc">Dock the floating menu handle flush to the screen edge after 3.5s idle to avoid blocking view or accidental taps</string>
+    <string name="tablet_auto_pip">Tablet auto Picture-in-Picture</string>
+    <string name="tablet_auto_pip_desc">Automatically enter a floating PiP mini window when leaving a live session on tablets</string>
+    <string name="pro_settings_title">Pro settings</string>
+    <string name="pro_settings_desc">Advanced controls for power users (defaults work great out of the box)</string>
+    <string name="pro_settings_expand">Expand</string>
+    <string name="pro_settings_collapse">Collapse</string>
+    <string name="share_cfg_title">Share / import config text</string>
+    <string name="share_cfg_desc">Copy or paste a compact config text for friends (strict whitelist · no secrets or control codes)</string>
+    <string name="share_cfg_safe_note">Security guarantee: exports only server address/certificate fingerprint and generic display/touch preferences. Never includes your control code, pairing keys, saved devices, unlock passwords, or WebDAV credentials.</string>
+    <string name="share_cfg_export_copy">Export &amp; copy</string>
+    <string name="share_cfg_exported">Config text copied (safe to share with friends)</string>
+    <string name="share_cfg_import_label">Paste config text (airhand-cfg://v1/…)</string>
+    <string name="share_cfg_import_btn">Import config</string>
+    <string name="share_cfg_imported">Imported config text (local private data untouched)</string>
+    <string name="share_cfg_preview">Ready to import: %1$s</string>
 </resources>
+

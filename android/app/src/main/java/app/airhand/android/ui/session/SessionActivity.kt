@@ -2,11 +2,15 @@ package app.airhand.android.ui.session
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.PictureInPictureParams
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.util.Rational
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -41,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,12 +72,14 @@ import app.airhand.android.ui.theme.AirhandTheme
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * 远程画面（全屏）。手机上可以操作（[PhoneSession]），电视上只看画面（[TvSession]）。
  *
  * 会话本身在 [RemoteSession] 里（属于整个应用），这个界面只是显示它：旋转、弹出键盘都不会重建，
- * 切到后台时会话降到很低的帧率，回来时马上恢复。离开这个界面（确认断开）才结束会话。
+ * 切到后台时会话降到很低的帧率，回来时马上恢复；平板开启小窗模式时退后台可自动进入系统 PiP 保持画面。
+ * 离开这个界面（确认断开）才结束会话。
  *
  * 横屏还是竖屏跟着对方的画面走，手机上可以在菜单里换（见 [ScreenOrientation]）；电视一直横着。
  */
@@ -83,8 +90,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val keyboardOpen = mutableStateOf(false)
     private val orientation = ScreenOrientation()
     private val landscape = mutableStateOf(true)
+    private val inPip = mutableStateOf(false)
+    private val displayHz = mutableFloatStateOf(60f)
     private var autoRotate = true
     private var manualLandscape: Boolean? = null
+    private var currentSurface: Surface? = null
+    private var exitingExplicitly = false
 
     override val isLive: Boolean
         get() = session?.let { it.phase.value == RemoteSession.Phase.Live && it.frameReady.value } == true
@@ -104,7 +115,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
-        applyMaxRefreshRate()
+        applyDisplayRefreshRate(s.quality.value.fps)
         reportDisplayPref()
         val tv = s.viewOnly || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -113,10 +124,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
+        applyImmersiveBars()
         view = RemoteView(this, this).apply {
             interactive = !tv
             if (tv) {
@@ -140,13 +148,26 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                         manualLandscape = null
                         applyOrientation()
                     }
+                    updatePipParams()
                 }
             }
             lifecycleScope.launch {
                 combine(s.videoSize, s.displays, s.currentDisplay, ::remoteSize).filterNotNull().collect { (w, h) ->
                     orientation.remote(w, h)
                     if (!autoRotate) applyOrientation()
+                    updatePipParams()
                 }
+            }
+            lifecycleScope.launch {
+                combine(s.phase, s.frameReady) { p, ready -> p == RemoteSession.Phase.Live && ready }.collect {
+                    updatePipParams()
+                }
+            }
+        }
+        // 画质/目标帧率变化时实时按整数倍刷新率策略更新屏幕模式与 Surface 帧率提示（吸收自 PR #100）
+        lifecycleScope.launch {
+            s.quality.collect { q ->
+                applyDisplayRefreshRate(q.fps)
             }
         }
         // 对方复制了文本：已经写进本机剪贴板，提示一下
@@ -168,6 +189,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 }
             }
         }
+        updatePipParams()
         setContent {
             AirhandTheme(dark = true) {
                 if (tv) {
@@ -175,9 +197,104 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 } else {
                     PhoneSession(
                         s, view, keyboard, keyboardOpen, landscape.value,
+                        inPip = inPip.value,
+                        displayHz = displayHz.floatValue,
                         onRotate = ::rotate, onPinScreen = ::toggleScreenPin, onExit = ::exit,
                     )
                 }
+            }
+        }
+    }
+
+    private fun applyImmersiveBars() {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    /** 是否为平板形态（smallestScreenWidthDp >= 600dp 且非 TV） */
+    private fun isTabletDevice(): Boolean =
+        !AirhandApp.isTv(this) && resources.configuration.smallestScreenWidthDp >= 600
+
+    /** 当前是否允许自动进入系统 PiP 小窗 */
+    private fun canAutoEnterPip(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (exitingExplicitly || isFinishing || isDestroyed) return false
+        if (!isTabletDevice()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode && !isInPictureInPictureMode) {
+            return false
+        }
+        if (!app.settings.value.tabletAutoPip) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        val s = session ?: return false
+        return s.phase.value == RemoteSession.Phase.Live && s.frameReady.value
+    }
+
+    /** 计算合法的 PiP 宽高比（Android 强制要求在 1:2.39 ~ 2.39:1 之间，超出将抛出 IllegalArgumentException） */
+    private fun clampedPipAspectRatio(): Rational {
+        val s = session
+        val (rawW, rawH) = if (s != null) {
+            remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value) ?: (16 to 9)
+        } else {
+            16 to 9
+        }
+        val w = rawW.coerceAtLeast(1)
+        val h = rawH.coerceAtLeast(1)
+        val ratio = w.toFloat() / h.toFloat()
+        val clamped = ratio.coerceIn(100f / 239f, 239f / 100f)
+        val scaledW = (clamped * 1000f).roundToInt().coerceIn(419, 2389)
+        return Rational(scaledW, 1000)
+    }
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(clampedPipAspectRatio())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(canAutoEnterPip())
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        val params = buildPipParams() ?: return
+        runCatching { setPictureInPictureParams(params) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // API 31+ 由 setAutoEnterEnabled(true) 接管手势丝滑缩入小窗；API 26-30 在此显式触发进入 PiP
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S && canAutoEnterPip()) {
+            val params = buildPipParams() ?: return
+            runCatching { enterPictureInPictureMode(params) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            keyboardOpen.value = false
+            if (::view.isInitialized) {
+                view.hideKeyboard()
+                view.gestures.cancel()
+                view.interactive = false
+            }
+            // 小窗模式下保持画面活跃，不降为后台低帧率
+            session?.setBackground(false)
+        } else {
+            val tv = session?.viewOnly == true || AirhandApp.isTv(this)
+            if (::view.isInitialized) {
+                view.interactive = !tv
+            }
+            if (!isFinishing && !exitingExplicitly) {
+                applyImmersiveBars()
+                applyDisplayRefreshRate(session?.quality?.value?.fps ?: 60)
+                reportDisplayPref()
             }
         }
     }
@@ -210,27 +327,56 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         if (!AirhandApp.isTv(this)) {
             landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
-        applyMaxRefreshRate()
-        reportDisplayPref()
+        if (!inPip.value) {
+            applyDisplayRefreshRate(session?.quality?.value?.fps ?: 60)
+            reportDisplayPref()
+        }
+        updatePipParams()
     }
 
-    /** 锁定同物理分辨率下的最高屏幕刷新率（90/120/144Hz），防止 LTPO 屏幕回落 60Hz 增加 vsync 呈像延迟 */
-    private fun applyMaxRefreshRate() {
+    /**
+     * 按同物理分辨率的整数倍刷新率策略选择最佳屏幕模式（吸收自 PR #100）：
+     * 120 fps 优先匹配 120 Hz 而非 144 Hz，减少 3:2 帧节奏抖动；同时在 API 30+ 向 Surface 声明帧率。
+     */
+    private fun applyDisplayRefreshRate(targetFps: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         runCatching {
             val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
             val current = d?.mode ?: return
-            val best = d.supportedModes
-                .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-                ?: return
+            val modes = d.supportedModes.map {
+                RefreshMode(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate)
+            }
+            val curMode = RefreshMode(current.modeId, current.physicalWidth, current.physicalHeight, current.refreshRate)
+            val best = RefreshPolicy.choose(modes, curMode, targetFps)
             val lp = window.attributes
-            if (lp.preferredDisplayModeId != best.modeId) {
-                lp.preferredDisplayModeId = best.modeId
-                lp.preferredRefreshRate = best.refreshRate
+            if (lp.preferredDisplayModeId != best.id) {
+                lp.preferredDisplayModeId = best.id
+                lp.preferredRefreshRate = best.hz
                 window.attributes = lp
             }
-            session?.setDisplayMaxHz(best.refreshRate)
+            displayHz.floatValue = best.hz
+            session?.setDisplayMaxHz(best.hz)
+            applySurfaceFrameRate(currentSurface, targetFps)
+        }
+    }
+
+    private fun restoreDefaultRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != 0 || lp.preferredRefreshRate != 0f) {
+                lp.preferredDisplayModeId = 0
+                lp.preferredRefreshRate = 0f
+                window.attributes = lp
+            }
+        }
+    }
+
+    private fun applySurfaceFrameRate(surface: Surface?, targetFps: Int) {
+        if (surface == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val hz = targetFps.coerceAtLeast(1).toFloat()
+        runCatching {
+            surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
         }
     }
 
@@ -269,6 +415,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     /** 结束会话并离开 */
     fun exit() {
+        exitingExplicitly = true
+        updatePipParams()
         if (screenPinnedByUs && screenPinState() != ActivityManager.LOCK_TASK_MODE_NONE) {
             runCatching { stopLockTask() }
         }
@@ -298,11 +446,20 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     override fun onStart() {
         super.onStart()
         session?.setBackground(false)
+        if (!inPip.value) {
+            applyDisplayRefreshRate(session?.quality?.value?.fps ?: 60)
+        }
     }
 
     override fun onStop() {
         super.onStop()
-        session?.setBackground(true)
+        val pipActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        val screenInteractive = getSystemService(PowerManager::class.java)?.isInteractive != false
+        if (!pipActive || !screenInteractive) {
+            if (!pipActive) inPip.value = false
+            restoreDefaultRefreshRate()
+            session?.setBackground(true)
+        }
     }
 
     /**
@@ -329,17 +486,21 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
      */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::view.isInitialized && isLive && view.hardwareKey(event)) return true
+        if (::view.isInitialized && isLive && !inPip.value && view.hardwareKey(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         if (super.dispatchGenericMotionEvent(ev)) return true
-        return ::view.isInitialized && isLive && view.handleWindowGenericMotionEvent(ev)
+        return ::view.isInitialized && isLive && !inPip.value && view.handleWindowGenericMotionEvent(ev)
     }
 
     override fun onSurface(surface: Surface?) {
+        currentSurface = surface
         session?.setSurface(surface)
+        if (surface != null) {
+            applySurfaceFrameRate(surface, session?.quality?.value?.fps ?: 60)
+        }
     }
 
     override fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float) {

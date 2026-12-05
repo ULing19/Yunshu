@@ -637,9 +637,217 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
 }
 
 pub(crate) fn on_tray_left_click(app: &AppHandle) {
-    if app.state::<AppState>().hub.borrow().mode == Mode::Controller {
-        open_console(app);
+    set_mode(app, Mode::Controller);
+}
+
+// ───────────────────────────── 托盘与控制台同源同步 / 配置文本分享 ─────────────────────────────
+
+/// 托盘与控制台共享的单一状态快照（与 `tray::refresh` 完全同源于 `AppState.hub`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TraySnapshot {
+    mode: Mode,
+    shows_host: bool,
+    host_server: ServerState,
+    host_code: Option<u32>,
+    pairing: Option<String>,
+    pairing_locked: bool,
+    paired: usize,
+    controller_count: usize,
+    lock_on_end: Option<bool>,
+    prevent_sleep: Option<bool>,
+    autostart: Option<bool>,
+    service_mode: bool,
+    service_connected: bool,
+    service_running: bool,
+    service_elsewhere: bool,
+    pause_awdl: Option<bool>,
+}
+
+fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
+    #[cfg(windows)]
+    let autostart = st.user_autostart.or_else(|| st.service.map(|s| s.autostart));
+    #[cfg(target_os = "macos")]
+    let autostart = st.login_item.map(|s| s == login_item::State::On);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let autostart = None;
+
+    #[cfg(target_os = "macos")]
+    let pause_awdl = Some(awdl::view().enabled);
+    #[cfg(not(target_os = "macos"))]
+    let pause_awdl = None;
+
+    TraySnapshot {
+        mode: st.mode,
+        shows_host: st.shows_host(),
+        host_server: st.host.server.clone(),
+        host_code: st.host.code,
+        pairing: st.host.pairing.clone(),
+        pairing_locked: st.host.pairing_locked,
+        paired: st.host.paired,
+        controller_count: st.host.controllers.len(),
+        lock_on_end: st.host.lock_on_end,
+        prevent_sleep: st.host.prevent_sleep,
+        autostart,
+        service_mode: st.service.is_some(),
+        service_connected: st.service.is_some_and(|s| s.connected),
+        service_running: st.service.is_some_and(|s| s.running),
+        service_elsewhere: st.service.is_some_and(|s| s.elsewhere),
+        pause_awdl,
     }
+}
+
+#[tauri::command]
+fn tray_state(state: tauri::State<'_, AppState>) -> TraySnapshot {
+    let st = state.hub.borrow().clone();
+    build_tray_snapshot(&st)
+}
+
+/// 控制台复用的托盘动作分发器：与右键托盘共用 `on_menu`，仅允许显式白名单动作 ID
+#[tauri::command]
+fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
+    const ALLOWED: &[&str] = &[
+        "scandrop",
+        "server_settings",
+        "copy_code",
+        "copy_pairing",
+        "new_code",
+        "new_pairing",
+        "forget_paired",
+        "kick_all",
+        "lock_on_end",
+        "prevent_sleep",
+        "autostart",
+        "start_service",
+        "pause_awdl",
+        "repair_awdl",
+        "windows_sign_in",
+        "to_host",
+        "quit",
+    ];
+    if !ALLOWED.contains(&action.as_str()) {
+        return Err(Problem::failed(format!("unsupported tray action: {action}")));
+    }
+    on_menu(&app, &action);
+    Ok(())
+}
+
+/// 导出可安全分享给朋友的紧凑配置文本（Default-Deny 严格白名单：仅服务器列表/指纹与 ScanDrop 公共地址）
+#[tauri::command]
+fn export_share_config() -> Result<String, Problem> {
+    use airhand_link::share_cfg::{SharedConfig, SharedScanDrop, SharedServer};
+
+    let (profiles, active) = config::server_profiles();
+    let servers: Vec<SharedServer> = profiles
+        .into_iter()
+        .map(|p| SharedServer {
+            name: p.name,
+            addr: p.addr,
+            fp: p.fp,
+        })
+        .collect();
+    let drop_cfg = config::drop_settings();
+    let sd_url = drop_cfg.scandrop_url.trim();
+    // 若本地 ScanDrop 地址含凭证(@)或查询参数(?/#)，导出时主动省略以免泄露私有 Token
+    let scandrop = if (sd_url.starts_with("https://") || sd_url.starts_with("http://"))
+        && !sd_url.contains('@')
+        && !sd_url.contains('?')
+        && !sd_url.contains('#')
+        && !sd_url.chars().any(char::is_whitespace)
+    {
+        Some(SharedScanDrop {
+            url: Some(sd_url.to_string()),
+        })
+    } else {
+        None
+    };
+    let payload = SharedConfig {
+        v: airhand_link::share_cfg::SHARE_VERSION,
+        servers,
+        active_server: if active.trim().is_empty() {
+            None
+        } else {
+            Some(active)
+        },
+        scandrop,
+        prefs: None,
+    };
+    payload.encode().map_err(Problem::failed)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareImportResult {
+    app: AppInfo,
+    servers_imported: usize,
+    scandrop_updated: bool,
+}
+
+/// 校验并安全导入分享配置文本：先全量校验再合并，绝不触碰本机控制码、配对密钥、设备列表或 WebDAV 账密
+#[tauri::command]
+async fn import_share_config(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    raw: String,
+) -> Result<ShareImportResult, Problem> {
+    let cfg = airhand_link::share_cfg::SharedConfig::decode(&raw).map_err(Problem::failed)?;
+
+    let mut servers_imported = 0usize;
+    let info = if !cfg.servers.is_empty() {
+        let (mut merged, current_active) = config::server_profiles();
+        for s in &cfg.servers {
+            let key = s.addr.to_ascii_lowercase();
+            if let Some(existing) = merged
+                .iter_mut()
+                .find(|e| e.addr.to_ascii_lowercase() == key)
+            {
+                if !s.name.is_empty() {
+                    existing.name = s.name.clone();
+                }
+                if !s.fp.is_empty() {
+                    existing.fp = s.fp.clone();
+                }
+            } else {
+                merged.push(config::ServerProfile {
+                    name: s.name.clone(),
+                    addr: s.addr.clone(),
+                    fp: s.fp.clone(),
+                });
+            }
+            servers_imported += 1;
+        }
+        let next_active = cfg
+            .active_server
+            .clone()
+            .filter(|a| !a.is_empty())
+            .or_else(|| {
+                if current_active.trim().is_empty() {
+                    merged.first().map(|p| p.addr.clone())
+                } else {
+                    Some(current_active)
+                }
+            })
+            .unwrap_or_default();
+        save_servers(state, merged, next_active).await?
+    } else {
+        app_info()
+    };
+
+    let mut scandrop_updated = false;
+    if let Some(sd) = cfg.scandrop {
+        if let Some(url) = sd.url {
+            let cur = config::drop_settings();
+            scandrop_save_settings(app, url, cur.scandrop_hotkey, cur.drop_temp_days)
+                .map_err(Problem::failed)?;
+            scandrop_updated = true;
+        }
+    }
+
+    Ok(ShareImportResult {
+        app: info,
+        servers_imported,
+        scandrop_updated,
+    })
 }
 
 // ───────────────────────────── 前端命令 ─────────────────────────────
@@ -1349,6 +1557,10 @@ pub fn run() {
             webdav_backup,
             webdav_restore,
             webdav_sync,
+            tray_state,
+            tray_action,
+            export_share_config,
+            import_share_config,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1403,9 +1615,15 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let mut lang = None;
                 let mut update = None;
+                let mut last_tray: Option<TraySnapshot> = None;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
+                    let tray_snap = build_tray_snapshot(&st);
+                    if last_tray.as_ref() != Some(&tray_snap) {
+                        let _ = handle.emit_to(CONSOLE, "tray-state", &tray_snap);
+                        last_tray = Some(tray_snap);
+                    }
                     let cur = i18n::current();
                     if lang.replace(cur) != Some(cur) {
                         if let Some(w) = handle.get_webview_window(CONSOLE) {

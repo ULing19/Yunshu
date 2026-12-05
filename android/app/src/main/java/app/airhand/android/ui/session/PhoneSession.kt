@@ -5,6 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -92,6 +96,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -181,6 +186,8 @@ fun PhoneSession(
     kb: KeyboardController,
     keyboardOpen: MutableState<Boolean>,
     landscape: Boolean,
+    inPip: Boolean = false,
+    displayHz: Float = 0f,
     onRotate: () -> Unit,
     onPinScreen: () -> Unit,
     onExit: () -> Unit,
@@ -196,7 +203,7 @@ fun PhoneSession(
     LaunchedEffect(live) { if (live) controlsStarted = true }
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
 
-    val navBar = if (live && settings.navKeys && !WindowInsets.isImeVisible &&
+    val navBar = if (!inPip && live && settings.navKeys && !WindowInsets.isImeVisible &&
         hello?.actions?.any { it in androidNavActions } == true
     ) 48.dp else 0.dp
 
@@ -205,8 +212,11 @@ fun PhoneSession(
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().padding(bottom = navBar))
         val covered = SessionStatus(session, big = false, onExit = onExit)
         if (live || controlsStarted) {
-            PhoneSessionControls(session, view, kb, keyboardOpen, landscape, live, covered, onRotate, onPinScreen, onExit)
-        } else {
+            PhoneSessionControls(
+                session, view, kb, keyboardOpen, landscape, inPip, displayHz, live, covered,
+                onRotate, onPinScreen, onExit,
+            )
+        } else if (!inPip) {
             BackHandler(onBack = onExit)
         }
     }
@@ -222,6 +232,8 @@ private fun PhoneSessionControls(
     kb: KeyboardController,
     keyboardOpen: MutableState<Boolean>,
     landscape: Boolean,
+    inPip: Boolean,
+    displayHz: Float,
     live: Boolean,
     covered: Boolean,
     onRotate: () -> Unit,
@@ -357,7 +369,17 @@ private fun PhoneSessionControls(
         }
     }
 
-    BackHandler(enabled = !menu && editor == null) { confirmExit = true }
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            menu = false
+            confirmExit = false
+            unlockDialog = false
+            editor = null
+            keyboardOpen.value = false
+        }
+    }
+
+    BackHandler(enabled = !inPip && !menu && editor == null) { confirmExit = true }
 
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keysBar = if (imeVisible) (if (landscape) 36.dp else 44.dp) else 0.dp
@@ -370,7 +392,7 @@ private fun PhoneSessionControls(
 
     Box(Modifier.fillMaxSize()) {
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val showGame = gameOn && live && !covered && !imeVisible && editor == null
+        val showGame = !inPip && gameOn && live && !covered && !imeVisible && editor == null
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -379,7 +401,7 @@ private fun PhoneSessionControls(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
             ).filter { it.first !in dismissed }
-        if (editor == null) {
+        if (!inPip && editor == null) {
             Column(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -389,7 +411,7 @@ private fun PhoneSessionControls(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 // 横屏开着键盘时不显示状态信息：本来就没剩多高了
-                if (settings.showStats && !covered && !(imeVisible && landscape)) StatsHud(session)
+                if (settings.showStats && !covered && !(imeVisible && landscape)) StatsHud(session, displayHz)
                 messages.forEach { (key, text) ->
                     Box(Modifier.padding(horizontal = 44.dp)) {
                         NoticePill(text) { dismissed = dismissed + key }
@@ -419,7 +441,7 @@ private fun PhoneSessionControls(
             }
         }
 
-        if (imeVisible) {
+        if (!inPip && imeVisible) {
             KeysBar(
                 kb,
                 os,
@@ -430,7 +452,7 @@ private fun PhoneSessionControls(
                     .padding(bottom = imeBottom)
                     .height(keysBar),
             )
-        } else if (navBar > 0.dp) {
+        } else if (!inPip && navBar > 0.dp) {
             AndroidNavBar(
                 navActions,
                 { session.system(it) },
@@ -440,9 +462,11 @@ private fun PhoneSessionControls(
             )
         }
 
-        if (!covered && editor == null) {
+        if (!inPip && !covered && editor == null) {
             MenuHandle(
                 bottomInset = imeBottom + keysBar + navBar,
+                autoHide = settings.floatingHandleAutoHide,
+                menuOpen = menu,
                 onClick = {
                     page = Page.MAIN
                     menu = true
@@ -450,7 +474,7 @@ private fun PhoneSessionControls(
             )
         }
 
-        if (showTips && !covered) {
+        if (!inPip && showTips && !covered) {
             GestureTips(gm, onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
             })
@@ -695,10 +719,17 @@ private const val PRIVACY_NOTICE = "privacy"
 
 // ───────────────────────────── 浮动圆钮 ─────────────────────────────
 
-/** 可以拖动的菜单圆钮，松手后贴到最近的左 / 右边缘 */
+/**
+ * 可以拖动的悬浮菜单圆钮：
+ * - 松手后自动吸附到最近的左 / 右边缘；
+ * - 开启贴边自动隐藏时，无操作 3.5 秒后平滑收起为极窄的贴边指示胶囊，避免遮挡画面和误触；
+ * - 轻点贴边胶囊立即唤出为完整圆钮（再次点按打开菜单），或直接拖动移位。
+ */
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
+    autoHide: Boolean,
+    menuOpen: Boolean,
     onClick: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -706,7 +737,41 @@ private fun MenuHandle(
     var side by rememberSaveable { mutableFloatStateOf(1f) } // 0 左 1 右
     var fy by rememberSaveable { mutableFloatStateOf(0.35f) } // 纵向位置（比例）
     var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    val size = 48.dp
+    var docked by remember { mutableStateOf(false) }
+    var wakeTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(autoHide, drag, menuOpen, wakeTick) {
+        if (!autoHide || drag != null || menuOpen) {
+            docked = false
+        } else {
+            delay(3500L)
+            docked = true
+        }
+    }
+
+    val isLeft = side < 0.5f
+    val isDocked = docked && drag == null
+    val expandedSize = 48.dp
+    val handleWidth by animateDpAsState(
+        targetValue = if (isDocked) 26.dp else expandedSize,
+        animationSpec = tween(if (drag != null) 0 else 220, easing = FastOutSlowInEasing),
+        label = "menuHandleWidth",
+    )
+    val handleHeight by animateDpAsState(
+        targetValue = if (isDocked) 58.dp else expandedSize,
+        animationSpec = tween(if (drag != null) 0 else 220, easing = FastOutSlowInEasing),
+        label = "menuHandleHeight",
+    )
+    val handleAlpha by animateFloatAsState(
+        targetValue = when {
+            drag != null -> 1f
+            docked -> 0.52f
+            else -> 0.78f
+        },
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "menuHandleAlpha",
+    )
+
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -715,40 +780,96 @@ private fun MenuHandle(
     ) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
-        val sPx = with(density) { size.toPx() }
-        val margin = with(density) { 8.dp.toPx() }
-        val restX = if (side < 0.5f) margin else wPx - sPx - margin
-        val restY = (fy * (hPx - sPx)).coerceIn(0f, (hPx - sPx).coerceAtLeast(0f))
+        LaunchedEffect(wPx, hPx) { drag = null }
+        val curWPx = with(density) { handleWidth.toPx() }
+        val curHPx = with(density) { handleHeight.toPx() }
+        val expPx = with(density) { expandedSize.toPx() }
+        val margin = with(density) { if (docked) 0.dp.toPx() else 8.dp.toPx() }
+        val restX = if (isLeft) margin else (wPx - curWPx - margin).coerceAtLeast(0f)
+        val restY = (fy * (hPx - curHPx)).coerceIn(0f, (hPx - curHPx).coerceAtLeast(0f))
         val (x, y) = drag ?: (restX to restY)
+
         Box(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
-                .size(size)
-                .alpha(if (drag != null) 1f else 0.72f)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                .pointerInput(wPx, hPx) {
+                .size(width = handleWidth, height = handleHeight)
+                .alpha(handleAlpha)
+                .pointerInput(wPx, hPx, isLeft, docked) {
                     detectDragGestures(
-                        onDragStart = { drag = restX to restY },
+                        onDragStart = {
+                            docked = false
+                            wakeTick++
+                            val startX = if (isLeft) 0f else (wPx - expPx).coerceAtLeast(0f)
+                            val startY = (fy * (hPx - expPx)).coerceIn(0f, (hPx - expPx).coerceAtLeast(0f))
+                            drag = startX to startY
+                        },
                         onDragEnd = {
                             val (dx, dy) = drag ?: return@detectDragGestures
-                            side = if (dx + sPx / 2 < wPx / 2) 0f else 1f
-                            fy = if (hPx > sPx) (dy / (hPx - sPx)).coerceIn(0f, 1f) else 0f
+                            side = if (dx + expPx / 2 < wPx / 2) 0f else 1f
+                            fy = if (hPx > expPx) (dy / (hPx - expPx)).coerceIn(0f, 1f) else 0f
                             drag = null
+                            wakeTick++
                         },
-                        onDragCancel = { drag = null },
+                        onDragCancel = {
+                            drag = null
+                            wakeTick++
+                        },
                     ) { change, amount ->
                         change.consume()
                         val (cx, cy) = drag ?: (restX to restY)
-                        drag = (cx + amount.x).coerceIn(0f, wPx - sPx) to (cy + amount.y).coerceIn(0f, hPx - sPx)
+                        drag = (cx + amount.x).coerceIn(0f, (wPx - expPx).coerceAtLeast(0f)) to
+                            (cy + amount.y).coerceIn(0f, (hPx - expPx).coerceAtLeast(0f))
                     }
                 }
-                .clickable(onClick = currentClick),
-            contentAlignment = Alignment.Center,
+                .clickable {
+                    if (docked) {
+                        docked = false
+                        wakeTick++
+                    } else {
+                        wakeTick++
+                        currentClick()
+                    }
+                },
+            contentAlignment = if (docked) {
+                if (isLeft) Alignment.CenterStart else Alignment.CenterEnd
+            } else {
+                Alignment.Center
+            },
         ) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
-                androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
+            if (docked) {
+                val pillShape = if (isLeft) {
+                    RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
+                } else {
+                    RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
+                }
+                Box(
+                    Modifier
+                        .size(width = 12.dp, height = 52.dp)
+                        .clip(pillShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), pillShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 3.dp, height = 22.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.85f)),
+                    )
+                }
+            } else {
+                Box(
+                    Modifier
+                        .size(expandedSize)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
+                        androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
+                    }
+                }
             }
         }
     }
@@ -763,7 +884,7 @@ private fun MenuHandle(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatsHud(session: RemoteSession) {
+private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
     val stats by session.stats.collectAsState()
     val encoder by session.encoder.collectAsState()
     val decoder by session.decoderStats.collectAsState()
@@ -827,6 +948,9 @@ private fun StatsHud(session: RemoteSession) {
             HudItem(stringResource(R.string.hud_codec), if (hdrActive) "$codec HDR10" else codec)
             HudItem(stringResource(R.string.hud_resolution), resolution)
             HudItem(stringResource(R.string.hud_fps), fps)
+            if (displayHz > 0f) {
+                HudItem(stringResource(R.string.hud_display_hz), "${displayHz.roundToInt()}Hz")
+            }
             HudItem(stringResource(R.string.hud_bitrate), bitrate)
             HudItem(stringResource(R.string.hud_decoder), hardware)
             HudItem(stringResource(R.string.hud_rtt), rtt)

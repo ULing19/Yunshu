@@ -72,6 +72,8 @@ pub mod tasks;
 #[cfg(feature = "client")]
 pub mod transport;
 pub mod invite;
+#[cfg(feature = "console")]
+pub mod share_cfg;
 pub mod obfs;
 pub mod udp;
 pub mod wire;

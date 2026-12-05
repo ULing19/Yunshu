@@ -737,4 +737,24 @@
     <string name="webdav_failed">WebDAV 同步失败：%1$s</string>
     <string name="webdav_select_one_scope">请至少勾选一项要恢复或同步的内容</string>
     <string name="webdav_need_url">请先填写 WebDAV 地址</string>
+    <!-- 高刷显示、悬浮球贴边自动隐藏、平板小窗、专业设置与配置文本分享 -->
+    <string name="hud_display_hz">屏幕刷新率</string>
+    <string name="floating_handle_auto_hide">悬浮球贴边自动隐藏</string>
+    <string name="floating_handle_auto_hide_desc">空闲 3.5 秒后自动收起为贴边细条，不遮挡画面也不易误触；轻点或拖动即可唤出</string>
+    <string name="tablet_auto_pip">平板退后台自动进入小窗</string>
+    <string name="tablet_auto_pip_desc">平板端直接返回桌面或切应用时自动缩为系统画中画（PiP）小窗，点按恢复全屏</string>
+    <string name="pro_settings_title">专业设置</string>
+    <string name="pro_settings_desc">进阶参数与专家选项（普通用户保持默认即可开箱即用）</string>
+    <string name="pro_settings_expand">展开</string>
+    <string name="pro_settings_collapse">收起</string>
+    <string name="share_cfg_title">配置文本分享（导出 / 导入）</string>
+    <string name="share_cfg_desc">复制紧凑配置文本分享给朋友（严格白名单 · 绝不含控制码与账密）</string>
+    <string name="share_cfg_safe_note">安全底线：仅导出中转服务器地址/公钥指纹与通用画质/触控偏好；绝不包含本机控制码、配对凭据、已保存设备、解锁密码或 WebDAV 账号密码。</string>
+    <string name="share_cfg_export_copy">导出并复制</string>
+    <string name="share_cfg_exported">已复制配置文本，可直接发给朋友</string>
+    <string name="share_cfg_import_label">粘贴配置文本（airhand-cfg://v1/…）</string>
+    <string name="share_cfg_import_btn">导入配置</string>
+    <string name="share_cfg_imported">已安全导入配置文本（本机隐私与设备列表未受影响）</string>
+    <string name="share_cfg_preview">校验通过：%1$s</string>
 </resources>
+

@@ -551,6 +551,43 @@ export interface WebDavApi {
   sync(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
 }
 
+/** 与系统托盘同源于 Rust StatusHub 的本机状态快照（仅桌面版） */
+export interface TraySnapshot {
+  mode: "host" | "controller";
+  showsHost: boolean;
+  hostServer: ServerState;
+  hostCode: number | null;
+  pairing: string | null;
+  pairingLocked: boolean;
+  paired: number;
+  controllerCount: number;
+  lockOnEnd: boolean | null;
+  preventSleep: boolean | null;
+  autostart: boolean | null;
+  serviceMode: boolean;
+  serviceConnected: boolean;
+  serviceRunning: boolean;
+  serviceElsewhere: boolean;
+  pauseAwdl: boolean | null;
+}
+
+export interface TrayApi {
+  state(): Promise<TraySnapshot>;
+  onChanged(cb: (s: TraySnapshot) => void): () => void;
+  action(id: string): Promise<void>;
+}
+
+export interface ShareImportResult {
+  app: AppInfo;
+  serversImported: number;
+  scandropUpdated: boolean;
+}
+
+export interface ShareConfigApi {
+  exportText(): Promise<string>;
+  importText(raw: string): Promise<ShareImportResult>;
+}
+
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
   setFullscreen(label: string, on: boolean): Promise<void>;
@@ -646,6 +683,10 @@ export interface Backend {
   readonly takeOpenServerPanel?: () => Promise<boolean>;
   /** WebDAV 多设备配置复用与同步（只有桌面版） */
   readonly webdav?: WebDavApi;
+  /** 托盘状态同源同步与动作复用（只有桌面版） */
+  readonly tray?: TrayApi;
+  /** 安全白名单配置文本导出/导入（只有桌面版） */
+  readonly shareConfig?: ShareConfigApi;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

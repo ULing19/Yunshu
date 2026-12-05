@@ -178,7 +178,7 @@ class Gestures(
     private var twoId1 = -1
     private val palmRejectedIds = HashSet<Int>()
 
-    // 左右双边同时长按开关固定会话
+    // 左右双边同时长按开关固定会话（支持双手非同步落指时间窗与微移容差，且不拖慢单指跟手度）
     private var dualEdgePending = false
     private var dualEdgeFired = false
     private var dualEdgeId0 = -1
@@ -188,6 +188,10 @@ class Gestures(
     private var dualEdgeStart1X = 0f
     private var dualEdgeStart1Y = 0f
     private var dualEdgeTimer: Any? = null
+    private var firstEdgeId = -1
+    private var firstEdgeDownT = -10_000L
+    private var firstEdgeX = 0f
+    private var firstEdgeY = 0f
 
     // 触控板物理速度 EMA 平滑 & 亚像素残差累加
     private var emaVelMmS = 0f
@@ -264,9 +268,17 @@ class Gestures(
         return x < margin || x > viewWidth - margin
     }
 
+    private fun dualEdgeZonePx(): Float = min(DUAL_EDGE_ZONE_DP * density, viewWidth * 0.22f)
+
+    private fun isInEdgeZone(x: Float): Boolean {
+        if (!dualEdgePinEnabled || viewWidth <= 0f) return false
+        val zone = dualEdgeZonePx()
+        return x <= zone || x >= viewWidth - zone
+    }
+
     private fun isDualEdgePair(ps: List<P>): Boolean {
         if (!dualEdgePinEnabled || mode == Mode.MULTITOUCH || turning || viewWidth <= 0f || ps.size != 2) return false
-        val zone = min(DUAL_EDGE_ZONE_DP * density, viewWidth * 0.16f)
+        val zone = dualEdgeZonePx()
         val a = ps[0].x
         val b = ps[1].x
         return (a <= zone && b >= viewWidth - zone) || (b <= zone && a >= viewWidth - zone)
@@ -279,11 +291,20 @@ class Gestures(
         dualEdgeFired = false
         dualEdgeId0 = -1
         dualEdgeId1 = -1
+        firstEdgeId = -1
     }
 
     fun down(p: P, t: Long) {
         cancelDualEdge()
         palmRejectedIds.clear()
+        if (isInEdgeZone(p.x)) {
+            firstEdgeId = p.id
+            firstEdgeDownT = t
+            firstEdgeX = p.x
+            firstEdgeY = p.y
+        } else {
+            firstEdgeId = -1
+        }
         if (isEdgePalm(p.x)) {
             palmRejectedIds.add(p.id)
             return
@@ -408,13 +429,26 @@ class Gestures(
             kind = Kind.DONE
             return
         }
-        if (!gestureLocked && !dragging && !dragRelay && (kind == Kind.NONE || (kind == Kind.ONE && !moved)) && isDualEdgePair(ps)) {
+        val withinArrivalWindow = firstEdgeId >= 0 && (t - firstEdgeDownT) <= DUAL_EDGE_ARRIVAL_MS
+        val firstStillNear = ps.firstOrNull { it.id == firstEdgeId }?.let { f ->
+            hypot(f.x - firstEdgeX, f.y - firstEdgeY) <= max(slop * 2.5f, DUAL_EDGE_MOVE_TOL_DP * density)
+        } ?: false
+        val canPreemptForDualEdge = !gestureLocked && !dragRelay && isDualEdgePair(ps) && (
+            kind == Kind.NONE ||
+                (kind == Kind.ONE && (!moved || (withinArrivalWindow && firstStillNear)))
+            )
+        if (canPreemptForDualEdge) {
             timers.cancel(longTimer)
             longTimer = null
             if (pendingDown) {
                 pendingDown = false
                 timers.cancel(downTimer)
                 downTimer = null
+            }
+            // 若在触屏模式下首指已于到达窗口内短暂触发了左键按下，先安全抬起避免卡键
+            if (dragging) {
+                dragging = false
+                out.button(LEFT, false)
             }
             palmRejectedIds.clear()
             kind = Kind.DONE
@@ -1200,9 +1234,10 @@ class Gestures(
         private const val FLING_STOP_DP = 0.04f
         private const val SWIPE_THRESHOLD_DP = 18f
         private const val TWO_SWIPE_NAV_DP = 40f
-        private const val DUAL_EDGE_ZONE_DP = 48f
-        private const val DUAL_EDGE_MOVE_TOL_DP = 14f
-        const val DUAL_EDGE_HOLD_MS = 650L
+        private const val DUAL_EDGE_ZONE_DP = 68f
+        private const val DUAL_EDGE_MOVE_TOL_DP = 26f
+        const val DUAL_EDGE_ARRIVAL_MS = 450L
+        const val DUAL_EDGE_HOLD_MS = 480L
         private const val TAN_15 = 0.2679492f
         private const val TAN_22 = 0.4040262f
         private const val TAN_30 = 0.57735026f

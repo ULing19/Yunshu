@@ -817,4 +817,27 @@ class GesturesTest {
         timers.advance(500L)
         assertTrue("early release must not toggle pin: $log", log.none { it == "togglePin" })
     }
+
+    @Test
+    fun dualEdgeAsymmetricLandingAndTouchPreemptionAvoidsStuckKey() {
+        g.mode = Gestures.Mode.TOUCH
+        g.viewWidth = 1000f
+        g.dualEdgePinEnabled = true
+
+        // 第一指先落左边缘（60dp 内），短暂提交了触屏左键且有 14px 微移，200ms 后第二指落右边缘
+        g.down(p(58f, 300f, 0), 0)
+        timers.advance(80L) // pendingDown 可能已提交 left down
+        g.move(listOf(p(70f, 306f, 0)), 120)
+        g.pointerDown(p(945f, 310f, 1), listOf(p(70f, 306f, 0), p(945f, 310f, 1)), 200)
+        // 验证：若有临时 left down，必须成对释放 left up，绝不卡键
+        val downs = log.count { it == "left down" }
+        val ups = log.count { it == "left up" }
+        assertEquals("left button must not stick: $log", downs, ups)
+
+        timers.advance(Gestures.DUAL_EDGE_HOLD_MS)
+        // 交叉松手：第一指先抬，第二指后抬
+        g.pointerUp(p(70f, 306f, 0), 1, 700)
+        g.up(p(945f, 310f, 1), 720)
+        assertEquals(listOf("togglePin"), log.filter { it == "togglePin" })
+    }
 }

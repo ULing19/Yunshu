@@ -14,7 +14,11 @@ import type {
   PopoutFrames,
   SavedDevice,
   ServerEntry,
+  ShareConfigApi,
+  ShareImportResult,
   SyncActionResult,
+  TrayApi,
+  TraySnapshot,
   SyncSelection,
   UpdateStatus,
   Updates,
@@ -83,12 +87,27 @@ const webdavApi: WebDavApi = {
     invoke<SyncActionResult>("webdav_sync", { selection, frontend }),
 };
 
+/** 托盘与控制台同源同步（见 src-tauri/src/lib.rs 的 tray_state / tray_action） */
+const trayApi: TrayApi = {
+  state: () => invoke<TraySnapshot>("tray_state"),
+  onChanged: (cb) => unlistenLater(listen<TraySnapshot>("tray-state", (e) => cb(e.payload))),
+  action: (action: string) => invoke<void>("tray_action", { action }),
+};
+
+/** 严格白名单配置文本导出与导入（见 crates/airhand-link/src/share_cfg.rs） */
+const shareConfigApi: ShareConfigApi = {
+  exportText: () => invoke<string>("export_share_config"),
+  importText: (raw: string) => invoke<ShareImportResult>("import_share_config", { raw }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly webdav = webdavApi;
+  readonly tray = trayApi;
+  readonly shareConfig = shareConfigApi;
 
   constructor() {
     super(() => invoke<string>("console_url"));
