@@ -164,6 +164,12 @@ data class Settings(
     val dropOriginalQuality: Boolean = false,
     /** 拍照/相册直传电脑写入剪贴板后自动触发粘贴（Ctrl+V / Cmd+V） */
     val dropAutoPaste: Boolean = false,
+    /** Android 远控悬浮菜单里是否显示文件传输入口（独立开关，与桌面浮窗互不影响） */
+    val transferFloatMenu: Boolean = true,
+    /** 是否在 Android 通知栏 / 任务栏固定快捷传文件入口 */
+    val transferNotificationPinned: Boolean = false,
+    /** 可选 ScanDrop 服务地址（支持二维码分享与扫码导入） */
+    val scandropUrl: String = "",
     /** 开启声音时静音被控端本机扬声器，仅在控制端播放 */
     val muteHostAudio: Boolean = false,
     /** 在电脑上点击输入框时，手机/平板自动弹出输入法软键盘（连接物理外接键盘且控制远端时自动避让） */
@@ -237,6 +243,9 @@ data class Settings(
         .put("externalKeyboardToRemote", externalKeyboardToRemote)
         .put("dropOriginalQuality", dropOriginalQuality)
         .put("dropAutoPaste", dropAutoPaste)
+        .put("transferFloatMenu", transferFloatMenu)
+        .put("transferNotificationPinned", transferNotificationPinned)
+        .put("scandropUrl", scandropUrl)
         .put("muteHostAudio", muteHostAudio)
         .put("autoShowKeyboard", autoShowKeyboard)
         .put("floatingHandleAutoHide", floatingHandleAutoHide)
@@ -322,6 +331,9 @@ data class Settings(
                 externalKeyboardToRemote = o.optBoolean("externalKeyboardToRemote", d.externalKeyboardToRemote),
                 dropOriginalQuality = o.optBoolean("dropOriginalQuality", d.dropOriginalQuality),
                 dropAutoPaste = o.optBoolean("dropAutoPaste", d.dropAutoPaste),
+                transferFloatMenu = o.optBoolean("transferFloatMenu", d.transferFloatMenu),
+                transferNotificationPinned = o.optBoolean("transferNotificationPinned", d.transferNotificationPinned),
+                scandropUrl = o.optString("scandropUrl", d.scandropUrl),
                 muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
                 floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),

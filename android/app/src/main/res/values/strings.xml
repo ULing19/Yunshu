@@ -384,6 +384,7 @@
     <string name="hide_keyboard">Hide keyboard</string>
     <string name="display_n">Display %1$d</string>
     <string name="display_primary">main</string>
+    <string name="display_extended">extended</string>
     <string name="clipboard_send">Send to the remote clipboard</string>
     <string name="clipboard_send_desc">Sends the text you copied so it can be pasted there</string>
     <string name="clipboard_sent">Sent to the remote clipboard</string>
@@ -402,6 +403,38 @@
     <string name="privacy_unavailable_mac">Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy &amp; Security → Accessibility first (it\'s needed to block its keyboard and mouse)</string>
     <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
+
+    <!-- Extended virtual display (wireless second monitor) -->
+    <string name="extend_toggle">Extended display (second monitor)</string>
+    <string name="extend_off">Creates a wireless virtual second monitor on the remote computer while keeping its physical screen on, and switches this device to it. Automatically removed when you disconnect</string>
+    <string name="extend_starting">Creating virtual second monitor…</string>
+    <string name="extend_on">Active on %1$s (%2$d×%3$d). Drag windows from the remote desktop onto this screen</string>
+    <string name="extend_on_hz">Active on %1$s (%2$d×%3$d @ %4$d Hz). Drag windows from the remote desktop onto this screen</string>
+    <string name="extend_failed">Couldn\'t start extended display (%1$s)</string>
+    <string name="extend_unavailable_windows">Not available on the remote computer: Airhand needs to be installed for all users with the virtual display driver</string>
+    <string name="extend_unavailable_mac">Not available on the remote Mac</string>
+    <string name="extend_unavailable_linux">Not available on the remote Linux computer: no free X11 RandR output/CRTC was found</string>
+    <string name="extend_not_allowed">The remote computer\'s settings don\'t allow extended virtual displays (extend_display in config.toml)</string>
+    <string name="extend_resolution">Aspect ratio &amp; resolution</string>
+    <string name="extend_refresh_rate">Refresh rate</string>
+    <string name="hz_value">%1$d Hz</string>
+    <string name="fps_value">%1$d fps</string>
+    <string name="extend_match_screen">Match this screen (%1$d×%2$d)</string>
+    <string name="extend_swap_orientation">Rotate 90°</string>
+    <string name="extend_hidpi">HiDPI (Retina)</string>
+
+    <!-- Second monitor mode -->
+    <string name="connect_second_monitor">Second monitor</string>
+    <string name="monitor_active">Second monitor · tap to return</string>
+    <string name="monitor_settings">Monitor settings</string>
+    <string name="monitor_display_options">Display &amp; audio</string>
+    <string name="monitor_setting_up">Setting up second monitor (%1$d×%2$d)…</string>
+    <string name="monitor_setting_up_hint">Waiting for the remote computer to attach the virtual display and draw its first frame</string>
+    <string name="monitor_unavailable_title">Second monitor unavailable</string>
+    <string name="monitor_stopped">The extended virtual display was turned off on the remote computer</string>
+    <string name="monitor_unsupported_host">The remote device does not support extended virtual displays (update Airhand on the computer)</string>
+    <string name="monitor_retry_1080p">Try 1080p 60 Hz</string>
+    <string name="monitor_disconnect_text">Disconnect this second monitor from “%1$s” and remove the virtual display?</string>
     <string name="auto_privacy">Auto-enable privacy mode</string>
     <string name="auto_privacy_desc">Automatically turn on privacy mode when connecting to a supported Windows or Mac host</string>
     <string name="adaptive_resolution">Adaptive resolution (fullscreen)</string>
@@ -763,5 +796,70 @@
     <string name="share_cfg_import_btn">Import config</string>
     <string name="share_cfg_imported">Imported config text (local private data untouched)</string>
     <string name="share_cfg_preview">Ready to import: %1$s</string>
+
+    <!-- QR pairing, unified all-format transfer & notification bar -->
+    <string name="qr_copy_uri">Copy config code</string>
+    <string name="qr_paste">Paste</string>
+    <string name="qr_scan">Scan QR</string>
+    <string name="qr_import_confirm">Import</string>
+    <string name="qr_use_system_camera_hint">No standalone scanner app found — scan any Airhand QR directly with your phone\'s Camera app or paste the code above</string>
+    <string name="qr_invalid">Unrecognized Airhand QR or config code</string>
+    <string name="qr_import_btn">Import QR</string>
+    <string name="qr_import_title">Import QR / config code</string>
+    <string name="qr_import_hint">Supports device pairing, relay server, WebDAV, and ScanDrop QR codes</string>
+    <string name="qr_share_device">Share QR code</string>
+    <string name="qr_device_title">Device QR · %1$s</string>
+    <string name="qr_device_subtitle">Scan with Airhand on another device to connect or join</string>
+    <string name="qr_host_title">This device\'s pairing QR</string>
+    <string name="qr_host_subtitle">Scan with Airhand on another device to pair and connect</string>
+    <string name="qr_host_paired_subtitle">%1$d device(s) already paired — share this QR to let others join</string>
+    <string name="qr_server_share">Share server QR</string>
+    <string name="qr_server_import">Import server QR / code</string>
+    <string name="qr_server_title">Relay server QR</string>
+    <string name="qr_server_subtitle">Scan with Airhand on another device to configure this relay server</string>
+    <string name="qr_server_imported">Relay server imported and applied</string>
+    <string name="qr_webdav_share">Share WebDAV QR</string>
+    <string name="qr_webdav_import">Import WebDAV QR / code</string>
+    <string name="qr_webdav_title">WebDAV sync QR</string>
+    <string name="qr_webdav_subtitle">Scan with Airhand on another device to copy this WebDAV configuration</string>
+    <string name="qr_webdav_warning">Includes your WebDAV password. Only scan with your own devices.</string>
+    <string name="qr_webdav_imported">WebDAV configuration imported</string>
+    <string name="qr_scandrop_url">ScanDrop server URL</string>
+    <string name="qr_scandrop_url_hint">Optional ScanDrop server URL, e.g. https://drop.example.com/</string>
+    <string name="qr_scandrop_share">Share ScanDrop QR</string>
+    <string name="qr_scandrop_import">Import ScanDrop QR / code</string>
+    <string name="qr_scandrop_title">ScanDrop server QR</string>
+    <string name="qr_scandrop_subtitle">Scan to sync this ScanDrop server URL to another device</string>
+    <string name="qr_scandrop_imported">ScanDrop server URL saved</string>
+    <string name="qr_scandrop_need_url">Enter a ScanDrop server URL first</string>
+    <string name="share_paired_ready">%1$d device(s) already paired — no need to pair again</string>
+    <string name="share_qr_invite_more">Share QR for others to join</string>
+
+    <string name="transfer_float_menu">Show file transfer in remote menu</string>
+    <string name="transfer_float_menu_desc">Independent Android toggle for the integrated file transfer panel inside the remote floating menu</string>
+    <string name="transfer_notif_pin">Pin quick transfer in notification bar</string>
+    <string name="transfer_notif_pin_desc">Keep a persistent notification to send files, images, or clipboard without extra pairing</string>
+    <string name="transfer_notif_channel">Quick file transfer</string>
+    <string name="transfer_notif_channel_desc">Pinned notification bar shortcuts for sending files, images, and clipboard during remote control</string>
+    <string name="transfer_notif_title">Airhand Quick Transfer</string>
+    <string name="transfer_notif_connected">Connected to %1$s · direct transfer ready</string>
+    <string name="transfer_notif_host_connected">%1$d controller(s) connected · direct transfer ready</string>
+    <string name="transfer_notif_idle">No active remote session · tap to open Airhand</string>
+    <string name="transfer_notif_action_file">Send File</string>
+    <string name="transfer_notif_action_image">Send Image</string>
+    <string name="transfer_notif_action_clip">Send Clipboard</string>
+    <string name="transfer_no_active_session">Connect to a device first to transfer files directly</string>
+    <string name="transfer_direct_badge">Direct over current remote session · no extra pairing needed</string>
+    <string name="transfer_send_any_file">Send any file</string>
+    <string name="transfer_text_placeholder">Type text or link to send…</string>
+    <string name="transfer_send_text">Send</string>
+    <string name="transfer_send_clipboard">Send clipboard</string>
+    <string name="transfer_history_title">Recent transfers (%1$d)</string>
+    <string name="transfer_history_clear">Clear history</string>
+    <string name="transfer_history_cleared">Transfer history cleared</string>
+    <string name="transfer_dir_out">Sent</string>
+    <string name="transfer_dir_in">Recv</string>
+    <string name="transfer_hist_text">Text</string>
+    <string name="transfer_hist_clipboard">Clipboard</string>
 </resources>
 

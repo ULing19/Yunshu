@@ -3,6 +3,7 @@ package app.airhand.android.ui.session
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -11,10 +12,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Rational
+import android.view.Display
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
+import app.airhand.android.core.VirtualDisplaySpec
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.annotation.RequiresApi
@@ -118,7 +121,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         session = s
         applyDisplayRefreshRate(s.quality.value.fps)
         reportDisplayPref()
-        val tv = s.viewOnly || AirhandApp.isTv(this)
+        val monitor = s.monitorMode
+        val tv = !monitor && (s.viewOnly || AirhandApp.isTv(this))
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -127,8 +131,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
         applyImmersiveBars()
         view = RemoteView(this, this).apply {
-            interactive = !tv
-            if (tv) {
+            interactive = !(tv || monitor)
+            if (tv || monitor) {
                 isFocusable = false
                 isFocusableInTouchMode = false
                 showCursor = false
@@ -193,10 +197,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         updatePipParams()
         setContent {
             AirhandTheme(dark = true) {
-                if (tv) {
-                    TvSession(s, view, onExit = ::exit)
-                } else {
-                    PhoneSession(
+                when {
+                    monitor -> MonitorSession(s, view, landscape.value, onRotate = ::rotate, onExit = ::exit)
+                    tv -> TvSession(s, view, onExit = ::exit)
+                    else -> PhoneSession(
                         s, view, keyboard, keyboardOpen, landscape.value,
                         inPip = inPip.value,
                         displayHz = displayHz.floatValue,
@@ -445,8 +449,22 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val cur = app.session.value
+        if (cur != null && cur !== session) {
+            recreate()
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        val cur = app.session.value
+        if (cur != null && cur !== session) {
+            recreate()
+            return
+        }
         session?.setBackground(false)
         if (!inPip.value) {
             applyDisplayRefreshRate(session?.quality?.value?.fps ?: 60)
@@ -539,6 +557,25 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
 }
 
+@Suppress("DEPRECATION")
+internal fun currentDisplay(ctx: Context): Display? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        runCatching { ctx.display }.getOrNull()
+    } else {
+        null
+    } ?: (ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
+
+/** 检测本机屏幕支持的最高刷新率并归档为 60 / 90 / 120 Hz */
+fun deviceMaxRefreshHz(ctx: Context): Int {
+    val d = currentDisplay(ctx) ?: return 60
+    val maxHz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        runCatching { d.supportedModes.maxOfOrNull { it.refreshRate } }.getOrNull() ?: d.refreshRate
+    } else {
+        d.refreshRate
+    }
+    return VirtualDisplaySpec.snapHz(maxHz)
+}
+
 /**
  * 会话不在正常显示时盖在画面上的说明：正在连接、断线重连、等对方上线、已结束。
  * 返回 true 表示盖住了（画面不可操作）。
@@ -577,7 +614,7 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
 
     val st: St? = when (val p = phase) {
         RemoteSession.Phase.Connecting -> St(true, stageTitle, null, false, false, scrim = true, opaque = true)
-        RemoteSession.Phase.Live -> if (!frameReady) St(true, stageTitle, livePendingDetail, false, false, scrim = true, opaque = true) else null
+        RemoteSession.Phase.Live -> if (!session.monitorMode && !frameReady) St(true, stageTitle, livePendingDetail, false, false, scrim = true, opaque = true) else null
         is RemoteSession.Phase.Reconnecting -> St(true, ctx.getString(R.string.session_reconnecting), Messages.problem(ctx, p.reason), false, false, scrim = true, opaque = !frameReady)
         is RemoteSession.Phase.WaitingHost -> St(true, ctx.getString(R.string.session_waiting_host, who), ctx.getString(R.string.session_waiting_host_detail), true, false, scrim = true, opaque = !frameReady)
         is RemoteSession.Phase.Ended -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, scrim = true, opaque = !frameReady)

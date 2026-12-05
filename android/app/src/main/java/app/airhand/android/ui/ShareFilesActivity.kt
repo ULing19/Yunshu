@@ -9,6 +9,7 @@ import android.widget.Toast
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.ClipFiles
+import app.airhand.android.core.TransferHistory
 import app.airhand.android.host.HostService
 import org.json.JSONArray
 
@@ -20,9 +21,33 @@ class ShareFilesActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uris = sharedUris(intent)
+        val sharedText = intent.takeIf { it.action == Intent.ACTION_SEND }
+            ?.getStringExtra(Intent.EXTRA_TEXT)
+            ?.takeIf { it.isNotBlank() }
         val app = application as AirhandApp
         // 先定下交给谁：文件描述符交出去一次就不归这里了（见 ClipFiles.offer），不能失败了再换一个
         val session = app.session.value?.takeIf { it.canOfferFiles() }
+        if (uris.isEmpty() && sharedText != null) {
+            val ok = if (session != null) {
+                session.sendClipboard(sharedText)
+                TransferHistory.record(
+                    kind = TransferHistory.Kind.TEXT,
+                    outgoing = true,
+                    title = getString(R.string.transfer_hist_text),
+                    preview = sharedText.take(100),
+                )
+                true
+            } else {
+                false
+            }
+            Toast.makeText(
+                this,
+                if (ok) R.string.clipboard_sent else R.string.clip_files_no_target,
+                Toast.LENGTH_LONG,
+            ).show()
+            finish()
+            return
+        }
         val send: ((JSONArray) -> Boolean)? = when {
             session != null -> { files -> session.offerFiles(files) }
             HostService.canOfferFiles() -> { files -> HostService.offerFiles(files) }

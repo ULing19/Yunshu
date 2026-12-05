@@ -68,6 +68,7 @@ fn signal_and_handshake_layout() {
             caps: 0,
             display: None,
             mute_host_audio: false,
+            extend: None,
         },
         "8601625043615785181e190fa0190438f500f580",
     );
@@ -84,6 +85,7 @@ fn signal_and_handshake_layout() {
             caps: 0,
             display: None,
             mute_host_audio: false,
+            extend: None,
         },
         "8701625043615785181e190fa0190438f500f580f5",
     );

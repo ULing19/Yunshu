@@ -12,6 +12,7 @@ import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DirectDiag
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.EncoderInfo
+import app.airhand.android.core.ExtendState
 import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
@@ -25,6 +26,9 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.core.StageMetric
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
+import app.airhand.android.R
+import app.airhand.android.core.TransferHistory
+import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +79,9 @@ class RemoteSession(
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
+    /** 无线副屏模式：直接建立并显示对方的扩展虚拟显示器，不进远程控制界面、不显示虚拟鼠标、由对方把真实鼠标画进画面 */
+    val monitorMode: Boolean = false,
+    initialExtend: VirtualDisplaySpec? = null,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -119,8 +126,10 @@ class RemoteSession(
     val videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
     private val _frameReady = MutableStateFlow(false)
     val frameReady: StateFlow<Boolean> = _frameReady.asStateFlow()
+    /** MonitorSession 使用的首帧就绪别名 */
+    val frameRendered: StateFlow<Boolean> get() = frameReady
     val cursor = MutableStateFlow(CursorState())
-    val audioOn = MutableStateFlow(app.settings.value.audio)
+    val audioOn = MutableStateFlow(if (monitorMode) false else app.settings.value.audio)
     val muteHostAudioOn = MutableStateFlow(app.settings.value.muteHostAudio)
     val avSyncOn = MutableStateFlow(app.settings.value.avSync)
 
@@ -159,16 +168,39 @@ class RemoteSession(
 
     /** 要防窥模式（开关）：首次连接按「自动开启防窥模式」设置初始化，重连时在连接选项里带上，对方就一直保持着 */
     @Volatile
-    private var privacyWanted = !viewOnly && app.settings.value.autoPrivacy
+    private var privacyWanted = !viewOnly && !monitorMode && app.settings.value.autoPrivacy
+
+    /** 对方的扩展虚拟显示器（无线副屏）状态；对方不支持（手机、旧版本）、重连间隙为 null */
+    val extendState = MutableStateFlow<ExtendState?>(null)
+
+    /** 扩展虚拟显示器激活后对应的显示器名 */
+    val extendDisplay = MutableStateFlow<String?>(null)
+
+    /** 扩展虚拟显示器失败原因（英文技术信息） */
+    val extendDetail = MutableStateFlow<String?>(null)
+
+    /** 本会话选择的扩展副屏规格 */
+    val extendSpec = MutableStateFlow(initialExtend ?: VirtualDisplaySpec(1920, 1200))
+
+    /** 本会话是否已按屏幕尺寸初始化过一次默认扩展副屏规格（避免每次重开菜单覆盖用户的选择） */
+    private var extendSpecSeeded = initialExtend != null
+
+    /** 期望的扩展副屏规格：重连时在连接选项里带上，断线重连后保持副屏 */
+    @Volatile
+    private var extendWanted: VirtualDisplaySpec? = initialExtend
 
     /** 自适应分辨率（请求 Windows 主机切换虚拟显示器以匹配本机全屏比例，断开后主机自动恢复） */
-    val adaptiveResolution = MutableStateFlow(!viewOnly && app.settings.value.adaptiveResolution)
+    val adaptiveResolution = MutableStateFlow(!viewOnly && !monitorMode && app.settings.value.adaptiveResolution)
 
     val quality = MutableStateFlow(
-        Preset.of(app.settings.value.preset).quality(
-            initialCodec(app.settings.value.codec, VideoDecoder.decodable),
-            hdr = app.settings.value.hdr,
-        ),
+        run {
+            val codec = initialCodec(app.settings.value.codec, VideoDecoder.decodable)
+            if (monitorMode) {
+                Preset.NATIVE.qualityForFps(codec, initialExtend?.hz ?: 60, hdr = app.settings.value.hdr).copy(drawCursor = true)
+            } else {
+                Preset.of(app.settings.value.preset).quality(codec, hdr = app.settings.value.hdr)
+            }
+        },
     )
     /** 当前解码画面是否处于 10-bit HDR10 模式（供 SessionActivity 切换 Window COLOR_MODE_HDR） */
     val hdrActive = MutableStateFlow(false)
@@ -345,8 +377,9 @@ class RemoteSession(
                     pairing,
                     false,
                     privacyWanted,
-                    currentDisplayPrefJson(),
+                    if (monitorMode) null else currentDisplayPrefJson(),
                     !viewOnly && muteHostAudioOn.value,
+                    extendWanted,
                 )
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
@@ -596,9 +629,23 @@ class RemoteSession(
                         ?.let { videoSize.value = it.width to it.height }
                 }
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
+                // macOS 虚拟显示器固定 60 Hz：修正初始扩展规格与目标帧率，避免显示/请求不可达的高刷
+                if (h.platform == OsKind.MAC) {
+                    if (extendSpec.value.hz > 60) extendSpec.value = extendSpec.value.copy(hz = 60)
+                    extendWanted?.takeIf { it.hz > 60 }?.let { extendWanted = it.copy(hz = 60) }
+                }
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best)) else refreshSettings()
+                val curQ = quality.value
+                val targetFps = if (h.platform == OsKind.MAC && monitorMode) minOf(curQ.fps, 60) else curQ.fps
+                if (curQ.codec != best || curQ.fps != targetFps) {
+                    val preset = Preset.matchClarity(curQ)
+                    val nextQ = (preset?.qualityForFps(best, targetFps, curQ.hdr) ?: curQ.copy(codec = best, fps = targetFps))
+                        .copy(drawCursor = monitorMode)
+                    setQuality(nextQ)
+                } else {
+                    refreshSettings()
+                }
                 onHello()
             }
             "encoder" -> encoder.value = EncoderInfo(
@@ -609,8 +656,12 @@ class RemoteSession(
                 e.optInt("height"),
             )
             "displays" -> {
+                val prev = currentDisplay.value
                 displays.value = DisplayInfo.parseList(e.optJSONArray("displays"))
                 currentDisplay.value = e.optInt("current")
+                if (monitorMode && currentDisplay.value != prev) {
+                    decoder.resetStream()
+                }
                 // 转了屏 / 换了屏幕：按新的尺寸重新算解码器放不放得下
                 frameLimit = null
                 refreshSettings()
@@ -682,8 +733,15 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
+                if (monitorMode) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
+                    TransferHistory.record(
+                        kind = TransferHistory.Kind.TEXT,
+                        outgoing = false,
+                        title = app.getString(R.string.transfer_hist_clipboard),
+                        preview = text.take(100),
+                    )
                     scope.launch {
                         app.clipboard.write(text)
                         _clipboard.tryEmit(text)
@@ -692,6 +750,7 @@ class RemoteSession(
             }
             // 对方复制了文件：换一个 key，放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
             "clipboardFiles" -> {
+                if (monitorMode) return
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
@@ -716,6 +775,14 @@ class RemoteSession(
                         ConnectStage.WAITING_FIRST_FRAME
                     }
                 }
+            }
+            "extend" -> {
+                val s = ExtendState.fromWire(e.optStringOrNull("state"))
+                // 被动观察到的其他控制端扩展状态不写入 extendWanted；专用副屏模式保留 extendWanted 防止重连退化为普通远程控制
+                if (!monitorMode && !s.active) extendWanted = null
+                extendDisplay.value = e.optStringOrNull("display")
+                extendDetail.value = e.optStringOrNull("detail")
+                extendState.value = s
             }
             "lockState" -> {
                 val locked = e.optBoolean("locked")
@@ -753,6 +820,9 @@ class RemoteSession(
     private fun resetPrivacy() {
         privacyState.value = null
         privacyDetail.value = null
+        extendState.value = null
+        extendDisplay.value = null
+        extendDetail.value = null
     }
 
     private fun resetUnlockState() {
@@ -837,7 +907,7 @@ class RemoteSession(
     }
 
     private fun currentSettings(): Quality {
-        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
+        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it), drawCursor = monitorMode) }
         return if (background) q.copy(fps = BACKGROUND_FPS) else q
     }
 
@@ -979,6 +1049,27 @@ class RemoteSession(
         sendSettings()
     }
 
+    /** 单独调整串流帧率（30 / 60 / 90 / 120 fps），保持当前清晰度并按比例调整码率上限 */
+    fun setFps(fps: Int) {
+        val cur = quality.value
+        val clamped = fps.coerceIn(1, 120)
+        val preset = Preset.matchClarity(cur)
+        val next = (preset?.qualityForFps(cur.codec, clamped, cur.hdr) ?: cur.copy(fps = clamped)).copy(drawCursor = monitorMode)
+        setQuality(next)
+    }
+
+    /** 无线副屏切换刷新率（60 / 90 / 120 Hz）：开启状态下同步更新虚拟显示器刷新率与串流帧率，未开启时仅记录规格 */
+    fun setMonitorRefreshRate(hz: Int) {
+        val targetHz = hz.coerceIn(30, 120)
+        val nextSpec = extendSpec.value.copy(hz = targetHz)
+        if (monitorMode || extendState.value?.active == true) {
+            setExtend(nextSpec)
+            setFps(targetHz)
+        } else {
+            setExtendSpec(nextSpec)
+        }
+    }
+
     fun setHdr(on: Boolean) {
         app.updateSettings { it.copy(hdr = on) }
         val q = quality.value
@@ -1059,6 +1150,42 @@ class RemoteSession(
         command { Commands.privacy(it, on) }
         privacyDetail.value = null
         privacyState.value = if (on) PrivacyState.STARTING else PrivacyState.OFF
+    }
+
+    /** 首次进入显示器菜单时用当前设备屏幕尺寸初始化一次扩展副屏默认规格 */
+    fun seedExtendSpec(spec: VirtualDisplaySpec) {
+        if (extendSpecSeeded) return
+        extendSpecSeeded = true
+        if (extendWanted == null && extendState.value?.active != true) {
+            extendSpec.value = spec
+        }
+    }
+
+    /** 更新本会话选中的扩展副屏规格（开启中则立即切换，未开启时仅记住选择） */
+    fun setExtendSpec(spec: VirtualDisplaySpec) {
+        extendSpecSeeded = true
+        extendSpec.value = spec
+        if (extendState.value?.active == true) setExtend(spec)
+    }
+
+    /**
+     * 开启 / 调整 / 关闭对方的扩展虚拟显示器（无线副屏）：对方保留本机物理显示器，同时新增一块指定分辨率的虚拟副屏，
+     * 开启成功后会自动切换到这块副屏。spec 为 null 时关闭虚拟副屏
+     */
+    fun setExtend(spec: VirtualDisplaySpec?) {
+        if (viewOnly && !monitorMode) return
+        val s = extendState.value
+        if (s != null && !s.usable) return
+        if (spec != null) {
+            extendSpecSeeded = true
+            extendSpec.value = spec
+        }
+        extendWanted = spec
+        if (s == null || handle == 0L || sid < 0 || closed) return
+        command { Commands.extend(it, spec) }
+        extendDetail.value = null
+        if (spec == null) extendDisplay.value = null
+        extendState.value = if (spec != null) ExtendState.STARTING else ExtendState.OFF
     }
 
     @Synchronized

@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 
 const MAX_BITMAP_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_BITMAP_PIXELS: u64 = 25_000_000;
-const MAX_RECORDS: usize = 5;
+const MAX_RECORDS: usize = 20;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 const DANGEROUS_EXTS: &[&str] = &[
@@ -78,6 +78,7 @@ pub struct DropRecord {
     pub path: Option<String>,
     pub url: Option<String>,
     pub dangerous: bool,
+    pub outgoing: bool,
     pub timestamp_ms: u64,
 }
 
@@ -95,7 +96,62 @@ pub fn recent_records() -> Vec<DropRecord> {
         .collect()
 }
 
-fn push_record(kind: DropKind, title: String, preview: String, path: Option<PathBuf>, url: Option<String>, dangerous: bool) {
+pub fn clear_records() {
+    {
+        let mut store = records_store().lock().unwrap();
+        if store.is_empty() {
+            return;
+        }
+        store.clear();
+    }
+    if let Some(cb) = get_hooks().on_records_changed {
+        cb();
+    }
+}
+
+pub fn remove_record(id: u64) -> bool {
+    let removed = {
+        let mut store = records_store().lock().unwrap();
+        let before = store.len();
+        store.retain(|r| r.id != id);
+        store.len() != before
+    };
+    if removed && let Some(cb) = get_hooks().on_records_changed {
+        cb();
+    }
+    removed
+}
+
+pub fn record_outgoing(
+    kind: DropKind,
+    title: String,
+    preview: String,
+    path: Option<PathBuf>,
+    url: Option<String>,
+) {
+    push_record_inner(kind, title, preview, path, url, false, true);
+}
+
+fn push_record(
+    kind: DropKind,
+    title: String,
+    preview: String,
+    path: Option<PathBuf>,
+    url: Option<String>,
+    dangerous: bool,
+) {
+    push_record_inner(kind, title, preview, path, url, dangerous, false);
+}
+
+fn push_record_inner(
+    kind: DropKind,
+    title: String,
+    preview: String,
+    path: Option<PathBuf>,
+    url: Option<String>,
+    dangerous: bool,
+    outgoing: bool,
+) {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -108,6 +164,7 @@ fn push_record(kind: DropKind, title: String, preview: String, path: Option<Path
         path: path.map(|p| p.to_string_lossy().into_owned()),
         url,
         dangerous,
+        outgoing,
         timestamp_ms: now_ms,
     };
     {

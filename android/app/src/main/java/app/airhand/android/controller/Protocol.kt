@@ -2,6 +2,7 @@ package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Quality
+import app.airhand.android.core.VirtualDisplaySpec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -190,7 +191,8 @@ object Commands {
         privacy: Boolean = false,
         display: JSONObject? = null,
         muteHostAudio: Boolean = false,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio).put("cmd", "connect").put("code", code)
+        extend: VirtualDisplaySpec? = null,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend).put("cmd", "connect").put("code", code)
 
     /** 连接选项（`ConnectOptions`） */
     fun options(
@@ -202,6 +204,7 @@ object Commands {
         privacy: Boolean,
         display: JSONObject? = null,
         muteHostAudio: Boolean = false,
+        extend: VirtualDisplaySpec? = null,
     ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
@@ -213,6 +216,7 @@ object Commands {
             .apply {
                 if (display != null) put("display", display)
                 if (muteHostAudio) put("muteHostAudio", true)
+                if (extend != null) put("extend", extend.toJson())
             }
 
     /** 客户端显示参数（像素、DPI、刷新率、是否匹配控制端全屏），随握手预协商或运行中旋转/分屏重协商发送 */
@@ -237,6 +241,9 @@ object Commands {
 
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
+    /** 开启 / 调整 / 关闭对方的扩展虚拟显示器（无线副屏，spec 为 null 时关闭） */
+    fun extend(sid: Int, spec: VirtualDisplaySpec?): JSONObject =
+        cmd("extend", sid).put("spec", spec?.toJson() ?: JSONObject.NULL)
     /** Windows 锁屏远程解锁：仅在被控端处于锁屏状态时由其本地注入 PIN / 登录密码 */
     fun unlock(sid: Int, secret: String, submit: Boolean = true, method: String = "auto"): JSONObject =
         cmd("unlock", sid).put("secret", secret).put("submit", submit).put("method", method)

@@ -166,11 +166,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             host_items(app, &menu, st)?;
             menu.append(&PredefinedMenuItem::separator(app)?)?;
             menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-            menu.append(&item(
-                app,
-                "scandrop",
-                tr!("ScanDrop 跨端快传…", "ScanDrop Quick Drop…"),
-            )?)?;
+            scandrop_tray_items(app, &menu)?;
             menu.append(&item(
                 app,
                 "server_settings",
@@ -201,11 +197,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                 menu.append(&label(app, server_line(&st.controller))?)?;
             }
             menu.append(&PredefinedMenuItem::separator(app)?)?;
-            menu.append(&item(
-                app,
-                "scandrop",
-                tr!("ScanDrop 跨端快传…", "ScanDrop Quick Drop…"),
-            )?)?;
+            scandrop_tray_items(app, &menu)?;
             match st.mode {
                 Mode::Host => {
                     menu.append(&item(
@@ -299,6 +291,27 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
+/// 文件快传悬浮窗开关与打开入口（各运行模式共用）
+fn scandrop_tray_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
+    let float_on = crate::config::drop_settings().scandrop_float_enabled;
+    menu.append(&CheckMenuItem::with_id(
+        app,
+        "toggle_scandrop_float",
+        tr!("启用文件快传悬浮窗", "Enable file-transfer floating window"),
+        true,
+        float_on,
+        None::<&str>,
+    )?)?;
+    if float_on {
+        menu.append(&item(
+            app,
+            "scandrop",
+            tr!("打开文件快传悬浮窗…", "Open file-transfer floating window…"),
+        )?)?;
+    }
+    Ok(())
+}
+
 /// Windows 安装版：被控端在系统服务里一直运行，控制台随时可以打开
 fn service_items(
     app: &AppHandle,
@@ -334,6 +347,7 @@ fn service_items(
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+    scandrop_tray_items(app, &menu)?;
     menu.append(&item(
         app,
         "server_settings",
@@ -453,6 +467,11 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
                 app,
                 "copy_code",
                 tr!("复制控制码", "Copy control code"),
+            )?)?;
+            menu.append(&item(
+                app,
+                "host_qr",
+                tr!("本机配对二维码…", "Device pairing QR code…"),
             )?)?;
             menu.append(&item(
                 app,

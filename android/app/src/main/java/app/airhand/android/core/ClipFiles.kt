@@ -20,12 +20,58 @@ import app.airhand.android.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/** 传输记录（内存驻留，支持单条删除与一键清理记录） */
+object TransferHistory {
+    enum class Kind { FILE, IMAGE, TEXT }
+
+    data class Record(
+        val id: Long,
+        val kind: Kind,
+        val outgoing: Boolean,
+        val title: String,
+        val preview: String,
+        val timestampMs: Long,
+    )
+
+    private const val MAX_ITEMS = 30
+    private val nextId = AtomicLong(1L)
+    private val _items = MutableStateFlow<List<Record>>(emptyList())
+    val items: StateFlow<List<Record>> = _items.asStateFlow()
+
+    @Synchronized
+    fun record(kind: Kind, outgoing: Boolean, title: String, preview: String) {
+        val entry = Record(
+            id = nextId.getAndIncrement(),
+            kind = kind,
+            outgoing = outgoing,
+            title = title,
+            preview = preview,
+            timestampMs = System.currentTimeMillis(),
+        )
+        _items.value = (listOf(entry) + _items.value).take(MAX_ITEMS)
+    }
+
+    @Synchronized
+    fun remove(id: Long) {
+        _items.value = _items.value.filterNot { it.id == id }
+    }
+
+    @Synchronized
+    fun clear() {
+        _items.value = emptyList()
+    }
+}
 
 /**
  * 剪贴板里的文件（见 Rust 端的 `airhand_link::files`、`android/native/src/files.rs`）：复制时只发清单，粘贴时才传。
@@ -87,6 +133,17 @@ object ClipFiles {
             }
         }.onFailure { Log.w(TAG, "can't put the files on the clipboard", it) }
         Native.filesReady(key)
+        if (entries.isNotEmpty()) {
+            val first = entries.first().name
+            val title = if (entries.size == 1) first else "$first +${entries.size - 1}"
+            val isImg = entries.size == 1 && isImageFilename(first)
+            TransferHistory.record(
+                kind = if (isImg) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
+                outgoing = false,
+                title = title,
+                preview = entries.take(3).joinToString("、") { it.name },
+            )
+        }
         notifyOffer(context, key, entries)
     }
 
@@ -244,7 +301,19 @@ object ClipFiles {
             }.onFailure { Log.w(TAG, "can't open a shared file", it) }
         }
         if (files.length() == 0) return false
-        return send(files)
+        val ok = send(files)
+        if (ok) {
+            val names = (0 until files.length()).mapNotNull { files.optJSONObject(it)?.optString("name") }
+            val first = names.firstOrNull() ?: "file"
+            val title = if (names.size <= 1) first else "$first +${names.size - 1}"
+            TransferHistory.record(
+                kind = if (names.size == 1 && isImageFilename(first)) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
+                outgoing = true,
+                title = title,
+                preview = names.take(3).joinToString("、"),
+            )
+        }
+        return ok
     }
 
     /** 关掉没交到 Rust 的文件列表里的文件描述符（见 [offer]） */
@@ -276,7 +345,23 @@ object ClipFiles {
     fun cameraDropUri(context: Context, file: File): Uri =
         androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.dropprovider", file)
 
-    fun offerDropUris(
+    private fun isImageFilename(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
+    }
+
+    private fun isImageUri(context: Context, uri: Uri, name: String): Boolean {
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        if (mime.startsWith("image/", ignoreCase = true)) return true
+        return isImageFilename(name)
+    }
+
+    /**
+     * 全格式直传（图片、文档、压缩包、音视频、APK 等所有格式）：
+     * * 非图片或开启原图时：直接传原始文件描述符（不做位图解码，零损耗支持任意格式）；
+     * * 图片且关闭原图时：按 EXIF 转正并长边压缩至 2048px JPEG。
+     */
+    fun offerAnyDropUris(
         context: Context,
         uris: List<Uri>,
         originalQuality: Boolean,
@@ -286,9 +371,12 @@ object ClipFiles {
     ): Boolean {
         val files = JSONArray()
         val cacheDir = dropCacheDir(context)
+        val sentNames = ArrayList<String>()
+        var allImages = true
+
         uris.forEachIndexed { idx, uri ->
             runCatching {
-                var name = uri.lastPathSegment?.substringAfterLast('/') ?: "photo_${idx + 1}.jpg"
+                var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file_${idx + 1}"
                 var size = -1L
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
                     if (c.moveToFirst()) {
@@ -296,6 +384,22 @@ object ClipFiles {
                         if (!c.isNull(1)) size = c.getLong(1)
                     }
                 }
+                val isImg = isImageUri(context, uri, name)
+                if (!isImg) allImages = false
+
+                if (!isImg) {
+                    val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching
+                    if (size < 0) size = pfd.statSize
+                    if (size >= 0) {
+                        val safeName = name.replace('/', '_')
+                        files.put(JSONObject().put("name", safeName).put("size", size).put("fd", pfd.detachFd()))
+                        sentNames.add(safeName)
+                        return@runCatching
+                    }
+                    pfd.close()
+                    return@runCatching
+                }
+
                 val orientation = context.contentResolver.openInputStream(uri)?.use { ins ->
                     runCatching {
                         android.media.ExifInterface(ins).getAttributeInt(
@@ -310,14 +414,28 @@ object ClipFiles {
                     val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching
                     if (size < 0) size = pfd.statSize
                     if (size >= 0) {
-                        files.put(JSONObject().put("name", name.replace('/', '_')).put("size", size).put("fd", pfd.detachFd()))
+                        val safeName = name.replace('/', '_')
+                        files.put(JSONObject().put("name", safeName).put("size", size).put("fd", pfd.detachFd()))
+                        sentNames.add(safeName)
                         return@runCatching
                     }
                     pfd.close()
                 }
 
                 val decoded = decodeBitmapSafe(context, uri, if (originalQuality) null else 2048)
-                    ?: return@runCatching
+                if (decoded == null) {
+                    // 解码失败时兜底按原始文件直传（例如 HEIC/SVG/RAW）
+                    val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching
+                    if (size < 0) size = pfd.statSize
+                    if (size >= 0) {
+                        val safeName = name.replace('/', '_')
+                        files.put(JSONObject().put("name", safeName).put("size", size).put("fd", pfd.detachFd()))
+                        sentNames.add(safeName)
+                    } else {
+                        pfd.close()
+                    }
+                    return@runCatching
+                }
                 val rotated = applyExifOrientation(decoded, orientation)
                 val finalBmp = if (!originalQuality) scaleLongestEdge(rotated, 2048) else rotated
 
@@ -331,21 +449,42 @@ object ClipFiles {
                 decoded.recycle()
 
                 val pfd = android.os.ParcelFileDescriptor.open(outFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                val finalName = "$baseName.jpg"
                 files.put(
                     JSONObject()
-                        .put("name", "$baseName.jpg")
+                        .put("name", finalName)
                         .put("size", outFile.length())
                         .put("fd", pfd.detachFd()),
                 )
-            }.onFailure { Log.w(TAG, "can't prepare drop image", it) }
+                sentNames.add(finalName)
+            }.onFailure { Log.w(TAG, "can't prepare drop item", it) }
         }
         if (files.length() == 0) return false
         val hint = JSONObject().put("autoPaste", autoPaste)
         if (!batchDir.isNullOrBlank()) hint.put("batchDir", batchDir)
         val ok = send(files, hint)
-        if (!ok) closeFds(files)
+        if (!ok) {
+            closeFds(files)
+        } else if (sentNames.isNotEmpty()) {
+            val title = if (sentNames.size == 1) sentNames[0] else "${sentNames[0]} +${sentNames.size - 1}"
+            TransferHistory.record(
+                kind = if (allImages) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
+                outgoing = true,
+                title = title,
+                preview = sentNames.take(3).joinToString("、"),
+            )
+        }
         return ok
     }
+
+    fun offerDropUris(
+        context: Context,
+        uris: List<Uri>,
+        originalQuality: Boolean,
+        autoPaste: Boolean,
+        batchDir: String?,
+        send: (JSONArray, JSONObject) -> Boolean,
+    ): Boolean = offerAnyDropUris(context, uris, originalQuality, autoPaste, batchDir, send)
 
     private fun decodeBitmapSafe(context: Context, uri: Uri, maxEdge: Int?): android.graphics.Bitmap? {
         val opts = android.graphics.BitmapFactory.Options()

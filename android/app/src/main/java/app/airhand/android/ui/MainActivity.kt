@@ -48,7 +48,9 @@ import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.core.AirhandInvite
 import app.airhand.android.core.CrashLog
+import app.airhand.android.core.QrInvite
 import app.airhand.android.core.UpdateState
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.phone.ConnectTab
@@ -80,7 +82,10 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
-        intent?.let { tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue) }
+        intent?.let {
+            tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue)
+            handleInviteIntent(it)
+        }
         AirhandApp.instance.updater.observeInstallation(this)
         enableEdgeToEdge()
         setContent {
@@ -93,6 +98,56 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasExtra(EXTRA_TAB)) tab.intValue = intent.getIntExtra(EXTRA_TAB, TAB_CONNECT)
+        handleInviteIntent(intent)
+    }
+
+    private fun handleInviteIntent(intent: Intent) {
+        val raw = intent.dataString ?: return
+        val inv = QrInvite.parse(raw) ?: return
+        val app = AirhandApp.instance
+        when (inv) {
+            is AirhandInvite.Server -> {
+                app.updateSettings {
+                    it.copy(server = inv.addr, fingerprint = inv.fp, trustedServer = "", trustedFp = "")
+                }
+                android.widget.Toast.makeText(this, R.string.qr_server_imported, android.widget.Toast.LENGTH_SHORT).show()
+                tab.intValue = TAB_SETTINGS
+            }
+            is AirhandInvite.Device -> {
+                if (!inv.server.isNullOrBlank() && inv.server != app.settings.value.server) {
+                    app.updateSettings {
+                        it.copy(
+                            server = inv.server,
+                            fingerprint = inv.fp ?: "",
+                            trustedServer = "",
+                            trustedFp = "",
+                        )
+                    }
+                }
+                tab.intValue = TAB_CONNECT
+                app.startSession(inv.code, viewOnly = false, pairing = inv.pairing)
+            }
+            is AirhandInvite.WebDav -> {
+                app.updateSettings(skipAutoSync = true) {
+                    it.copy(
+                        webdavUrl = inv.url,
+                        webdavUser = inv.username ?: it.webdavUser,
+                        webdavPassword = inv.password ?: it.webdavPassword,
+                        webdavRemoteFile = inv.remoteFile ?: it.webdavRemoteFile,
+                    )
+                }
+                android.widget.Toast.makeText(this, R.string.qr_webdav_imported, android.widget.Toast.LENGTH_SHORT).show()
+                tab.intValue = TAB_SETTINGS
+            }
+            is AirhandInvite.ScanDropServer -> {
+                app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = inv.url) }
+                android.widget.Toast.makeText(this, R.string.qr_scandrop_imported, android.widget.Toast.LENGTH_SHORT).show()
+                tab.intValue = TAB_SETTINGS
+            }
+            is AirhandInvite.ScanDropRoom -> {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(inv.url))) }
+            }
+        }
     }
 
     companion object {

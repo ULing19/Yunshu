@@ -183,6 +183,8 @@ pub enum Request {
     OpenScanDrop,
     /// 控制端请求静音 / 取消静音被控端本机扬声器（仅控制端播放声音）
     MuteHostAudio(bool),
+    /// 控制端请求开启 / 调整 / 关闭扩展虚拟显示器（无线副屏）
+    Extend(Option<airhand_proto::session::VirtualDisplaySpec>),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -220,6 +222,8 @@ pub struct Start {
     pub display: Option<airhand_proto::session::ClientDisplayPref>,
     /// 开始时是否静音被控端本机扬声器（仅控制端播放声音）
     pub mute_host_audio: bool,
+    /// 开始时要不要扩展虚拟显示器（无线副屏）
+    pub extend: Option<airhand_proto::session::VirtualDisplaySpec>,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -376,6 +380,7 @@ async fn drive<P: Platform>(
             caps: admitted.caps,
             display: admitted.display,
             mute_host_audio: admitted.mute_host_audio,
+            extend: admitted.extend,
         })
         .await?;
     info!(session_id, "session started");
@@ -541,6 +546,7 @@ mod tests {
             caps: 0,
             display: None,
             mute_host_audio: false,
+            extend: None,
         }
     }
 
@@ -717,6 +723,7 @@ mod tests {
                     caps: 0,
                     display: None,
                     mute_host_audio: false,
+                    extend: None,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

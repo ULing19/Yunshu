@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Share
@@ -87,12 +88,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.Code
+import app.airhand.android.core.QrInvite
 import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.ContentMaxWidth
+import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
@@ -119,6 +122,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     var confirmNewCode by remember { mutableStateOf(false) }
     var confirmKick by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
+    var showQrDialog by remember { mutableStateOf(false) }
     val pairing by app.pairing.flow.collectAsState()
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
@@ -240,6 +244,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         )
                     }
                 },
+                onShowQr = { if (st.code != null) showQrDialog = true },
             )
 
             PairingCard(
@@ -250,6 +255,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     pairing?.code?.let { app.clipboard.write(Code.format(it)) }
                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
                 },
+                onShowQr = { if (st.code != null) showQrDialog = true },
                 onNewCode = { HostService.newPairingCode() },
                 onForget = { confirmForget = true },
             )
@@ -419,11 +425,34 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     if (showA11yGuide) {
         AccessibilityGuide(onDismiss = { showA11yGuide = false })
     }
+    if (showQrDialog && st.code != null) {
+        val cfg = app.settings.value
+        val pairedCount = pairing?.paired?.size ?: 0
+        val qrUri = remember(st.code, pairing?.code, pairing?.locked, cfg.server, cfg.fingerprint) {
+            QrInvite.formatDevice(
+                code = st.code!!,
+                pairing = pairing?.takeIf { !it.locked }?.code,
+                name = app.settings.deviceName(),
+                server = cfg.server.takeIf { it.isNotBlank() },
+                fp = cfg.fingerprint.ifBlank { cfg.learnedFp.orEmpty() }.takeIf { it.isNotBlank() },
+            )
+        }
+        QrShareDialog(
+            title = stringResource(R.string.qr_host_title),
+            subtitle = if (pairedCount > 0) {
+                stringResource(R.string.qr_host_paired_subtitle, pairedCount)
+            } else {
+                stringResource(R.string.qr_host_subtitle)
+            },
+            uri = qrUri,
+            onDismiss = { showQrDialog = false },
+        )
+    }
 }
 
 /**
  * 配对码：第一次连接本机的设备除了控制码还要输入它（配对之后记住那台设备，以后只要控制码）。
- * 有人多次输错时配对暂停，换一个配对码才恢复（规则在 Rust 的 airhand_link::host::pairing）
+ * 已经配对过设备时，不再反复提醒配对，仅展示简洁状态并支持通过二维码分享给其他设备加入。
  */
 @Composable
 private fun PairingCard(
@@ -431,6 +460,7 @@ private fun PairingCard(
     locked: Boolean,
     paired: Int,
     onCopy: () -> Unit,
+    onShowQr: () -> Unit,
     onNewCode: () -> Unit,
     onForget: () -> Unit,
 ) {
@@ -443,37 +473,56 @@ private fun PairingCard(
         border = cardBorder(),
     ) {
         Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.share_pairing), style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        code?.let { Code.format(it) } ?: "––– –––",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (locked || code == null) 0.45f else 1f),
-                    )
-                }
-                IconButton(onClick = onCopy, enabled = code != null && !locked) {
-                    Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy))
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            if (locked) {
-                Text(stringResource(R.string.share_pairing_locked), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            } else {
+            if (paired > 0 && !locked) {
                 Text(
-                    stringResource(R.string.share_pairing_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    stringResource(R.string.share_paired_ready, paired),
+                    style = MaterialTheme.typography.titleSmall,
                 )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onNewCode, enabled = code != null) {
-                    Text(stringResource(R.string.share_pairing_new))
-                }
-                Spacer(Modifier.weight(1f))
-                if (paired > 0) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onShowQr) {
+                        Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.share_qr_invite_more))
+                    }
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = onForget) {
                         Text(pluralStringResource(R.plurals.share_forget_paired, paired, paired), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.share_pairing), style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            code?.let { Code.format(it) } ?: "––– –––",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (locked || code == null) 0.45f else 1f),
+                        )
+                    }
+                    IconButton(onClick = onCopy, enabled = code != null && !locked) {
+                        Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy))
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                if (locked) {
+                    Text(stringResource(R.string.share_pairing_locked), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                } else {
+                    Text(
+                        stringResource(R.string.share_pairing_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onNewCode, enabled = code != null) {
+                        Text(stringResource(R.string.share_pairing_new))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (paired > 0) {
+                        TextButton(onClick = onForget) {
+                            Text(pluralStringResource(R.plurals.share_forget_paired, paired, paired), color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
@@ -482,7 +531,13 @@ private fun PairingCard(
 }
 
 @Composable
-private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, onShare: () -> Unit) {
+private fun SharingCard(
+    code: String?,
+    server: ServerState,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onShowQr: () -> Unit,
+) {
     val ctx = LocalContext.current
     Card(
         Modifier
@@ -515,15 +570,20 @@ private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, 
                 )
             }
             Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = onCopy, enabled = code != null) {
                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.copy))
+                }
+                FilledTonalButton(onClick = onShowQr, enabled = code != null) {
+                    Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.qr_share_device))
                 }
                 FilledTonalButton(onClick = onShare, enabled = code != null) {
                     Icon(Icons.Outlined.Share, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.share))
                 }
             }

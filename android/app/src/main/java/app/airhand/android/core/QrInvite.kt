@@ -1,0 +1,167 @@
+package app.airhand.android.core
+
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+/**
+ * 统一二维码配对 / 分享配置码编解码（与桌面端 `client/src/lib/qrInvite.ts` 保持 100% 互通）：
+ * * `airhand://server?addr=...&fp=...&name=...`
+ * * `airhand://device?code=123456&pairing=654321&name=...&server=...&fp=...`
+ * * `airhand://webdav?url=...&user=...&pass=...&file=...`
+ * * `airhand://scandrop?url=...`
+ * * `https://.../?room=<id>#k=<key>`（ScanDrop 房间直连）
+ */
+sealed interface AirhandInvite {
+    data class Server(val addr: String, val fp: String = "", val name: String? = null) : AirhandInvite
+    data class Device(
+        val code: String,
+        val pairing: String? = null,
+        val name: String? = null,
+        val server: String? = null,
+        val fp: String? = null,
+    ) : AirhandInvite
+
+    data class WebDav(
+        val url: String,
+        val username: String? = null,
+        val password: String? = null,
+        val remoteFile: String? = null,
+    ) : AirhandInvite
+
+    data class ScanDropServer(val url: String) : AirhandInvite
+    data class ScanDropRoom(val url: String, val roomId: String) : AirhandInvite
+}
+
+object QrInvite {
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+    private fun dec(s: String): String = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+
+    private fun cleanName(s: String?, maxLen: Int = 64): String? =
+        s?.filter { !it.isISOControl() }?.trim()?.take(maxLen)?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun normFp(fp: String?): String =
+        fp.orEmpty().filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }.lowercase()
+            .takeIf { it.length == 64 }.orEmpty()
+
+    fun formatServer(addr: String, fp: String = "", name: String? = null): String {
+        val cleanAddr = addr.trim()
+        require(cleanAddr.isNotEmpty()) { "Server address is empty" }
+        val sb = StringBuilder("airhand://server?addr=").append(enc(cleanAddr))
+        val nfp = normFp(fp)
+        if (nfp.isNotEmpty()) sb.append("&fp=").append(nfp)
+        cleanName(name)?.let { sb.append("&name=").append(enc(it)) }
+        return sb.toString()
+    }
+
+    fun formatDevice(
+        code: String,
+        pairing: String? = null,
+        name: String? = null,
+        server: String? = null,
+        fp: String? = null,
+    ): String {
+        val cleanCode = Code.parse(code) ?: throw IllegalArgumentException("Invalid 6-digit code")
+        val sb = StringBuilder("airhand://device?code=").append(cleanCode)
+        val cleanPairing = pairing?.filter(Char::isDigit)?.takeIf { it.length == 6 }
+        if (cleanPairing != null) sb.append("&pairing=").append(cleanPairing)
+        cleanName(name)?.let { sb.append("&name=").append(enc(it)) }
+        server?.trim()?.takeIf { it.isNotEmpty() }?.let { sb.append("&server=").append(enc(it)) }
+        val nfp = normFp(fp)
+        if (nfp.isNotEmpty()) sb.append("&fp=").append(nfp)
+        return sb.toString()
+    }
+
+    fun formatWebDav(
+        url: String,
+        username: String = "",
+        password: String = "",
+        remoteFile: String = "",
+    ): String {
+        val cleanUrl = url.trim()
+        require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
+            "Invalid WebDAV URL"
+        }
+        val sb = StringBuilder("airhand://webdav?url=").append(enc(cleanUrl))
+        if (username.trim().isNotEmpty()) sb.append("&user=").append(enc(username.trim()))
+        if (password.isNotEmpty()) sb.append("&pass=").append(enc(password))
+        if (remoteFile.trim().isNotEmpty()) sb.append("&file=").append(enc(remoteFile.trim()))
+        return sb.toString()
+    }
+
+    fun formatScanDropServer(url: String): String {
+        val cleanUrl = url.trim()
+        require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
+            "Invalid ScanDrop URL"
+        }
+        return "airhand://scandrop?url=${enc(cleanUrl)}"
+    }
+
+    fun parse(rawInput: String?): AirhandInvite? {
+        val raw = rawInput?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+
+        if (raw.startsWith("airhand://", ignoreCase = true)) {
+            val withoutHash = raw.substringBefore('#')
+            val body = withoutHash.substring("airhand://".length)
+            val qIdx = body.indexOf('?')
+            val target = (if (qIdx >= 0) body.substring(0, qIdx) else body).trimEnd('/').lowercase()
+            val query = if (qIdx >= 0) body.substring(qIdx + 1) else ""
+            val params = parseQuery(query)
+            return when (target) {
+                "server" -> {
+                    val addr = params["addr"]?.trim().orEmpty()
+                    if (addr.isEmpty()) null
+                    else AirhandInvite.Server(addr, normFp(params["fp"]), cleanName(params["name"]))
+                }
+                "device" -> {
+                    val code = Code.parse(params["code"] ?: return null) ?: return null
+                    val pairing = params["pairing"]?.filter(Char::isDigit)?.takeIf { it.length == 6 }
+                    val server = params["server"]?.trim()?.takeIf { it.isNotEmpty() }
+                    val fp = normFp(params["fp"]).takeIf { it.isNotEmpty() }
+                    AirhandInvite.Device(code, pairing, cleanName(params["name"]), server, fp)
+                }
+                "webdav" -> {
+                    val url = params["url"]?.trim().orEmpty()
+                    if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) null
+                    else AirhandInvite.WebDav(
+                        url = url,
+                        username = params["user"],
+                        password = params["pass"],
+                        remoteFile = params["file"]?.trim()?.takeIf { it.isNotEmpty() },
+                    )
+                }
+                "scandrop" -> {
+                    val url = params["url"]?.trim().orEmpty()
+                    if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) null
+                    else AirhandInvite.ScanDropServer(url)
+                }
+                else -> null
+            }
+        }
+
+        if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+            val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+            val params = parseQuery(uri.rawQuery.orEmpty())
+            val room = params["room"]?.trim().orEmpty()
+            val frag = uri.rawFragment.orEmpty()
+            if (room.isNotEmpty() && frag.contains("k=")) {
+                return AirhandInvite.ScanDropRoom(raw, room)
+            }
+        }
+        return null
+    }
+
+    private fun parseQuery(query: String): Map<String, String> {
+        if (query.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (pair in query.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            val k = dec(if (eq >= 0) pair.substring(0, eq) else pair)
+            val v = if (eq >= 0) dec(pair.substring(eq + 1)) else ""
+            out[k] = v
+        }
+        return out
+    }
+}

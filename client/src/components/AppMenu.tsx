@@ -19,6 +19,7 @@ import {
 import { applyWebDavSyncResult, focusActive, refreshWebDavPeriodicSync, requestToHost } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
+import { formatWebDavInvite, parseAnyInvite } from "../lib/qrInvite";
 import { exportFrontendPrefs, serverStatus, store, useStore } from "../lib/store";
 import {
   IconCheck,
@@ -31,6 +32,7 @@ import {
   IconGlobe,
   IconKeyboard,
   IconMonitor,
+  IconQr,
   IconRefresh,
   IconServer,
   IconSettings,
@@ -40,6 +42,7 @@ import {
 } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
+import { QrMatrixSvg } from "./QrModal";
 
 /** 弹出层的开关：关掉后键盘回到远程画面 */
 function useMenu() {
@@ -182,6 +185,18 @@ function AppMenu({ onClose }: { onClose: () => void }) {
   const [keys, setKeys] = useState(false);
   const [cloud, setCloud] = useState(false);
   const [confirmQuit, setConfirmQuit] = useState(false);
+  const [floatEnabled, setFloatEnabled] = useState(true);
+
+  useEffect(() => {
+    if (!api.scandrop) return;
+    let alive = true;
+    void api.scandrop.getFloatEnabled().then((v) => {
+      if (alive) setFloatEnabled(v);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const runTray = (action: string, closeMenu = false) => {
     if (closeMenu) onClose();
@@ -259,10 +274,26 @@ function AppMenu({ onClose }: { onClose: () => void }) {
               />
             </label>
           )}
+          {api.scandrop && (
+            <label className="am-toggle-row">
+              <span className="am-label">{t("scandrop.floatTitle")}</span>
+              <input
+                type="checkbox"
+                checked={floatEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setFloatEnabled(next);
+                  void api.scandrop?.setFloatEnabled(next);
+                }}
+              />
+            </label>
+          )}
           <div className="am-btn-row">
-            <button type="button" className="btn btn-sm" onClick={() => runTray("scandrop", true)}>
-              {t("tray.scandrop")}
-            </button>
+            {floatEnabled && (
+              <button type="button" className="btn btn-sm" onClick={() => runTray("scandrop", true)}>
+                {t("tray.scandrop")}
+              </button>
+            )}
             <button type="button" className="btn btn-sm" onClick={() => runTray("server_settings", true)}>
               {t("tray.serverSettings")}
             </button>
@@ -532,6 +563,10 @@ function WebDavPanel() {
   const [selectedBackup, setSelectedBackup] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [qrMode, setQrMode] = useState<"none" | "share" | "import">("none");
+  const [qrUri, setQrUri] = useState("");
+  const [qrImportText, setQrImportText] = useState("");
+  const [qrCopied, setQrCopied] = useState(false);
   const autoId = useId();
   const srcId = useId();
   const snapId = useId();
@@ -860,6 +895,111 @@ function WebDavPanel() {
           <span>{busy ? t("webdav.busy") : t("webdav.sync")}</span>
         </button>
       </div>
+
+      <div className="wd-qr-row">
+        <button
+          type="button"
+          className={`chip-btn ${qrMode === "share" ? "accent" : ""}`}
+          disabled={!loaded || busy}
+          onClick={() => {
+            if (qrMode === "share") {
+              setQrMode("none");
+              return;
+            }
+            if (!cfg.url.trim()) {
+              setNotice({ ok: false, text: t("qr.webdavNeedUrl") });
+              return;
+            }
+            try {
+              const uri = formatWebDavInvite({
+                url: cfg.url,
+                username: cfg.username,
+                password: cfg.password,
+                remoteFile: cfg.remoteFile,
+              });
+              setQrUri(uri);
+              setQrCopied(false);
+              setQrMode("share");
+              setNotice(null);
+            } catch {
+              setNotice({ ok: false, text: t("qr.webdavNeedUrl") });
+            }
+          }}
+        >
+          <IconQr size={13} />
+          <span>{t("qr.webdavShare")}</span>
+        </button>
+        <button
+          type="button"
+          className={`chip-btn ${qrMode === "import" ? "accent" : ""}`}
+          disabled={!loaded || busy}
+          onClick={() => {
+            setQrMode((m) => (m === "import" ? "none" : "import"));
+            setNotice(null);
+          }}
+        >
+          <span>{t("qr.webdavImport")}</span>
+        </button>
+      </div>
+
+      {qrMode === "share" && qrUri && (
+        <div className="wd-qr-box">
+          <div className="sp-qr-box">
+            <QrMatrixSvg text={qrUri} size={160} />
+          </div>
+          <div className="sp-addr mono qr-modal-uri">{qrUri}</div>
+          <div className="qr-modal-warn small">{t("qr.webdavWarning")}</div>
+          <button
+            type="button"
+            className="chip-btn accent"
+            onClick={() => {
+              void navigator.clipboard.writeText(qrUri).then(() => setQrCopied(true));
+            }}
+          >
+            {qrCopied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+            <span>{t(qrCopied ? "qr.copied" : "qr.copyUri")}</span>
+          </button>
+        </div>
+      )}
+
+      {qrMode === "import" && (
+        <div className="nt-import-row">
+          <input
+            className="sp-input mono"
+            type="text"
+            value={qrImportText}
+            placeholder="airhand://webdav?url=..."
+            spellCheck={false}
+            onChange={(e) => setQrImportText(e.target.value)}
+          />
+          <button
+            type="button"
+            className="chip-btn accent"
+            disabled={!qrImportText.trim()}
+            onClick={() => {
+              const parsed = parseAnyInvite(qrImportText);
+              if (!parsed || parsed.kind !== "webdav") {
+                setNotice({ ok: false, text: t("qr.importInvalid") });
+                return;
+              }
+              patch(
+                {
+                  url: parsed.url,
+                  username: parsed.username ?? cfg.username,
+                  password: parsed.password ?? cfg.password,
+                  remoteFile: parsed.remoteFile ?? cfg.remoteFile,
+                },
+                true,
+              );
+              setQrImportText("");
+              setQrMode("none");
+              setNotice({ ok: true, text: t("qr.importWebDavOk") });
+            }}
+          >
+            {t("qr.importApply")}
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div className={`wd-status ${notice.ok ? "ok" : "err"}`} role={notice.ok ? "status" : "alert"}>

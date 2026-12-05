@@ -403,13 +403,15 @@ mod tests {
     /// 不是进程启动时配置文件里的（测试里没有配置文件：一开始没有控制码）
     #[tokio::test]
     async fn restarted_host_reclaims_the_current_code() {
+        let server_key = "test-server".to_string();
         let code = HostCode::default();
-        assert_eq!(code.current(), None);
+        assert_eq!(code.current_for(&server_key), None);
         let hub = crate::status::new_hub();
         let events = TrayStatus {
             hub: hub.clone(),
             gate: DesktopGate::load(hub.clone()),
             code: code.clone(),
+            server_key: server_key.clone(),
         };
         // 托盘里只有一份，被控端每次启动拿的是它的克隆
         let next_start = code.clone();
@@ -419,7 +421,7 @@ mod tests {
             secret: [1; 16],
         };
         events.registered(first, true).await;
-        assert_eq!(next_start.current(), Some(first));
+        assert_eq!(next_start.current_for(&server_key), Some(first));
         assert_eq!(hub.borrow().host.code, Some(123_456));
 
         // 断开所有控制端之后服务器换了密钥
@@ -428,16 +430,16 @@ mod tests {
             ..first
         };
         events.registered(rekeyed, true).await;
-        assert_eq!(next_start.current(), Some(rekeyed));
+        assert_eq!(next_start.current_for(&server_key), Some(rekeyed));
 
         // 更换控制码：先放弃旧的（这时停下的话，再启动时领一个新的，不会取回旧的），再领到新的
         events.released().await;
-        assert_eq!(next_start.current(), None);
+        assert_eq!(next_start.current_for(&server_key), None);
         let second = Reclaim {
             code: 654_321,
             secret: [3; 16],
         };
         events.registered(second, true).await;
-        assert_eq!(next_start.current(), Some(second));
+        assert_eq!(next_start.current_for(&server_key), Some(second));
     }
 }

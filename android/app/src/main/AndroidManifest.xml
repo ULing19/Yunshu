@@ -53,6 +53,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="airhand" android:host="server" />
+                <data android:scheme="airhand" android:host="device" />
+                <data android:scheme="airhand" android:host="webdav" />
+                <data android:scheme="airhand" android:host="scandrop" />
             </intent-filter>
         </activity>
 
@@ -83,6 +86,14 @@
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:theme="@style/Theme.Airhand.Session"
             tools:ignore="DiscouragedApi" />
+
+        <!-- 通知栏快捷传文件（发文件 / 发图片 / 发剪贴板），复用当前远控会话，无需额外配对 -->
+        <activity
+            android:name=".ui.QuickTransferActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- 剪贴板里的文件：系统分享菜单里的"发给对方"（见 core/ClipFiles.kt） -->
         <activity

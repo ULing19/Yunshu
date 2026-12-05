@@ -215,7 +215,8 @@ impl Platform for Phone {
             Request::DisplayPref(_)
             | Request::Unlock { .. }
             | Request::OpenScanDrop
-            | Request::MuteHostAudio(_) => {}
+            | Request::MuteHostAudio(_)
+            | Request::Extend(_) => {}
         }
         Ok(())
     }
@@ -295,6 +296,8 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
+                    mute_host_audio: false,
+                    extend: None,
                     caps: 0,
                     display: None,
                 })
@@ -370,6 +373,8 @@ mod tests {
                 audio: false,
                 view: Vec::new(),
                 privacy: false,
+                mute_host_audio: false,
+                extend: None,
                 caps: 0,
                 display: None,
             },

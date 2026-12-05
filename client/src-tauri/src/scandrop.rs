@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -47,8 +47,11 @@ pub fn register_app(app: &AppHandle) {
     *cell.lock().unwrap() = Some(app.clone());
 }
 
-/// 远控端 `ControllerMsg::OpenScanDrop` 触发弹出桌面浮窗（锁屏或无托盘时静默忽略）
+/// 远控端 `ControllerMsg::OpenScanDrop` 触发弹出桌面浮窗（关闭浮窗开关、锁屏或无托盘时静默忽略）
 pub fn open_from_remote() {
+    if !crate::config::drop_settings().scandrop_float_enabled {
+        return;
+    }
     let Some(cell) = OPEN_REMOTE_HOOK.get() else {
         return;
     };
@@ -74,6 +77,7 @@ pub struct ScanDropSnapshot {
     pub configured: bool,
     pub scandrop_url: String,
     pub scandrop_hotkey: String,
+    pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
     pub room_id: String,
     pub self_client_id: Option<String>,
@@ -125,10 +129,8 @@ struct RoomState {
     room_id: String,
     self_client_id: Option<String>,
     key_bytes: [u8; 32],
-    key_b64: String,
     key_fp: String,
     base_url: String,
-    ws_url: String,
     qr_url: String,
     ws_connected: bool,
     peers: HashMap<String, String>,
@@ -534,6 +536,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             configured: !r.base_url.is_empty(),
             scandrop_url: cfg.scandrop_url,
             scandrop_hotkey: cfg.scandrop_hotkey,
+            scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: r.room_id.clone(),
             self_client_id: r.self_client_id.clone(),
@@ -555,6 +558,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             configured: !cfg.scandrop_url.trim().is_empty(),
             scandrop_url: cfg.scandrop_url,
             scandrop_hotkey: cfg.scandrop_hotkey,
+            scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: String::new(),
             self_client_id: None,
@@ -616,10 +620,8 @@ pub fn start_or_refresh_room() {
             room_id: room_id.clone(),
             self_client_id: None,
             key_bytes,
-            key_b64,
             key_fp,
             base_url,
-            ws_url: ws_url.clone(),
             qr_url,
             ws_connected: false,
             peers: HashMap::new(),
@@ -691,8 +693,8 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
         .title("Airhand × ScanDrop")
         .decorations(false)
         .shadow(true)
-        .inner_size(312.0, 420.0)
-        .min_inner_size(288.0, 360.0)
+        .inner_size(344.0, 480.0)
+        .min_inner_size(300.0, 380.0)
         .resizable(true)
         .always_on_top(true)
         .build()
@@ -741,6 +743,9 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
 }
 
 pub fn toggle_window(app: &AppHandle) -> Result<()> {
+    if !crate::config::drop_settings().scandrop_float_enabled {
+        return Ok(());
+    }
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
         if win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false) {
             destroy_room_and_window(app);
@@ -748,6 +753,78 @@ pub fn toggle_window(app: &AppHandle) -> Result<()> {
         }
     }
     open_or_focus(app)
+}
+
+pub fn refresh_clipboard_preview() {
+    let preview = read_clipboard_preview_once();
+    {
+        let mut guard = active_room().lock().unwrap();
+        if let Some(r) = guard.as_mut() {
+            r.clip_preview = preview;
+            r.last_activity = Instant::now();
+        }
+    }
+    emit_snapshot();
+}
+
+pub fn send_text_message(text: &str) -> Result<()> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        bail!("text is empty");
+    }
+    send_text_to_room(trimmed)?;
+    let is_url = crate::drop_sink::is_pure_url(trimmed);
+    let preview: String = trimmed.chars().take(120).collect();
+    crate::drop_sink::record_outgoing(
+        if is_url {
+            crate::drop_sink::DropKind::Url
+        } else {
+            crate::drop_sink::DropKind::Text
+        },
+        if is_url {
+            "已发送链接".into()
+        } else {
+            "已发送文本".into()
+        },
+        preview,
+        None,
+        is_url.then(|| trimmed.to_string()),
+    );
+    Ok(())
+}
+
+pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
+    let safe_name = if name.trim().is_empty() { "file" } else { name.trim() };
+    let mime_str = if mime.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        mime.trim()
+    };
+    let size = data.len();
+    send_memory_file_to_room(safe_name, mime_str, &data)?;
+    let is_img = mime_str.starts_with("image/");
+    crate::drop_sink::record_outgoing(
+        if is_img {
+            crate::drop_sink::DropKind::Image
+        } else {
+            crate::drop_sink::DropKind::File
+        },
+        safe_name.to_string(),
+        format!("已发送 · {}", format_bytes(size as u64)),
+        None,
+        None,
+    );
+    Ok(())
+}
+
+fn format_bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    }
 }
 
 pub fn set_auto_send_on_join(on: bool) {
@@ -761,16 +838,18 @@ pub fn set_auto_send_on_join(on: bool) {
 }
 
 pub fn send_clipboard_now() -> Result<()> {
+    let fresh = read_clipboard_preview_once();
     let preview = {
         let mut guard = active_room().lock().unwrap();
         let r = guard.as_mut().context("ScanDrop room is not active")?;
         r.last_activity = Instant::now();
-        r.clip_preview.clone()
+        r.clip_preview = fresh.clone();
+        fresh
     };
     match preview.kind.as_str() {
         "text" => {
             if let Some(text) = preview.text {
-                send_text_to_room(&text)?;
+                send_text_message(&text)?;
             }
         }
         "image" => {
@@ -785,7 +864,16 @@ pub fn send_clipboard_now() -> Result<()> {
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            send_memory_file_to_room(&format!("clipboard_{ts}.png"), "image/png", &png_bytes)?;
+            let name = format!("clipboard_{ts}.png");
+            let size = png_bytes.len() as u64;
+            send_memory_file_to_room(&name, "image/png", &png_bytes)?;
+            crate::drop_sink::record_outgoing(
+                crate::drop_sink::DropKind::Image,
+                name,
+                format!("已发送剪贴板图片 {w}×{h} · {}", format_bytes(size)),
+                None,
+                None,
+            );
         }
         _ => bail!("no clipboard content to send"),
     }
@@ -807,12 +895,35 @@ pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
     };
     tauri::async_runtime::spawn(async move {
         for path in files {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
             if let Err(e) =
                 stream_disk_file_to_room(&path, &room_id, self_id.as_deref(), key, &tx, use_p2p).await
             {
                 warn!(path = %path.display(), "ScanDrop send file failed: {e:#}");
                 break;
             }
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
+                crate::drop_sink::DropKind::Image
+            } else {
+                crate::drop_sink::DropKind::File
+            };
+            crate::drop_sink::record_outgoing(
+                kind,
+                name,
+                format!("已发送 · {}", format_bytes(size)),
+                Some(path),
+                None,
+            );
         }
     });
     Ok(())

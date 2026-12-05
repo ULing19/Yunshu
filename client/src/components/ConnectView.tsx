@@ -2,15 +2,17 @@
 //
 // 输入的内容放在 store 里（Draft），切到别的标签再回来时还在。
 import { useEffect, useRef, useState } from "react";
-import type { SavedDevice } from "../lib/api";
+import { api, type HostShareInfo, type SavedDevice } from "../lib/api";
 import { fmtCode, forgetDevice, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
 import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { formatDeviceInvite, parseAnyInvite } from "../lib/qrInvite";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore, type Draft } from "../lib/store";
+import { QrShareModal } from "./QrModal";
 
 /** 根据主机系统名归类，用于设备卡片头像的差异化色彩标识 */
 function osKey(os?: string): string {
@@ -25,10 +27,11 @@ function osKey(os?: string): string {
 
 /** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
-import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconWarn } from "./Icons";
+import { IconBolt, IconClose, IconMonitor, IconPencil, IconQr, IconSearch, IconWarn } from "./Icons";
 
 export function ConnectView() {
   const t = useT();
+  const app = useStore((s) => s.app);
   const draft = useStore((s) => s.draft);
   const server = useStore((s) => s.server);
   const serverProblem = useStore((s) => s.serverProblem);
@@ -36,6 +39,43 @@ export function ConnectView() {
   const devices = useStore((s) => s.devices);
   const devicesSaved = useStore((s) => s.devicesSaved);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importNotice, setImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [qrModal, setQrModal] = useState<{ title: string; subtitle: string; uri: string } | null>(null);
+
+  const openHostQr = async () => {
+    if (!api.hostShareInfo) return;
+    try {
+      const info: HostShareInfo = await api.hostShareInfo();
+      if (!info.code) return;
+      const uri = formatDeviceInvite({
+        code: info.code,
+        pairing: info.pairingLocked ? null : info.pairing,
+        name: info.hostname,
+        server: info.server,
+        fp: info.serverFp,
+      });
+      setQrModal({
+        title: t("qr.hostTitle"),
+        subtitle:
+          info.pairedCount > 0
+            ? t("qr.hostPairedSubtitle", { count: info.pairedCount })
+            : t("qr.hostSubtitle"),
+        uri,
+      });
+    } catch {
+      // ignore if host info unavailable
+    }
+  };
+
+  useEffect(() => {
+    const unlisten = api.onOpenHostQr?.(() => void openHostQr());
+    void api.takeOpenHostQr?.().then((pending) => {
+      if (pending) void openHostQr();
+    });
+    return () => unlisten?.();
+  }, []);
 
   // 新建连接标签总是有的时候才显示这一页；万一没有（例如状态不一致），补一个
   useEffect(() => {
@@ -95,8 +135,97 @@ export function ConnectView() {
     void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
   };
 
+  const applyImport = async () => {
+    const parsed = parseAnyInvite(importText);
+    if (!parsed) {
+      setImportNotice({ ok: false, text: t("qr.importInvalid") });
+      return;
+    }
+    setImportNotice(null);
+    if (parsed.kind === "server") {
+      if (!api.saveServers || !app) {
+        setImportNotice({ ok: false, text: t("qr.importInvalid") });
+        return;
+      }
+      const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
+      const entry = { name: parsed.name || parsed.addr, addr: parsed.addr, fp: parsed.fp ?? "" };
+      const next = [...list.filter((s) => s.addr !== entry.addr), entry];
+      const updated = await api.saveServers(next, entry.addr);
+      store.setApp(updated);
+      setImportText("");
+      setImportNotice({ ok: true, text: t("qr.importServerOk") });
+      return;
+    }
+    if (parsed.kind === "webdav") {
+      if (!api.webdav) {
+        setImportNotice({ ok: false, text: t("qr.importInvalid") });
+        return;
+      }
+      const existing = await api.webdav.loadConfig();
+      await api.webdav.saveConfig({
+        ...existing,
+        url: parsed.url,
+        username: parsed.username ?? existing.username,
+        password: parsed.password ?? existing.password,
+        remoteFile: parsed.remoteFile ?? existing.remoteFile,
+      });
+      setImportText("");
+      setImportNotice({ ok: true, text: t("qr.importWebDavOk") });
+      return;
+    }
+    if (parsed.kind === "scandropServer") {
+      if (!api.scandrop) {
+        setImportNotice({ ok: false, text: t("qr.importInvalid") });
+        return;
+      }
+      await api.scandrop.saveUrl(parsed.url);
+      setImportText("");
+      setImportNotice({ ok: true, text: t("qr.importScanDropOk") });
+      return;
+    }
+    if (parsed.kind === "device") {
+      if (parsed.server && api.saveServers && app && parsed.server !== (app.activeServer || app.server)) {
+        const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
+        const entry = { name: parsed.server, addr: parsed.server, fp: parsed.fp ?? "" };
+        const next = [...list.filter((s) => s.addr !== entry.addr), entry];
+        const updated = await api.saveServers(next, entry.addr);
+        store.setApp(updated);
+      }
+      store.patchDraft({
+        digits: parsed.code.split(""),
+        pairing: parsed.pairing ?? "",
+        error: null,
+      });
+      setImportText("");
+      setImportOpen(false);
+      if (online) {
+        void openSession(parsed.code, presetSettings(preset, codec), { pairing: parsed.pairing ?? null });
+      }
+      return;
+    }
+    setImportNotice({ ok: false, text: t("qr.importInvalid") });
+  };
+
   /** 我的设备：用上次的画质连（没记下画质的用默认预设） */
   const openDevice = (d: SavedDevice) => void openSession(d.code, d.quality ?? presetSettings(preset, codec));
+
+  const shareDevice = (d: SavedDevice) => {
+    try {
+      const uri = formatDeviceInvite({
+        code: d.code,
+        name: deviceTitle(d),
+        server: app?.activeServer || app?.server || null,
+        fp: app?.serverFp || null,
+      });
+      setQrModal({
+        title: t("qr.deviceTitle", { name: deviceTitle(d) }),
+        subtitle: t("qr.deviceSubtitle"),
+        uri,
+      });
+    } catch {
+      // invalid code
+    }
+  };
 
   const split = devicesSaved || devices.length > 0;
   const serverShort =
@@ -254,10 +383,66 @@ export function ConnectView() {
             {busy ? <span className="spinner" /> : <IconBolt size={18} />}
             <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
           </button>
+
+          <div className="nt-tools">
+            <button
+              type="button"
+              className={`chip-btn ${importOpen ? "accent" : ""}`}
+              onClick={() => {
+                setImportOpen((v) => !v);
+                setImportNotice(null);
+              }}
+            >
+              <IconQr size={13} />
+              <span>{t("qr.importBtn")}</span>
+            </button>
+            {api.hostShareInfo && (
+              <button type="button" className="chip-btn" onClick={() => void openHostQr()}>
+                <IconQr size={13} />
+                <span>{t("qr.shareHostBtn")}</span>
+              </button>
+            )}
+          </div>
+
+          {importOpen && (
+            <div className="nt-import-bar">
+              <div className="nt-import-row">
+                <input
+                  className="sp-input mono"
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  placeholder={t("qr.importPlaceholder")}
+                  spellCheck={false}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void applyImport();
+                  }}
+                />
+                <button
+                  type="button"
+                  className="chip-btn accent"
+                  disabled={!importText.trim()}
+                  onClick={() => void applyImport()}
+                >
+                  {t("qr.importApply")}
+                </button>
+              </div>
+              {importNotice && (
+                <div className={`wd-status ${importNotice.ok ? "ok" : "err"}`}>{importNotice.text}</div>
+              )}
+            </div>
+          )}
         </section>
 
-        <MyDevices onOpen={openDevice} disabled={busy || !online} />
+        <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} />
       </div>
+      {qrModal && (
+        <QrShareModal
+          title={qrModal.title}
+          subtitle={qrModal.subtitle}
+          uri={qrModal.uri}
+          onClose={() => setQrModal(null)}
+        />
+      )}
     </div>
   );
 }
@@ -266,7 +451,15 @@ export function ConnectView() {
 const SEARCH_FROM = 7;
 
 /** 我的设备：连接过的电脑，最近连过的在前面。点一下就连；可以重命名、移除（能撤销） */
-function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; disabled: boolean }) {
+function MyDevices({
+  onOpen,
+  onShare,
+  disabled,
+}: {
+  onOpen: (d: SavedDevice) => void;
+  onShare: (d: SavedDevice) => void;
+  disabled: boolean;
+}) {
   const t = useT();
   const devices = useStore((s) => s.devices);
   const saved = useStore((s) => s.devicesSaved);
@@ -352,6 +545,7 @@ function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; dis
             disabled={disabled}
             editing={editing === d.code}
             onOpen={() => onOpen(d)}
+            onShare={() => onShare(d)}
             onEdit={(on) => setEditing(on ? d.code : null)}
             onForget={() => {
               forgetDevice(d.code);
@@ -371,6 +565,7 @@ function DeviceItem({
   disabled,
   editing,
   onOpen,
+  onShare,
   onEdit,
   onForget,
 }: {
@@ -380,6 +575,7 @@ function DeviceItem({
   disabled: boolean;
   editing: boolean;
   onOpen: () => void;
+  onShare: () => void;
   onEdit: (on: boolean) => void;
   onForget: () => void;
 }) {
@@ -437,6 +633,16 @@ function DeviceItem({
       </span>
       {!editing && (
         <span className="device-actions">
+          <button
+            className="icon-btn subtle"
+            title={t("qr.shareDevice")}
+            onClick={(e) => {
+              e.stopPropagation();
+              onShare();
+            }}
+          >
+            <IconQr size={13} />
+          </button>
           <button
             className="icon-btn subtle"
             title={t("devices.rename")}

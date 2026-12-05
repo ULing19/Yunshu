@@ -377,6 +377,7 @@
     <string name="hide_keyboard">收起键盘</string>
     <string name="display_n">显示器 %1$d</string>
     <string name="display_primary">主显示器</string>
+    <string name="display_extended">扩展副屏</string>
     <string name="clipboard_send">同步到对方的剪贴板</string>
     <string name="clipboard_send_desc">把本机复制的文字发过去，对方可以粘贴</string>
     <string name="clipboard_sent">已发送到对方的剪贴板</string>
@@ -395,6 +396,38 @@
     <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
+
+    <!-- 扩展虚拟显示器（无线副屏） -->
+    <string name="extend_toggle">扩展虚拟副屏</string>
+    <string name="extend_off">在对方电脑上新建一块虚拟显示器作为扩展副屏（不关闭对方本机屏幕），并自动切换到这块副屏。断开连接后自动移除</string>
+    <string name="extend_starting">正在创建虚拟副屏…</string>
+    <string name="extend_on">已开启：%1$s（%2$d×%3$d），可直接从对方桌面把窗口拖到这块屏幕上</string>
+    <string name="extend_on_hz">已开启：%1$s（%2$d×%3$d · %4$d Hz），可直接从对方桌面把窗口拖到这块屏幕上</string>
+    <string name="extend_failed">无法开启扩展副屏（%1$s）</string>
+    <string name="extend_unavailable_windows">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
+    <string name="extend_unavailable_mac">对方 Mac 不支持创建虚拟显示器</string>
+    <string name="extend_unavailable_linux">对方 Linux 电脑用不了：没有可用的空闲 X11 RandR 输出或 CRTC</string>
+    <string name="extend_not_allowed">对方电脑的设置不允许扩展虚拟副屏（config.toml 里的 extend_display）</string>
+    <string name="extend_resolution">屏幕比例与分辨率</string>
+    <string name="extend_refresh_rate">刷新率</string>
+    <string name="hz_value">%1$d Hz</string>
+    <string name="fps_value">%1$d fps</string>
+    <string name="extend_match_screen">匹配本机屏幕（%1$d×%2$d）</string>
+    <string name="extend_swap_orientation">旋转 90°</string>
+    <string name="extend_hidpi">HiDPI 缩放</string>
+
+    <!-- 无线副屏模式 -->
+    <string name="connect_second_monitor">作为副屏</string>
+    <string name="monitor_active">无线副屏 · 点击返回</string>
+    <string name="monitor_settings">副屏设置</string>
+    <string name="monitor_display_options">显示与声音</string>
+    <string name="monitor_setting_up">正在创建无线副屏（%1$d×%2$d）…</string>
+    <string name="monitor_setting_up_hint">正在等待对方电脑挂载虚拟显示器并输出首帧画面</string>
+    <string name="monitor_unavailable_title">无法使用无线副屏</string>
+    <string name="monitor_stopped">对方电脑已关闭扩展虚拟副屏</string>
+    <string name="monitor_unsupported_host">对方设备不支持扩展虚拟副屏（请更新对方电脑上的 Airhand）</string>
+    <string name="monitor_retry_1080p">改用 1080p 60 Hz</string>
+    <string name="monitor_disconnect_text">断开与“%1$s”的无线副屏并移除虚拟显示器？</string>
     <string name="auto_privacy">自动开启防窥模式</string>
     <string name="auto_privacy_desc">连接到支持的 Windows 或 Mac 电脑时自动打开防窥模式，无需每次手动开启</string>
     <string name="adaptive_resolution">自适应分辨率（控制端全屏）</string>
@@ -756,5 +789,70 @@
     <string name="share_cfg_import_btn">导入配置</string>
     <string name="share_cfg_imported">已安全导入配置文本（本机隐私与设备列表未受影响）</string>
     <string name="share_cfg_preview">校验通过：%1$s</string>
+
+    <!-- 二维码配对、全格式传输与通知栏快传 -->
+    <string name="qr_copy_uri">复制配置码</string>
+    <string name="qr_paste">粘贴</string>
+    <string name="qr_scan">扫码</string>
+    <string name="qr_import_confirm">导入</string>
+    <string name="qr_use_system_camera_hint">未检测到独立扫码应用：可直接使用系统相机扫描 Airhand 二维码唤起导入，或粘贴配置码</string>
+    <string name="qr_invalid">无法识别的 Airhand 二维码或配置码</string>
+    <string name="qr_import_btn">扫码 / 导入</string>
+    <string name="qr_import_title">导入二维码 / 配置码</string>
+    <string name="qr_import_hint">支持设备配对码、中转服务器、WebDAV 与 ScanDrop 二维码配置</string>
+    <string name="qr_share_device">分享二维码</string>
+    <string name="qr_device_title">设备二维码 · %1$s</string>
+    <string name="qr_device_subtitle">使用另一台设备的 Airhand 扫码即可快速连接</string>
+    <string name="qr_host_title">本机配对二维码</string>
+    <string name="qr_host_subtitle">使用其他设备的 Airhand 扫码即可一键配对并连接本机</string>
+    <string name="qr_host_paired_subtitle">已有 %1$d 台设备配对，可分享此二维码给其他设备加入</string>
+    <string name="qr_server_share">二维码分享服务器</string>
+    <string name="qr_server_import">导入服务器二维码 / 配置码</string>
+    <string name="qr_server_title">中转服务器二维码</string>
+    <string name="qr_server_subtitle">使用另一台设备的 Airhand 扫码即可自动填入该中转服务器</string>
+    <string name="qr_server_imported">已导入并切换中转服务器</string>
+    <string name="qr_webdav_share">二维码分享 WebDAV</string>
+    <string name="qr_webdav_import">导入 WebDAV 二维码 / 配置码</string>
+    <string name="qr_webdav_title">WebDAV 配置二维码</string>
+    <string name="qr_webdav_subtitle">使用另一台设备的 Airhand 扫码即可同步填入 WebDAV 配置</string>
+    <string name="qr_webdav_warning">二维码包含 WebDAV 密码，请仅在自己的设备间扫码使用。</string>
+    <string name="qr_webdav_imported">已导入 WebDAV 同步配置</string>
+    <string name="qr_scandrop_url">ScanDrop 服务地址</string>
+    <string name="qr_scandrop_url_hint">可选 ScanDrop 服务地址，如 https://drop.example.com/</string>
+    <string name="qr_scandrop_share">二维码分享 ScanDrop</string>
+    <string name="qr_scandrop_import">导入 ScanDrop 二维码 / 配置码</string>
+    <string name="qr_scandrop_title">ScanDrop 服务二维码</string>
+    <string name="qr_scandrop_subtitle">扫码可将 ScanDrop 服务地址同步到其他设备</string>
+    <string name="qr_scandrop_imported">已保存 ScanDrop 服务地址</string>
+    <string name="qr_scandrop_need_url">请先填写 ScanDrop 服务地址</string>
+    <string name="share_paired_ready">已有 %1$d 台设备已配对，无需重复配对</string>
+    <string name="share_qr_invite_more">分享二维码给他人加入</string>
+
+    <string name="transfer_float_menu">远控悬浮菜单显示文件传输</string>
+    <string name="transfer_float_menu_desc">Android 端独立开关，控制是否在远控悬浮菜单中集成文件传输模块</string>
+    <string name="transfer_notif_pin">固定快捷传文件到通知栏</string>
+    <string name="transfer_notif_pin_desc">在通知栏 / 任务栏常驻快捷入口，直接发文件、图片与剪贴板，无需额外配对</string>
+    <string name="transfer_notif_channel">通知栏快捷传文件</string>
+    <string name="transfer_notif_channel_desc">常驻通知栏快捷按钮，支持远程控制期间一键发送文件、图片与剪贴板</string>
+    <string name="transfer_notif_title">Airhand 快捷传文件</string>
+    <string name="transfer_notif_connected">已连接 %1$s · 直传免配对</string>
+    <string name="transfer_notif_host_connected">已有 %1$d 台设备连接 · 直传免配对</string>
+    <string name="transfer_notif_idle">暂未连接远控 · 点击打开 Airhand</string>
+    <string name="transfer_notif_action_file">发文件</string>
+    <string name="transfer_notif_action_image">发图片</string>
+    <string name="transfer_notif_action_clip">发剪贴板</string>
+    <string name="transfer_no_active_session">请先连接一台设备再使用直传</string>
+    <string name="transfer_direct_badge">已随当前远控直连，无需额外配对</string>
+    <string name="transfer_send_any_file">发送任意文件</string>
+    <string name="transfer_text_placeholder">输入文字或链接直接发送…</string>
+    <string name="transfer_send_text">发送</string>
+    <string name="transfer_send_clipboard">发剪贴板</string>
+    <string name="transfer_history_title">最近传输（%1$d）</string>
+    <string name="transfer_history_clear">清理记录</string>
+    <string name="transfer_history_cleared">已清理传输记录</string>
+    <string name="transfer_dir_out">发</string>
+    <string name="transfer_dir_in">收</string>
+    <string name="transfer_hist_text">文本</string>
+    <string name="transfer_hist_clipboard">剪贴板</string>
 </resources>
 

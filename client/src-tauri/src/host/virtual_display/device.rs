@@ -197,20 +197,18 @@ const COMMON: [(u32, u32); 10] = [
     (3440, 1440),
 ];
 
-/// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
+/// 每个分辨率默认都附带的常用刷新率（让 Windows 显示设置和动态切换支持 60 / 90 / 120 Hz，无需反复重启驱动）
+const COMMON_RATES: [u32; 3] = [60, 90, 120];
+
+/// 设置文件的内容：一个显示器，`mode` 排第一（首选），同时提供 60 / 90 / 120 Hz 和几个常见分辨率。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
 pub(super) fn settings_xml(mode: Mode) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
-    let primary_hz = mode.hz.clamp(24, 240);
-    // 虚拟显示器不受物理面板 60Hz 刷新率限制：主屏低于 120Hz 时优先暴露 120Hz，
-    // 防窥模式下 DWM 合成与 DXGI 采集间隔减半（16.7ms → 8.3ms），大幅改善打字与光标回显跟手度
-    let mut rates = Vec::with_capacity(3);
-    if primary_hz < 120 {
-        rates.push(120);
-    }
-    rates.push(primary_hz);
-    if !rates.contains(&60) {
-        rates.push(60);
+    let mut rates = vec![mode.hz.clamp(24, 240)];
+    for r in COMMON_RATES {
+        if !rates.contains(&r) {
+            rates.push(r);
+        }
     }
     list.push((mode.width, mode.height, rates.clone()));
     // 同时注册横竖互换后的分辨率，控制端平板/手机旋转时无需重启虚拟显示器即可无缝切换全屏比例
@@ -219,7 +217,7 @@ pub(super) fn settings_xml(mode: Mode) -> String {
     }
     for (w, h) in COMMON {
         if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
-            list.push((w, h, vec![60]));
+            list.push((w, h, COMMON_RATES.to_vec()));
         }
     }
     let mut out = String::from(
@@ -555,7 +553,7 @@ mod tests {
             hz: 144,
         });
         let first = xml.find("<width>").unwrap();
-        assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
+        assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>60</refresh_rate>\n            <refresh_rate>90</refresh_rate>\n            <refresh_rate>120</refresh_rate>"));
         assert_eq!(
             xml.matches("<width>2560</width>\n            <height>1440</height>")
                 .count(),
@@ -574,10 +572,14 @@ mod tests {
         let plain = settings_xml(Mode::default());
         let plain_first = plain.find("<width>").unwrap();
         assert!(plain[plain_first..].starts_with(
-            "<width>1920</width>\n            <height>1080</height>\n            <refresh_rate>120</refresh_rate>\n            <refresh_rate>60</refresh_rate>"
+            "<width>1920</width>\n            <height>1080</height>\n            <refresh_rate>60</refresh_rate>\n            <refresh_rate>90</refresh_rate>\n            <refresh_rate>120</refresh_rate>"
         ));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
+            COMMON.len() + 1
+        );
+        assert_eq!(
+            plain.matches("<refresh_rate>120</refresh_rate>").count(),
             COMMON.len() + 1
         );
     }

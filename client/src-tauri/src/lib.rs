@@ -85,6 +85,8 @@ pub struct AppState {
     server_gen: tokio::sync::watch::Sender<u64>,
     /// 从托盘菜单点击"中转服务器设置…"打开控制台时自动展开服务器面板
     open_server_panel: AtomicBool,
+    /// 从托盘菜单点击"本机配对二维码…"打开控制台时自动弹出本机配对二维码
+    open_host_qr: AtomicBool,
 }
 
 #[derive(Default)]
@@ -434,6 +436,13 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             set_mode(app, Mode::Controller);
             let _ = app.emit_to(CONSOLE, "open-server-panel", ());
         }
+        "host_qr" => {
+            app.state::<AppState>()
+                .open_host_qr
+                .store(true, Ordering::Release);
+            set_mode(app, Mode::Controller);
+            let _ = app.emit_to(CONSOLE, "open-host-qr", ());
+        }
         "to_host" => set_mode(app, Mode::Host),
         "lang_zh" => set_lang(app, Lang::Zh),
         "lang_en" => set_lang(app, Lang::En),
@@ -452,8 +461,22 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             let on = !app.state::<AppState>().hub.borrow().update.auto_check;
             set_update_prefs(app, None, Some(on));
         }
+        "toggle_scandrop_float" => {
+            let cur = config::drop_settings();
+            let next = !cur.scandrop_float_enabled;
+            let _ = apply_drop_settings(
+                app,
+                cur.scandrop_url,
+                cur.scandrop_hotkey,
+                next,
+                cur.drop_temp_days,
+            );
+            app.state::<AppState>().hub.send_modify(|_| {});
+        }
         "scandrop" => {
-            if let Err(e) = scandrop::open_or_focus(app) {
+            if config::drop_settings().scandrop_float_enabled
+                && let Err(e) = scandrop::open_or_focus(app)
+            {
                 warn!("can't open ScanDrop window: {e:#}");
             }
         }
@@ -837,7 +860,7 @@ async fn import_share_config(
     if let Some(sd) = cfg.scandrop {
         if let Some(url) = sd.url {
             let cur = config::drop_settings();
-            scandrop_save_settings(app, url, cur.scandrop_hotkey, cur.drop_temp_days)
+            scandrop_save_settings(app, url, cur.scandrop_hotkey, Some(cur.scandrop_float_enabled), cur.drop_temp_days)
                 .map_err(Problem::failed)?;
             scandrop_updated = true;
         }
@@ -1038,6 +1061,40 @@ async fn save_server(
 #[tauri::command]
 fn take_open_server_panel(state: tauri::State<'_, AppState>) -> bool {
     state.open_server_panel.swap(false, Ordering::AcqRel)
+}
+
+/// 读取并消费"从托盘菜单请求打开本机配对二维码"的标记
+#[tauri::command]
+fn take_open_host_qr(state: tauri::State<'_, AppState>) -> bool {
+    state.open_host_qr.swap(false, Ordering::AcqRel)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostShareInfo {
+    code: Option<String>,
+    pairing: Option<String>,
+    pairing_locked: bool,
+    paired_count: usize,
+    hostname: String,
+    server: String,
+    server_fp: String,
+}
+
+/// 本机作为被控端的配对信息（用于生成设备配对二维码）
+#[tauri::command]
+fn host_share_info(state: tauri::State<'_, AppState>) -> HostShareInfo {
+    let st = state.hub.borrow();
+    let (server, server_fp) = config::server_config();
+    HostShareInfo {
+        code: st.host.code.map(|c| format!("{c:06}")),
+        pairing: st.host.pairing.clone(),
+        pairing_locked: st.host.pairing_locked,
+        paired_count: st.host.paired,
+        hostname: sysinfo::host_identity().0,
+        server,
+        server_fp,
+    }
 }
 
 /// 我的设备（配置文件里本账户的）
@@ -1504,6 +1561,7 @@ pub fn run() {
             updater: Default::default(),
             server_gen: tokio::sync::watch::Sender::new(0),
             open_server_panel: AtomicBool::new(false),
+            open_host_qr: AtomicBool::new(false),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -1531,6 +1589,8 @@ pub fn run() {
             format_server_invite,
             render_invite_qr_svg,
             take_open_server_panel,
+            take_open_host_qr,
+            host_share_info,
             update_status,
             update_check,
             update_install,
@@ -1538,10 +1598,17 @@ pub fn run() {
             update_set_channel,
             update_set_auto_check,
             scandrop_state,
+            scandrop_open_window,
+            scandrop_set_float_enabled,
             scandrop_save_settings,
             scandrop_set_auto_send,
+            scandrop_refresh_clipboard,
             scandrop_send_clipboard,
+            scandrop_send_text,
+            scandrop_send_blob,
             scandrop_send_files,
+            scandrop_clear_records,
+            scandrop_remove_record,
             scandrop_refresh,
             scandrop_open_folder,
             scandrop_open_url,
@@ -1586,8 +1653,10 @@ pub fn run() {
             app.state::<AppState>().services.lock().unwrap().host = Some(hosting);
             register_drop_hooks(&handle);
             drop_sink::spawn_temp_cleanup();
-            let hk = config::drop_settings().scandrop_hotkey;
-            register_scandrop_hotkey(&handle, &hk);
+            let drop_cfg = config::drop_settings();
+            if drop_cfg.scandrop_float_enabled {
+                register_scandrop_hotkey(&handle, &drop_cfg.scandrop_hotkey);
+            }
             // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
             // Windows 由安装包停下这一份、装好后重新打开托盘
             let h = handle.clone();
@@ -2014,19 +2083,15 @@ fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {
     }
 }
 
-#[tauri::command]
-fn scandrop_state() -> scandrop::ScanDropSnapshot {
-    scandrop::current_snapshot()
-}
-
-#[tauri::command]
-fn scandrop_save_settings(
-    app: AppHandle,
+fn apply_drop_settings(
+    app: &AppHandle,
     scandrop_url: String,
     scandrop_hotkey: String,
+    scandrop_float_enabled: bool,
     drop_temp_days: u32,
 ) -> Result<(), String> {
-    let relay_changed = config::drop_settings().scandrop_url != scandrop_url.trim();
+    let prev = config::drop_settings();
+    let relay_changed = prev.scandrop_url != scandrop_url.trim();
     let is_service = {
         #[cfg(windows)]
         {
@@ -2044,26 +2109,86 @@ fn scandrop_save_settings(
     if is_service {
         #[cfg(windows)]
         {
-            config::set_drop_settings_runtime(&scandrop_url, &scandrop_hotkey, drop_temp_days);
+            config::set_drop_settings_runtime(
+                &scandrop_url,
+                &scandrop_hotkey,
+                scandrop_float_enabled,
+                drop_temp_days,
+            );
             if let Some(Hosting::Service(link)) =
                 &app.state::<AppState>().services.lock().unwrap().host
             {
                 link.send(winsvc::ipc::ToAgent::SetDropSettings {
                     scandrop_url: scandrop_url.clone(),
                     scandrop_hotkey: scandrop_hotkey.clone(),
+                    scandrop_float_enabled,
                     drop_temp_days,
                 });
             }
         }
     } else {
-        config::save_drop_settings(&scandrop_url, &scandrop_hotkey, drop_temp_days)
-            .map_err(|e| format!("{e:#}"))?;
+        config::save_drop_settings(
+            &scandrop_url,
+            &scandrop_hotkey,
+            scandrop_float_enabled,
+            drop_temp_days,
+        )
+        .map_err(|e| format!("{e:#}"))?;
     }
-    register_scandrop_hotkey(&app, &scandrop_hotkey);
-    if relay_changed {
-        scandrop::start_or_refresh_room();
+
+    if scandrop_float_enabled {
+        register_scandrop_hotkey(app, &scandrop_hotkey);
+        if relay_changed {
+            scandrop::start_or_refresh_room();
+        } else {
+            scandrop::notify_records_changed();
+        }
+    } else {
+        register_scandrop_hotkey(app, "");
+        scandrop::destroy_room_and_window(app);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn scandrop_state() -> scandrop::ScanDropSnapshot {
+    scandrop::current_snapshot()
+}
+
+#[tauri::command]
+fn scandrop_open_window(app: AppHandle) -> Result<(), String> {
+    if !config::drop_settings().scandrop_float_enabled {
+        return Err("floating file-transfer window is disabled".into());
+    }
+    scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let cur = config::drop_settings();
+    let res = apply_drop_settings(
+        &app,
+        cur.scandrop_url,
+        cur.scandrop_hotkey,
+        enabled,
+        cur.drop_temp_days,
+    );
+    app.state::<AppState>().hub.send_modify(|_| {});
+    res
+}
+
+#[tauri::command]
+fn scandrop_save_settings(
+    app: AppHandle,
+    scandrop_url: String,
+    scandrop_hotkey: String,
+    scandrop_float_enabled: Option<bool>,
+    drop_temp_days: u32,
+) -> Result<(), String> {
+    let enabled = scandrop_float_enabled.unwrap_or_else(|| config::drop_settings().scandrop_float_enabled);
+    let res = apply_drop_settings(&app, scandrop_url, scandrop_hotkey, enabled, drop_temp_days);
+    app.state::<AppState>().hub.send_modify(|_| {});
+    res
 }
 
 #[tauri::command]
@@ -2072,14 +2197,39 @@ fn scandrop_set_auto_send(on: bool) {
 }
 
 #[tauri::command]
+fn scandrop_refresh_clipboard() {
+    scandrop::refresh_clipboard_preview();
+}
+
+#[tauri::command]
 fn scandrop_send_clipboard() -> Result<(), String> {
     scandrop::send_clipboard_now().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_send_text(text: String) -> Result<(), String> {
+    scandrop::send_text_message(&text).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_send_blob(name: String, mime: String, data: Vec<u8>) -> Result<(), String> {
+    scandrop::send_blob_file(&name, &mime, data).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
     let bufs = paths.into_iter().map(PathBuf::from).collect();
     scandrop::send_local_files(bufs).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_clear_records() {
+    drop_sink::clear_records();
+}
+
+#[tauri::command]
+fn scandrop_remove_record(id: u64) {
+    drop_sink::remove_record(id);
 }
 
 #[tauri::command]

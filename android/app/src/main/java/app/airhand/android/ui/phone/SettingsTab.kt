@@ -60,10 +60,13 @@ import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
@@ -128,10 +131,12 @@ import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
+import app.airhand.android.core.AirhandInvite
 import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Preset
+import app.airhand.android.core.QrInvite
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
@@ -144,6 +149,8 @@ import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ContentMaxWidth
+import app.airhand.android.ui.QrImportDialog
+import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
@@ -408,6 +415,22 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 }
                 SettingsCategory.DROP -> {
                     Toggle(
+                        Icons.Outlined.PhotoCamera,
+                        stringResource(R.string.transfer_float_menu),
+                        stringResource(R.string.transfer_float_menu_desc),
+                        s.transferFloatMenu,
+                    ) { v ->
+                        app.updateSettings { it.copy(transferFloatMenu = v) }
+                    }
+                    Toggle(
+                        Icons.Outlined.NotificationsActive,
+                        stringResource(R.string.transfer_notif_pin),
+                        stringResource(R.string.transfer_notif_pin_desc),
+                        s.transferNotificationPinned,
+                    ) { v ->
+                        app.updateSettings { it.copy(transferNotificationPinned = v) }
+                    }
+                    Toggle(
                         Icons.Outlined.PhotoLibrary,
                         stringResource(R.string.drop_original_quality),
                         stringResource(R.string.drop_original_quality_desc),
@@ -423,6 +446,27 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     ) { v ->
                         app.updateSettings { it.copy(dropAutoPaste = v) }
                     }
+                    SectionTitle("ScanDrop")
+                    Item(
+                        Icons.Outlined.Link,
+                        stringResource(R.string.qr_scandrop_url),
+                        s.scandropUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
+                    ) { dialog = "scandropUrl" }
+                    Item(
+                        Icons.Outlined.QrCode2,
+                        stringResource(R.string.qr_scandrop_share),
+                        enabled = s.scandropUrl.isNotBlank(),
+                    ) {
+                        if (s.scandropUrl.isBlank()) {
+                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_need_url)) }
+                        } else {
+                            dialog = "scandropQrShare"
+                        }
+                    }
+                    Item(
+                        Icons.Outlined.QrCodeScanner,
+                        stringResource(R.string.qr_scandrop_import),
+                    ) { dialog = "scandropQrImport" }
                 }
                 SettingsCategory.CLOUD_SYNC -> {
                     SectionTitle(stringResource(R.string.webdav_section_server))
@@ -446,6 +490,15 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         stringResource(R.string.webdav_remote_file),
                         s.webdavRemoteFile.ifBlank { WebDavSync.DEFAULT_REMOTE_FILE },
                     ) { dialog = "webdavRemoteFile" }
+                    Item(
+                        Icons.Outlined.QrCode2,
+                        stringResource(R.string.qr_webdav_share),
+                        enabled = s.webdavUrl.isNotBlank(),
+                    ) { dialog = "webdavQrShare" }
+                    Item(
+                        Icons.Outlined.QrCodeScanner,
+                        stringResource(R.string.qr_webdav_import),
+                    ) { dialog = "webdavQrImport" }
                     Toggle(
                         Icons.Outlined.Sync,
                         stringResource(R.string.webdav_auto_sync),
@@ -722,6 +775,15 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
                     )
+                    Item(
+                        Icons.Outlined.QrCode2,
+                        stringResource(R.string.qr_server_share),
+                        enabled = s.server.isNotBlank(),
+                    ) { dialog = "serverQrShare" }
+                    Item(
+                        Icons.Outlined.QrCodeScanner,
+                        stringResource(R.string.qr_server_import),
+                    ) { dialog = "serverQrImport" }
 
                     SectionTitle(stringResource(R.string.settings_this_device))
                     Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
@@ -864,6 +926,126 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 val name = v.trim().ifBlank { WebDavSync.DEFAULT_REMOTE_FILE }
                 app.updateSettings(skipAutoSync = true) { it.copy(webdavRemoteFile = name) }
             },
+        )
+        "scandropUrl" -> EditTextDialog(
+            title = stringResource(R.string.qr_scandrop_url),
+            initial = s.scandropUrl,
+            placeholder = "https://drop.example.com/",
+            supporting = stringResource(R.string.qr_scandrop_url_hint),
+            keyboardType = KeyboardType.Uri,
+            onDismiss = { dialog = null },
+            onSave = { v ->
+                dialog = null
+                val parsed = QrInvite.parse(v)
+                val clean = if (parsed is AirhandInvite.ScanDropServer) parsed.url else v.trim()
+                app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = clean) }
+            },
+        )
+        "serverQrShare" -> {
+            val uri = runCatching {
+                QrInvite.formatServer(s.server, s.fingerprint.ifBlank { s.learnedFp.orEmpty() }, null)
+            }.getOrNull()
+            if (uri != null) {
+                QrShareDialog(
+                    title = stringResource(R.string.qr_server_title),
+                    subtitle = stringResource(R.string.qr_server_subtitle),
+                    uri = uri,
+                    onDismiss = { dialog = null },
+                )
+            } else {
+                dialog = null
+            }
+        }
+        "serverQrImport" -> QrImportDialog(
+            title = stringResource(R.string.qr_server_import),
+            hint = stringResource(R.string.qr_server_subtitle),
+            placeholder = "airhand://server?addr=relay.example.com:4433",
+            onImport = { raw ->
+                val inv = QrInvite.parse(raw)
+                if (inv is AirhandInvite.Server) {
+                    app.updateSettings {
+                        it.copy(server = inv.addr, fingerprint = inv.fp, trustedServer = "", trustedFp = "")
+                    }
+                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_server_imported)) }
+                    null
+                } else {
+                    ctx.getString(R.string.qr_invalid)
+                }
+            },
+            onDismiss = { dialog = null },
+        )
+        "webdavQrShare" -> {
+            val uri = runCatching {
+                QrInvite.formatWebDav(s.webdavUrl, s.webdavUser, s.webdavPassword, s.webdavRemoteFile)
+            }.getOrNull()
+            if (uri != null) {
+                QrShareDialog(
+                    title = stringResource(R.string.qr_webdav_title),
+                    subtitle = stringResource(R.string.qr_webdav_subtitle),
+                    uri = uri,
+                    warning = stringResource(R.string.qr_webdav_warning),
+                    onDismiss = { dialog = null },
+                )
+            } else {
+                dialog = null
+            }
+        }
+        "webdavQrImport" -> QrImportDialog(
+            title = stringResource(R.string.qr_webdav_import),
+            hint = stringResource(R.string.qr_webdav_subtitle),
+            placeholder = "airhand://webdav?url=...",
+            onImport = { raw ->
+                val inv = QrInvite.parse(raw)
+                if (inv is AirhandInvite.WebDav) {
+                    app.updateSettings(skipAutoSync = true) {
+                        it.copy(
+                            webdavUrl = inv.url,
+                            webdavUser = inv.username ?: it.webdavUser,
+                            webdavPassword = inv.password ?: it.webdavPassword,
+                            webdavRemoteFile = inv.remoteFile ?: it.webdavRemoteFile,
+                        )
+                    }
+                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_webdav_imported)) }
+                    null
+                } else {
+                    ctx.getString(R.string.qr_invalid)
+                }
+            },
+            onDismiss = { dialog = null },
+        )
+        "scandropQrShare" -> {
+            val uri = runCatching { QrInvite.formatScanDropServer(s.scandropUrl) }.getOrNull()
+            if (uri != null) {
+                QrShareDialog(
+                    title = stringResource(R.string.qr_scandrop_title),
+                    subtitle = stringResource(R.string.qr_scandrop_subtitle),
+                    uri = uri,
+                    onDismiss = { dialog = null },
+                )
+            } else {
+                dialog = null
+            }
+        }
+        "scandropQrImport" -> QrImportDialog(
+            title = stringResource(R.string.qr_scandrop_import),
+            hint = stringResource(R.string.qr_scandrop_subtitle),
+            placeholder = "airhand://scandrop?url=...",
+            onImport = { raw ->
+                val inv = QrInvite.parse(raw)
+                when (inv) {
+                    is AirhandInvite.ScanDropServer -> {
+                        app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = inv.url) }
+                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_imported)) }
+                        null
+                    }
+                    is AirhandInvite.ScanDropRoom -> {
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(inv.url))) }
+                        null
+                    }
+                    else -> ctx.getString(R.string.qr_invalid)
+                }
+            },
+            onDismiss = { dialog = null },
         )
         "webdavSource" -> {
             val options = buildList<Pair<String, String>> {

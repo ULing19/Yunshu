@@ -225,6 +225,8 @@ pub struct ControllerIntro {
     pub display: Option<ClientDisplayPref>,
     /// 开始时是否静音被控端本机扬声器（仅控制端播放声音）；缺省 false，开启时数组扩展为 10 项。
     pub mute_host_audio: bool,
+    /// 开始时要不要扩展虚拟显示器（无线副屏，之后的变化是 `ControllerMsg::Extend`）；None 时保持旧版编码长度。
+    pub extend: Option<crate::session::VirtualDisplaySpec>,
 }
 
 impl<C> Encode<C> for ControllerIntro {
@@ -233,7 +235,9 @@ impl<C> Encode<C> for ControllerIntro {
         e: &mut minicbor::Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        let len = if self.mute_host_audio {
+        let len = if self.extend.is_some() {
+            11
+        } else if self.mute_host_audio {
             10
         } else if self.display.is_some() {
             9
@@ -262,6 +266,9 @@ impl<C> Encode<C> for ControllerIntro {
         }
         if len >= 10 {
             self.mute_host_audio.encode(e, ctx)?;
+        }
+        if len >= 11 {
+            self.extend.encode(e, ctx)?;
         }
         Ok(())
     }
@@ -333,6 +340,17 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
         } else {
             false
         };
+        let extend = if more(d, idx)? {
+            idx += 1;
+            if d.datatype()? == minicbor::data::Type::Null {
+                d.null()?;
+                None
+            } else {
+                Some(crate::session::VirtualDisplaySpec::decode(d, ctx)?)
+            }
+        } else {
+            None
+        };
         while more(d, idx)? {
             d.skip()?;
             idx += 1;
@@ -351,6 +369,7 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
             caps,
             display,
             mute_host_audio,
+            extend,
         })
     }
 }

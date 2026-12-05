@@ -23,8 +23,8 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     CAP_CONTENT_ADAPTIVE, CAP_HDR10, CAP_HIGH_RES_WHEEL, CAP_INPUT_DATAGRAM, CAP_VIDEO_FEC,
-    DisplayInfo, HostHello, HostMsg, MicState, Notice, PrivacyState, QualitySettings, StreamView,
-    stricter_short,
+    DisplayInfo, ExtendState, HostHello, HostMsg, MicState, Notice, PrivacyState, QualitySettings,
+    StreamView, VirtualDisplaySpec, stricter_short,
 };
 
 const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
@@ -47,7 +47,7 @@ use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
-use super::virtual_display::{self, Lease, Privacy};
+use super::virtual_display::{self, ExtendStatus, Lease, Privacy};
 use crate::clipboard::{self, ClipSync};
 use crate::config;
 use airhand_link::controller::Clip;
@@ -253,15 +253,26 @@ struct Desktop {
     /// 缺少的系统权限（macOS），见 [`super::missing_permissions`]
     missing: (bool, bool),
     mic: Mic,
-    /// 虚拟显示器：补屏、防窥（见 [`virtual_display`]）
+    /// 虚拟显示器：补屏、防窥、扩展副屏（见 [`virtual_display`]）
     screens: Lease,
-    /// 防窥模式的状态变了、改过显示设置
+    /// 防窥模式、扩展虚拟显示器的状态变了、改过显示设置
     privacy_changes: watch::Receiver<Privacy>,
+    extend_changes: watch::Receiver<ExtendStatus>,
     display_changes: watch::Receiver<u64>,
-    /// 告诉过控制端的防窥状态（一样的不再发）
+    /// 告诉过控制端的防窥 / 扩展状态（一样的不再发）
     privacy_sent: Option<Privacy>,
+    extend_sent: Option<ExtendStatus>,
     /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: bool,
+    /// 控制端在握手里要了扩展虚拟显示器：确认了握手才打开
+    extend_at_start: Option<VirtualDisplaySpec>,
+    /// 握手时控制端请求的初始视图（用于扩展副屏不可用/失败/取消时恢复正常画面，并保留 max_short）
+    initial_view: Vec<StreamView>,
+    /// 本会话请求开启/调整了扩展副屏，就绪后自动把第 0 路切换到这块副屏
+    extend_auto_switch: bool,
+    /// 专用无线副屏会话（握手时带 `extend` 且未指定 `view`）：只允许采集扩展虚拟显示器，
+    /// 绝不回退到宿主机物理主屏（哪怕驱动重载、macOS 改分辨率重建、或副屏被关闭/失败）
+    extend_only: bool,
     /// 控制端在握手里传来的显示偏好（含自适应分辨率开关）：确认握手后再生效
     display_pref_at_start: Option<airhand_proto::session::ClientDisplayPref>,
     /// 会话期间不熄屏、不睡眠
@@ -348,6 +359,8 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
+    /// 扩展虚拟显示器的状态变了
+    Extend,
     /// 首帧前防窥虚拟显示器稳定超时（兜底启动采集）
     PrivacyDeferTimeout,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
@@ -404,10 +417,16 @@ impl Desktop {
                 tick: ticker(MIC_CHECK),
             },
             privacy_changes: screens.privacy_changes(),
+            extend_changes: screens.extend_changes(),
             display_changes: screens.display_changes(),
             screens,
             privacy_sent: None,
+            extend_sent: None,
             privacy_at_start: false,
+            extend_at_start: None,
+            initial_view: Vec::new(),
+            extend_auto_switch: false,
+            extend_only: false,
             display_pref_at_start: None,
             _awake: None,
             #[cfg(target_os = "macos")]
@@ -468,6 +487,148 @@ impl Desktop {
             detail: p.detail.clone(),
         })?;
         self.privacy_sent = Some(p);
+        Ok(())
+    }
+
+    /// 告诉控制端扩展虚拟显示器现在怎么样（和上次说的一样就不说了；这个平台不支持就不说）
+    fn send_extend(&mut self) -> Result<()> {
+        let Some(mut e) = self.screens.extend() else {
+            return Ok(());
+        };
+        if self.extend_at_start.is_some()
+            && matches!(e.state, ExtendState::Off | ExtendState::Failed)
+        {
+            e.state = ExtendState::Starting;
+            e.display = None;
+            e.detail = None;
+        }
+        if self.extend_sent.as_ref() == Some(&e) {
+            return Ok(());
+        }
+        self.out.send(&HostMsg::Extend {
+            state: e.state,
+            display: e.display.clone(),
+            detail: e.detail.clone(),
+        })?;
+        self.extend_sent = Some(e);
+        Ok(())
+    }
+
+    /// 如果会话开始时因为等待扩展副屏而暂空了 `view`，但扩展副屏失败 / 不可用 / 被取消，则恢复初始视图避免永久黑屏
+    async fn ensure_non_empty_view(&mut self) -> Result<()> {
+        if !self.view.is_empty() || self.displays.is_empty() {
+            return Ok(());
+        }
+        let next = resolve_view(&self.initial_view, self.displays.len(), MAX_STREAMS);
+        if self.apply_view(next).await {
+            self.out.send(&self.displays_msg())?;
+        }
+        Ok(())
+    }
+
+    /// 本会话请求开启/调整了扩展副屏（或处于专用无线副屏模式）时，将第 0 路对齐到这块副屏
+    async fn maybe_switch_to_extend(&mut self) -> Result<()> {
+        if !self.extend_auto_switch && !self.extend_only {
+            return Ok(());
+        }
+        let Some(status) = self.screens.extend() else {
+            self.extend_auto_switch = false;
+            if self.extend_only {
+                if self.apply_view(Vec::new()).await {
+                    self.out.send(&self.displays_msg())?;
+                }
+            } else {
+                self.ensure_non_empty_view().await?;
+            }
+            return Ok(());
+        };
+        if status.state != ExtendState::On {
+            if self.extend_only {
+                if !self.view.is_empty() && self.apply_view(Vec::new()).await {
+                    self.out.send(&self.displays_msg())?;
+                }
+                if matches!(
+                    status.state,
+                    ExtendState::Failed
+                        | ExtendState::Unavailable
+                        | ExtendState::NotAllowed
+                        | ExtendState::Off
+                ) {
+                    self.extend_auto_switch = false;
+                }
+                return Ok(());
+            }
+            if matches!(
+                status.state,
+                ExtendState::Failed
+                    | ExtendState::Unavailable
+                    | ExtendState::NotAllowed
+                    | ExtendState::Off
+            ) {
+                self.extend_auto_switch = false;
+                self.ensure_non_empty_view().await?;
+            }
+            return Ok(());
+        }
+        let Some(target_name) = status.display else {
+            return Ok(());
+        };
+        if !self.extend_auto_switch
+            && let Some(first) = self.view.first()
+            && self
+                .displays
+                .get(first.display as usize)
+                .is_some_and(|d| d.name == target_name)
+        {
+            return Ok(());
+        }
+        let mut displays_changed = false;
+        let mut base_view = self.view.clone();
+        if !self.displays.iter().any(|d| d.name == target_name) {
+            let now = tokio::task::spawn_blocking(capture::displays)
+                .await
+                .unwrap_or_default();
+            if !now.is_empty() && now != self.displays {
+                base_view = if self.view.is_empty() || self.extend_only {
+                    Vec::new()
+                } else {
+                    follow_view(&self.displays, &self.view, &now, None)
+                };
+                self.displays = now;
+                displays_changed = true;
+            }
+        }
+        let Some(idx) = self.displays.iter().position(|d| d.name == target_name) else {
+            if self.extend_only && !self.view.is_empty() {
+                self.apply_view(Vec::new()).await;
+                self.out.send(&self.displays_msg())?;
+            } else if displays_changed {
+                self.out.send(&self.displays_msg())?;
+            }
+            return Ok(());
+        };
+        let target = idx as u8;
+        let max_short = base_view
+            .first()
+            .or_else(|| self.initial_view.first())
+            .map_or(0, |v| v.max_short);
+        let mut requested = vec![StreamView {
+            display: target,
+            max_short,
+        }];
+        for v in base_view.iter().skip(1) {
+            if v.display != target {
+                requested.push(*v);
+            }
+        }
+        let next = resolve_view(&requested, self.displays.len(), MAX_STREAMS);
+        self.extend_auto_switch = false;
+        let moved = self.apply_view(next).await;
+        if moved || displays_changed {
+            self.out.send(&self.displays_msg())?;
+        } else if let Some(Some(p)) = self.pipelines.first() {
+            p.request_keyframe(None);
+        }
         Ok(())
     }
 
@@ -682,6 +843,7 @@ impl Platform for Desktop {
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy;
+        self.extend_at_start = start.extend;
         self.display_pref_at_start = start.display;
         self.hdr_allowed = start.caps & CAP_HDR10 != 0;
         if let Some(pref) = start.display {
@@ -718,7 +880,14 @@ impl Platform for Desktop {
             displays = wait_for_displays(WAKE_WAIT).await;
         }
         self.displays = displays;
-        let view = resolve_view(&start.view, self.displays.len(), MAX_STREAMS);
+        self.initial_view = start.view.clone();
+        // 握手时带 extend 且未指定 view：专用无线副屏模式，始终只采集扩展虚拟显示器、绝不回退到物理主屏
+        self.extend_only = start.extend.is_some() && start.view.is_empty();
+        let view = if self.extend_only {
+            Vec::new()
+        } else {
+            resolve_view(&start.view, self.displays.len(), MAX_STREAMS)
+        };
         let (hostname, os) = crate::sysinfo::host_identity();
         info!(
             session_id = self.session_id,
@@ -782,6 +951,7 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        self.send_extend()?;
         #[cfg(windows)]
         {
             let locked = tokio::task::spawn_blocking(super::desktop::is_session_locked)
@@ -804,6 +974,11 @@ impl Platform for Desktop {
         }
         if self.privacy_at_start {
             self.screens.set_privacy(true);
+        }
+        if let Some(spec) = self.extend_at_start.take() {
+            self.extend_auto_switch = true;
+            self.screens.set_extend(Some(spec));
+            self.extend_changes.mark_changed();
         }
         #[cfg(target_os = "macos")]
         {
@@ -839,6 +1014,8 @@ impl Platform for Desktop {
                 }
             }
             Request::View(view) => {
+                self.extend_auto_switch = false;
+                self.extend_only = false;
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
                 if view != self.view && self.apply_view(view).await {
                     self.out.send(&self.displays_msg())?;
@@ -878,10 +1055,25 @@ impl Platform for Desktop {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
+                self.privacy_at_start = false;
                 self.screens.set_privacy(on);
                 if !on {
                     self.maybe_start_deferred_view(true).await?;
                 }
+            }
+            Request::Extend(spec) => {
+                self.presence.confirmed(self.session_id);
+                self.extend_at_start = None;
+                self.extend_auto_switch = spec.is_some();
+                self.screens.set_extend(spec);
+                // 即使有效状态未变（例如重复请求同规格、防窥期间、非 owner 关掉），也强制回一条状态避免控制端 UI 卡在 Starting
+                self.extend_sent = None;
+                self.send_extend()?;
+                if spec.is_none() {
+                    self.extend_only = false;
+                    self.ensure_non_empty_view().await?;
+                }
+                self.maybe_switch_to_extend().await?;
             }
             Request::DisplayPref(pref) => {
                 self.presence.confirmed(self.session_id);
@@ -973,6 +1165,7 @@ impl Platform for Desktop {
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.extend_changes.changed() => Tick::Extend,
             () = deadline_due(self.privacy_defer_deadline) => Tick::PrivacyDeferTimeout,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
@@ -1074,8 +1267,51 @@ impl Platform for Desktop {
                         self.displays = now;
                         self.maybe_start_deferred_view(false).await?;
                     } else {
-                        let next =
-                            follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
+                        let mut next = if self.extend_only {
+                            if let Some(status) = self.screens.extend()
+                                && status.state == ExtendState::On
+                                && let Some(target_name) = status.display
+                                && let Some(idx) = now.iter().position(|d| d.name == target_name)
+                            {
+                                let max_short = self
+                                    .view
+                                    .first()
+                                    .or_else(|| self.initial_view.first())
+                                    .map_or(0, |v| v.max_short);
+                                self.extend_auto_switch = false;
+                                vec![StreamView {
+                                    display: idx as u8,
+                                    max_short,
+                                }]
+                            } else {
+                                Vec::new()
+                            }
+                        } else if self.extend_auto_switch && self.view.is_empty() {
+                            Vec::new()
+                        } else {
+                            follow_view(&self.displays, &self.view, &now, fill_in.as_deref())
+                        };
+                        if !self.extend_only
+                            && self.extend_auto_switch
+                            && let Some(status) = self.screens.extend()
+                            && status.state == ExtendState::On
+                            && let Some(target_name) = status.display
+                            && let Some(idx) = now.iter().position(|d| d.name == target_name)
+                        {
+                            let target = idx as u8;
+                            let max_short = self.view.first().map_or(0, |v| v.max_short);
+                            let mut requested = vec![StreamView {
+                                display: target,
+                                max_short,
+                            }];
+                            for v in next.iter().skip(1) {
+                                if v.display != target {
+                                    requested.push(*v);
+                                }
+                            }
+                            next = resolve_view(&requested, now.len(), MAX_STREAMS);
+                            self.extend_auto_switch = false;
+                        }
                         info!(session_id, ?now, view = ?next, "displays changed");
                         self.displays = now;
                         // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
@@ -1089,6 +1325,10 @@ impl Platform for Desktop {
             Tick::Privacy => {
                 self.send_privacy()?;
                 self.maybe_start_deferred_view(false).await?;
+            }
+            Tick::Extend => {
+                self.send_extend()?;
+                self.maybe_switch_to_extend().await?;
             }
             Tick::PrivacyDeferTimeout => {
                 self.maybe_start_deferred_view(true).await?;

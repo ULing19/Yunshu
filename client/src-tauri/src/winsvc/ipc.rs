@@ -65,6 +65,10 @@ pub struct AgentStatus {
     pub autostart: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// 托盘 → 被控端
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -115,6 +119,8 @@ pub enum ToAgent {
     SetDropSettings {
         scandrop_url: String,
         scandrop_hotkey: String,
+        #[serde(default = "default_true")]
+        scandrop_float_enabled: bool,
         drop_temp_days: u32,
     },
     /// 托盘在场景二启用「自动粘贴」并写入剪贴板成功后，委托服务以 SYSTEM 身份注入单次 Ctrl+V
@@ -373,10 +379,16 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
         ToAgent::SetDropSettings {
             scandrop_url,
             scandrop_hotkey,
+            scandrop_float_enabled,
             drop_temp_days,
         } => {
             let r = tokio::task::spawn_blocking(move || {
-                crate::config::save_drop_settings(&scandrop_url, &scandrop_hotkey, drop_temp_days)
+                crate::config::save_drop_settings(
+                    &scandrop_url,
+                    &scandrop_hotkey,
+                    scandrop_float_enabled,
+                    drop_temp_days,
+                )
             })
             .await;
             match r {

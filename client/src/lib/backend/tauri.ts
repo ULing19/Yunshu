@@ -10,9 +10,11 @@ import type {
   AppInfo,
   Backend,
   FrontendPrefs,
+  HostShareInfo,
   ParsedInvite,
   PopoutFrames,
   SavedDevice,
+  ScanDropControlApi,
   ServerEntry,
   ShareConfigApi,
   ShareImportResult,
@@ -100,6 +102,24 @@ const shareConfigApi: ShareConfigApi = {
   importText: (raw: string) => invoke<ShareImportResult>("import_share_config", { raw }),
 };
 
+const scandropApi: ScanDropControlApi = {
+  getFloatEnabled: async () => {
+    const s = await invoke<{ scandropFloatEnabled?: boolean }>("scandrop_state");
+    return s.scandropFloatEnabled !== false;
+  },
+  setFloatEnabled: (enabled: boolean) => invoke<void>("scandrop_set_float_enabled", { enabled }),
+  openWindow: () => invoke<void>("scandrop_open_window"),
+  saveUrl: async (url: string) => {
+    const s = await invoke<{ scandropHotkey: string; scandropFloatEnabled?: boolean; dropTempDays: number }>("scandrop_state");
+    await invoke<void>("scandrop_save_settings", {
+      scandropUrl: url,
+      scandropHotkey: s.scandropHotkey,
+      scandropFloatEnabled: s.scandropFloatEnabled ?? true,
+      dropTempDays: s.dropTempDays,
+    });
+  },
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
@@ -108,6 +128,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly webdav = webdavApi;
   readonly tray = trayApi;
   readonly shareConfig = shareConfigApi;
+  readonly scandrop = scandropApi;
 
   constructor() {
     super(() => invoke<string>("console_url"));
@@ -156,6 +177,13 @@ class DesktopConsole extends ConsoleLink implements Backend {
     unlistenLater(listen("open-server-panel", () => cb()));
 
   readonly takeOpenServerPanel = () => invoke<boolean>("take_open_server_panel");
+
+  readonly onOpenHostQr = (cb: () => void) =>
+    unlistenLater(listen("open-host-qr", () => cb()));
+
+  readonly takeOpenHostQr = () => invoke<boolean>("take_open_host_qr");
+
+  readonly hostShareInfo = () => invoke<HostShareInfo>("host_share_info");
 
   // 换成物理像素交给 Rust：各系统怎么移、移不了时报错，见 src-tauri/src/pointer.rs
   readonly warpPointer = (x: number, y: number) => {

@@ -91,6 +91,7 @@ class AirhandApp : Application() {
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
+        app.airhand.android.core.TransferNotification.refresh(this)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
@@ -153,19 +154,45 @@ class AirhandApp : Application() {
      * 连接一台设备（之前的会话会先关掉）。`pairing`：用户输入的配对码（对方要求配对，或者对方的身份变了、
      * 要重新配对：配对码认的就是对方，连上之后记下对方现在的公钥）
      */
-    fun startSession(code: String, viewOnly: Boolean, pairing: String? = null): RemoteSession {
-        android.util.Log.i("airhand", "connecting to $code${if (viewOnly) " (view only)" else ""}")
+    fun startSession(
+        code: String,
+        viewOnly: Boolean,
+        pairing: String? = null,
+        monitorMode: Boolean = false,
+        initialExtend: app.airhand.android.core.VirtualDisplaySpec? = null,
+    ): RemoteSession {
+        android.util.Log.i(
+            "airhand",
+            "connecting to $code${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
+        )
         _session.value?.close()
         val saved = devices.get(code)
-        val s = RemoteSession(this, code, saved?.resume, viewOnly, saved?.hostKey, pairing)
+        val s = RemoteSession(
+            this,
+            code,
+            saved?.resume,
+            viewOnly = viewOnly || monitorMode,
+            hostKey = saved?.hostKey,
+            pairing = pairing,
+            monitorMode = monitorMode,
+            initialExtend = initialExtend,
+        )
         _session.value = s
+        appScope.launch {
+            s.phase.collect {
+                app.airhand.android.core.TransferNotification.refresh(this@AirhandApp)
+            }
+        }
         s.start()
         return s
     }
 
     fun endSession(s: RemoteSession? = _session.value) {
         s?.close()
-        if (s != null && _session.value === s) _session.value = null
+        if (s != null && _session.value === s) {
+            _session.value = null
+            app.airhand.android.core.TransferNotification.refresh(this)
+        }
     }
 
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
@@ -187,6 +214,9 @@ class AirhandApp : Application() {
             endSession()
             controller.restart()
             HostService.restartIfRunning(this)
+        }
+        if (old.transferNotificationPinned != now.transferNotificationPinned) {
+            app.airhand.android.core.TransferNotification.refresh(this)
         }
         if (old.webdavAutoSync != now.webdavAutoSync ||
             old.webdavAutoSyncIntervalMin != now.webdavAutoSyncIntervalMin ||

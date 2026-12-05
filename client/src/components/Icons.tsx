@@ -284,6 +284,18 @@ export const IconSparkle = (p: P) =>
     </>,
   );
 
+/** 二维码 */
+export const IconQr = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1" />
+      <rect x="14" y="3.5" width="6.5" height="6.5" rx="1" />
+      <rect x="3.5" y="14" width="6.5" height="6.5" rx="1" />
+      <path d="M14 14h2.5v2.5H14zM18 14h2.5v2.5M14 18h2.5v2.5M18 18h2.5v2.5" />
+    </>,
+  );
+
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {
   return (

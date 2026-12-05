@@ -46,6 +46,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
@@ -70,6 +73,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.IconButton
@@ -105,6 +110,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -122,10 +128,12 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtendState
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
+import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
@@ -251,6 +259,8 @@ private fun PhoneSessionControls(
     val audioError by session.audioError.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val extend by session.extendState.collectAsState()
+    val extendDetail by session.extendDetail.collectAsState()
     val hostLocked by session.hostLocked.collectAsState()
     val unlockBusy by session.unlockBusy.collectAsState()
     val devices by app.devices.flow.collectAsState()
@@ -268,8 +278,9 @@ private fun PhoneSessionControls(
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
-    // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
+    // 防窥模式 / 扩展副屏没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(extend) { if (extend != ExtendState.FAILED) dismissed = dismissed - EXTEND_NOTICE }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
     val showTips = live && tipKey !in settings.tipsSeen
@@ -400,6 +411,7 @@ private fun PhoneSessionControls(
             listOfNotNull(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
+                (EXTEND_NOTICE to ctx.getString(R.string.extend_failed, extendDetail ?: "—")).takeIf { extend == ExtendState.FAILED },
             ).filter { it.first !in dismissed }
         if (!inPip && editor == null) {
             Column(
@@ -717,6 +729,9 @@ private const val GAME_TIPS = "game"
 /** 画面上方“防窥模式没能打开”的提示（关掉了就记在 dismissed 里） */
 private const val PRIVACY_NOTICE = "privacy"
 
+/** 画面上方“扩展副屏没能打开”的提示 */
+private const val EXTEND_NOTICE = "extend"
+
 // ───────────────────────────── 浮动圆钮 ─────────────────────────────
 
 /**
@@ -1018,6 +1033,7 @@ private fun MainMenu(
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val extend by session.extendState.collectAsState()
     val directDiag by session.directDiag.collectAsState()
     val app = AirhandApp.instance
     val ctx = LocalContext.current
@@ -1103,12 +1119,15 @@ private fun MainMenu(
     ) {
         val cell = Modifier.weight(1f)
         val muteHostOn by session.muteHostAudioOn.collectAsState()
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true) { onPage(Page.VIDEO) }
+        val showTransfer by app.settings.flow.collectAsState()
+        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || extend?.active == true) { onPage(Page.VIDEO) }
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn || muteHostOn) && audioOn) { onPage(Page.AUDIO) }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-        Action(Icons.Outlined.PhotoCamera, stringResource(R.string.cat_drop), cell) { onPage(Page.DROP) }
+        if (showTransfer.transferFloatMenu) {
+            Action(Icons.Outlined.Description, stringResource(R.string.cat_drop), cell, active = showTransfer.transferNotificationPinned) { onPage(Page.DROP) }
+        }
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
     }
 }
@@ -1283,7 +1302,14 @@ private fun SystemActions(actions: List<SystemAction>, onSend: (SystemAction) ->
 private fun Displays(session: RemoteSession, onDone: () -> Unit) {
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
+    val extendState by session.extendState.collectAsState()
+    val extendDisplay by session.extendDisplay.collectAsState()
     displays.forEach { d ->
+        val isExtended = extendState == ExtendState.ON && extendDisplay != null && d.name == extendDisplay
+        val suffix = buildString {
+            if (d.primary) append(" · ").append(stringResource(R.string.display_primary))
+            if (isExtended) append(" · ").append(stringResource(R.string.display_extended))
+        }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1298,7 +1324,7 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(
-                    stringResource(R.string.display_n, d.index + 1) + if (d.primary) " · " + stringResource(R.string.display_primary) else "",
+                    stringResource(R.string.display_n, d.index + 1) + suffix,
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Text("${d.width} × ${d.height}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1438,6 +1464,7 @@ private fun VideoCategoryPage(
 ) {
     val displays by session.displays.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val extend by session.extendState.collectAsState()
     val adaptiveRes by session.adaptiveResolution.collectAsState()
 
     ToggleRow(
@@ -1489,6 +1516,11 @@ private fun VideoCategoryPage(
     if (displays.size > 1) {
         MenuSection(stringResource(R.string.menu_displays))
         Displays(session, onDone = onClose)
+    }
+
+    if (extend != null) {
+        MenuSection(stringResource(R.string.extend_toggle))
+        ExtendDisplay(session, os)
     }
 
     if (privacy != null) {
@@ -1853,6 +1885,146 @@ private fun Privacy(
     }
 }
 
+private data class ExtendPreset(val ratio: String, val spec: VirtualDisplaySpec)
+
+private val EXTEND_PRESETS = listOf(
+    ExtendPreset("16:10", VirtualDisplaySpec(1920, 1200)),
+    ExtendPreset("16:10", VirtualDisplaySpec(2560, 1600)),
+    ExtendPreset("16:9", VirtualDisplaySpec(1920, 1080)),
+    ExtendPreset("16:9", VirtualDisplaySpec(2560, 1440)),
+    ExtendPreset("4:3", VirtualDisplaySpec(1600, 1200)),
+    ExtendPreset("4:3", VirtualDisplaySpec(2048, 1536)),
+    ExtendPreset("3:2", VirtualDisplaySpec(1920, 1280)),
+)
+
+/**
+ * 扩展虚拟显示器（无线副屏）：在对方电脑上额外新建一块指定分辨率/比例的虚拟显示器，
+ * 把当前 Android 设备当作无线副屏使用；断开连接后自动关闭并还原桌面。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExtendDisplay(session: RemoteSession, os: OsKind) {
+    val ctx = LocalContext.current
+    val state by session.extendState.collectAsState()
+    val display by session.extendDisplay.collectAsState()
+    val detail by session.extendDetail.collectAsState()
+    val currentSpec by session.extendSpec.collectAsState()
+    val s = state ?: run {
+        Text(
+            stringResource(R.string.session_reconnecting),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+        )
+        return
+    }
+    val cfg = LocalConfiguration.current
+    val dm = ctx.resources.displayMetrics
+    val defaultHz = remember(ctx, os) { if (os == OsKind.MAC) 60 else deviceMaxRefreshHz(ctx) }
+    val nativeSpec = remember(cfg.orientation, cfg.screenWidthDp, cfg.screenHeightDp, dm.widthPixels, dm.heightPixels, currentSpec.hz, currentSpec.hidpi) {
+        VirtualDisplaySpec.matchScreen(dm.widthPixels, dm.heightPixels, hz = currentSpec.hz, hidpi = currentSpec.hidpi)
+    }
+    LaunchedEffect(session, cfg.orientation, cfg.screenWidthDp, cfg.screenHeightDp, dm.widthPixels, dm.heightPixels, defaultHz) {
+        session.seedExtendSpec(VirtualDisplaySpec.matchScreen(dm.widthPixels, dm.heightPixels, hz = defaultHz))
+    }
+    val hint = when (s) {
+        ExtendState.UNAVAILABLE -> stringResource(
+            when (os) {
+                OsKind.MAC -> R.string.extend_unavailable_mac
+                OsKind.LINUX -> R.string.extend_unavailable_linux
+                else -> R.string.extend_unavailable_windows
+            },
+        )
+        ExtendState.NOT_ALLOWED -> stringResource(R.string.extend_not_allowed)
+        ExtendState.STARTING -> stringResource(R.string.extend_starting)
+        ExtendState.ON -> stringResource(R.string.extend_on_hz, display ?: "—", currentSpec.width, currentSpec.height, currentSpec.hz)
+        ExtendState.FAILED -> stringResource(R.string.extend_failed, detail ?: "—")
+        ExtendState.OFF -> stringResource(R.string.extend_off)
+    }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.extend_toggle)) },
+        supportingContent = {
+            Text(hint, color = if (s == ExtendState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
+        },
+        trailingContent = {
+            Switch(
+                checked = s.active,
+                onCheckedChange = { on -> session.setExtend(if (on) currentSpec else null) },
+                enabled = s.usable,
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = s.usable) {
+                session.setExtend(if (s.active) null else currentSpec)
+            }
+            .padding(horizontal = 8.dp),
+    )
+    if (s.usable) {
+        Text(
+            stringResource(R.string.extend_resolution),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+        )
+        fun pick(spec: VirtualDisplaySpec) {
+            val next = spec.copy(hz = if (os == OsKind.MAC) 60 else currentSpec.hz, hidpi = if (os == OsKind.MAC) currentSpec.hidpi else false)
+            session.setExtendSpec(next)
+        }
+        FlowRow(
+            Modifier.padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FilterChip(
+                selected = currentSpec.width == nativeSpec.width && currentSpec.height == nativeSpec.height,
+                onClick = { pick(nativeSpec) },
+                label = { Text(stringResource(R.string.extend_match_screen, nativeSpec.width, nativeSpec.height)) },
+            )
+            EXTEND_PRESETS.forEach { preset ->
+                if (preset.spec.width == nativeSpec.width && preset.spec.height == nativeSpec.height) return@forEach
+                val same = currentSpec.width == preset.spec.width && currentSpec.height == preset.spec.height
+                FilterChip(
+                    selected = same,
+                    onClick = { pick(preset.spec) },
+                    label = { Text("${preset.ratio} · ${preset.spec.width}×${preset.spec.height}") },
+                )
+            }
+            FilterChip(
+                selected = currentSpec.height > currentSpec.width,
+                onClick = { pick(currentSpec.swapped()) },
+                label = { Text(stringResource(R.string.extend_swap_orientation)) },
+            )
+            if (os == OsKind.MAC) {
+                FilterChip(
+                    selected = currentSpec.hidpi,
+                    onClick = { session.setExtendSpec(currentSpec.copy(hidpi = !currentSpec.hidpi)) },
+                    label = { Text(stringResource(R.string.extend_hidpi)) },
+                )
+            }
+        }
+        if (os != OsKind.MAC) {
+            Text(
+                stringResource(R.string.extend_refresh_rate),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+            FlowRow(
+                Modifier.padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                VirtualDisplaySpec.REFRESH_RATES.forEach { hz ->
+                    FilterChip(
+                        selected = currentSpec.hz == hz,
+                        onClick = { session.setMonitorRefreshRate(hz) },
+                        label = { Text(stringResource(R.string.hz_value, hz)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
     Column(
@@ -2091,6 +2263,7 @@ private fun NoticePill(text: String, onDismiss: () -> Unit) {
 private fun DropCategoryPage(session: RemoteSession) {
     val airhandApp = AirhandApp.instance
     val settings by airhandApp.settings.flow.collectAsState()
+    val history by app.airhand.android.core.TransferHistory.items.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val originalQuality = settings.dropOriginalQuality
@@ -2098,14 +2271,15 @@ private fun DropCategoryPage(session: RemoteSession) {
     var pendingCamUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var burstMode by remember { mutableStateOf(false) }
     val burstUris = remember { mutableStateListOf<android.net.Uri>() }
+    var textDraft by remember { mutableStateOf("") }
 
-    fun sendUris(uris: List<android.net.Uri>, batchDir: String?) {
+    fun sendUris(uris: List<android.net.Uri>, batchDir: String?, forceOriginal: Boolean = false) {
         if (uris.isEmpty()) return
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val ok = app.airhand.android.core.ClipFiles.offerDropUris(
+            val ok = app.airhand.android.core.ClipFiles.offerAnyDropUris(
                 context = ctx,
                 uris = uris,
-                originalQuality = originalQuality,
+                originalQuality = forceOriginal || originalQuality,
                 autoPaste = autoPaste,
                 batchDir = batchDir,
             ) { files, hint -> session.offerFiles(files, hint) }
@@ -2129,6 +2303,15 @@ private fun DropCategoryPage(session: RemoteSession) {
         }
     }
 
+    val pickAnyFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            val batch = if (uris.size > 1) {
+                java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            } else null
+            sendUris(uris, batch, forceOriginal = true)
+        }
+    }
+
     val pickGallery = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) {
             val batch = if (uris.size > 1) {
@@ -2147,50 +2330,186 @@ private fun DropCategoryPage(session: RemoteSession) {
     }
 
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            onClick = { launchCamera(false) },
+        // 远控直连标识：明确提示无需额外配对
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(stringResource(R.string.drop_single_shot))
+            Text(
+                stringResource(R.string.transfer_direct_badge),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
+
+        // 发送任意文件 + 相册选图
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { pickAnyFiles.launch(arrayOf("*/*")) },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.transfer_send_any_file))
+            }
+            OutlinedButton(
+                onClick = { pickGallery.launch("image/*") },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.drop_gallery))
+            }
+        }
+
+        // 拍照 / 连拍
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { launchCamera(false) },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.drop_single_shot))
+            }
             OutlinedButton(
                 onClick = { launchCamera(true) },
                 modifier = Modifier.weight(1f),
             ) {
                 Text(stringResource(R.string.drop_burst_shot, burstUris.size))
             }
-            if (burstUris.isNotEmpty()) {
-                Button(
-                    onClick = {
-                        val list = burstUris.toList()
-                        burstUris.clear()
-                        burstMode = false
-                        val batch = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
-                        sendUris(list, batch)
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.drop_burst_finish, burstUris.size))
-                }
+        }
+        if (burstUris.isNotEmpty()) {
+            Button(
+                onClick = {
+                    val list = burstUris.toList()
+                    burstUris.clear()
+                    burstMode = false
+                    val batch = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                    sendUris(list, batch)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.drop_burst_finish, burstUris.size))
             }
         }
-        OutlinedButton(
-            onClick = { pickGallery.launch("image/*") },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.drop_gallery))
+
+        // 发送文字 + 剪贴板同步
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = textDraft,
+                onValueChange = { textDraft = it },
+                placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                enabled = textDraft.isNotBlank(),
+                onClick = {
+                    val msg = textDraft.trim()
+                    if (msg.isNotEmpty()) {
+                        session.sendClipboard(msg)
+                        app.airhand.android.core.TransferHistory.record(
+                            kind = app.airhand.android.core.TransferHistory.Kind.TEXT,
+                            outgoing = true,
+                            title = ctx.getString(R.string.transfer_hist_text),
+                            preview = msg.take(100),
+                        )
+                        textDraft = ""
+                        android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.transfer_send_text))
+            }
         }
+
         OutlinedButton(
             onClick = {
-                if (session.openScanDrop()) {
-                    android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
+                val clip = airhandApp.clipboard.read()
+                if (clip.isNullOrEmpty()) {
+                    android.widget.Toast.makeText(ctx, R.string.problem_no_clipboard_text, android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    session.sendClipboard(clip)
+                    app.airhand.android.core.TransferHistory.record(
+                        kind = app.airhand.android.core.TransferHistory.Kind.TEXT,
+                        outgoing = true,
+                        title = ctx.getString(R.string.transfer_hist_clipboard),
+                        preview = clip.take(100),
+                    )
+                    android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(stringResource(R.string.drop_open_scandrop))
+            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.transfer_send_clipboard))
         }
+
+        // 传输记录（支持一键清理与单条删除）
+        if (history.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.transfer_history_title, history.size),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                TextButton(
+                    onClick = {
+                        app.airhand.android.core.TransferHistory.clear()
+                        android.widget.Toast.makeText(ctx, R.string.transfer_history_cleared, android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text(stringResource(R.string.transfer_history_clear), color = MaterialTheme.colorScheme.error)
+                }
+            }
+            history.take(8).forEach { rec ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(if (rec.outgoing) R.string.transfer_dir_out else R.string.transfer_dir_in),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (rec.outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(rec.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (rec.preview.isNotBlank() && rec.preview != rec.title) {
+                                Text(
+                                    rec.preview,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { app.airhand.android.core.TransferHistory.remove(rec.id) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        ToggleRow(
+            title = stringResource(R.string.transfer_notif_pin),
+            desc = stringResource(R.string.transfer_notif_pin_desc),
+            checked = settings.transferNotificationPinned,
+        ) { v -> airhandApp.updateSettings { it.copy(transferNotificationPinned = v) } }
         ToggleRow(
             title = stringResource(R.string.drop_original_quality),
             desc = stringResource(R.string.drop_original_quality_desc),
@@ -2201,5 +2520,15 @@ private fun DropCategoryPage(session: RemoteSession) {
             desc = stringResource(R.string.drop_auto_paste_desc),
             checked = autoPaste,
         ) { v -> airhandApp.updateSettings { it.copy(dropAutoPaste = v) } }
+        OutlinedButton(
+            onClick = {
+                if (session.openScanDrop()) {
+                    android.widget.Toast.makeText(ctx, R.string.drop_scandrop_sent, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.drop_open_scandrop))
+        }
     }
 }

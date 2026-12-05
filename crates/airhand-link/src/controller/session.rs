@@ -20,8 +20,8 @@ use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     ByeReason, CAP_INPUT_DATAGRAM, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
-    DisplayInfo, HostMsg, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
-    VideoReport,
+    DisplayInfo, ExtendState, HostMsg, MicState, Notice, Platform, PrivacyState, REPORT_EVERY,
+    SystemAction, VideoReport,
 };
 use airhand_proto::{MAX_STREAMS, datagram};
 use anyhow::Result;
@@ -346,6 +346,12 @@ pub enum SessionEvent {
     /// 被控端文本输入框焦点状态（供手机/平板端自动弹出软键盘）
     TextInputFocus {
         active: bool,
+    },
+    /// 被控端的扩展虚拟显示器（无线副屏）状态：会话开始时一次，之后有变化再来
+    Extend {
+        state: ExtendState,
+        display: Option<String>,
+        detail: Option<String>,
     },
     /// 本轮 P2P 打洞实时诊断快照（仅供前端显示/复制排障，不改变线上协议）
     DirectDiag {
@@ -969,6 +975,22 @@ pub(super) async fn run(
                 }
                 HostMsg::TextInputFocus { active } => {
                     let _ = out.event(SessionEvent::TextInputFocus { active });
+                }
+                HostMsg::Extend {
+                    state,
+                    display,
+                    detail,
+                } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        ExtendState::Unavailable
+                    };
+                    let _ = out.event(SessionEvent::Extend {
+                        state,
+                        display,
+                        detail,
+                    });
                 }
             }
         }

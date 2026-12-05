@@ -129,6 +129,9 @@ pub struct Settings {
     /// 见 `host::virtual_display`）。
     /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
     pub privacy_mode: bool,
+    /// 允许控制端创建扩展虚拟显示器（无线副屏，`extend_display`，默认允许）。
+    /// 模板里没有它：要禁止时手动写上 `extend_display = false`
+    pub extend_display: bool,
     /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
@@ -148,6 +151,8 @@ pub struct Settings {
     pub scandrop_url: String,
     /// ScanDrop 浮窗全局快捷键（`scandrop_hotkey`，Windows/Linux 默认 Alt+Shift+Q，macOS 默认 Cmd+Shift+Y）
     pub scandrop_hotkey: String,
+    /// 是否启用独立的文件快传悬浮窗（`scandrop_float_enabled`，默认 true）
+    pub scandrop_float_enabled: bool,
     /// DropSink 临时图保留天数（`drop_temp_days`，默认 7，0 表示不自动清理）
     pub drop_temp_days: u32,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
@@ -185,6 +190,7 @@ impl Default for Settings {
             autostart: true,
             language: None,
             privacy_mode: true,
+            extend_display: true,
             lock_on_end: true,
             prevent_sleep: false,
             pause_awdl: false,
@@ -192,6 +198,7 @@ impl Default for Settings {
             check_updates: true,
             scandrop_url: String::new(),
             scandrop_hotkey: default_scandrop_hotkey().to_string(),
+            scandrop_float_enabled: true,
             drop_temp_days: 7,
             saved_code: None,
         }
@@ -307,6 +314,9 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
         s.privacy_mode = v;
     }
+    if let Some(v) = doc.get("extend_display").and_then(|v| v.as_bool()) {
+        s.extend_display = v;
+    }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
     }
@@ -332,6 +342,9 @@ fn parse(text: &str) -> Result<Settings> {
         && !v.trim().is_empty()
     {
         s.scandrop_hotkey = v.trim().to_string();
+    }
+    if let Some(v) = doc.get("scandrop_float_enabled").and_then(|v| v.as_bool()) {
+        s.scandrop_float_enabled = v;
     }
     if let Some(v) = doc.get("drop_temp_days").and_then(|v| v.as_integer())
         && let Ok(days) = u32::try_from(v)
@@ -1442,6 +1455,7 @@ pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
 pub struct DropSettings {
     pub scandrop_url: String,
     pub scandrop_hotkey: String,
+    pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
 }
 
@@ -1452,6 +1466,7 @@ fn drop_runtime() -> &'static std::sync::RwLock<DropSettings> {
         std::sync::RwLock::new(DropSettings {
             scandrop_url: s.scandrop_url.clone(),
             scandrop_hotkey: s.scandrop_hotkey.clone(),
+            scandrop_float_enabled: s.scandrop_float_enabled,
             drop_temp_days: s.drop_temp_days,
         })
     })
@@ -1464,7 +1479,12 @@ pub fn drop_settings() -> DropSettings {
         .clone()
 }
 
-pub fn set_drop_settings_runtime(scandrop_url: &str, scandrop_hotkey: &str, drop_temp_days: u32) {
+pub fn set_drop_settings_runtime(
+    scandrop_url: &str,
+    scandrop_hotkey: &str,
+    scandrop_float_enabled: bool,
+    drop_temp_days: u32,
+) {
     let url = scandrop_url.trim().to_string();
     let hk = if scandrop_hotkey.trim().is_empty() {
         default_scandrop_hotkey().to_string()
@@ -1474,6 +1494,7 @@ pub fn set_drop_settings_runtime(scandrop_url: &str, scandrop_hotkey: &str, drop
     *drop_runtime().write().unwrap_or_else(|e| e.into_inner()) = DropSettings {
         scandrop_url: url,
         scandrop_hotkey: hk,
+        scandrop_float_enabled,
         drop_temp_days,
     };
 }
@@ -1481,6 +1502,7 @@ pub fn set_drop_settings_runtime(scandrop_url: &str, scandrop_hotkey: &str, drop
 pub fn save_drop_settings(
     scandrop_url: &str,
     scandrop_hotkey: &str,
+    scandrop_float_enabled: bool,
     drop_temp_days: u32,
 ) -> Result<()> {
     let url = scandrop_url.trim().to_string();
@@ -1504,14 +1526,27 @@ pub fn save_drop_settings(
         );
         put_setting(
             doc,
+            "scandrop_float_enabled",
+            toml_edit::value(scandrop_float_enabled),
+            scandrop_float_enabled_note,
+        );
+        put_setting(
+            doc,
             "drop_temp_days",
             toml_edit::value(i64::from(drop_temp_days)),
             drop_temp_days_note,
         );
         Ok(())
     })?;
-    set_drop_settings_runtime(&url, &hk, drop_temp_days);
+    set_drop_settings_runtime(&url, &hk, scandrop_float_enabled, drop_temp_days);
     Ok(())
+}
+
+fn scandrop_float_enabled_note() -> String {
+    tr!(
+        "# 是否启用桌面独立文件快传悬浮窗（默认 true）\n",
+        "# Enable the standalone desktop file-transfer floating window (default true)\n"
+    )
 }
 
 fn scandrop_url_note() -> String {

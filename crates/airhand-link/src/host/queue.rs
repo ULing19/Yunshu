@@ -80,6 +80,7 @@ impl Place {
             | HostMsg::Privacy { .. }
             | HostMsg::LockState { .. }
             | HostMsg::TextInputFocus { .. }
+            | HostMsg::Extend { .. }
             | HostMsg::Files(_) => queued(None),
         }
     }

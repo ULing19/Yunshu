@@ -277,6 +277,12 @@ pub enum Command {
         sid: u32,
         muted: bool,
     },
+    /// 开启 / 调整 / 关闭被控端的扩展虚拟显示器（无线副屏，`spec = null` 关闭）
+    Extend {
+        sid: u32,
+        #[serde(default)]
+        spec: Option<airhand_proto::session::VirtualDisplaySpec>,
+    },
 }
 
 impl Command {
@@ -299,7 +305,8 @@ impl Command {
             | Command::Ack { sid, .. }
             | Command::Disconnect { sid }
             | Command::OpenScanDrop { sid }
-            | Command::MuteHostAudio { sid, .. } => *sid,
+            | Command::MuteHostAudio { sid, .. }
+            | Command::Extend { sid, .. } => *sid,
         }
     }
 }
@@ -339,6 +346,9 @@ pub struct ConnectOptions {
     /// 开始时是否静音被控端本机扬声器（仅控制端播放声音）
     #[serde(default)]
     pub mute_host_audio: bool,
+    /// 开始时要不要扩展虚拟显示器（无线副屏）：重连时带上当前规格
+    #[serde(default)]
+    pub extend: Option<airhand_proto::session::VirtualDisplaySpec>,
 }
 
 #[derive(Clone)]
@@ -476,6 +486,7 @@ impl ControllerService {
             opts.privacy,
             opts.display,
             opts.mute_host_audio,
+            opts.extend,
         );
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
@@ -707,6 +718,12 @@ impl ControllerService {
             Command::MuteHostAudio { sid, muted } => {
                 (sid, ControllerMsg::MuteHostAudio { muted })
             }
+            Command::Extend { sid, spec } => (
+                sid,
+                ControllerMsg::Extend {
+                    spec: spec.map(airhand_proto::session::VirtualDisplaySpec::sanitized),
+                },
+            ),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
