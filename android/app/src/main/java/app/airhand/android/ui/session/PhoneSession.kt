@@ -1900,8 +1900,7 @@ private fun NoticePill(text: String, onDismiss: () -> Unit) {
 
 @Composable
 private fun DropCategoryPage(session: RemoteSession) {
-    val app = AirhandApp.instance
-    val settings by app.settings.flow.collectAsState()
+    val settings by AirhandApp.instance.settings.flow.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val originalQuality = settings.dropOriginalQuality
