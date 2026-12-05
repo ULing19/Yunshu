@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -260,19 +261,28 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column {
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                val navColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_CONNECT,
                         onClick = { onTab(MainActivity.TAB_CONNECT) },
+                        colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
                         label = { Text(stringResource(R.string.tab_connect)) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_TRANSFER,
                         onClick = { onTab(MainActivity.TAB_TRANSFER) },
+                        colors = navColors,
                         icon = {
-                            BadgedBox(badge = { if (dropState.connected) Badge() }) {
+                            BadgedBox(badge = { if (dropState.connected) Badge(containerColor = app.airhand.android.ui.theme.Brand.good) }) {
                                 Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder, null)
                             }
                         },
@@ -281,8 +291,9 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SHARE,
                         onClick = { onTab(MainActivity.TAB_SHARE) },
+                        colors = navColors,
                         icon = {
-                            BadgedBox(badge = { if (host.running) Badge() }) {
+                            BadgedBox(badge = { if (host.running) Badge(containerColor = app.airhand.android.ui.theme.Brand.good) }) {
                                 @Suppress("DEPRECATION")
                                 Icon(
                                     if (tab == MainActivity.TAB_SHARE) Icons.AutoMirrored.Filled.ScreenShare
@@ -296,6 +307,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SETTINGS,
                         onClick = { onTab(MainActivity.TAB_SETTINGS) },
+                        colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
                         label = { Text(stringResource(R.string.tab_settings)) },
                     )

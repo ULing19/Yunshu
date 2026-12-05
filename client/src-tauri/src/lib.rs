@@ -458,16 +458,22 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         // Windows 安装版从被控端模式打开控制台时，也要启动控制端服务，不能只创建窗口。
         "to_controller" | "console" => set_mode(app, Mode::Controller),
         "server_settings" => {
-            app.state::<AppState>()
-                .open_server_panel
-                .store(true, Ordering::Release);
+            let state = app.state::<AppState>();
+            if app.get_webview_window(CONSOLE).is_none()
+                || state.console_opening.load(Ordering::Acquire)
+            {
+                state.open_server_panel.store(true, Ordering::Release);
+            }
             set_mode(app, Mode::Controller);
             let _ = app.emit_to(CONSOLE, "open-server-panel", ());
         }
         "host_qr" => {
-            app.state::<AppState>()
-                .open_host_qr
-                .store(true, Ordering::Release);
+            let state = app.state::<AppState>();
+            if app.get_webview_window(CONSOLE).is_none()
+                || state.console_opening.load(Ordering::Acquire)
+            {
+                state.open_host_qr.store(true, Ordering::Release);
+            }
             set_mode(app, Mode::Controller);
             let _ = app.emit_to(CONSOLE, "open-host-qr", ());
         }
@@ -492,19 +498,21 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "toggle_scandrop_float" => {
             let cur = config::drop_settings();
             let next = !cur.scandrop_float_enabled;
-            let _ = apply_drop_settings(
-                app,
-                cur.scandrop_url,
-                cur.scandrop_hotkey,
-                next,
-                cur.drop_temp_days,
-            );
-            app.state::<AppState>().hub.send_modify(|_| {});
+            let app_c = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = apply_drop_settings(
+                    &app_c,
+                    cur.scandrop_url,
+                    cur.scandrop_hotkey,
+                    next,
+                    cur.drop_temp_days,
+                )
+                .await;
+                app_c.state::<AppState>().hub.send_modify(|_| {});
+            });
         }
         "scandrop" => {
-            if config::drop_settings().scandrop_float_enabled
-                && let Err(e) = scandrop::open_or_focus(app)
-            {
+            if let Err(e) = scandrop::open_or_focus(app) {
                 warn!("can't open ScanDrop window: {e:#}");
             }
         }
@@ -714,6 +722,9 @@ struct TraySnapshot {
     service_running: bool,
     service_elsewhere: bool,
     pause_awdl: Option<bool>,
+    scandrop_float_enabled: bool,
+    scandrop_configured: bool,
+    scandrop_hotkey: String,
 }
 
 fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
@@ -728,6 +739,8 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
     let pause_awdl = Some(awdl::view().enabled);
     #[cfg(not(target_os = "macos"))]
     let pause_awdl = None;
+
+    let drop_cfg = config::drop_settings();
 
     let controller_names = st
         .host
@@ -761,6 +774,9 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
         service_running: st.service.is_some_and(|s| s.running),
         service_elsewhere: st.service.is_some_and(|s| s.elsewhere),
         pause_awdl,
+        scandrop_float_enabled: drop_cfg.scandrop_float_enabled,
+        scandrop_configured: !drop_cfg.scandrop_url.trim().is_empty(),
+        scandrop_hotkey: drop_cfg.scandrop_hotkey,
     }
 }
 
@@ -772,9 +788,11 @@ fn tray_state(state: tauri::State<'_, AppState>) -> TraySnapshot {
 
 /// 控制台复用的托盘动作分发器：与右键托盘共用 `on_menu`，仅允许显式白名单动作 ID
 #[tauri::command]
-fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
+async fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
     const ALLOWED: &[&str] = &[
         "scandrop",
+        "toggle_scandrop_float",
+        "host_qr",
         "server_settings",
         "copy_code",
         "copy_pairing",
@@ -795,7 +813,11 @@ fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
     if !ALLOWED.contains(&action.as_str()) {
         return Err(Problem::failed(format!("unsupported tray action: {action}")));
     }
-    on_menu(&app, &action);
+    let a = app.clone();
+    let act = action.clone();
+    tauri::async_runtime::spawn_blocking(move || on_menu(&a, &act))
+        .await
+        .map_err(Problem::failed)?;
     Ok(())
 }
 
@@ -905,6 +927,7 @@ async fn import_share_config(
         if let Some(url) = sd.url {
             let cur = config::drop_settings();
             scandrop_save_settings(app, url, cur.scandrop_hotkey, Some(cur.scandrop_float_enabled), cur.drop_temp_days)
+                .await
                 .map_err(Problem::failed)?;
             scandrop_updated = true;
         }
@@ -1751,6 +1774,7 @@ pub fn run() {
                             let _ = w.set_title(&console_title());
                         }
                         let _ = handle.emit_to(CONSOLE, "lang-changed", cur);
+                        let _ = handle.emit_to(scandrop::WINDOW_LABEL, "lang-changed", cur);
                     }
                     if update.as_ref() != Some(&st.update) {
                         let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);
@@ -1807,6 +1831,7 @@ pub fn run() {
             host::ending::shutdown();
             host::virtual_display::shutdown();
             popout::close_all(app);
+            scandrop::shutdown(app);
             if let Some(w) = app.get_webview_window(CONSOLE) {
                 let _ = w.destroy();
             }
@@ -1887,6 +1912,7 @@ fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             popout::close_all(&handle);
+            scandrop::shutdown(&handle);
             if let Some(w) = handle.get_webview_window(CONSOLE) {
                 let _ = w.destroy();
             }
@@ -2196,7 +2222,7 @@ fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {
     }
 }
 
-fn apply_drop_settings(
+async fn apply_drop_settings(
     app: &AppHandle,
     scandrop_url: String,
     scandrop_hotkey: String,
@@ -2240,25 +2266,25 @@ fn apply_drop_settings(
             }
         }
     } else {
-        config::save_drop_settings(
-            &scandrop_url,
-            &scandrop_hotkey,
-            scandrop_float_enabled,
-            drop_temp_days,
-        )
+        let u = scandrop_url.clone();
+        let hk = scandrop_hotkey.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            config::save_drop_settings(&u, &hk, scandrop_float_enabled, drop_temp_days)
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))?
         .map_err(|e| format!("{e:#}"))?;
     }
 
     if scandrop_float_enabled {
         register_scandrop_hotkey(app, &scandrop_hotkey);
-        if relay_changed {
-            scandrop::start_or_refresh_room();
-        } else {
-            scandrop::notify_records_changed();
-        }
     } else {
         register_scandrop_hotkey(app, "");
-        scandrop::destroy_room_and_window(app);
+    }
+    if relay_changed {
+        scandrop::start_or_refresh_room();
+    } else {
+        scandrop::notify_records_changed();
     }
     Ok(())
 }
@@ -2269,15 +2295,12 @@ fn scandrop_state() -> scandrop::ScanDropSnapshot {
 }
 
 #[tauri::command]
-fn scandrop_open_window(app: AppHandle) -> Result<(), String> {
-    if !config::drop_settings().scandrop_float_enabled {
-        return Err("floating file-transfer window is disabled".into());
-    }
+async fn scandrop_open_window(app: AppHandle) -> Result<(), String> {
     scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+async fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     let cur = config::drop_settings();
     let res = apply_drop_settings(
         &app,
@@ -2285,13 +2308,14 @@ fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(), Strin
         cur.scandrop_hotkey,
         enabled,
         cur.drop_temp_days,
-    );
+    )
+    .await;
     app.state::<AppState>().hub.send_modify(|_| {});
     res
 }
 
 #[tauri::command]
-fn scandrop_save_settings(
+async fn scandrop_save_settings(
     app: AppHandle,
     scandrop_url: String,
     scandrop_hotkey: String,
@@ -2299,7 +2323,7 @@ fn scandrop_save_settings(
     drop_temp_days: u32,
 ) -> Result<(), String> {
     let enabled = scandrop_float_enabled.unwrap_or_else(|| config::drop_settings().scandrop_float_enabled);
-    let res = apply_drop_settings(&app, scandrop_url, scandrop_hotkey, enabled, drop_temp_days);
+    let res = apply_drop_settings(&app, scandrop_url, scandrop_hotkey, enabled, drop_temp_days).await;
     app.state::<AppState>().hub.send_modify(|_| {});
     res
 }
@@ -2315,24 +2339,98 @@ fn scandrop_refresh_clipboard() {
 }
 
 #[tauri::command]
-fn scandrop_send_clipboard() -> Result<(), String> {
-    scandrop::send_clipboard_now().map_err(|e| format!("{e:#}"))
+async fn scandrop_send_clipboard() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(scandrop::send_clipboard_now)
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn scandrop_send_text(text: String) -> Result<(), String> {
-    scandrop::send_text_message(&text).map_err(|e| format!("{e:#}"))
+async fn scandrop_send_text(text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || scandrop::send_text_message(&text))
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+fn percent_decode_header(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[tauri::command]
-fn scandrop_send_blob(name: String, mime: String, data: Vec<u8>) -> Result<(), String> {
-    scandrop::send_blob_file(&name, &mime, data).map_err(|e| format!("{e:#}"))
+async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let (name, mime, data) = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            let headers = request.headers();
+            let name = headers
+                .get("x-file-name")
+                .and_then(|v| v.to_str().ok())
+                .map(percent_decode_header)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "file".to_string());
+            let mime = headers
+                .get("x-file-mime")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "application/octet-stream".to_string());
+            (name, mime, bytes.clone())
+        }
+        tauri::ipc::InvokeBody::Json(val) => {
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("file")
+                .to_string();
+            let mime = val
+                .get("mime")
+                .and_then(|v| v.as_str())
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let data: Vec<u8> = val
+                .get("data")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_u64().map(|n| n as u8))
+                        .collect()
+                })
+                .ok_or_else(|| "missing file data".to_string())?;
+            (name, mime, data)
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || scandrop::send_blob_file(&name, &mime, data))
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
-    let bufs = paths.into_iter().map(PathBuf::from).collect();
-    scandrop::send_local_files(bufs).map_err(|e| format!("{e:#}"))
+async fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
+    let bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    tauri::async_runtime::spawn_blocking(move || scandrop::send_local_files(bufs))
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -2350,81 +2448,128 @@ fn scandrop_refresh() {
     scandrop::start_or_refresh_room();
 }
 
-#[tauri::command]
-fn scandrop_open_folder(path: String) {
-    let p = PathBuf::from(&path);
-    let target = if p.is_file() {
-        p.parent().map(PathBuf::from).unwrap_or(p)
-    } else {
-        p
+#[cfg(windows)]
+fn shell_open_windows(target: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    let wide = HSTRING::from(target);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &wide,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
     };
-    #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(&target).spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(&target).spawn();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+    if result.0 as usize <= 32 {
+        warn!(target, code = result.0 as usize, "ShellExecuteW failed");
+    }
 }
 
 #[tauri::command]
-fn scandrop_open_file(path: String) {
-    let p = PathBuf::from(&path);
-    if !p.is_file() {
-        return;
-    }
-    let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    if drop_sink::is_dangerous_filename(name) {
-        return;
-    }
-    #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(&p).spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(&p).spawn();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+async fn scandrop_open_folder(path: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        #[cfg(windows)]
+        {
+            if p.is_file() {
+                let mut arg = std::ffi::OsString::from("/select,");
+                arg.push(&p);
+                let _ = std::process::Command::new("explorer").arg(arg).spawn();
+            } else {
+                let _ = std::process::Command::new("explorer").arg(&p).spawn();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let target = if p.is_file() {
+                p.parent().map(PathBuf::from).unwrap_or(p)
+            } else {
+                p
+            };
+            #[cfg(target_os = "macos")]
+            let _ = std::process::Command::new("open").arg(&target).spawn();
+            #[cfg(target_os = "linux")]
+            let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+        }
+    })
+    .await;
 }
 
 #[tauri::command]
-fn scandrop_open_url(url: String) {
+async fn scandrop_open_file(path: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        if !p.is_file() {
+            return;
+        }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if drop_sink::is_dangerous_filename(name) {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(s) = p.to_str() {
+            shell_open_windows(s);
+        }
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&p).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+    })
+    .await;
+}
+
+#[tauri::command]
+async fn scandrop_open_url(url: String) {
     if !drop_sink::is_pure_url(&url) {
         return;
     }
-    #[cfg(windows)]
-    let _ = std::process::Command::new("cmd")
-        .args(["/c", "start", "", url.trim()])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url.trim()).spawn();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url.trim()).spawn();
+    let trimmed = url.trim().to_string();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        shell_open_windows(&trimmed);
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&trimmed).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(&trimmed).spawn();
+    })
+    .await;
 }
 
 #[tauri::command]
-fn scandrop_copy_record(id: u64) -> Result<(), String> {
-    let rec = drop_sink::recent_records()
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| "record not found".to_string())?;
-    if rec.dangerous {
-        return Err("executable files are not copied automatically".into());
-    }
-    if let Some(url) = rec.url {
-        return drop_sink::ingest_text(&url, false).map_err(|e| format!("{e:#}"));
-    }
-    if let Some(path) = rec.path {
-        let p = PathBuf::from(&path);
-        let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-        return drop_sink::ingest_saved_files(
-            vec![drop_sink::ReceivedFile {
-                name: rec.title,
-                path: p,
-                size,
-            }],
-            false,
-        )
-        .map_err(|e| format!("{e:#}"));
-    }
-    drop_sink::ingest_text(&rec.preview, false).map_err(|e| format!("{e:#}"))
+async fn scandrop_copy_record(id: u64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let rec = drop_sink::recent_records()
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| "record not found".to_string())?;
+        if rec.dangerous {
+            return Err("executable files are not copied automatically".into());
+        }
+        if let Some(url) = rec.url {
+            return drop_sink::ingest_text(&url, false).map_err(|e| format!("{e:#}"));
+        }
+        if let Some(path) = rec.path {
+            let p = PathBuf::from(&path);
+            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            return drop_sink::ingest_saved_files(
+                vec![drop_sink::ReceivedFile {
+                    name: rec.title,
+                    path: p,
+                    size,
+                }],
+                false,
+            )
+            .map_err(|e| format!("{e:#}"));
+        }
+        drop_sink::ingest_text(&rec.preview, false).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))?
 }
 
 #[tauri::command]

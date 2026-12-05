@@ -130,12 +130,37 @@ fn label(app: &AppHandle, text: impl AsRef<str>) -> tauri::Result<MenuItem<Wry>>
 
 fn server_line(server: &ServerState) -> String {
     match server {
-        ServerState::Unconfigured => tr!("服务器：未配置（点击设置）", "Server: not configured (click to set up)"),
+        ServerState::Unconfigured => tr!(
+            "⚠ 服务器未配置（点击设置）",
+            "⚠ Server not configured (click to set up)"
+        ),
         ServerState::Connecting => tr!("服务器：连接中…", "Server: connecting…"),
         ServerState::Connected => tr!("服务器：已连接 ●", "Server: connected ●"),
         // 只显示原因的种类；详细的技术信息在日志里
         ServerState::Disconnected { reason } => server_problem(reason),
     }
+}
+
+/// 展示服务器状态：未配置或断开时可直接点击跳转中转服务器设置，不再是点不了的灰字
+fn append_server_status(
+    app: &AppHandle,
+    menu: &Menu<Wry>,
+    server: &ServerState,
+) -> tauri::Result<()> {
+    match server {
+        ServerState::Unconfigured => {
+            menu.append(&item(app, "server_settings", server_line(server))?)?;
+        }
+        ServerState::Disconnected { reason } => {
+            let msg = server_problem(reason);
+            let text = tr!("{msg}（点击设置）", "{msg} (click to configure)");
+            menu.append(&item(app, "server_settings", text)?)?;
+        }
+        ServerState::Connecting | ServerState::Connected => {
+            menu.append(&label(app, server_line(server))?)?;
+        }
+    }
+    Ok(())
 }
 
 fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
@@ -159,13 +184,28 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    // 1. 状态概要与主要操作
+    let drop_cfg = crate::config::drop_settings();
+    let float_on = drop_cfg.scandrop_float_enabled;
+    let scandrop_label = if float_on && !drop_cfg.scandrop_hotkey.trim().is_empty() {
+        let hk = drop_cfg.scandrop_hotkey.trim();
+        tr!("文件快传（{hk}）…", "Quick Drop ({hk})…")
+    } else {
+        tr!("文件快传悬浮窗…", "Quick Drop window…")
+    };
+
+    // 1. 常用主入口与状态概要
     match st.service {
-        Some(svc) => service_top_items(app, &menu, st, svc)?,
-        None if HOST_WITH_CONSOLE => {
-            host_top_items(app, &menu, st)?;
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        Some(svc) => {
             menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+            menu.append(&item(app, "scandrop", scandrop_label)?)?;
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+            service_top_items(app, &menu, st, svc)?;
+        }
+        None if HOST_WITH_CONSOLE => {
+            menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+            menu.append(&item(app, "scandrop", scandrop_label)?)?;
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+            host_top_items(app, &menu, st)?;
         }
         None => {
             let mode = match st.mode {
@@ -176,7 +216,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             if st.mode == Mode::Host {
                 host_top_items(app, &menu, st)?;
             } else {
-                menu.append(&label(app, server_line(&st.controller))?)?;
+                append_server_status(app, &menu, &st.controller)?;
             }
             menu.append(&PredefinedMenuItem::separator(app)?)?;
             match st.mode {
@@ -196,17 +236,10 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                     )?)?;
                 }
             }
+            menu.append(&item(app, "scandrop", scandrop_label)?)?;
         }
     }
 
-    let float_on = crate::config::drop_settings().scandrop_float_enabled;
-    if float_on {
-        menu.append(&item(
-            app,
-            "scandrop",
-            tr!("打开文件快传悬浮窗…", "Open file-transfer floating window…"),
-        )?)?;
-    }
     #[cfg(target_os = "macos")]
     {
         let (id, title, enabled) = crate::clipfiles::macos::menu_item();
@@ -220,7 +253,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         menu.append(&host_manage_submenu(app, st)?)?;
     }
 
-    // 3. 分组子菜单：偏好与设置（开机启动、悬浮窗开关、中转服务器、更新、语言）
+    // 3. 分组子菜单：设置与偏好（服务器、快传快捷键、开机启动、更新、语言）
     menu.append(&preferences_submenu(app, st, float_on)?)?;
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -233,24 +266,23 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             tr!("卸载 Airhand…", "Uninstall Airhand…"),
         )?)?;
     }
-    menu.append(&item(app, "quit", tr!("退出", "Quit"))?)?;
+    menu.append(&item(app, "quit", tr!("退出 Airhand", "Quit Airhand"))?)?;
     Ok(menu)
 }
 
-/// 顶层精简被控端状态与最常用操作（控制码、复制、二维码、当前控制端安全警示）
+/// 顶层精简被控端状态与最常用操作（控制码一键复制、二维码、当前控制端安全警示）
 fn host_top_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
-    menu.append(&label(app, server_line(&st.host.server))?)?;
+    append_server_status(app, menu, &st.host.server)?;
     #[cfg(target_os = "macos")]
     permission_items(app, menu)?;
     #[cfg(windows)]
     windows_to_go_items(app, menu)?;
     if let (ServerState::Connected, Some(code)) = (&st.host.server, st.host.code) {
         let code = airhand_proto::format_code(code);
-        menu.append(&label(app, tr!("控制码：{code}", "Control code: {code}"))?)?;
         menu.append(&item(
             app,
             "copy_code",
-            tr!("复制控制码", "Copy control code"),
+            tr!("控制码：{code}（点击复制）", "Control code: {code} (click to copy)"),
         )?)?;
         menu.append(&item(
             app,
@@ -310,15 +342,15 @@ fn host_manage_submenu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Submenu
                 tr!("⚠ 更换配对码（配对已暂停）", "⚠ Change pairing code (paused)"),
             )?)?;
         } else {
-            let p = format!("{} {}", &pairing[..3], &pairing[3..]);
-            sub.append(&label(
-                app,
-                tr!("配对码：{p}", "Pairing code: {p}"),
-            )?)?;
+            let p = if pairing.len() == 6 {
+                format!("{} {}", &pairing[..3], &pairing[3..])
+            } else {
+                pairing.clone()
+            };
             sub.append(&item(
                 app,
                 "copy_pairing",
-                tr!("复制配对码", "Copy pairing code"),
+                tr!("配对码：{p}（点击复制）", "Pairing code: {p} (click to copy)"),
             )?)?;
             sub.append(&item(
                 app,
@@ -386,7 +418,10 @@ fn preferences_submenu(app: &AppHandle, st: &AppStatus, float_on: bool) -> tauri
     sub.append(&CheckMenuItem::with_id(
         app,
         "toggle_scandrop_float",
-        tr!("启用文件快传悬浮窗", "Enable file-transfer floating window"),
+        tr!(
+            "文件快传快捷键与自动弹出",
+            "Quick Drop hotkey & auto-popup"
+        ),
         true,
         float_on,
         None::<&str>,
@@ -427,7 +462,7 @@ fn preferences_submenu(app: &AppHandle, st: &AppStatus, float_on: bool) -> tauri
     Ok(sub)
 }
 
-/// Windows 安装版顶层状态：被控端在系统服务里一直运行，控制台随时可以打开
+/// Windows 安装版顶层状态：被控端在系统服务里一直运行
 fn service_top_items(
     app: &AppHandle,
     menu: &Menu<Wry>,
@@ -460,8 +495,6 @@ fn service_top_items(
             tr!("被控端服务：正在启动…", "Host service: starting…"),
         )?)?;
     }
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
     Ok(())
 }
 

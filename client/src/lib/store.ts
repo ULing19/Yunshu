@@ -2,7 +2,17 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, FrontendPrefs, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type {
+  AppInfo,
+  Codec,
+  FrontendPrefs,
+  Problem,
+  QualitySettings,
+  SavedDevice,
+  ServerState,
+  TraySnapshot,
+  UpdateStatus,
+} from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -33,6 +43,17 @@ export interface Recent {
 /** 等用户确认的操作：关闭控制台 / 切换为被控端都会断开所有会话 */
 export type Confirm = null | { kind: "close" | "toHost"; sessions: number };
 
+/** 设置中心当前激活的分类标签；null 表示未打开 */
+export type SettingsTab = "general" | "host" | "server" | "drop" | "sync" | "updates";
+
+/** 全局二维码分享弹窗内容（支持在任意页面触发，如托盘菜单、会话页、主页） */
+export interface QrModalData {
+  title: string;
+  subtitle?: string;
+  uri: string;
+  warning?: string;
+}
+
 interface State {
   /** 顺序就是标签的顺序 */
   sessions: RemoteSession[];
@@ -52,6 +73,12 @@ interface State {
    */
   serverProblem: Problem | null;
   app: AppInfo | null;
+  /** 托盘同源状态（桌面版由 App 统一订阅，供标题栏、主页本机卡片与设置中心共享） */
+  tray: TraySnapshot | null;
+  /** 设置中心当前打开的分类，null 表示关闭 */
+  settingsTab: SettingsTab | null;
+  /** 全局二维码分享弹窗 */
+  qrModal: QrModalData | null;
   /** 自动更新（桌面版）；网页版、还没读到时为 null */
   update: UpdateStatus | null;
   decoders: Codec[];
@@ -141,6 +168,9 @@ let state: State = {
   server: { state: "connecting" },
   serverProblem: null,
   app: null,
+  tray: null,
+  settingsTab: null,
+  qrModal: null,
   update: null,
   decoders: ["h264"],
   immersive: false,
@@ -204,6 +234,11 @@ export const store = {
     for (const s of state.sessions) s.hostOnline(code);
   },
   setApp: (app: AppInfo) => set({ app }),
+  setTray: (tray: TraySnapshot | null) => set({ tray }),
+  openSettings: (tab: SettingsTab = "general") => set({ settingsTab: tab }),
+  closeSettings: () => set({ settingsTab: null }),
+  openQrModal: (qrModal: QrModalData) => set({ qrModal }),
+  closeQrModal: () => set({ qrModal: null }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {

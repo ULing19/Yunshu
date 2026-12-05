@@ -1,8 +1,9 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
-import { api, toProblem, type QualitySettings, type SavedDevice, type SyncActionResult, type WebDavConfig } from "./api";
+import { api, toProblem, type HostShareInfo, type QualitySettings, type SavedDevice, type SyncActionResult, type WebDavConfig } from "./api";
 import * as devices from "./devices";
-import { setLang } from "./i18n";
+import { setLang, t } from "./i18n";
 import { OS } from "./platform";
+import { formatDeviceInvite } from "./qrInvite";
 import { RemoteSession } from "./session";
 import { applyFrontendPrefs, emptyDraft, exportFrontendPrefs, store } from "./store";
 
@@ -244,6 +245,33 @@ export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevic
 
 /** 等正在保存的存完（关闭控制台之前） */
 const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
+
+/** 弹出本机配对二维码（可在任意页面调用，包括托盘菜单、主页与设置中心） */
+export async function openHostQrModal(): Promise<boolean> {
+  if (!api.hostShareInfo) return false;
+  try {
+    const info: HostShareInfo = await api.hostShareInfo();
+    if (!info.code) return false;
+    const uri = formatDeviceInvite({
+      code: info.code,
+      pairing: info.pairingLocked ? null : info.pairing,
+      name: info.hostname,
+      server: info.server,
+      fp: info.serverFp,
+    });
+    store.openQrModal({
+      title: t("qr.hostTitle"),
+      subtitle:
+        info.pairedCount > 0
+          ? t("qr.hostPairedSubtitle", { count: info.pairedCount })
+          : t("qr.hostSubtitle"),
+      uri,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
 export function focusActive() {

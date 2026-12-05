@@ -4,7 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,6 +36,7 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -57,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -79,6 +87,7 @@ import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.phone.presetDesc
 import app.airhand.android.ui.phone.presetName
+import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -195,24 +204,25 @@ fun MonitorSession(
             if (parts.isNotEmpty()) {
                 Text(
                     parts.joinToString(" · "),
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = Color.White.copy(alpha = 0.9f),
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .safeDrawingPadding()
                         .padding(12.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brand.hudSurface)
+                        .border(1.dp, Brand.hudBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
                 )
             }
         }
 
-        // 顶部简洁 OSD 悬浮条（单击画面呼出 / 自动隐藏）
+        // 顶部简洁 OSD 悬浮条（单击画面滑入呼出 / 自动隐藏）
         AnimatedVisibility(
             visible = osdVisible && phase == RemoteSession.Phase.Live && rendered,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .safeDrawingPadding()
@@ -220,12 +230,22 @@ fun MonitorSession(
         ) {
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Color(0xD916181D))
-                    .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    .shadow(14.dp, RoundedCornerShape(30.dp), ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Brand.c2.copy(alpha = 0.35f))
+                    .clip(RoundedCornerShape(30.dp))
+                    .background(Brand.pillGradient)
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(30.dp))
+                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Monitor, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Brand.gradient),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Monitor, null, tint = Color.White, modifier = Modifier.size(17.dp))
+                }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.widthIn(max = 260.dp)) {
                     Text(
@@ -251,7 +271,7 @@ fun MonitorSession(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(10.dp))
                 IconButton(onClick = { settingsOpen = true }) {
                     Icon(Icons.Outlined.Tune, stringResource(R.string.monitor_settings), tint = Color.White)
                 }
@@ -263,7 +283,7 @@ fun MonitorSession(
                     )
                 }
                 IconButton(onClick = { confirmExit = true }) {
-                    Icon(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), tint = Color(0xFFFF8A80))
+                    Icon(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), tint = Brand.bad)
                 }
             }
         }
@@ -441,6 +461,16 @@ private fun MonitorSettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        scrimColor = Color.Black.copy(alpha = 0.56f),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                width = 38.dp,
+                height = 4.dp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+            )
+        },
     ) {
         Column(
             Modifier

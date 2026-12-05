@@ -2,8 +2,8 @@
 //
 // 输入的内容放在 store 里（Draft），切到别的标签再回来时还在。
 import { useEffect, useRef, useState } from "react";
-import { api, type HostShareInfo, type SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
+import { api, toProblem, type SavedDevice } from "../lib/api";
+import { fmtCode, forgetDevice, openHostQrModal, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
@@ -12,7 +12,7 @@ import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettin
 import { formatDeviceInvite, parseAnyInvite } from "../lib/qrInvite";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore, type Draft } from "../lib/store";
-import { QrShareModal } from "./QrModal";
+import { CopyButton, formatCode6 } from "./AppMenu";
 
 /** 根据主机系统名归类，用于设备卡片头像的差异化色彩标识 */
 function osKey(os?: string): string {
@@ -27,11 +27,23 @@ function osKey(os?: string): string {
 
 /** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
-import { IconBolt, IconClose, IconMonitor, IconPencil, IconQr, IconSearch, IconWarn } from "./Icons";
+import {
+  IconBolt,
+  IconClose,
+  IconDrop,
+  IconEye,
+  IconMonitor,
+  IconPencil,
+  IconQr,
+  IconSearch,
+  IconSettings,
+  IconWarn,
+} from "./Icons";
 
 export function ConnectView() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const tray = useStore((s) => s.tray);
   const draft = useStore((s) => s.draft);
   const server = useStore((s) => s.server);
   const serverProblem = useStore((s) => s.serverProblem);
@@ -42,40 +54,14 @@ export function ConnectView() {
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importNotice, setImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [qrModal, setQrModal] = useState<{ title: string; subtitle: string; uri: string } | null>(null);
 
   const openHostQr = async () => {
-    if (!api.hostShareInfo) return;
-    try {
-      const info: HostShareInfo = await api.hostShareInfo();
-      if (!info.code) return;
-      const uri = formatDeviceInvite({
-        code: info.code,
-        pairing: info.pairingLocked ? null : info.pairing,
-        name: info.hostname,
-        server: info.server,
-        fp: info.serverFp,
-      });
-      setQrModal({
-        title: t("qr.hostTitle"),
-        subtitle:
-          info.pairedCount > 0
-            ? t("qr.hostPairedSubtitle", { count: info.pairedCount })
-            : t("qr.hostSubtitle"),
-        uri,
-      });
-    } catch {
-      // ignore if host info unavailable
+    setImportNotice(null);
+    const ok = await openHostQrModal();
+    if (!ok) {
+      setImportNotice({ ok: false, text: t("hostCard.qrUnavailable") });
     }
   };
-
-  useEffect(() => {
-    const unlisten = api.onOpenHostQr?.(() => void openHostQr());
-    void api.takeOpenHostQr?.().then((pending) => {
-      if (pending) void openHostQr();
-    });
-    return () => unlisten?.();
-  }, []);
 
   // 新建连接标签总是有的时候才显示这一页；万一没有（例如状态不一致），补一个
   useEffect(() => {
@@ -135,75 +121,113 @@ export function ConnectView() {
     void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
   };
 
-  const applyImport = async () => {
-    const parsed = parseAnyInvite(importText);
-    if (!parsed) {
-      setImportNotice({ ok: false, text: t("qr.importInvalid") });
-      return;
-    }
+  const pasteImportText = async () => {
     setImportNotice(null);
-    if (parsed.kind === "server") {
-      if (!api.saveServers || !app) {
+    try {
+      const text = await api.localClipboardText();
+      if (text.trim()) setImportText(text.trim());
+    } catch (ex) {
+      setImportNotice({ ok: false, text: problemText(toProblem(ex)) });
+    }
+  };
+
+  const applyImport = async () => {
+    const trimmed = importText.trim();
+    if (!trimmed) return;
+    setImportNotice(null);
+    try {
+      // 兼容 airhand-cfg:// 配置分享文本，不必再专门去找配置分享入口
+      if (/^airhand-cfg:\/\//i.test(trimmed) && api.shareConfig) {
+        const res = await api.shareConfig.importText(trimmed);
+        store.setApp(res.app);
+        setImportText("");
+        setImportNotice({
+          ok: true,
+          text: t(res.scandropUpdated ? "shareCfg.importedDrop" : "qr.importShareCfgOk", {
+            servers: res.serversImported,
+          }),
+        });
+        return;
+      }
+
+      const parsed = parseAnyInvite(trimmed);
+      if (!parsed) {
         setImportNotice({ ok: false, text: t("qr.importInvalid") });
         return;
       }
-      const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
-      const entry = { name: parsed.name || parsed.addr, addr: parsed.addr, fp: parsed.fp ?? "" };
-      const next = [...list.filter((s) => s.addr !== entry.addr), entry];
-      const updated = await api.saveServers(next, entry.addr);
-      store.setApp(updated);
-      setImportText("");
-      setImportNotice({ ok: true, text: t("qr.importServerOk") });
-      return;
-    }
-    if (parsed.kind === "webdav") {
-      if (!api.webdav) {
-        setImportNotice({ ok: false, text: t("qr.importInvalid") });
-        return;
-      }
-      const existing = await api.webdav.loadConfig();
-      await api.webdav.saveConfig({
-        ...existing,
-        url: parsed.url,
-        username: parsed.username ?? existing.username,
-        password: parsed.password ?? existing.password,
-        remoteFile: parsed.remoteFile ?? existing.remoteFile,
-      });
-      setImportText("");
-      setImportNotice({ ok: true, text: t("qr.importWebDavOk") });
-      return;
-    }
-    if (parsed.kind === "scandropServer") {
-      if (!api.scandrop) {
-        setImportNotice({ ok: false, text: t("qr.importInvalid") });
-        return;
-      }
-      await api.scandrop.saveUrl(parsed.url);
-      setImportText("");
-      setImportNotice({ ok: true, text: t("qr.importScanDropOk") });
-      return;
-    }
-    if (parsed.kind === "device") {
-      if (parsed.server && api.saveServers && app && parsed.server !== (app.activeServer || app.server)) {
+      if (parsed.kind === "server") {
+        if (!api.saveServers || !app) {
+          setImportNotice({ ok: false, text: t("qr.importInvalid") });
+          return;
+        }
         const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
-        const entry = { name: parsed.server, addr: parsed.server, fp: parsed.fp ?? "" };
-        const next = [...list.filter((s) => s.addr !== entry.addr), entry];
+        const entry = { name: parsed.name || parsed.addr, addr: parsed.addr, fp: parsed.fp ?? "" };
+        const lower = entry.addr.toLowerCase();
+        const next = [...list.filter((s) => s.addr.toLowerCase() !== lower), entry];
         const updated = await api.saveServers(next, entry.addr);
         store.setApp(updated);
+        setImportText("");
+        setImportNotice({ ok: true, text: t("qr.importServerOk") });
+        return;
       }
-      store.patchDraft({
-        digits: parsed.code.split(""),
-        pairing: parsed.pairing ?? "",
-        error: null,
-      });
-      setImportText("");
-      setImportOpen(false);
-      if (online) {
-        void openSession(parsed.code, presetSettings(preset, codec), { pairing: parsed.pairing ?? null });
+      if (parsed.kind === "webdav") {
+        if (!api.webdav) {
+          setImportNotice({ ok: false, text: t("qr.importInvalid") });
+          return;
+        }
+        const existing = await api.webdav.loadConfig();
+        await api.webdav.saveConfig({
+          ...existing,
+          url: parsed.url,
+          username: parsed.username ?? existing.username,
+          password: parsed.password ?? existing.password,
+          remoteFile: parsed.remoteFile ?? existing.remoteFile,
+        });
+        setImportText("");
+        setImportNotice({ ok: true, text: t("qr.importWebDavOk") });
+        return;
       }
-      return;
+      if (parsed.kind === "scandropServer") {
+        if (!api.scandrop) {
+          setImportNotice({ ok: false, text: t("qr.importInvalid") });
+          return;
+        }
+        await api.scandrop.saveUrl(parsed.url);
+        setImportText("");
+        setImportNotice({ ok: true, text: t("qr.importScanDropOk") });
+        return;
+      }
+      if (parsed.kind === "device") {
+        let switchedServer = false;
+        if (parsed.server && api.saveServers && app && parsed.server.toLowerCase() !== (app.activeServer || app.server).toLowerCase()) {
+          const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
+          const entry = { name: parsed.server, addr: parsed.server, fp: parsed.fp ?? "" };
+          const lower = entry.addr.toLowerCase();
+          const next = [...list.filter((s) => s.addr.toLowerCase() !== lower), entry];
+          const updated = await api.saveServers(next, entry.addr);
+          store.setApp(updated);
+          switchedServer = true;
+        }
+        store.patchDraft({
+          digits: parsed.code.split(""),
+          pairing: parsed.pairing ?? "",
+          error: null,
+        });
+        setImportText("");
+        if (switchedServer) {
+          setImportNotice({ ok: true, text: t("qr.importDeviceSwitched") });
+        } else {
+          setImportOpen(false);
+          if (online) {
+            void openSession(parsed.code, presetSettings(preset, codec), { pairing: parsed.pairing ?? null });
+          }
+        }
+        return;
+      }
+      setImportNotice({ ok: false, text: t("qr.importInvalid") });
+    } catch (ex) {
+      setImportNotice({ ok: false, text: problemText(toProblem(ex)) });
     }
-    setImportNotice({ ok: false, text: t("qr.importInvalid") });
   };
 
   /** 我的设备：用上次的画质连（没记下画质的用默认预设） */
@@ -217,7 +241,7 @@ export function ConnectView() {
         server: app?.activeServer || app?.server || null,
         fp: app?.serverFp || null,
       });
-      setQrModal({
+      store.openQrModal({
         title: t("qr.deviceTitle", { name: deviceTitle(d) }),
         subtitle: t("qr.deviceSubtitle"),
         uri,
@@ -227,7 +251,8 @@ export function ConnectView() {
     }
   };
 
-  const split = devicesSaved || devices.length > 0;
+  const showHostCard = api.kind === "desktop" && !!tray && (tray.showsHost || tray.serviceMode);
+  const split = showHostCard || devicesSaved || devices.length > 0;
   const serverShort =
     server.state === "connected"
       ? t("server.short.connected")
@@ -342,7 +367,7 @@ export function ConnectView() {
             <div className="nt-label">
               <span>{t("connect.quality")}</span>
             </div>
-            <div className="segmented presets">
+            <div className="segmented wrap presets">
               {PRESETS.map((p) => (
                 <button
                   key={p.id}
@@ -404,6 +429,10 @@ export function ConnectView() {
             )}
           </div>
 
+          {!importOpen && importNotice && (
+            <div className={`wd-status ${importNotice.ok ? "ok" : "err"}`}>{importNotice.text}</div>
+          )}
+
           {importOpen && (
             <div className="nt-import-bar">
               <div className="nt-import-row">
@@ -411,12 +440,15 @@ export function ConnectView() {
                   className="sp-input mono"
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
-                  placeholder={t("qr.importPlaceholder")}
+                  placeholder={t("qr.importPlaceholderAll")}
                   spellCheck={false}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void applyImport();
                   }}
                 />
+                <button type="button" className="chip-btn" onClick={() => void pasteImportText()}>
+                  {t("qr.paste")}
+                </button>
                 <button
                   type="button"
                   className="chip-btn accent"
@@ -433,17 +465,167 @@ export function ConnectView() {
           )}
         </section>
 
-        <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} />
+        <div className="nt-side">
+          {showHostCard && <ThisPcCard onShowQr={() => void openHostQr()} />}
+          <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} />
+        </div>
       </div>
-      {qrModal && (
-        <QrShareModal
-          title={qrModal.title}
-          subtitle={qrModal.subtitle}
-          uri={qrModal.uri}
-          onClose={() => setQrModal(null)}
-        />
-      )}
     </div>
+  );
+}
+
+/** 桌面端右侧顶部的「本机被控端」状态卡：一眼看到本机控制码、配对码、快捷二维码、文件快传与被控设置 */
+function ThisPcCard({ onShowQr }: { onShowQr: () => void }) {
+  const t = useT();
+  const app = useStore((s) => s.app);
+  const tray = useStore((s) => s.tray);
+  const [revealPairing, setRevealPairing] = useState(false);
+
+  if (!tray) return null;
+
+  const hostState = tray.serviceMode && !tray.serviceRunning
+    ? "offline"
+    : tray.hostServer.state === "connected"
+      ? "connected"
+      : tray.hostServer.state === "connecting"
+        ? "connecting"
+        : "offline";
+
+  const statusText =
+    tray.serviceMode && !tray.serviceRunning
+      ? t("hostCard.serviceStopped")
+      : tray.serviceMode && tray.serviceElsewhere
+        ? t("hostCard.serviceElsewhere")
+        : hostState === "connected"
+          ? t("hostCard.online")
+          : hostState === "connecting"
+            ? t("hostCard.connecting")
+            : t("hostCard.offline");
+
+  const controlledName = tray.controllerNames?.[0]?.trim() || `${tray.controllerCount}`;
+
+  return (
+    <section className="nt-host-card">
+      <div className="nt-host-head">
+        <div className="nt-host-title">
+          <IconMonitor size={15} />
+          <span>{t("hostCard.title")}</span>
+          {app?.hostname && <span className="nt-host-name">{app.hostname}</span>}
+        </div>
+        <div className={`nt-status-pill ${hostState}`}>
+          <span className={`dot ${hostState === "connected" ? "live" : hostState === "connecting" ? "connecting" : "closed"}`} />
+          <span>{statusText}</span>
+        </div>
+      </div>
+
+      {tray.serviceMode && !tray.serviceRunning ? (
+        <div className="nt-host-body">
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => void api.tray?.action("start_service")}>
+            {t("tray.startService")}
+          </button>
+        </div>
+      ) : (
+        <div className="nt-host-body">
+          <div className="nt-host-codes">
+            <div className="nt-host-metric">
+              <span className="nt-host-metric-label">{t("hostCard.code")}</span>
+              <div className="nt-host-metric-val">
+                <code className="nt-host-code">
+                  {tray.hostCode !== null ? formatCode6(tray.hostCode) : "— — —"}
+                </code>
+                {tray.hostCode !== null && <CopyButton text={String(tray.hostCode).padStart(6, "0")} />}
+              </div>
+            </div>
+
+            {tray.showsHost && (
+              <div className="nt-host-metric">
+                <span className="nt-host-metric-label">
+                  {t("hostCard.pairing")}
+                  {tray.paired > 0 && <span className="nt-host-paired-count"> · {t("tray.pairedReady", { count: tray.paired })}</span>}
+                </span>
+                <div className="nt-host-metric-val">
+                  {tray.pairingLocked ? (
+                    <>
+                      <span className="badge err">{t("tray.pairingLocked")}</span>
+                      <button
+                        type="button"
+                        className="chip-btn accent"
+                        onClick={() => void api.tray?.action("new_pairing")}
+                      >
+                        {t("tray.newPairing")}
+                      </button>
+                    </>
+                  ) : tray.pairing ? (
+                    tray.paired === 0 || revealPairing ? (
+                      <>
+                        <code className="nt-host-code secondary">{formatCode6(tray.pairing)}</code>
+                        <CopyButton text={tray.pairing} />
+                        {tray.paired > 0 && (
+                          <button type="button" className="chip-btn" onClick={() => setRevealPairing(false)}>
+                            {t("hostCard.hidePairing")}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <button type="button" className="chip-btn" onClick={() => setRevealPairing(true)}>
+                        <IconEye size={13} />
+                        <span>{t("hostCard.showPairing")}</span>
+                      </button>
+                    )
+                  ) : (
+                    <span className="muted small">—</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {tray.controllerCount > 0 && (
+            <div className="nt-host-live-bar">
+              <span className="dot live" />
+              <span className="nt-host-live-text">
+                {t("hostCard.controlledBy", {
+                  name: tray.controllerCount > 1 ? `${controlledName} +${tray.controllerCount - 1}` : controlledName,
+                })}
+              </span>
+              {api.scandrop && (
+                <button
+                  type="button"
+                  className="chip-btn accent"
+                  onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+                >
+                  <IconDrop size={12} />
+                  <span>{t("hostCard.sendFiles")}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="nt-host-actions">
+            {tray.hostCode !== null && (
+              <button type="button" className="btn btn-sm" onClick={onShowQr}>
+                <IconQr size={13} />
+                <span>{t("qr.shareHostBtn")}</span>
+              </button>
+            )}
+            {api.scandrop && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+              >
+                <IconDrop size={13} />
+                <span>{t("titlebar.drop")}</span>
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={() => store.openSettings("host")}>
+              <IconSettings size={13} />
+              <span>{t("hostCard.manage")}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

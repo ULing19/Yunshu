@@ -108,6 +108,27 @@ const scandropApi: ScanDropControlApi = {
     return s.scandropFloatEnabled !== false;
   },
   setFloatEnabled: (enabled: boolean) => invoke<void>("scandrop_set_float_enabled", { enabled }),
+  getSettings: async () => {
+    const s = await invoke<{
+      scandropUrl?: string;
+      scandropHotkey?: string;
+      scandropFloatEnabled?: boolean;
+      dropTempDays?: number;
+    }>("scandrop_state");
+    return {
+      scandropUrl: s.scandropUrl ?? "",
+      scandropHotkey: s.scandropHotkey ?? "",
+      scandropFloatEnabled: s.scandropFloatEnabled !== false,
+      dropTempDays: s.dropTempDays ?? 7,
+    };
+  },
+  saveSettings: (settings) =>
+    invoke<void>("scandrop_save_settings", {
+      scandropUrl: settings.scandropUrl,
+      scandropHotkey: settings.scandropHotkey,
+      scandropFloatEnabled: settings.scandropFloatEnabled,
+      dropTempDays: settings.dropTempDays,
+    }),
   openWindow: () => invoke<void>("scandrop_open_window"),
   saveUrl: async (url: string) => {
     const s = await invoke<{ scandropHotkey: string; scandropFloatEnabled?: boolean; dropTempDays: number }>("scandrop_state");

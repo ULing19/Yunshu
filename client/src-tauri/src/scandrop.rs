@@ -27,7 +27,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
-const WINDOW_LABEL: &str = "scandrop";
+pub const WINDOW_LABEL: &str = "scandrop";
 const IDLE_DESTROY: Duration = Duration::from_secs(5 * 60);
 const CHUNK_SIZE: usize = 256 * 1024;
 const P2P_CHUNK_SIZE: usize = 32 * 1024;
@@ -41,6 +41,62 @@ const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
 
 static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
 static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
+static WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
+static IDLE_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
+static WEBVIEW_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+fn webview_dirs() -> &'static Mutex<Vec<PathBuf>> {
+    WEBVIEW_DIRS.get_or_init(Mutex::default)
+}
+
+fn cleanup_room_state() {
+    {
+        let mut guard = active_room().lock().unwrap();
+        if let Some(mut old) = guard.take() {
+            old.stop.store(true, Ordering::Release);
+            old.key_bytes.fill(0);
+            old.wake.notify_one();
+        }
+    }
+    clear_incoming_transfers();
+    outgoing_acks().lock().unwrap().clear();
+    *p2p_out_channel().lock().unwrap() = None;
+    outgoing_ack_notify().notify_waiters();
+}
+
+struct IdleWatcherGuard;
+impl Drop for IdleWatcherGuard {
+    fn drop(&mut self) {
+        IDLE_WATCHER_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn spawn_idle_watcher(app: AppHandle) {
+    if IDLE_WATCHER_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _guard = IdleWatcherGuard;
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            if app.get_webview_window(WINDOW_LABEL).is_none() {
+                return;
+            }
+            let expired = {
+                let guard = active_room().lock().unwrap();
+                match guard.as_ref() {
+                    Some(r) => r.last_activity.elapsed() >= IDLE_DESTROY,
+                    None => return,
+                }
+            };
+            if expired {
+                info!("ScanDrop window idle for 5 minutes, destroying to free WebView2 memory");
+                destroy_room_and_window(&app);
+                return;
+            }
+        }
+    });
+}
 
 pub fn register_app(app: &AppHandle) {
     let cell = OPEN_REMOTE_HOOK.get_or_init(Mutex::default);
@@ -612,7 +668,13 @@ pub fn current_snapshot() -> ScanDropSnapshot {
 
 pub fn start_or_refresh_room() {
     let cfg = crate::config::drop_settings();
-    let preview = read_clipboard_preview_once();
+    let preview = ClipboardPreview {
+        kind: "none".into(),
+        summary: "正在读取剪贴板…".into(),
+        text: None,
+        image_width: None,
+        image_height: None,
+    };
     let room_id = random_room_id();
     let (key_bytes, key_b64, key_fp) = random_key();
     let host = hostname_label();
@@ -674,95 +736,126 @@ pub fn start_or_refresh_room() {
         tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
     }
     emit_snapshot();
+    spawn_clipboard_preview_refresh();
 }
 
 pub fn destroy_room_and_window(app: &AppHandle) {
-    {
-        let mut guard = active_room().lock().unwrap();
-        if let Some(mut old) = guard.take() {
-            old.stop.store(true, Ordering::Release);
-            old.key_bytes.fill(0);
-            old.wake.notify_one();
+    cleanup_room_state();
+    let app = app.clone();
+    // 放到异步任务中销毁，避免从悬浮窗自身 IPC 命令同步 destroy() 时在 Windows WebView2 上死锁
+    tauri::async_runtime::spawn(async move {
+        if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
+            let _ = win.destroy();
         }
-    }
-    clear_incoming_transfers();
-    outgoing_acks().lock().unwrap().clear();
-    *p2p_out_channel().lock().unwrap() = None;
-    outgoing_ack_notify().notify_waiters();
+    });
+}
+
+/// 进程退出或让位时同步销毁浮窗并清理临时 WebView 数据目录
+pub fn shutdown(app: &AppHandle) {
+    cleanup_room_state();
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
         let _ = win.destroy();
+    }
+    let dirs = std::mem::take(&mut *webview_dirs().lock().unwrap());
+    for d in dirs {
+        crate::ephemeral::remove_with_retry(&d, Duration::from_secs(3));
     }
 }
 
 pub fn open_or_focus(app: &AppHandle) -> Result<()> {
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
-        {
+        let has_room = {
             let mut guard = active_room().lock().unwrap();
             if let Some(r) = guard.as_mut() {
-                r.clip_preview = read_clipboard_preview_once();
                 r.last_activity = Instant::now();
+                true
             } else {
-                drop(guard);
-                start_or_refresh_room();
+                false
             }
+        };
+        if !has_room {
+            start_or_refresh_room();
+        } else {
+            emit_snapshot();
+            spawn_clipboard_preview_refresh();
         }
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-        emit_snapshot();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(w) = app.get_webview_window(WINDOW_LABEL) {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        });
+        drop(win);
+        return Ok(());
+    }
+
+    // 防止连续双击或快捷键连按并发建两个窗口
+    if WINDOW_OPENING.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
 
     start_or_refresh_room();
 
-    let win = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html?scandrop=1".into()))
-        .title("Airhand × ScanDrop")
-        .decorations(false)
-        .shadow(true)
-        .inner_size(344.0, 480.0)
-        .min_inner_size(300.0, 380.0)
-        .resizable(true)
-        .always_on_top(true)
-        .build()
-        .context("build scandrop window")?;
-
-    let app_for_close = app.clone();
-    win.on_window_event(move |ev| {
-        if matches!(ev, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
-            let mut guard = active_room().lock().unwrap();
-            if let Some(mut old) = guard.take() {
-                old.stop.store(true, Ordering::Release);
-                old.key_bytes.fill(0);
-                old.wake.notify_one();
-            }
-            drop(guard);
-            clear_incoming_transfers();
-            outgoing_acks().lock().unwrap().clear();
-            *p2p_out_channel().lock().unwrap() = None;
-            outgoing_ack_notify().notify_waiters();
-            if let Some(w) = app_for_close.get_webview_window(WINDOW_LABEL) {
-                let _ = w.destroy();
-            }
-        }
-    });
-
-    let app_for_idle = app.clone();
+    let app = app.clone();
+    // Windows 上在主线程同步创建 WebView2 会死锁（与 open_console 相同），必须放到异步任务中创建
     tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let expired = {
-                let guard = active_room().lock().unwrap();
-                match guard.as_ref() {
-                    Some(r) => r.last_activity.elapsed() >= IDLE_DESTROY,
-                    None => return,
+        let mut builder = WebviewWindowBuilder::new(
+            &app,
+            WINDOW_LABEL,
+            WebviewUrl::App("index.html?scandrop=1".into()),
+        );
+        // 与主控制台保持一致：使用临时目录 + 隐私模式，避免在 Program Files 或默认用户目录权限/锁冲突
+        #[cfg(not(target_os = "macos"))]
+        {
+            let dir = crate::ephemeral::new_dir();
+            webview_dirs().lock().unwrap().push(dir.clone());
+            builder = builder.data_directory(dir);
+        }
+        let built = builder
+            .title("Airhand × ScanDrop")
+            .initialization_script(format!(
+                "window.__AIRHAND_LANG__ = {:?};",
+                crate::i18n::current().code()
+            ))
+            .decorations(false)
+            .shadow(true)
+            .incognito(true)
+            .background_color(tauri::window::Color(9, 11, 16, 255))
+            .theme(Some(tauri::Theme::Dark))
+            .inner_size(372.0, 536.0)
+            .min_inner_size(320.0, 420.0)
+            .center()
+            .resizable(true)
+            .always_on_top(true)
+            .build();
+
+        match built {
+            Ok(win) => {
+                let _ = win.set_focus();
+                win.on_window_event(|ev| {
+                    // 仅在窗口真正销毁时清理房间与临时数据目录，绝不在事件回调里递归调用 destroy()
+                    if matches!(ev, tauri::WindowEvent::Destroyed) {
+                        cleanup_room_state();
+                        let dirs = std::mem::take(&mut *webview_dirs().lock().unwrap());
+                        for d in dirs {
+                            crate::ephemeral::remove_in_background(d);
+                        }
+                    }
+                });
+                spawn_idle_watcher(app.clone());
+            }
+            Err(e) => {
+                warn!("can't open ScanDrop window: {e:#}");
+                cleanup_room_state();
+                let dirs = std::mem::take(&mut *webview_dirs().lock().unwrap());
+                for d in dirs {
+                    crate::ephemeral::remove_in_background(d);
                 }
-            };
-            if expired {
-                info!("ScanDrop window idle for 5 minutes, destroying to free WebView2 memory");
-                destroy_room_and_window(&app_for_idle);
-                return;
             }
         }
+        WINDOW_OPENING.store(false, Ordering::Release);
     });
 
     Ok(())
@@ -781,16 +874,28 @@ pub fn toggle_window(app: &AppHandle) -> Result<()> {
     open_or_focus(app)
 }
 
-pub fn refresh_clipboard_preview() {
-    let preview = read_clipboard_preview_once();
-    {
-        let mut guard = active_room().lock().unwrap();
-        if let Some(r) = guard.as_mut() {
-            r.clip_preview = preview;
-            r.last_activity = Instant::now();
+pub fn spawn_clipboard_preview_refresh() {
+    tauri::async_runtime::spawn(async {
+        if let Ok(preview) = tokio::task::spawn_blocking(read_clipboard_preview_once).await {
+            let updated = {
+                let mut guard = active_room().lock().unwrap();
+                if let Some(r) = guard.as_mut() {
+                    r.clip_preview = preview;
+                    r.last_activity = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            };
+            if updated {
+                emit_snapshot();
+            }
         }
-    }
-    emit_snapshot();
+    });
+}
+
+pub fn refresh_clipboard_preview() {
+    spawn_clipboard_preview_refresh();
 }
 
 fn has_scandrop_peer() -> bool {
@@ -1462,7 +1567,9 @@ fn handle_ws_text(
             }
             emit_snapshot();
             if should_auto_send {
-                let _ = send_clipboard_now();
+                tokio::task::spawn_blocking(|| {
+                    let _ = send_clipboard_now();
+                });
             }
         }
         "peer-left" => {

@@ -568,9 +568,18 @@ export interface HostShareInfo {
   serverFp: string;
 }
 
+export interface ScanDropSettings {
+  scandropUrl: string;
+  scandropHotkey: string;
+  scandropFloatEnabled: boolean;
+  dropTempDays: number;
+}
+
 export interface ScanDropControlApi {
   getFloatEnabled(): Promise<boolean>;
   setFloatEnabled(enabled: boolean): Promise<void>;
+  getSettings(): Promise<ScanDropSettings>;
+  saveSettings(settings: ScanDropSettings): Promise<void>;
   openWindow(): Promise<void>;
   saveUrl(url: string): Promise<void>;
 }
@@ -604,6 +613,9 @@ export interface TraySnapshot {
   serviceRunning: boolean;
   serviceElsewhere: boolean;
   pauseAwdl: boolean | null;
+  scandropFloatEnabled?: boolean;
+  scandropConfigured?: boolean;
+  scandropHotkey?: string;
 }
 
 export interface TrayApi {

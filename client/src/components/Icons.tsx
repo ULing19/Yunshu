@@ -296,6 +296,30 @@ export const IconQr = (p: P) =>
     </>,
   );
 
+/** 文件快传 / ScanDrop */
+export const IconDrop = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M12 3.5v11M8 7.5l4-4 4 4" />
+      <path d="M4.5 14.5v3a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3v-3" />
+    </>,
+  );
+
+/** 眼睛（显示/隐藏配对码） */
+export const IconEye = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </>,
+  );
+
+/** 外链 / 打开系统设置 */
+export const IconExternal = (p: P) =>
+  base(p, <path d="M14 4.5h5.5V10M19.5 4.5L11 13M16.5 13.5v4a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h4" />);
+
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {
   return (

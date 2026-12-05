@@ -1,33 +1,42 @@
-// 标签栏右侧的两个按钮：
-// * 服务器状态（ServerIndicator）：一直写着在线 / 连接中 / 离线，点开是服务器的详情，弹出层就在它下面；
-// * 设置（SettingsButton）：本机名称、语言、配置文件、更新（桌面版）、切换为被控端、快捷键说明。
-//   找到了新版本时齿轮上有个小点。
-//
-// 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
+// 标签栏右侧入口与居中「设置中心」模态窗：
+// * HostConnectedIndicator：本机被远控时的高亮胶囊，点击直达文件快传悬浮窗；
+// * QuickDropButton：桌面端一键打开文件快传悬浮窗（不再藏在二级菜单里）；
+// * ServerIndicator + ServerPanel：中转服务器状态与快速切换；
+// * SettingsButton + SettingsModal：左侧分类导航 + 右侧卡片式面板，彻底替代拥挤的 340px 下拉菜单。
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import {
   api,
   toProblem,
   type BackupEntry,
   type RemoteProfileSummary,
+  type ScanDropSettings,
   type SyncSelection,
-  type TraySnapshot,
   type UpdateChannel,
   type UpdateStatus,
   type WebDavConfig,
 } from "../lib/api";
-import { applyWebDavSyncResult, focusActive, refreshWebDavPeriodicSync, requestToHost } from "../lib/actions";
+import {
+  applyWebDavSyncResult,
+  focusActive,
+  openHostQrModal,
+  refreshWebDavPeriodicSync,
+  requestToHost,
+} from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
-import { formatWebDavInvite, parseAnyInvite } from "../lib/qrInvite";
-import { exportFrontendPrefs, serverStatus, store, useStore } from "../lib/store";
+import { OS } from "../lib/platform";
+import { formatScanDropServerInvite, formatWebDavInvite, parseAnyInvite } from "../lib/qrInvite";
+import { exportFrontendPrefs, serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import {
   IconCheck,
   IconChevron,
+  IconClose,
   IconCloud,
   IconCloudDownload,
   IconCloudUpload,
   IconCopy,
+  IconDrop,
+  IconExternal,
   IconFileText,
   IconKeyboard,
   IconMonitor,
@@ -43,63 +52,871 @@ import { Logo } from "./Logo";
 import { Popover } from "./Popover";
 import { QrMatrixSvg } from "./QrModal";
 
-/** 弹出层的开关：关掉后键盘回到远程画面 */
-function useMenu() {
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => {
-    setOpen(false);
-    focusActive();
-  }, []);
-  const toggle = useCallback(() => setOpen((o) => !o), []);
-  return { open, close, toggle };
+// ───────────────────────── 通用辅助 ─────────────────────────
+
+export function formatCode6(raw: number | string): string {
+  const s = String(raw).replace(/\D/g, "").padStart(6, "0");
+  return s.length === 6 ? `${s.slice(0, 3)} ${s.slice(3)}` : String(raw);
 }
 
-// ───────────────────────── 设置 ─────────────────────────
-
-export function SettingsButton() {
+/** 二次确认按钮：危险操作点第一次进入确认态，4 秒内再点执行，防止误触 */
+function ConfirmActionButton({
+  label,
+  confirmLabel,
+  danger = false,
+  disabled = false,
+  onConfirm,
+}: {
+  label: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  onConfirm: () => void;
+}) {
   const t = useT();
-  const { open, close, toggle } = useMenu();
-  // 找到了新版本：齿轮上一个小点，提示里写着版本号
-  const update = useStore((s) => (s.update?.enabled && s.update.state === "available" ? s.update.release.version : null));
-  const title = update ? `${t("menu.title")} · ${t("update.badge", { version: update })}` : t("menu.title");
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+
   return (
-    <div className="menu-anchor">
-      <button
-        className={`title-btn ${open ? "on" : ""}`}
-        title={title}
-        aria-label={title}
-        aria-expanded={open}
-        onClick={toggle}
-      >
-        <IconSettings size={17} />
-        {update && <span className="title-dot" />}
-      </button>
-      {open && <AppMenu onClose={close} />}
+    <button
+      type="button"
+      className={`btn btn-sm ${armed ? "btn-danger" : danger ? "btn-danger-soft" : ""}`}
+      disabled={disabled}
+      onClick={() => {
+        if (armed) {
+          setArmed(false);
+          onConfirm();
+        } else {
+          setArmed(true);
+        }
+      }}
+    >
+      {armed ? (confirmLabel ?? t("settings.confirmClickAgain")) : label}
+    </button>
+  );
+}
+
+/** 复制按钮（复制成功显示 1.5s 绿色对勾） */
+export function CopyButton({ text, compact = false }: { text: string; compact?: boolean }) {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => setDone(false), 1500);
+    return () => clearTimeout(timer);
+  }, [done]);
+  return (
+    <button
+      type="button"
+      className={`chip-btn ${done ? "done" : ""}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        void navigator.clipboard?.writeText(text).then(
+          () => setDone(true),
+          () => {},
+        );
+      }}
+    >
+      {done ? <IconCheck size={13} /> : <IconCopy size={13} />}
+      {!compact && <span>{t(done ? "menu.copied" : "menu.copy")}</span>}
+    </button>
+  );
+}
+
+/** 长路径只在分隔符后面换行，不把文件名从中间断开 */
+function breakablePath(path: string): ReactNode[] {
+  return path.split(/(?<=[\\/])/).map((part, i) => (
+    <span key={i}>
+      {part}
+      <wbr />
+    </span>
+  ));
+}
+
+function Keys({ keys, children }: { keys: string[]; children: ReactNode }) {
+  return (
+    <>
+      <span className="keys">
+        {keys.map((k) => (
+          <kbd key={k}>{k}</kbd>
+        ))}
+      </span>
+      <span>{children}</span>
+    </>
+  );
+}
+
+/** 每个选项都用它自己的语言书写，看不懂当前语言的人也能找到 */
+const LANGS: { id: Lang; label: string }[] = [
+  { id: "zh", label: "中文" },
+  { id: "en", label: "EN" },
+];
+
+export function LangSwitch() {
+  const lang = useLang();
+  const choose = (l: Lang) => {
+    setLang(l);
+    void api.setLanguage(l);
+  };
+  return (
+    <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
+      {LANGS.map((l) => (
+        <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => choose(l.id)}>
+          {l.label}
+        </button>
+      ))}
     </div>
   );
 }
 
-function useTraySnapshot(): TraySnapshot | null {
-  const [snap, setSnap] = useState<TraySnapshot | null>(null);
-  useEffect(() => {
-    const tray = api.tray;
-    if (!tray) return;
-    let alive = true;
-    void tray.state().then((s) => {
-      if (alive) setSnap(s);
-    });
-    const off = tray.onChanged((s) => setSnap(s));
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
-  return snap;
+// ───────────────────────── 标题栏右侧按钮 ─────────────────────────
+
+/** 顶栏已连接远控设备提示：本机被平板/手机远控连接时直接绿点显示，点击直达文件快传悬浮窗 */
+export function HostConnectedIndicator() {
+  const t = useT();
+  const tray = useStore((s) => s.tray);
+  if (api.kind === "web" || !tray || !tray.showsHost || tray.controllerCount <= 0) return null;
+  const first = tray.controllerNames?.[0]?.trim();
+  const name =
+    first && tray.controllerCount > 1
+      ? `${first} +${tray.controllerCount - 1}`
+      : first || `${tray.controllerCount}`;
+  return (
+    <button
+      type="button"
+      className="server-ind connected"
+      title={t("tray.remoteConnectedTip")}
+      onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+    >
+      <span className="dot" />
+      <span>{t("tray.remoteConnectedPill", { name })}</span>
+    </button>
+  );
 }
 
-function formatHostCode(code: number): string {
-  const s = String(code).padStart(6, "0");
-  return `${s.slice(0, 3)} ${s.slice(3)}`;
+/** 顶栏一键文件快传入口（仅桌面端） */
+export function QuickDropButton() {
+  const t = useT();
+  const tray = useStore((s) => s.tray);
+  if (api.kind === "web" || !api.scandrop) return null;
+  const hk = tray?.scandropFloatEnabled && tray?.scandropHotkey ? tray.scandropHotkey : "";
+  const title = hk ? t("titlebar.dropTip", { hotkey: hk }) : t("titlebar.dropTipSimple");
+  return (
+    <button
+      type="button"
+      className="title-pill"
+      title={title}
+      onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+    >
+      <IconDrop size={14} />
+      <span>{t("titlebar.drop")}</span>
+    </button>
+  );
+}
+
+/** 设置中心入口齿轮（有新版本时带提示小点） */
+export function SettingsButton() {
+  const t = useT();
+  const settingsTab = useStore((s) => s.settingsTab);
+  const open = settingsTab !== null;
+  const update = useStore((s) => (s.update?.enabled && s.update.state === "available" ? s.update.release.version : null));
+  const title = update ? `${t("menu.title")} · ${t("update.badge", { version: update })}` : t("menu.title");
+  return (
+    <button
+      type="button"
+      className={`title-btn ${open ? "on" : ""}`}
+      title={title}
+      aria-label={title}
+      aria-expanded={open}
+      onClick={() => (open ? store.closeSettings() : store.openSettings("general"))}
+    >
+      <IconSettings size={17} />
+      {update && <span className="title-dot" />}
+    </button>
+  );
+}
+
+// ───────────────────────── 设置中心模态窗 ─────────────────────────
+
+export function SettingsModal() {
+  const t = useT();
+  const tab = useStore((s) => s.settingsTab);
+  const app = useStore((s) => s.app);
+  const tray = useStore((s) => s.tray);
+  const update = useStore((s) => s.update);
+  const web = api.kind === "web";
+
+  const close = useCallback(() => {
+    store.closeSettings();
+    focusActive();
+  }, []);
+
+  useEffect(() => {
+    if (!tab) return;
+    const onKey = (e: KeyboardEvent) => {
+      // 若全局二维码弹窗盖在最上面，让二维码弹窗先响应 Esc
+      if (e.key === "Escape" && !store.get().qrModal && !store.get().confirm) {
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tab, close]);
+
+  if (!tab) return null;
+
+  const hasHostTab = !web && !!tray;
+  const hasServerTab = !!app;
+  const hasDropTab = !web && !!api.scandrop;
+  const hasSyncTab = !web && !!(api.webdav || api.shareConfig);
+  const hasUpdateTab = !web && !!update?.enabled && !!api.updates;
+  const hasUpdateBadge = !!(update?.enabled && update.state === "available");
+
+  const allNavItems: { id: SettingsTab; label: string; icon: ReactNode; show: boolean; badge?: boolean }[] = [
+    { id: "general", label: t("settings.tab.general"), icon: <IconSettings size={16} />, show: true },
+    { id: "host", label: t("settings.tab.host"), icon: <IconMonitor size={16} />, show: hasHostTab },
+    { id: "server", label: t("settings.tab.server"), icon: <IconServer size={16} />, show: hasServerTab },
+    { id: "drop", label: t("settings.tab.drop"), icon: <IconDrop size={16} />, show: hasDropTab },
+    { id: "sync", label: t("settings.tab.sync"), icon: <IconCloud size={16} />, show: hasSyncTab },
+    {
+      id: "updates",
+      label: t("settings.tab.updates"),
+      icon: <IconSparkle size={16} />,
+      show: hasUpdateTab,
+      badge: hasUpdateBadge,
+    },
+  ];
+  const navItems = allNavItems.filter((item) => item.show);
+
+  const activeTab: SettingsTab = navItems.some((n) => n.id === tab) ? tab : "general";
+
+  const versionKey = web ? "menu.versionWeb" : OS === "win" ? "menu.versionBoth" : "menu.version";
+
+  return (
+    <div
+      className="modal-backdrop settings-backdrop"
+      data-tauri-drag-region="false"
+      onPointerDown={(e) => e.target === e.currentTarget && close()}
+    >
+      <div className="settings-modal" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
+        <aside className="st-sidebar">
+          <div className="st-brand">
+            <Logo size={32} />
+            <div className="st-brand-text">
+              <div className="am-name">Airhand</div>
+              <div className="muted small">{t(versionKey, { version: app?.version ?? "—" })}</div>
+            </div>
+          </div>
+
+          <nav className="st-nav" role="tablist" aria-orientation="vertical">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === item.id}
+                className={`st-nav-item ${activeTab === item.id ? "active" : ""}`}
+                onClick={() => store.openSettings(item.id)}
+              >
+                <span className="st-nav-icon">{item.icon}</span>
+                <span className="st-nav-label">{item.label}</span>
+                {item.badge && <span className="st-nav-dot" />}
+              </button>
+            ))}
+          </nav>
+        </aside>
+
+        <div className="st-content">
+          <div className="st-content-head">
+            <h2>{navItems.find((n) => n.id === activeTab)?.label ?? t("settings.title")}</h2>
+            <button type="button" className="icon-btn" title={t("common.close")} aria-label={t("common.close")} onClick={close}>
+              <IconClose size={16} />
+            </button>
+          </div>
+
+          <div className="st-content-body">
+            {activeTab === "general" && <GeneralSettingsTab onClose={close} />}
+            {activeTab === "host" && <HostSettingsTab />}
+            {activeTab === "server" && <ServerSettingsTab />}
+            {activeTab === "drop" && <DropSettingsTab />}
+            {activeTab === "sync" && <SyncSettingsTab />}
+            {activeTab === "updates" && <UpdateSettingsTab />}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Tab 1: 通用与快捷键 ──
+
+function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const app = useStore((s) => s.app);
+  const tray = useStore((s) => s.tray);
+  const web = api.kind === "web";
+  const autoStartId = useId();
+  const floatId = useId();
+
+  return (
+    <div className="st-stack">
+      <section className="st-section">
+        <div className="st-section-title">{t("settings.section.app")}</div>
+        <div className="st-card">
+          <div className="st-row">
+            <span className="st-row-label">
+              <IconMonitor size={15} />
+              <span>{t("menu.name")}</span>
+            </span>
+            <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>
+              {app?.hostname || t("common.thisComputer")}
+            </span>
+          </div>
+          <div className="st-row">
+            <span className="st-row-label">{t("menu.language")}</span>
+            <LangSwitch />
+          </div>
+        </div>
+      </section>
+
+      {!web && (tray?.autostart !== null || api.scandrop) && (
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.startup")}</div>
+          <div className="st-card">
+            {tray && tray.autostart !== null && (
+              <div className="st-row">
+                <label className="st-row-main" htmlFor={autoStartId}>
+                  <span className="st-row-title">{t("tray.autostart")}</span>
+                </label>
+                <input
+                  id={autoStartId}
+                  type="checkbox"
+                  className="switch"
+                  checked={tray.autostart}
+                  onChange={() => void api.tray?.action("autostart")}
+                />
+              </div>
+            )}
+            {api.scandrop && (
+              <div className="st-row">
+                <label className="st-row-main" htmlFor={floatId}>
+                  <span className="st-row-title">{t("drop.floatToggle")}</span>
+                  <span className="st-row-hint">
+                    {tray?.scandropHotkey ? `${tray.scandropHotkey} · ` : ""}
+                    {t("drop.floatToggleHint")}
+                  </span>
+                </label>
+                <input
+                  id={floatId}
+                  type="checkbox"
+                  className="switch"
+                  checked={tray?.scandropFloatEnabled !== false}
+                  onChange={(e) => void api.scandrop?.setFloatEnabled(e.target.checked)}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {!web && (
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.advanced")}</div>
+          <div className="st-card">
+            {app?.configPath && (
+              <div className="st-row st-row-col">
+                <div className="am-row-line">
+                  <span className="st-row-label">
+                    <IconFileText size={15} />
+                    <span>{t("menu.config")}</span>
+                  </span>
+                  <CopyButton text={app.configPath} />
+                </div>
+                <div className="am-path" title={t("menu.configHint")}>
+                  {breakablePath(app.configPath)}
+                </div>
+              </div>
+            )}
+            <div className="st-row st-row-col">
+              <div className="st-row-label">
+                <IconKeyboard size={15} />
+                <span>{t("menu.shortcuts")}</span>
+                <span className="muted small">· {t("menu.shortcutsHint")}</span>
+              </div>
+              <div className="am-keys st-keys">
+                <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
+                <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
+                <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
+                <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
+                <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {!web && (
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.lifecycle")}</div>
+          <div className="st-card">
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t(OS === "win" ? "menu.closeToTray" : "menu.toHost")}</span>
+                <span className="st-row-hint">{t(OS === "win" ? "menu.closeToTrayHint" : "menu.toHostHint")}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  onClose();
+                  requestToHost();
+                }}
+              >
+                <IconSwap size={14} />
+                <span>{t(OS === "win" ? "menu.closeToTray" : "menu.toHost")}</span>
+              </button>
+            </div>
+            {api.tray && (
+              <div className="st-row">
+                <div className="st-row-main">
+                  <span className="st-row-title">{t("tray.quit")}</span>
+                  <span className="st-row-hint">{t("tray.quitConfirm")}</span>
+                </div>
+                <ConfirmActionButton
+                  label={t("tray.quit")}
+                  confirmLabel={t("tray.quitConfirm")}
+                  danger
+                  onConfirm={() => {
+                    onClose();
+                    void api.tray?.action("quit");
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+// ── Tab 2: 本机被控端 ──
+
+function HostSettingsTab() {
+  const t = useT();
+  const tray = useStore((s) => s.tray);
+  const lockId = useId();
+  const sleepId = useId();
+  const awdlId = useId();
+  const [qrErr, setQrErr] = useState<string | null>(null);
+
+  if (!tray) return null;
+
+  const runTray = (action: string) => void api.tray?.action(action);
+
+  const onShowQr = async () => {
+    setQrErr(null);
+    const ok = await openHostQrModal();
+    if (!ok) setQrErr(t("hostCard.qrUnavailable"));
+  };
+
+  return (
+    <div className="st-stack">
+      {tray.serviceMode && !tray.serviceRunning && (
+        <div className="error-box left" role="alert">
+          <IconWarn size={16} />
+          <div className="st-alert-body">
+            <span>{t("hostCard.serviceStopped")}</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => runTray("start_service")}>
+              {t("tray.startService")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tray.serviceMode && tray.serviceRunning && tray.serviceElsewhere && (
+        <div className="error-box soft" role="status">
+          <IconWarn size={16} />
+          <span>{t("hostCard.serviceElsewhere")}</span>
+        </div>
+      )}
+
+      <section className="st-section">
+        <div className="st-section-title">{t("settings.section.hostIdentity")}</div>
+        <div className="st-card">
+          <div className="st-row">
+            <div className="st-row-main">
+              <span className="st-row-title">{t("tray.hostCode")}</span>
+              <span className="st-row-hint">
+                {tray.hostServer.state === "connected"
+                  ? t("hostCard.online")
+                  : tray.hostServer.state === "connecting"
+                    ? t("hostCard.connecting")
+                    : t("hostCard.offline")}
+              </span>
+            </div>
+            {tray.hostCode !== null ? (
+              <div className="am-code-wrap">
+                <code className="am-code am-code-lg">{formatCode6(tray.hostCode)}</code>
+                <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => void onShowQr()}>
+                  <IconQr size={13} />
+                  <span>{t("qr.shareHostBtn")}</span>
+                </button>
+              </div>
+            ) : (
+              <span className="muted small">—</span>
+            )}
+          </div>
+
+          {qrErr && (
+            <div className="st-inline-err small" role="alert">
+              {qrErr}
+            </div>
+          )}
+
+          {tray.showsHost && (
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t("tray.pairingCode")}</span>
+                {tray.paired > 0 && <span className="st-row-hint">{t("tray.pairedReady", { count: tray.paired })}</span>}
+              </div>
+              {tray.pairingLocked ? (
+                <div className="am-code-wrap">
+                  <span className="badge err">{t("tray.pairingLocked")}</span>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => runTray("new_pairing")}>
+                    {t("tray.newPairing")}
+                  </button>
+                </div>
+              ) : tray.pairing ? (
+                <div className="am-code-wrap">
+                  <code className="am-code">{formatCode6(tray.pairing)}</code>
+                  <CopyButton text={tray.pairing} />
+                </div>
+              ) : (
+                <span className="muted small">—</span>
+              )}
+            </div>
+          )}
+
+          {tray.controllerCount > 0 && (
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t("tray.controllers")}</span>
+                <span className="st-row-hint">
+                  {t("tray.controllersCount", { count: tray.controllerCount })}
+                  {tray.controllerNames?.length ? ` · ${tray.controllerNames.join(", ")}` : ""}
+                </span>
+              </div>
+              <ConfirmActionButton
+                label={t("tray.kickAll", { count: tray.controllerCount })}
+                danger
+                onConfirm={() => runTray("kick_all")}
+              />
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="st-section">
+        <div className="st-section-title">{t("settings.section.hostBehavior")}</div>
+        <div className="st-card">
+          {tray.lockOnEnd !== null && (
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={lockId}>
+                <span className="st-row-title">{t("tray.lockOnEnd")}</span>
+              </label>
+              <input
+                id={lockId}
+                type="checkbox"
+                className="switch"
+                checked={tray.lockOnEnd}
+                onChange={() => runTray("lock_on_end")}
+              />
+            </div>
+          )}
+          {tray.preventSleep !== null && (
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={sleepId}>
+                <span className="st-row-title">{t("tray.preventSleep")}</span>
+              </label>
+              <input
+                id={sleepId}
+                type="checkbox"
+                className="switch"
+                checked={tray.preventSleep}
+                onChange={() => runTray("prevent_sleep")}
+              />
+            </div>
+          )}
+          {tray.pauseAwdl !== null && (
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={awdlId}>
+                <span className="st-row-title">{t("tray.pauseAwdl")}</span>
+              </label>
+              <input
+                id={awdlId}
+                type="checkbox"
+                className="switch"
+                checked={tray.pauseAwdl}
+                onChange={() => runTray("pause_awdl")}
+              />
+            </div>
+          )}
+          {OS === "win" && (
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t("settings.windowsSignIn")}</span>
+                <span className="st-row-hint">{t("settings.windowsSignInHint")}</span>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => runTray("windows_sign_in")}>
+                <IconExternal size={13} />
+                <span>{t("settings.open")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {tray.showsHost && (
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.hostDanger")}</div>
+          <div className="st-card">
+            <div className="st-row st-btn-strip">
+              <ConfirmActionButton label={t("tray.newPairing")} onConfirm={() => runTray("new_pairing")} />
+              {tray.paired > 0 && (
+                <ConfirmActionButton
+                  label={t("tray.forgetPaired", { count: tray.paired })}
+                  danger
+                  onConfirm={() => runTray("forget_paired")}
+                />
+              )}
+              {tray.hostCode !== null && (
+                <ConfirmActionButton label={t("tray.newCode")} danger onConfirm={() => runTray("new_code")} />
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+// ── Tab 3: 中转服务器（复用 ServerManager） ──
+
+function ServerSettingsTab() {
+  return (
+    <div className="st-stack">
+      <ServerManager compact={false} />
+    </div>
+  );
+}
+
+// ── Tab 4: 文件快传（ScanDrop） ──
+
+function DropSettingsTab() {
+  const t = useT();
+  const sd = api.scandrop;
+  const [form, setForm] = useState<ScanDropSettings>({
+    scandropUrl: "",
+    scandropHotkey: "",
+    scandropFloatEnabled: true,
+    dropTempDays: 7,
+  });
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const urlId = useId();
+  const hotkeyId = useId();
+  const daysId = useId();
+  const floatId = useId();
+
+  useEffect(() => {
+    if (!sd) return;
+    let alive = true;
+    void sd.getSettings().then((s) => {
+      if (!alive) return;
+      setForm(s);
+      setLoaded(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sd]);
+
+  if (!sd) return null;
+
+  const onSave = async (e: FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    let cleanUrl = form.scandropUrl.trim();
+    const parsed = parseAnyInvite(cleanUrl);
+    if (parsed?.kind === "scandropServer") {
+      cleanUrl = parsed.url;
+      setForm((prev) => ({ ...prev, scandropUrl: cleanUrl }));
+    }
+    setSaving(true);
+    setNotice(null);
+    try {
+      await sd.saveSettings({
+        scandropUrl: cleanUrl,
+        scandropHotkey: form.scandropHotkey.trim(),
+        scandropFloatEnabled: form.scandropFloatEnabled,
+        dropTempDays: Math.max(0, Math.round(Number(form.dropTempDays) || 0)),
+      });
+      setNotice({ ok: true, text: t("drop.saved") });
+    } catch (ex) {
+      setNotice({ ok: false, text: problemText(toProblem(ex)) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const onShareServerQr = () => {
+    try {
+      const uri = formatScanDropServerInvite(form.scandropUrl);
+      store.openQrModal({
+        title: t("drop.shareServerTitle"),
+        subtitle: t("drop.shareServerSubtitle"),
+        uri,
+      });
+    } catch {
+      setNotice({ ok: false, text: t("qr.importInvalid") });
+    }
+  };
+
+  return (
+    <div className="st-stack">
+      <div className="st-card st-hero-strip">
+        <div className="st-row-main">
+          <span className="st-row-title">{t("tray.scandrop")}</span>
+          <span className="st-row-hint">{t("drop.subtitle")}</span>
+        </div>
+        <div className="am-btn-row" style={{ marginTop: 0 }}>
+          {form.scandropUrl.trim() && (
+            <button type="button" className="btn btn-sm" onClick={onShareServerQr}>
+              <IconQr size={13} />
+              <span>{t("drop.shareServerQr")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => void sd.openWindow().catch(() => {})}
+          >
+            <IconDrop size={13} />
+            <span>{t("drop.openNow")}</span>
+          </button>
+        </div>
+      </div>
+
+      <form className="st-card st-form-card" onSubmit={(e) => void onSave(e)}>
+        <label className="sp-input-group" htmlFor={urlId}>
+          <span className="am-label">{t("drop.urlLabel")}</span>
+          <input
+            id={urlId}
+            className="sp-input mono"
+            type="text"
+            value={form.scandropUrl}
+            disabled={!loaded || saving}
+            placeholder={t("drop.urlPlaceholder")}
+            spellCheck={false}
+            onChange={(e) => setForm((p) => ({ ...p, scandropUrl: e.target.value }))}
+          />
+          <span className="am-hint">{t("drop.urlHint")}</span>
+        </label>
+
+        <div className="wd-grid-2">
+          <label className="sp-input-group" htmlFor={hotkeyId}>
+            <span className="am-label">{t("drop.hotkeyLabel")}</span>
+            <input
+              id={hotkeyId}
+              className="sp-input mono"
+              type="text"
+              value={form.scandropHotkey}
+              disabled={!loaded || saving}
+              placeholder={t("drop.hotkeyPlaceholder")}
+              spellCheck={false}
+              onChange={(e) => setForm((p) => ({ ...p, scandropHotkey: e.target.value }))}
+            />
+          </label>
+          <label className="sp-input-group" htmlFor={daysId}>
+            <span className="am-label">{t("drop.tempDaysLabel")}</span>
+            <input
+              id={daysId}
+              className="sp-input mono"
+              type="number"
+              min={0}
+              max={365}
+              value={form.dropTempDays}
+              disabled={!loaded || saving}
+              onChange={(e) => setForm((p) => ({ ...p, dropTempDays: Math.max(0, Number(e.target.value) || 0) }))}
+            />
+            <span className="am-hint">{t("drop.tempDaysHint")}</span>
+          </label>
+        </div>
+
+        <div className="st-row st-row-plain">
+          <label className="st-row-main" htmlFor={floatId}>
+            <span className="st-row-title">{t("drop.floatToggle")}</span>
+            <span className="st-row-hint">{t("drop.floatToggleHint")}</span>
+          </label>
+          <input
+            id={floatId}
+            type="checkbox"
+            className="switch"
+            checked={form.scandropFloatEnabled}
+            disabled={!loaded || saving}
+            onChange={(e) => setForm((p) => ({ ...p, scandropFloatEnabled: e.target.checked }))}
+          />
+        </div>
+
+        {notice && (
+          <div className={`wd-status ${notice.ok ? "ok" : "err"}`} role={notice.ok ? "status" : "alert"}>
+            {notice.text}
+          </div>
+        )}
+
+        <div className="sp-actions">
+          <button type="submit" className="btn btn-sm btn-primary" disabled={!loaded || saving}>
+            {t("drop.save")}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ── Tab 5: 云同步与配置分享 ──
+
+function SyncSettingsTab() {
+  const t = useT();
+  return (
+    <div className="st-stack">
+      {api.webdav && (
+        <section className="st-section">
+          <div className="st-section-title">{t("webdav.title")}</div>
+          <div className="st-card st-form-card">
+            <WebDavPanel />
+          </div>
+        </section>
+      )}
+      {api.shareConfig && (
+        <section className="st-section">
+          <div className="st-section-title">{t("shareCfg.title")}</div>
+          <div className="st-card st-form-card">
+            <ShareConfigPanel />
+          </div>
+        </section>
+      )}
+    </div>
+  );
 }
 
 function ShareConfigPanel() {
@@ -149,9 +966,9 @@ function ShareConfigPanel() {
   };
 
   return (
-    <div className="am-subpanel">
+    <div className="st-stack-tight">
       <div className="muted small">{t("shareCfg.safeNote")}</div>
-      <div className="am-btn-row">
+      <div className="am-btn-row" style={{ marginTop: 0 }}>
         <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void onExport()}>
           <IconCopy size={13} />
           <span>{t("shareCfg.export")}</span>
@@ -164,339 +981,17 @@ function ShareConfigPanel() {
         onChange={(e) => setRaw(e.target.value)}
         placeholder={t("shareCfg.placeholder")}
       />
-      <div className="am-btn-row">
+      <div className="sp-actions">
         <button type="button" className="btn btn-sm btn-primary" disabled={busy || !raw.trim()} onClick={() => void onImport()}>
           <span>{t("shareCfg.import")}</span>
         </button>
       </div>
-      {notice && <div className={`small ${notice.ok ? "am-ok" : "am-err"}`}>{notice.text}</div>}
+      {notice && (
+        <div className={`wd-status ${notice.ok ? "ok" : "err"}`} role={notice.ok ? "status" : "alert"}>
+          {notice.text}
+        </div>
+      )}
     </div>
-  );
-}
-
-function AppMenu({ onClose }: { onClose: () => void }) {
-  const t = useT();
-  const app = useStore((s) => s.app);
-  const web = api.kind === "web";
-  const tray = useTraySnapshot();
-  const [proOpen, setProOpen] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
-  const [keys, setKeys] = useState(false);
-  const [cloud, setCloud] = useState(false);
-  const [confirmQuit, setConfirmQuit] = useState(false);
-  const [floatEnabled, setFloatEnabled] = useState(true);
-
-  useEffect(() => {
-    if (!api.scandrop) return;
-    let alive = true;
-    void api.scandrop.getFloatEnabled().then((v) => {
-      if (alive) setFloatEnabled(v);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const runTray = (action: string, closeMenu = false) => {
-    if (closeMenu) onClose();
-    void api.tray?.action(action);
-  };
-
-  return (
-    <Popover className="app-menu" onClose={onClose}>
-      <div className="am-head">
-        <Logo size={34} />
-        <div className="am-head-text">
-          <div className="am-name">Airhand</div>
-          <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "—" })}</div>
-        </div>
-        <LangSwitch />
-      </div>
-
-      {/* 本机状态与高频入口（精简清爽：已配对不重复展示配对码，直接提供本机二维码 / 文件快传 / 服务器入口） */}
-      <div className="am-group">
-        <div className="am-row">
-          <span className="am-label am-label-icon">
-            <IconMonitor size={14} />
-            {t("menu.name")}
-          </span>
-          <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>
-            {app?.hostname || t("common.thisComputer")}
-          </span>
-        </div>
-        {!web && tray && tray.showsHost && tray.hostCode !== null && (
-          <div className="am-row">
-            <span className="am-label">{t("tray.hostCode")}</span>
-            <span className="am-code-wrap">
-              <code className="am-code">{formatHostCode(tray.hostCode)}</code>
-              <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
-            </span>
-          </div>
-        )}
-        {!web && tray && tray.showsHost && (
-          tray.pairingLocked ? (
-            <div className="small am-err">{t("tray.pairingLocked")}</div>
-          ) : tray.paired > 0 ? (
-            <div className="am-row">
-              <span className="am-label">{t("tray.pairingCode")}</span>
-              <span className="am-value">{t("tray.pairedReady", { count: tray.paired })}</span>
-            </div>
-          ) : tray.pairing ? (
-            <div className="am-row">
-              <span className="am-label">{t("tray.pairingCode")}</span>
-              <span className="am-code-wrap">
-                <code className="am-code">{tray.pairing}</code>
-                <CopyButton text={tray.pairing} />
-              </span>
-            </div>
-          ) : null
-        )}
-        {!web && tray && tray.showsHost && tray.controllerCount > 0 && (
-          <div className="am-row">
-            <span className="am-label">{t("tray.controllers")}</span>
-            <span className="am-value">{t("tray.controllersCount", { count: tray.controllerCount })}</span>
-          </div>
-        )}
-        {!web && tray && (
-          <div className="am-btn-row">
-            {tray.showsHost && tray.hostCode !== null && (
-              <button type="button" className="btn btn-sm" onClick={() => runTray("host_qr", true)}>
-                <IconQr size={13} />
-                <span>{t("qr.shareHostBtn")}</span>
-              </button>
-            )}
-            {floatEnabled && (
-              <button type="button" className="btn btn-sm" onClick={() => runTray("scandrop", true)}>
-                {t("tray.scandrop")}
-              </button>
-            )}
-            <button type="button" className="btn btn-sm" onClick={() => runTray("server_settings", true)}>
-              {t("tray.serverSettings")}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* 常用开关 */}
-      {!web && (tray?.autostart !== null || api.scandrop) && (
-        <div className="am-group">
-          {tray && tray.autostart !== null && (
-            <label className="am-toggle-row">
-              <span className="am-label">{t("tray.autostart")}</span>
-              <input
-                type="checkbox"
-                checked={tray.autostart}
-                onChange={() => runTray("autostart")}
-              />
-            </label>
-          )}
-          {api.scandrop && (
-            <label className="am-toggle-row">
-              <span className="am-label">{t("scandrop.floatTitle")}</span>
-              <input
-                type="checkbox"
-                checked={floatEnabled}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setFloatEnabled(next);
-                  void api.scandrop?.setFloatEnabled(next);
-                }}
-              />
-            </label>
-          )}
-        </div>
-      )}
-
-      <UpdateGroup />
-
-      {/* 进阶与同步区（默认折叠：将配置分享、WebDAV 云同步、被控端低频项、配置文件与快捷键统一收拢，消除顶层杂乱） */}
-      {!web && (
-        <div className="am-actions">
-          <button
-            className={`am-item ${proOpen ? "open" : ""}`}
-            aria-expanded={proOpen}
-            onClick={() => setProOpen((p) => !p)}
-          >
-            <span className="am-item-icon">
-              <IconSettings size={16} />
-            </span>
-            <span className="am-item-text">
-              {t("menu.proTitle")}
-              <span className="muted small block">{t("menu.proHint")}</span>
-            </span>
-            <IconChevron size={15} className="am-chevron" />
-          </button>
-
-          {proOpen && (
-            <div className="am-pro-body">
-              {api.shareConfig && (
-                <>
-                  <button
-                    className={`am-item ${shareOpen ? "open" : ""}`}
-                    aria-expanded={shareOpen}
-                    onClick={() => setShareOpen((v) => !v)}
-                  >
-                    <span className="am-item-icon">
-                      <IconCopy size={16} />
-                    </span>
-                    <span className="am-item-text">
-                      {t("shareCfg.title")}
-                      <span className="muted small block">{t("shareCfg.subtitle")}</span>
-                    </span>
-                    <IconChevron size={15} className="am-chevron" />
-                  </button>
-                  {shareOpen && <ShareConfigPanel />}
-                </>
-              )}
-              {app?.configPath && (
-                <div className="am-row am-stack" title={t("menu.configHint")}>
-                  <div className="am-row-line">
-                    <span className="am-label am-label-icon">
-                      <IconFileText size={14} />
-                      {t("menu.config")}
-                    </span>
-                    <CopyButton text={app.configPath} />
-                  </div>
-                  <div className="am-path">{breakablePath(app.configPath)}</div>
-                </div>
-              )}
-
-              {tray && (
-                <div className="am-pro-tray">
-                  {tray.showsHost && tray.lockOnEnd !== null && (
-                    <label className="am-toggle-row">
-                      <span className="am-label">{t("tray.lockOnEnd")}</span>
-                      <input
-                        type="checkbox"
-                        checked={tray.lockOnEnd}
-                        onChange={() => runTray("lock_on_end")}
-                      />
-                    </label>
-                  )}
-                  {tray.showsHost && tray.preventSleep !== null && (
-                    <label className="am-toggle-row">
-                      <span className="am-label">{t("tray.preventSleep")}</span>
-                      <input
-                        type="checkbox"
-                        checked={tray.preventSleep}
-                        onChange={() => runTray("prevent_sleep")}
-                      />
-                    </label>
-                  )}
-                  {tray.showsHost && tray.pauseAwdl !== null && (
-                    <label className="am-toggle-row">
-                      <span className="am-label">{t("tray.pauseAwdl")}</span>
-                      <input
-                        type="checkbox"
-                        checked={tray.pauseAwdl}
-                        onChange={() => runTray("pause_awdl")}
-                      />
-                    </label>
-                  )}
-                  <div className="am-btn-row">
-                    {tray.showsHost && (
-                      <>
-                        <button type="button" className="btn btn-sm" onClick={() => runTray("new_code")}>
-                          {t("tray.newCode")}
-                        </button>
-                        <button type="button" className="btn btn-sm" onClick={() => runTray("new_pairing")}>
-                          {t("tray.newPairing")}
-                        </button>
-                        {tray.paired > 0 && (
-                          <button type="button" className="btn btn-sm" onClick={() => runTray("forget_paired")}>
-                            {t("tray.forgetPaired", { count: tray.paired })}
-                          </button>
-                        )}
-                        {tray.controllerCount > 0 && (
-                          <button type="button" className="btn btn-sm" onClick={() => runTray("kick_all")}>
-                            {t("tray.kickAll", { count: tray.controllerCount })}
-                          </button>
-                        )}
-                      </>
-                    )}
-                    {tray.serviceMode && !tray.serviceRunning && (
-                      <button type="button" className="btn btn-sm" onClick={() => runTray("start_service")}>
-                        {t("tray.startService")}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {api.webdav && (
-                <>
-                  <button
-                    className={`am-item ${cloud ? "open" : ""}`}
-                    aria-expanded={cloud}
-                    onClick={() => setCloud((c) => !c)}
-                  >
-                    <span className="am-item-icon">
-                      <IconCloud size={16} />
-                    </span>
-                    <span className="am-item-text">
-                      {t("webdav.title")}
-                      <span className="muted small block">{t("webdav.subtitle")}</span>
-                    </span>
-                    <IconChevron size={15} className="am-chevron" />
-                  </button>
-                  {cloud && <WebDavPanel />}
-                </>
-              )}
-
-              <button
-                className="am-item"
-                onClick={() => {
-                  onClose();
-                  requestToHost();
-                }}
-              >
-                <span className="am-item-icon">
-                  <IconSwap size={16} />
-                </span>
-                <span className="am-item-text">
-                  {t("menu.toHost")}
-                  <span className="muted small block">{t("menu.toHostHint")}</span>
-                </span>
-              </button>
-
-              <button className={`am-item ${keys ? "open" : ""}`} aria-expanded={keys} onClick={() => setKeys((k) => !k)}>
-                <span className="am-item-icon">
-                  <IconKeyboard size={16} />
-                </span>
-                <span className="am-item-text">
-                  {t("menu.shortcuts")}
-                  <span className="muted small block">{t("menu.shortcutsHint")}</span>
-                </span>
-                <IconChevron size={15} className="am-chevron" />
-              </button>
-              {keys && (
-                <div className="am-keys">
-                  <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
-                  <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
-                  <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
-                  <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
-                  <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
-                </div>
-              )}
-
-              {api.tray && (
-                <div className="am-btn-row am-quit-row">
-                  {confirmQuit ? (
-                    <button type="button" className="btn btn-sm btn-danger" onClick={() => runTray("quit", true)}>
-                      {t("tray.quitConfirm")}
-                    </button>
-                  ) : (
-                    <button type="button" className="btn btn-sm" onClick={() => setConfirmQuit(true)}>
-                      {t("tray.quit")}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </Popover>
   );
 }
 
@@ -602,31 +1097,30 @@ function WebDavPanel() {
 
   if (!dav) return null;
 
+  const normalizeCfg = (c: WebDavConfig): WebDavConfig => ({
+    ...c,
+    url: c.url.trim(),
+    username: c.username.trim(),
+    remoteFile: c.remoteFile.trim() || "airhand-sync.json",
+    sourceProfile: c.sourceProfile || "__all__",
+    backupRetention: Math.max(1, Math.min(50, Math.round(Number(c.backupRetention) || 5))),
+    autoSyncIntervalMin: Math.max(0, Math.round(Number(c.autoSyncIntervalMin) || 0)),
+  });
+
+  // 不在 setState updater 内触发异步副作用（避免 React StrictMode 重复保存）
   const patch = (p: Partial<WebDavConfig>, saveNow = false) => {
-    setCfg((prev) => {
-      const next = { ...prev, ...p };
-      if (saveNow) {
-        void dav
-          .saveConfig(next)
-          .then((saved) => void refreshWebDavPeriodicSync(saved))
-          .catch(() => {});
-      }
-      return next;
-    });
+    const next = { ...cfg, ...p };
+    setCfg(next);
+    if (saveNow) {
+      void dav
+        .saveConfig(normalizeCfg(next))
+        .then((saved) => void refreshWebDavPeriodicSync(saved))
+        .catch(() => {});
+    }
   };
 
   const persistCurrent = async (): Promise<WebDavConfig> => {
-    const retention = Math.max(1, Math.min(50, Math.round(Number(cfg.backupRetention) || 5)));
-    const normalized: WebDavConfig = {
-      ...cfg,
-      url: cfg.url.trim(),
-      username: cfg.username.trim(),
-      remoteFile: cfg.remoteFile.trim() || "airhand-sync.json",
-      sourceProfile: cfg.sourceProfile || "__all__",
-      backupRetention: retention,
-      autoSyncIntervalMin: Math.max(0, Math.round(Number(cfg.autoSyncIntervalMin) || 0)),
-    };
-    const saved = await dav.saveConfig(normalized);
+    const saved = await dav.saveConfig(normalizeCfg(cfg));
     setCfg(saved);
     void refreshWebDavPeriodicSync(saved);
     return saved;
@@ -640,9 +1134,9 @@ function WebDavPanel() {
     backupFile: includeBackupFile && selectedBackup ? selectedBackup : null,
   });
 
-  const runAction = async (kind: "test" | "backup" | "restore" | "sync") => {
+  const runAction = async (kind: "save" | "test" | "backup" | "restore" | "sync") => {
     if (busy) return;
-    if (!cfg.url.trim()) {
+    if (kind !== "save" && !cfg.url.trim()) {
       setNotice({ ok: false, text: t("webdav.needUrl") });
       return;
     }
@@ -654,7 +1148,9 @@ function WebDavPanel() {
     setNotice(null);
     try {
       const saved = await persistCurrent();
-      if (kind === "test") {
+      if (kind === "save") {
+        setNotice({ ok: true, text: t("webdav.saved") });
+      } else if (kind === "test") {
         const res = await dav.test(saved);
         setProfiles(res.profiles);
         setBackups(res.backups);
@@ -700,19 +1196,32 @@ function WebDavPanel() {
   };
 
   return (
-    <div className="wd-panel">
-      <label className="sp-input-group">
-        <span className="am-label">{t("webdav.url")}</span>
-        <input
-          className="sp-input mono"
-          type="text"
-          value={cfg.url}
-          disabled={!loaded || busy}
-          placeholder={t("webdav.urlPlaceholder")}
-          spellCheck={false}
-          onChange={(e) => patch({ url: e.target.value })}
-        />
-      </label>
+    <div className="st-stack-tight">
+      <div className="wd-grid-2">
+        <label className="sp-input-group">
+          <span className="am-label">{t("webdav.url")}</span>
+          <input
+            className="sp-input mono"
+            type="text"
+            value={cfg.url}
+            disabled={!loaded || busy}
+            placeholder={t("webdav.urlPlaceholder")}
+            spellCheck={false}
+            onChange={(e) => patch({ url: e.target.value })}
+          />
+        </label>
+        <label className="sp-input-group">
+          <span className="am-label">{t("webdav.remoteFile")}</span>
+          <input
+            className="sp-input mono"
+            type="text"
+            value={cfg.remoteFile}
+            disabled={!loaded || busy}
+            spellCheck={false}
+            onChange={(e) => patch({ remoteFile: e.target.value })}
+          />
+        </label>
+      </div>
       <div className="wd-grid-2">
         <label className="sp-input-group">
           <span className="am-label">{t("webdav.username")}</span>
@@ -736,17 +1245,6 @@ function WebDavPanel() {
           />
         </label>
       </div>
-      <label className="sp-input-group">
-        <span className="am-label">{t("webdav.remoteFile")}</span>
-        <input
-          className="sp-input mono"
-          type="text"
-          value={cfg.remoteFile}
-          disabled={!loaded || busy}
-          spellCheck={false}
-          onChange={(e) => patch({ remoteFile: e.target.value })}
-        />
-      </label>
 
       <div className="wd-switch-row" title={t("webdav.autoSyncHint")}>
         <label className="wd-switch-label" htmlFor={autoId}>
@@ -799,111 +1297,113 @@ function WebDavPanel() {
         </label>
       </div>
 
-      <label className="sp-input-group" htmlFor={srcId}>
-        <span className="am-label">{t("webdav.sourceProfile")}</span>
-        <select
-          id={srcId}
-          className="sp-input wd-select"
-          value={cfg.sourceProfile || "__all__"}
-          disabled={!loaded || busy}
-          onChange={(e) => patch({ sourceProfile: e.target.value }, true)}
-        >
-          <option value="__all__">{t("webdav.sourceAll")}</option>
-          {profiles.map((p) => (
-            <option key={p.profileId} value={p.profileId}>
-              {t("webdav.profileItem", {
-                name: p.isSelf ? `${p.deviceName} · ${t("webdav.profileSelf")}` : p.deviceName,
-                platform: p.platform || "unknown",
-                count: p.deviceCount,
-              })}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      {backups.length > 0 && (
-        <label className="sp-input-group" htmlFor={snapId}>
-          <span className="am-label">{t("webdav.restoreVersion")}</span>
+      <div className="wd-grid-2">
+        <label className="sp-input-group" htmlFor={srcId}>
+          <span className="am-label">{t("webdav.sourceProfile")}</span>
           <select
-            id={snapId}
+            id={srcId}
             className="sp-input wd-select"
-            value={selectedBackup}
+            value={cfg.sourceProfile || "__all__"}
             disabled={!loaded || busy}
-            onChange={(e) => setSelectedBackup(e.target.value)}
+            onChange={(e) => patch({ sourceProfile: e.target.value }, true)}
           >
-            <option value="">{t("webdav.versionLatest")}</option>
-            {backups.map((b) => (
-              <option key={b.fileName} value={b.fileName}>
-                {t("webdav.versionItem", {
-                  time: formatSyncTime(b.createdAt) || b.fileName,
-                  name: b.deviceName || b.platform || "—",
-                  count: b.profileCount,
+            <option value="__all__">{t("webdav.sourceAll")}</option>
+            {profiles.map((p) => (
+              <option key={p.profileId} value={p.profileId}>
+                {t("webdav.profileItem", {
+                  name: p.isSelf ? `${p.deviceName} · ${t("webdav.profileSelf")}` : p.deviceName,
+                  platform: p.platform || "unknown",
+                  count: p.deviceCount,
                 })}
               </option>
             ))}
           </select>
         </label>
-      )}
 
-      <div className="wd-scope">
-        <div className="am-label">{t("webdav.scope")}</div>
-        <label className="wd-check">
-          <input
-            type="checkbox"
-            checked={cfg.syncDevices}
-            disabled={!loaded || busy}
-            onChange={(e) => patch({ syncDevices: e.target.checked }, true)}
-          />
-          <span>{t("webdav.scopeDevices")}</span>
-        </label>
-        <label className="wd-check">
-          <input
-            type="checkbox"
-            checked={cfg.syncServer}
-            disabled={!loaded || busy}
-            onChange={(e) => patch({ syncServer: e.target.checked }, true)}
-          />
-          <span>{t("webdav.scopeServer")}</span>
-        </label>
-        <label className="wd-check">
-          <input
-            type="checkbox"
-            checked={cfg.syncSettings}
-            disabled={!loaded || busy}
-            onChange={(e) => patch({ syncSettings: e.target.checked }, true)}
-          />
-          <span>{t("webdav.scopeSettings")}</span>
-        </label>
+        {backups.length > 0 && (
+          <label className="sp-input-group" htmlFor={snapId}>
+            <span className="am-label">{t("webdav.restoreVersion")}</span>
+            <select
+              id={snapId}
+              className="sp-input wd-select"
+              value={selectedBackup}
+              disabled={!loaded || busy}
+              onChange={(e) => setSelectedBackup(e.target.value)}
+            >
+              <option value="">{t("webdav.versionLatest")}</option>
+              {backups.map((b) => (
+                <option key={b.fileName} value={b.fileName}>
+                  {t("webdav.versionItem", {
+                    time: formatSyncTime(b.createdAt) || b.fileName,
+                    name: b.deviceName || b.platform || "—",
+                    count: b.profileCount,
+                  })}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
-      <div className="wd-actions">
-        <button type="button" className="chip-btn" disabled={!loaded || busy} onClick={() => void runAction("test")}>
+      <div className="wd-scope-row">
+        <span className="am-label">{t("webdav.scope")}</span>
+        <div className="wd-scope-checks">
+          <label className="wd-check">
+            <input
+              type="checkbox"
+              checked={cfg.syncDevices}
+              disabled={!loaded || busy}
+              onChange={(e) => patch({ syncDevices: e.target.checked }, true)}
+            />
+            <span>{t("webdav.scopeDevices")}</span>
+          </label>
+          <label className="wd-check">
+            <input
+              type="checkbox"
+              checked={cfg.syncServer}
+              disabled={!loaded || busy}
+              onChange={(e) => patch({ syncServer: e.target.checked }, true)}
+            />
+            <span>{t("webdav.scopeServer")}</span>
+          </label>
+          <label className="wd-check">
+            <input
+              type="checkbox"
+              checked={cfg.syncSettings}
+              disabled={!loaded || busy}
+              onChange={(e) => patch({ syncSettings: e.target.checked }, true)}
+            />
+            <span>{t("webdav.scopeSettings")}</span>
+          </label>
+        </div>
+      </div>
+
+      <div className="am-btn-row">
+        <button type="button" className="btn btn-sm" disabled={!loaded || busy} onClick={() => void runAction("save")}>
+          <span>{t("webdav.save")}</span>
+        </button>
+        <button type="button" className="btn btn-sm" disabled={!loaded || busy} onClick={() => void runAction("test")}>
           <IconRefresh size={13} className={busy ? "spin" : undefined} />
           <span>{t("webdav.test")}</span>
         </button>
-        <button type="button" className="chip-btn" disabled={!loaded || busy} onClick={() => void runAction("backup")}>
+        <button type="button" className="btn btn-sm" disabled={!loaded || busy} onClick={() => void runAction("backup")}>
           <IconCloudUpload size={13} />
           <span>{t("webdav.backup")}</span>
         </button>
-        <button type="button" className="chip-btn" disabled={!loaded || busy} onClick={() => void runAction("restore")}>
+        <button type="button" className="btn btn-sm" disabled={!loaded || busy} onClick={() => void runAction("restore")}>
           <IconCloudDownload size={13} />
           <span>{t("webdav.restore")}</span>
         </button>
-        <button
-          type="button"
-          className="chip-btn accent"
-          disabled={!loaded || busy}
-          onClick={() => void runAction("sync")}
-        >
+        <button type="button" className="btn btn-sm btn-primary" disabled={!loaded || busy} onClick={() => void runAction("sync")}>
           <IconCloud size={13} />
           <span>{busy ? t("webdav.busy") : t("webdav.sync")}</span>
         </button>
       </div>
 
-      <div className="wd-qr-row">
+      <div className="am-btn-row">
         <button
           type="button"
-          className={`chip-btn ${qrMode === "share" ? "accent" : ""}`}
+          className={`btn btn-sm ${qrMode === "share" ? "btn-primary" : ""}`}
           disabled={!loaded || busy}
           onClick={() => {
             if (qrMode === "share") {
@@ -935,7 +1435,7 @@ function WebDavPanel() {
         </button>
         <button
           type="button"
-          className={`chip-btn ${qrMode === "import" ? "accent" : ""}`}
+          className={`btn btn-sm ${qrMode === "import" ? "btn-primary" : ""}`}
           disabled={!loaded || busy}
           onClick={() => {
             setQrMode((m) => (m === "import" ? "none" : "import"));
@@ -955,7 +1455,7 @@ function WebDavPanel() {
           <div className="qr-modal-warn small">{t("qr.webdavWarning")}</div>
           <button
             type="button"
-            className="chip-btn accent"
+            className="btn btn-sm btn-primary"
             onClick={() => {
               void navigator.clipboard.writeText(qrUri).then(() => setQrCopied(true));
             }}
@@ -978,7 +1478,7 @@ function WebDavPanel() {
           />
           <button
             type="button"
-            className="chip-btn accent"
+            className="btn btn-sm btn-primary"
             disabled={!qrImportText.trim()}
             onClick={() => {
               const parsed = parseAnyInvite(qrImportText);
@@ -1018,15 +1518,11 @@ function WebDavPanel() {
   );
 }
 
-// ───────────────────────── 自动更新 ─────────────────────────
+// ── Tab 6: 软件更新 ──
 
 const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
 
-/**
- * 自动更新（桌面版，有更新源的构建才有）：现在怎么样、一个按钮（检查 / 更新 / 重试）、更新通道、自动检查。
- * 检查、下载、安装都在 Rust 里（托盘菜单里也有同样的选项），这里只显示和转达
- */
-function UpdateGroup() {
+function UpdateSettingsTab() {
   const t = useT();
   const u = useStore((s) => s.update);
   const updates = api.updates;
@@ -1035,68 +1531,76 @@ function UpdateGroup() {
   const release = "release" in u ? u.release : null;
   const pct = u.state === "downloading" && u.total > 0 ? Math.min(100, Math.floor((u.received * 100) / u.total)) : 0;
   const showRestartHint = u.canInstall && (u.state === "available" || (u.state === "failed" && release));
+
   return (
-    <div className="am-group">
-      <div className="am-row am-stack">
-        <div className="am-row-line">
-          <span className="am-label am-label-icon">
-            <IconSparkle size={14} />
-            {t("update.title")}
-          </span>
-          <UpdateButton u={u} />
-        </div>
-        <div className={`am-update ${u.state}`} role={u.state === "failed" ? "alert" : undefined}>
-          <span>{updateStateText(u)}</span>
-          {release?.prerelease && <span className="badge warn">{t("update.prereleaseBadge")}</span>}
-          {release && (
-            <button className="am-link" onClick={() => void updates.openPage()}>
-              {t("update.notes")}
-            </button>
-          )}
-        </div>
-        {u.state === "downloading" && (
-          <div className="am-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-            <div style={{ width: `${pct}%` }} />
+    <div className="st-stack">
+      <div className="st-card">
+        <div className="st-row st-row-col">
+          <div className="am-row-line">
+            <span className="st-row-label">
+              <IconSparkle size={15} />
+              <span>
+                {t("update.title")} · v{u.current}
+              </span>
+            </span>
+            <UpdateButton u={u} />
           </div>
-        )}
-        {showRestartHint && <div className="am-hint">{t("update.restartHint")}</div>}
-        {!u.canInstall && release && <div className="am-hint">{t("update.manualHint")}</div>}
-      </div>
-      <div className="am-row am-stack">
-        <div className="am-row-line">
-          <span className="am-label">{t("update.channel")}</span>
-          <div className="segmented lang-switch" role="group" aria-label={t("update.channel")}>
-            {CHANNELS.map((c) => (
-              <button
-                key={c}
-                className={u.channel === c ? "active" : ""}
-                aria-pressed={u.channel === c}
-                onClick={() => void updates.setChannel(c)}
-              >
-                {t(`update.channel.${c}` as const)}
+          <div className={`am-update ${u.state}`} role={u.state === "failed" ? "alert" : undefined}>
+            <span>{updateStateText(u)}</span>
+            {release?.prerelease && <span className="badge warn">{t("update.prereleaseBadge")}</span>}
+            {release && (
+              <button type="button" className="am-link" onClick={() => void updates.openPage()}>
+                {t("update.notes")}
               </button>
-            ))}
+            )}
           </div>
+          {u.state === "downloading" && (
+            <div className="am-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+              <div style={{ width: `${pct}%` }} />
+            </div>
+          )}
+          {showRestartHint && <div className="am-hint">{t("update.restartHint")}</div>}
+          {!u.canInstall && release && <div className="am-hint">{t("update.manualHint")}</div>}
         </div>
-        <div className="am-hint">{t(`update.channelHint.${u.channel}` as const)}</div>
-      </div>
-      <div className="am-row" title={t("update.autoHint")}>
-        <label className="am-label" htmlFor={autoId}>
-          {t("update.auto")}
-        </label>
-        <input
-          id={autoId}
-          type="checkbox"
-          className="switch"
-          checked={u.autoCheck}
-          onChange={(e) => void updates.setAutoCheck(e.target.checked)}
-        />
+
+        <div className="st-row st-row-col">
+          <div className="am-row-line">
+            <span className="st-row-title">{t("update.channel")}</span>
+            <div className="segmented lang-switch" role="group" aria-label={t("update.channel")}>
+              {CHANNELS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={u.channel === c ? "active" : ""}
+                  aria-pressed={u.channel === c}
+                  onClick={() => void updates.setChannel(c)}
+                >
+                  {t(`update.channel.${c}` as const)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="am-hint">{t(`update.channelHint.${u.channel}` as const)}</div>
+        </div>
+
+        <div className="st-row" title={t("update.autoHint")}>
+          <label className="st-row-main" htmlFor={autoId}>
+            <span className="st-row-title">{t("update.auto")}</span>
+            <span className="st-row-hint">{t("update.autoHint")}</span>
+          </label>
+          <input
+            id={autoId}
+            type="checkbox"
+            className="switch"
+            checked={u.autoCheck}
+            onChange={(e) => void updates.setAutoCheck(e.target.checked)}
+          />
+        </div>
       </div>
     </div>
   );
 }
 
-/** 更新现在怎么样了 */
 function updateStateText(u: UpdateStatus): string {
   switch (u.state) {
     case "idle":
@@ -1122,7 +1626,6 @@ function updateStateText(u: UpdateStatus): string {
   }
 }
 
-/** 更新那一行右边的按钮：找到了新版本是"更新"（不能自己装时是"去下载"），没能更新是"重试"，其它时候是"检查更新" */
 function UpdateButton({ u }: { u: UpdateStatus }) {
   const t = useT();
   const updates = api.updates;
@@ -1132,147 +1635,53 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
   if (release) {
     const label = manual ? t("update.download") : t(u.state === "failed" ? "update.retry" : "update.install");
     return (
-      <button className="chip-btn accent" onClick={() => void updates.install()}>
+      <button type="button" className="btn btn-sm btn-primary" onClick={() => void updates.install()}>
         {label}
       </button>
     );
   }
   return (
-    <button className="chip-btn" disabled={u.state === "checking"} onClick={() => void updates.check()}>
+    <button type="button" className="btn btn-sm" disabled={u.state === "checking"} onClick={() => void updates.check()}>
       <IconRefresh size={13} className={u.state === "checking" ? "spin" : undefined} />
       <span>{t("update.check")}</span>
     </button>
   );
 }
 
-/** 长路径只在分隔符后面换行，不把文件名从中间断开 */
-function breakablePath(path: string): ReactNode[] {
-  return path.split(/(?<=[\\/])/).map((part, i) => (
-    <span key={i}>
-      {part}
-      <wbr />
-    </span>
-  ));
-}
+// ───────────────────────── 服务器状态与管理 ─────────────────────────
 
-/** 复制配置文件的路径（复制不了就什么也不做，路径本身也可以选中复制） */
-function CopyButton({ text }: { text: string }) {
-  const t = useT();
-  const [done, setDone] = useState(false);
-  useEffect(() => {
-    if (!done) return;
-    const timer = window.setTimeout(() => setDone(false), 1500);
-    return () => clearTimeout(timer);
-  }, [done]);
-  return (
-    <button
-      className={`chip-btn ${done ? "done" : ""}`}
-      onClick={() =>
-        void navigator.clipboard?.writeText(text).then(
-          () => setDone(true),
-          () => {},
-        )
-      }
-    >
-      {done ? <IconCheck size={13} /> : <IconCopy size={13} />}
-      <span>{t(done ? "menu.copied" : "menu.copy")}</span>
-    </button>
-  );
-}
-
-function Keys({ keys, children }: { keys: string[]; children: ReactNode }) {
-  return (
-    <>
-      <span className="keys">
-        {keys.map((k) => (
-          <kbd key={k}>{k}</kbd>
-        ))}
-      </span>
-      <span>{children}</span>
-    </>
-  );
-}
-
-/** 每个选项都用它自己的语言书写，看不懂当前语言的人也能找到 */
-const LANGS: { id: Lang; label: string }[] = [
-  { id: "zh", label: "中文" },
-  { id: "en", label: "EN" },
-];
-
-export function LangSwitch() {
-  const lang = useLang();
-  const choose = (l: Lang) => {
-    setLang(l);
-    // 同步给 Rust 端：托盘菜单、窗口标题、之后产生的提示与错误
-    void api.setLanguage(l);
-  };
-  return (
-    <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
-      {LANGS.map((l) => (
-        <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => choose(l.id)}>
-          {l.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-// ───────────────────────── 服务器状态 ─────────────────────────
-
-/** 顶栏已连接远控设备提示：本机被平板/手机远控连接时直接绿点显示，点击打开文件快传悬浮窗 */
-export function HostConnectedIndicator() {
-  const t = useT();
-  const tray = useTraySnapshot();
-  if (api.kind === "web" || !tray || !tray.showsHost || tray.controllerCount <= 0) return null;
-  const first = tray.controllerNames?.[0]?.trim();
-  const name =
-    first && tray.controllerCount > 1
-      ? `${first} +${tray.controllerCount - 1}`
-      : first || `${tray.controllerCount}`;
-  return (
-    <button
-      type="button"
-      className="server-ind connected"
-      title={t("tray.remoteConnectedTip")}
-      onClick={() => void api.tray?.action("scandrop")}
-    >
-      <span className="dot" />
-      <span>{t("tray.remoteConnectedPill", { name })}</span>
-    </button>
-  );
-}
-
-/** 标签栏右侧的服务器状态：一直写着是什么状态；点一下在它下面打开服务器的详情 */
+/** 标签栏右侧的服务器状态：点击弹出快速切换面板 */
 export function ServerIndicator() {
   const t = useT();
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const app = useStore((s) => s.app);
   const [open, setOpen] = useState(false);
-  const [startEditing, setStartEditing] = useState(false);
+
   const close = useCallback(() => {
     setOpen(false);
-    setStartEditing(false);
     focusActive();
   }, []);
-  const toggle = useCallback(() => {
-    setStartEditing(false);
-    setOpen((o) => !o);
-  }, []);
+  const toggle = useCallback(() => setOpen((o) => !o), []);
+
   useEffect(() => {
-    const openForEdit = () => {
-      setStartEditing(true);
-      setOpen(true);
+    const openServerSettings = () => {
+      // 消费并清除 pending 标记，防止下次打开控制台误弹
+      void api.takeOpenServerPanel?.();
+      setOpen(false);
+      store.openSettings("server");
     };
     void api.takeOpenServerPanel?.().then((yes) => {
-      if (yes) openForEdit();
+      if (yes) store.openSettings("server");
     });
-    return api.onOpenServerPanel?.(openForEdit);
+    return api.onOpenServerPanel?.(openServerSettings);
   }, []);
+
   const label = t(`server.${server.state}`);
   return (
     <div className="menu-anchor">
       <button
+        type="button"
         className={`server-ind ${status} ${server.state === "connecting" ? "trying" : ""} ${open ? "on" : ""}`}
         title={`${t("server.title")} · ${label}${app && server.state === "connected" ? ` · ${app.server}` : ""}`}
         aria-expanded={open}
@@ -1280,20 +1689,26 @@ export function ServerIndicator() {
       >
         <span className="dot" />
         <span className="server-ind-text">{t(`server.short.${status}`)}</span>
+        <IconChevron size={12} className="server-ind-chev" />
       </button>
-      {open && <ServerPanel onClose={close} initialEditing={startEditing} />}
+      {open && (
+        <Popover className="server-panel" onClose={close}>
+          <ServerManager compact onOpenFull={() => (close(), store.openSettings("server"))} />
+        </Popover>
+      )}
     </div>
   );
 }
 
-function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initialEditing: boolean }) {
+function ServerManager({ compact, onOpenFull }: { compact: boolean; onOpenFull?: () => void }) {
   const t = useT();
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const problem = useStore((s) => s.serverProblem);
   const app = useStore((s) => s.app);
   const canEdit = !!(api.saveServers || api.saveServer);
-  const [mode, setMode] = useState<"view" | "edit" | "import" | "share">(initialEditing && canEdit ? "import" : "view");
+  const [mode, setMode] = useState<"view" | "edit" | "import" | "share">("view");
+  const [editingAddr, setEditingAddr] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [addr, setAddr] = useState(app?.server ?? "");
   const [fp, setFp] = useState(app?.serverFp ?? "");
@@ -1327,6 +1742,7 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
           ? await api.saveServer(nextActive, nextList.find((p) => p.addr === nextActive)?.fp ?? "")
           : null;
       if (next) store.setApp(next);
+      setEditingAddr(null);
       setMode("view");
     } catch (ex) {
       setErr(problemText(toProblem(ex)));
@@ -1336,6 +1752,7 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
   };
 
   const startManualEdit = (target?: { name: string; addr: string; fp: string }) => {
+    setEditingAddr(target?.addr ?? null);
     setName(target?.name ?? "");
     setAddr(target?.addr ?? "");
     setFp(target?.fp ?? "");
@@ -1360,9 +1777,33 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
 
   const submitManual = async (e: FormEvent) => {
     e.preventDefault();
-    if (!addr.trim()) return;
-    const item = { name: name.trim() || addr.trim(), addr: addr.trim(), fp: fp.trim() };
-    const nextList = [...profiles.filter((p) => p.addr !== item.addr), item];
+    const cleanAddr = addr.trim();
+    if (!cleanAddr) return;
+    const item = { name: name.trim() || cleanAddr, addr: cleanAddr, fp: fp.trim() };
+    const lowerNew = cleanAddr.toLowerCase();
+    const lowerOld = editingAddr?.toLowerCase() ?? null;
+    // 修改已有节点时原地更新（哪怕修改了地址也不会留下重复旧节点）
+    let replaced = false;
+    const nextList: { name: string; addr: string; fp: string }[] = [];
+    for (const p of profiles) {
+      const pl = p.addr.toLowerCase();
+      if (lowerOld && pl === lowerOld) {
+        if (!replaced) {
+          nextList.push(item);
+          replaced = true;
+        }
+        continue;
+      }
+      if (pl === lowerNew) {
+        if (!replaced) {
+          nextList.push(item);
+          replaced = true;
+        }
+        continue;
+      }
+      nextList.push(p);
+    }
+    if (!replaced) nextList.push(item);
     await persistServers(nextList, item.addr);
   };
 
@@ -1373,7 +1814,8 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
     try {
       const parsed = await api.parseServerInvite(inviteText.trim());
       const item = { name: parsed.name || parsed.addr, addr: parsed.addr, fp: parsed.fp };
-      const nextList = [...profiles.filter((p) => p.addr !== item.addr), item];
+      const lower = item.addr.toLowerCase();
+      const nextList = [...profiles.filter((p) => p.addr.toLowerCase() !== lower), item];
       setInviteText("");
       await persistServers(nextList, item.addr);
     } catch (ex) {
@@ -1401,7 +1843,7 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
   };
 
   return (
-    <Popover className="server-panel" onClose={onClose}>
+    <div className={compact ? "sp-wrap" : "st-card st-form-card"}>
       <div className="sp-head">
         <span className={`sp-icon ${status}`}>
           <IconServer size={18} />
@@ -1413,6 +1855,11 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
             {t(`server.${server.state}`)}
           </div>
         </div>
+        {compact && onOpenFull && (
+          <button type="button" className="chip-btn" style={{ marginLeft: "auto" }} onClick={onOpenFull}>
+            {t("server.manageAll")}
+          </button>
+        )}
       </div>
 
       {problem && status !== "connected" && mode === "view" && (
@@ -1450,13 +1897,13 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
             </div>
           )}
           <div className="sp-actions">
-            <button type="button" className="chip-btn" disabled={saving} onClick={() => startManualEdit()}>
+            <button type="button" className="btn btn-sm" disabled={saving} onClick={() => startManualEdit()}>
               {t("server.edit")}
             </button>
-            <button type="button" className="chip-btn" disabled={saving} onClick={() => setMode("view")}>
+            <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setMode("view")}>
               {t("confirm.cancel")}
             </button>
-            <button type="submit" className="chip-btn accent" disabled={saving || !inviteText.trim()}>
+            <button type="submit" className="btn btn-sm btn-primary" disabled={saving || !inviteText.trim()}>
               {t(saving ? "server.saving" : "server.save")}
             </button>
           </div>
@@ -1511,10 +1958,18 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
             </div>
           )}
           <div className="sp-actions">
-            <button type="button" className="chip-btn" disabled={saving} onClick={() => setMode("view")}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={() => {
+                setEditingAddr(null);
+                setMode("view");
+              }}
+            >
               {t("confirm.cancel")}
             </button>
-            <button type="submit" className="chip-btn accent" disabled={saving || !addr.trim()}>
+            <button type="submit" className="btn btn-sm btn-primary" disabled={saving || !addr.trim()}>
               {t(saving ? "server.saving" : "server.save")}
             </button>
           </div>
@@ -1527,10 +1982,10 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
           <div className="sp-addr mono">{shareUri}</div>
           <p className="sp-hint">{t("server.shareHint")}</p>
           <div className="sp-actions">
-            <button type="button" className="chip-btn" onClick={() => setMode("view")}>
+            <button type="button" className="btn btn-sm" onClick={() => setMode("view")}>
               {t("confirm.cancel")}
             </button>
-            <button type="button" className="chip-btn accent" onClick={() => void copyShareUri()}>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => void copyShareUri()}>
               {t(copied ? "server.copiedInvite" : "server.copyInvite")}
             </button>
           </div>
@@ -1548,7 +2003,14 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
                 </span>
               )}
               {canEdit && (
-                <button className="chip-btn" onClick={() => { setErr(null); setMode("import"); }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setErr(null);
+                    setMode("import");
+                  }}
+                >
                   {t("server.add")}
                 </button>
               )}
@@ -1566,7 +2028,10 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
                     disabled={saving || isActive}
                     onClick={() => void persistServers(profiles, p.addr)}
                   >
-                    <span className="sp-profile-name">{p.name || p.addr}</span>
+                    <span className="sp-profile-name">
+                      {p.name || p.addr}
+                      {isActive && <span className="badge good sp-active-badge">{t("server.active")}</span>}
+                    </span>
                     <span className="sp-profile-addr mono">{p.addr}</span>
                   </button>
                   <div className="sp-profile-actions">
@@ -1599,10 +2064,16 @@ function ServerPanel({ onClose, initialEditing }: { onClose: () => void; initial
               );
             })}
           </div>
+          {err && (
+            <div className="error-box left" role="alert">
+              <IconWarn size={15} />
+              <span>{err}</span>
+            </div>
+          )}
         </div>
       )}
 
-      {mode !== "share" && <p className="sp-hint">{t(mode === "view" ? "server.hint" : "server.editHint")}</p>}
-    </Popover>
+      {mode === "view" && <p className="sp-hint">{t("server.hint")}</p>}
+    </div>
   );
 }

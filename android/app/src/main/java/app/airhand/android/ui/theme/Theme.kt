@@ -13,16 +13,23 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/** 品牌色：与桌面控制台和图标一致 */
+/** 品牌色与磨砂浮层令牌：与桌面控制台深色极光玻璃风格保持一致 */
 object Brand {
     val c1 = Color(0xFF7B5CFF)
     val c2 = Color(0xFF4C7DFF)
     val c3 = Color(0xFF12D3EE)
-    val accent = Color(0xFF5B7CFF)
+    val accent = Color(0xFF6B85FF)
     val good = Color(0xFF35D49A)
     val warn = Color(0xFFF5B84A)
     val bad = Color(0xFFFF5D6C)
     val gradient = Brush.linearGradient(listOf(c1, c2, c3))
+    val pillGradient = Brush.linearGradient(listOf(Color(0xE8171C2B), Color(0xE80E121D)))
+    val hudSurface = Color(0xCC0D111C)
+    val hudBorder = Color(0x36FFFFFF)
+    val sheetGlass = Color(0xF5121623)
+    val keyBarBg = Color(0xEB111521)
+    val keyCapBg = Color(0xFF23293D)
+    val keyCapBorder = Color(0x28FFFFFF)
 }
 
 private val Dark = darkColorScheme(

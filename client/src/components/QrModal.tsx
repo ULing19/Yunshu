@@ -64,8 +64,14 @@ export function QrShareModal({
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="modal qr-modal" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      data-tauri-drag-region="false"
+      onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="modal qr-modal">
         <div className="qr-modal-head">
           <div>
             <h3>{title}</h3>

@@ -4,19 +4,28 @@ import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -68,9 +77,11 @@ import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -112,6 +123,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -505,11 +517,23 @@ private fun PhoneSessionControls(
         }
 
         if (!inPip && !covered && editor == null) {
+            val audioOn by session.audioOn.collectAsState()
             MenuHandle(
                 bottomInset = imeBottom + keysBar + navBar,
                 autoHide = settings.floatingHandleAutoHide,
                 menuOpen = menu,
-                onClick = {
+                audioOn = audioOn,
+                showTransferQuick = settings.transferFloatMenu,
+                onKeyboard = {
+                    keyboardAutoOpened = false
+                    keyboardOpen.value = !keyboardOpen.value
+                },
+                onToggleAudio = { session.setAudio(!audioOn) },
+                onTransfer = {
+                    page = Page.DROP
+                    menu = true
+                },
+                onOpenMenu = {
                     page = Page.MAIN
                     menu = true
                 },
@@ -544,112 +568,136 @@ private fun PhoneSessionControls(
         ModalBottomSheet(
             onDismissRequest = { menu = false },
             sheetState = sheet,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            scrimColor = Color.Black.copy(alpha = 0.56f),
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(
+                    width = 38.dp,
+                    height = 4.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                )
+            },
         ) {
             val menuScroll = rememberScrollState()
             BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
             LaunchedEffect(page) { menuScroll.scrollTo(0) }
-            Column(
-                Modifier
-                    .verticalScroll(menuScroll)
-                    .padding(bottom = 16.dp),
-            ) {
-                when (page) {
-                    Page.MAIN -> MainMenu(
-                        session, name, landscape, gameOn,
-                        onRotate = {
-                            menu = false
-                            onRotate()
-                        },
-                        onKeyboard = {
-                            menu = false
-                            keyboardAutoOpened = false
-                            keyboardOpen.value = true
-                        },
-                        onPage = { page = it },
-                        onClose = { menu = false },
-                        onDisconnect = {
-                            menu = false
-                            confirmExit = true
-                        },
-                    )
-                    Page.DISPLAY_AUDIO -> SubPage(stringResource(R.string.cat_display_audio), { page = Page.MAIN }) {
-                        VideoCategoryPage(
-                            session = session,
-                            view = view,
-                            os = os,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val forward = targetState != Page.MAIN
+                    val enterSlide = slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) {
+                        if (forward) it / 8 else -it / 8
+                    }
+                    val exitSlide = slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) {
+                        if (forward) -it / 10 else it / 10
+                    }
+                    (enterSlide + fadeIn(tween(200))).togetherWith(exitSlide + fadeOut(tween(140)))
+                },
+                label = "sessionSheetPage",
+            ) { activePage ->
+                Column(
+                    Modifier
+                        .verticalScroll(menuScroll)
+                        .padding(bottom = 20.dp),
+                ) {
+                    when (activePage) {
+                        Page.MAIN -> MainMenu(
+                            session, name, landscape, gameOn,
+                            onRotate = {
+                                menu = false
+                                onRotate()
+                            },
+                            onKeyboard = {
+                                menu = false
+                                keyboardAutoOpened = false
+                                keyboardOpen.value = true
+                            },
+                            onPage = { page = it },
                             onClose = { menu = false },
-                        )
-                        MenuSection(stringResource(R.string.cat_audio))
-                        AudioCategoryPage(session)
-                    }
-                    Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
-                        MouseTouchCategoryPage(
-                            session = session,
-                            os = os,
-                            mode = mode,
-                            settings = settings,
-                            onMode = { mode = it },
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onPinScreen = {
+                            onDisconnect = {
                                 menu = false
-                                onPinScreen()
+                                confirmExit = true
                             },
                         )
-                    }
-                    Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
-                        KeyboardCategoryPage(
-                            session = session,
-                            os = os,
-                            actions = actions,
-                            settings = settings,
-                            hasUnlockCred = hasUnlockCred,
-                            autoUnlock = savedDevice?.autoUnlock == true,
-                            onConfigureUnlock = {
-                                menu = false
-                                unlockDialog = true
-                            },
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onSendCombo = { codes ->
-                                kb.chord(codes)
-                                menu = false
-                            },
-                            onSendAction = { a ->
-                                session.system(a)
-                                menu = false
-                            },
-                            onClose = { menu = false },
-                        )
-                    }
-                    Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
-                        if (os != OsKind.ANDROID && os != OsKind.IOS) {
-                            GamePage(
-                                session.code,
-                                onEdit = { l ->
+                        Page.DISPLAY_AUDIO -> SubPage(stringResource(R.string.cat_display_audio), { page = Page.MAIN }) {
+                            VideoCategoryPage(
+                                session = session,
+                                view = view,
+                                os = os,
+                                settings = settings,
+                                onUpdate = { update -> app.updateSettings(update) },
+                                onClose = { menu = false },
+                            )
+                            MenuSection(stringResource(R.string.cat_audio))
+                            AudioCategoryPage(session)
+                        }
+                        Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
+                            MouseTouchCategoryPage(
+                                session = session,
+                                os = os,
+                                mode = mode,
+                                settings = settings,
+                                onMode = { mode = it },
+                                onUpdate = { update -> app.updateSettings(update) },
+                                onPinScreen = {
                                     menu = false
-                                    keyboardOpen.value = false
-                                    app.games.setDevice(session.code, on = true, layout = l.id)
-                                    editor = view.newEditor(l)
+                                    onPinScreen()
+                                },
+                            )
+                        }
+                        Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
+                            KeyboardCategoryPage(
+                                session = session,
+                                os = os,
+                                actions = actions,
+                                settings = settings,
+                                hasUnlockCred = hasUnlockCred,
+                                autoUnlock = savedDevice?.autoUnlock == true,
+                                onConfigureUnlock = {
+                                    menu = false
+                                    unlockDialog = true
+                                },
+                                onUpdate = { update -> app.updateSettings(update) },
+                                onSendCombo = { codes ->
+                                    kb.chord(codes)
+                                    menu = false
+                                },
+                                onSendAction = { a ->
+                                    session.system(a)
+                                    menu = false
                                 },
                                 onClose = { menu = false },
                             )
-                        } else {
-                            ToggleRow(
-                                title = stringResource(R.string.nav_keys),
-                                desc = stringResource(R.string.nav_keys_desc),
-                                checked = settings.navKeys,
-                            ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
-                    }
-                    Page.DROP -> SubPage(stringResource(R.string.cat_drop), { page = Page.MAIN }) {
-                        DropCategoryPage(session)
-                    }
-                    Page.HELP -> SubPage(stringResource(R.string.cat_help_info), { page = Page.MAIN }) {
-                        SessionInfoSection(session)
-                        MenuSection(stringResource(R.string.menu_help))
-                        GestureHelp(gm)
+                        Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
+                            if (os != OsKind.ANDROID && os != OsKind.IOS) {
+                                GamePage(
+                                    session.code,
+                                    onEdit = { l ->
+                                        menu = false
+                                        keyboardOpen.value = false
+                                        app.games.setDevice(session.code, on = true, layout = l.id)
+                                        editor = view.newEditor(l)
+                                    },
+                                    onClose = { menu = false },
+                                )
+                            } else {
+                                ToggleRow(
+                                    title = stringResource(R.string.nav_keys),
+                                    desc = stringResource(R.string.nav_keys_desc),
+                                    checked = settings.navKeys,
+                                ) { v -> app.updateSettings { it.copy(navKeys = v) } }
+                            }
+                        }
+                        Page.DROP -> SubPage(stringResource(R.string.cat_drop), { page = Page.MAIN }) {
+                            DropCategoryPage(session)
+                        }
+                        Page.HELP -> SubPage(stringResource(R.string.cat_help_info), { page = Page.MAIN }) {
+                            SessionInfoSection(session)
+                            MenuSection(stringResource(R.string.menu_help))
+                            GestureHelp(gm)
+                        }
                     }
                 }
             }
@@ -694,39 +742,49 @@ private fun WindowsUnlockPill(
     onUnlock: () -> Unit,
     onConfigure: () -> Unit,
 ) {
+    val pillShape = RoundedCornerShape(24.dp)
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        shape = pillShape,
+        color = Brand.hudSurface,
+        border = BorderStroke(1.dp, Brand.accent.copy(alpha = 0.5f)),
+        shadowElevation = 10.dp,
     ) {
         Row(
-            Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(enabled = !busy) {
                         if (hasCredential) onUnlock() else onConfigure()
                     }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 if (busy) {
                     CircularProgressIndicator(
                         Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = Brand.c3,
                     )
                 } else {
-                    Icon(
-                        Icons.Outlined.LockOpen,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Brand.accent.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.LockOpen,
+                            contentDescription = null,
+                            tint = Color(0xFFDDE4FF),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
                 Text(
                     stringResource(
@@ -736,7 +794,7 @@ private fun WindowsUnlockPill(
                             else -> R.string.win_unlock_setup
                         },
                     ),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = Color.White,
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
@@ -745,7 +803,7 @@ private fun WindowsUnlockPill(
                     Icon(
                         Icons.Outlined.Settings,
                         contentDescription = stringResource(R.string.win_unlock_settings),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                        tint = Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -761,45 +819,58 @@ private fun IncomingFilePill(
     onDismiss: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(24.dp),
+        color = Brand.hudSurface,
+        border = BorderStroke(1.dp, Brand.c3.copy(alpha = 0.48f)),
+        shadowElevation = 10.dp,
     ) {
         Row(
-            Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                if (banner.savedUri != null) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.Download,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(16.dp),
-            )
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Brand.c3.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (banner.savedUri != null) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.Download,
+                    contentDescription = null,
+                    tint = Brand.c3,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
             Text(
                 stringResource(R.string.transfer_banner_received, banner.title),
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = Color.White,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 170.dp),
             )
-            TextButton(
+            Surface(
                 onClick = onAction,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                modifier = Modifier.height(30.dp),
+                shape = CircleShape,
+                color = Brand.accent.copy(alpha = 0.28f),
+                border = BorderStroke(1.dp, Brand.accent.copy(alpha = 0.5f)),
             ) {
                 Text(
                     stringResource(if (banner.savedUri != null) R.string.transfer_open else R.string.transfer_save_and_open),
-                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
                 Icon(
                     Icons.Outlined.Close,
                     contentDescription = stringResource(R.string.close),
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(15.dp),
+                    tint = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
@@ -815,56 +886,87 @@ private const val PRIVACY_NOTICE = "privacy"
 /** 画面上方“扩展副屏没能打开”的提示 */
 private const val EXTEND_NOTICE = "extend"
 
-// ───────────────────────────── 浮动圆钮 ─────────────────────────────
+// ───────────────────────────── 远控悬浮快捷球 / 灵动胶囊 ─────────────────────────────
 
 /**
- * 可以拖动的悬浮菜单圆钮：
- * - 松手后自动吸附到最近的左 / 右边缘；
- * - 开启贴边自动隐藏时，无操作 3.5 秒后平滑收起为极窄的贴边指示胶囊，避免遮挡画面和误触；
- * - 轻点贴边胶囊立即唤出为完整圆钮（再次点按打开菜单），或直接拖动移位。
+ * 磨砂玻璃悬浮控制球 + 可展开单步快捷胶囊：
+ * - 默认是柔和的深色玻璃圆球（支持自由拖动并弹簧吸附到左/右边缘）；
+ * - 开启贴边自动隐藏时，无操作 3.5 秒平滑收起为带品牌渐变光条的半透明侧边耳标，几乎零遮挡；
+ * - 轻点圆球展开单步快捷胶囊（键盘 / 声音 / 传文件 / 更多菜单），高频操作无需再弹出整页菜单；
+ * - 展开后点击任意按钮或空白/5 秒无操作自动收起。
  */
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
     autoHide: Boolean,
     menuOpen: Boolean,
-    onClick: () -> Unit,
+    audioOn: Boolean,
+    showTransferQuick: Boolean,
+    onKeyboard: () -> Unit,
+    onToggleAudio: () -> Unit,
+    onTransfer: () -> Unit,
+    onOpenMenu: () -> Unit,
 ) {
     val density = LocalDensity.current
-    val currentClick by rememberUpdatedState(onClick)
+    val currentOpenMenu by rememberUpdatedState(onOpenMenu)
     var side by rememberSaveable { mutableFloatStateOf(1f) } // 0 左 1 右
     var fy by rememberSaveable { mutableFloatStateOf(0.35f) } // 纵向位置（比例）
     var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var docked by remember { mutableStateOf(false) }
+    var quickBarOpen by remember { mutableStateOf(false) }
     var wakeTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(autoHide, drag, menuOpen, wakeTick) {
-        if (!autoHide || drag != null || menuOpen) {
+    LaunchedEffect(menuOpen) {
+        if (menuOpen) quickBarOpen = false
+    }
+
+    LaunchedEffect(autoHide, drag, menuOpen, quickBarOpen, wakeTick) {
+        if (drag != null || menuOpen) {
             docked = false
-        } else {
+        } else if (quickBarOpen) {
+            docked = false
+            delay(4800L)
+            quickBarOpen = false
+        } else if (autoHide) {
             delay(3500L)
             docked = true
+        } else {
+            docked = false
         }
     }
 
     val isLeft = side < 0.5f
-    val isDocked = docked && drag == null
-    val expandedSize = 48.dp
+    val isDocked = docked && drag == null && !quickBarOpen
+    val ballSize = 46.dp
+    val quickCount = if (showTransferQuick) 4 else 3
+    val expandedWidth = 46.dp + (quickCount * 38).dp + 12.dp
+
     val handleWidth by animateDpAsState(
-        targetValue = if (isDocked) 26.dp else expandedSize,
-        animationSpec = tween(if (drag != null) 0 else 220, easing = FastOutSlowInEasing),
+        targetValue = when {
+            drag != null -> ballSize
+            quickBarOpen -> expandedWidth
+            isDocked -> 26.dp
+            else -> ballSize
+        },
+        animationSpec = if (drag != null) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
         label = "menuHandleWidth",
     )
     val handleHeight by animateDpAsState(
-        targetValue = if (isDocked) 58.dp else expandedSize,
-        animationSpec = tween(if (drag != null) 0 else 220, easing = FastOutSlowInEasing),
+        targetValue = if (isDocked) 54.dp else ballSize,
+        animationSpec = if (drag != null) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
         label = "menuHandleHeight",
     )
     val handleAlpha by animateFloatAsState(
         targetValue = when {
-            drag != null -> 1f
-            docked -> 0.52f
-            else -> 0.78f
+            drag != null || quickBarOpen -> 1f
+            isDocked -> 0.58f
+            else -> 0.88f
         },
         animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "menuHandleAlpha",
@@ -878,33 +980,69 @@ private fun MenuHandle(
     ) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
-        LaunchedEffect(wPx, hPx) { drag = null }
+        LaunchedEffect(wPx, hPx) {
+            drag = null
+            quickBarOpen = false
+        }
         val curWPx = with(density) { handleWidth.toPx() }
         val curHPx = with(density) { handleHeight.toPx() }
-        val expPx = with(density) { expandedSize.toPx() }
-        val margin = with(density) { if (docked) 0.dp.toPx() else 8.dp.toPx() }
-        val restX = if (isLeft) margin else (wPx - curWPx - margin).coerceAtLeast(0f)
-        val restY = (fy * (hPx - curHPx)).coerceIn(0f, (hPx - curHPx).coerceAtLeast(0f))
-        val (x, y) = drag ?: (restX to restY)
+        val ballPx = with(density) { ballSize.toPx() }
+        val margin = with(density) { if (isDocked) 0.dp.toPx() else 10.dp.toPx() }
+        val targetX = if (isLeft) margin else (wPx - curWPx - margin).coerceAtLeast(0f)
+        val targetY = (fy * (hPx - curHPx)).coerceIn(0f, (hPx - curHPx).coerceAtLeast(0f))
+        val animX by animateFloatAsState(
+            targetValue = targetX,
+            animationSpec = if (drag != null) tween(0) else spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "menuHandleX",
+        )
+        val animY by animateFloatAsState(
+            targetValue = targetY,
+            animationSpec = if (drag != null) tween(0) else spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "menuHandleY",
+        )
+        val x = drag?.first ?: animX
+        val y = drag?.second ?: animY
+
+        // 展开快捷胶囊时点击空白处轻柔收起
+        if (quickBarOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                    ) {
+                        quickBarOpen = false
+                        wakeTick++
+                    },
+            )
+        }
 
         Box(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                 .size(width = handleWidth, height = handleHeight)
                 .alpha(handleAlpha)
-                .pointerInput(wPx, hPx, isLeft, docked) {
+                .pointerInput(wPx, hPx, isLeft, isDocked) {
                     detectDragGestures(
                         onDragStart = {
                             docked = false
+                            quickBarOpen = false
                             wakeTick++
-                            val startX = if (isLeft) 0f else (wPx - expPx).coerceAtLeast(0f)
-                            val startY = (fy * (hPx - expPx)).coerceIn(0f, (hPx - expPx).coerceAtLeast(0f))
+                            val startX = if (isLeft) margin else (wPx - ballPx - margin).coerceAtLeast(0f)
+                            val startY = (fy * (hPx - ballPx)).coerceIn(0f, (hPx - ballPx).coerceAtLeast(0f))
                             drag = startX to startY
                         },
                         onDragEnd = {
                             val (dx, dy) = drag ?: return@detectDragGestures
-                            side = if (dx + expPx / 2 < wPx / 2) 0f else 1f
-                            fy = if (hPx > expPx) (dy / (hPx - expPx)).coerceIn(0f, 1f) else 0f
+                            side = if (dx + ballPx / 2 < wPx / 2) 0f else 1f
+                            fy = if (hPx > ballPx) (dy / (hPx - ballPx)).coerceIn(0f, 1f) else 0f
                             drag = null
                             wakeTick++
                         },
@@ -914,62 +1052,173 @@ private fun MenuHandle(
                         },
                     ) { change, amount ->
                         change.consume()
-                        val (cx, cy) = drag ?: (restX to restY)
-                        drag = (cx + amount.x).coerceIn(0f, (wPx - expPx).coerceAtLeast(0f)) to
-                            (cy + amount.y).coerceIn(0f, (hPx - expPx).coerceAtLeast(0f))
-                    }
-                }
-                .clickable {
-                    if (docked) {
-                        docked = false
-                        wakeTick++
-                    } else {
-                        wakeTick++
-                        currentClick()
+                        val (cx, cy) = drag ?: (targetX to targetY)
+                        drag = (cx + amount.x).coerceIn(0f, (wPx - ballPx).coerceAtLeast(0f)) to
+                            (cy + amount.y).coerceIn(0f, (hPx - ballPx).coerceAtLeast(0f))
                     }
                 },
-            contentAlignment = if (docked) {
+            contentAlignment = if (isDocked) {
                 if (isLeft) Alignment.CenterStart else Alignment.CenterEnd
             } else {
                 Alignment.Center
             },
         ) {
-            if (docked) {
+            if (isDocked) {
                 val pillShape = if (isLeft) {
-                    RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
+                    RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
                 } else {
-                    RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
+                    RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
                 }
                 Box(
                     Modifier
-                        .size(width = 12.dp, height = 52.dp)
-                        .clip(pillShape)
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .border(1.dp, Color.White.copy(alpha = 0.28f), pillShape),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxSize()
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                        ) {
+                            docked = false
+                            quickBarOpen = true
+                            wakeTick++
+                        },
+                    contentAlignment = if (isLeft) Alignment.CenterStart else Alignment.CenterEnd,
                 ) {
                     Box(
                         Modifier
-                            .size(width = 3.dp, height = 22.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.85f)),
-                    )
+                            .size(width = 12.dp, height = 52.dp)
+                            .shadow(8.dp, pillShape, ambientColor = Brand.c1.copy(alpha = 0.35f), spotColor = Brand.c2.copy(alpha = 0.4f))
+                            .clip(pillShape)
+                            .background(Brand.pillGradient)
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), pillShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 3.5.dp, height = 22.dp)
+                                .clip(CircleShape)
+                                .background(Brand.gradient),
+                        )
+                    }
+                }
+            } else if (quickBarOpen && drag == null) {
+                val capsuleShape = CircleShape
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .shadow(14.dp, capsuleShape, ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Brand.c2.copy(alpha = 0.4f))
+                        .clip(capsuleShape)
+                        .background(Brand.pillGradient)
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), capsuleShape)
+                        .padding(horizontal = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (isLeft) {
+                        QuickPillBrandOrb {
+                            quickBarOpen = false
+                            wakeTick++
+                        }
+                    }
+                    QuickPillIcon(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard)) {
+                        quickBarOpen = false
+                        wakeTick++
+                        onKeyboard()
+                    }
+                    QuickPillIcon(
+                        if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                        stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
+                        active = audioOn,
+                    ) {
+                        wakeTick++
+                        onToggleAudio()
+                    }
+                    if (showTransferQuick) {
+                        QuickPillIcon(Icons.Outlined.Description, stringResource(R.string.cat_drop)) {
+                            quickBarOpen = false
+                            wakeTick++
+                            onTransfer()
+                        }
+                    }
+                    QuickPillIcon(Icons.Outlined.Tune, stringResource(R.string.menu)) {
+                        quickBarOpen = false
+                        wakeTick++
+                        currentOpenMenu()
+                    }
+                    if (!isLeft) {
+                        QuickPillBrandOrb {
+                            quickBarOpen = false
+                            wakeTick++
+                        }
+                    }
                 }
             } else {
                 Box(
                     Modifier
-                        .size(expandedSize)
+                        .size(ballSize)
+                        .shadow(12.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.55f), spotColor = Brand.c2.copy(alpha = 0.45f))
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        .background(Brand.pillGradient)
+                        .border(1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
+                        .clickable {
+                            wakeTick++
+                            quickBarOpen = true
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
-                        androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Brand.gradient),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painterResource(R.drawable.ic_launcher_foreground),
+                            stringResource(R.string.menu),
+                            Modifier.size(44.dp),
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuickPillBrandOrb(onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(Brand.gradient)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.foundation.Image(
+            painterResource(R.drawable.ic_launcher_foreground),
+            stringResource(R.string.menu),
+            Modifier.size(44.dp),
+        )
+    }
+}
+
+@Composable
+private fun QuickPillIcon(
+    icon: ImageVector,
+    desc: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val bg = if (active) Brand.accent.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.06f)
+    val tint = if (active) Color(0xFFDDE4FF) else Color.White.copy(alpha = 0.9f)
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, desc, tint = tint, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1033,10 +1282,11 @@ private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
     Box(
         Modifier
             .widthIn(max = 680.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.Black.copy(alpha = 0.65f))
-            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .shadow(10.dp, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Brand.hudSurface)
+            .border(1.dp, Brand.hudBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 13.dp, vertical = 8.dp),
     ) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1118,33 +1368,40 @@ private fun MainMenu(
     val extend by session.extendState.collectAsState()
     val app = AirhandApp.instance
 
-    Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OsAvatar(hostOs, 40.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val parts = listOfNotNull(
-                encoder?.codec?.label,
-                (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
-                stats?.let { "${it.fps.roundToInt()} fps" },
-                stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
-                stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
-            )
-            Text(
-                parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+    ) {
+        Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OsAvatar(hostOs, 42.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val parts = listOfNotNull(
+                    encoder?.codec?.label,
+                    (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
+                    stats?.let { "${it.fps.roundToInt()} fps" },
+                    stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
+                    stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+                )
+                Text(
+                    parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
         }
-        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
     }
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(10.dp))
 
     // 4 个最高频单步快捷动作
     FlowRow(
-        Modifier.padding(horizontal = 8.dp),
+        Modifier.padding(horizontal = 12.dp),
         maxItemsInEachRow = 4,
     ) {
         val cell = Modifier.weight(1f)
@@ -1164,9 +1421,12 @@ private fun MainMenu(
         Action(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), cell, danger = true, onClick = onDisconnect)
     }
 
-    HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+    HorizontalDivider(
+        Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+    )
 
-    // 规整 2×3 网格（6 个清晰分类，无零散孤项）
+    // 规整 2×3 分类卡片网格
     FlowRow(
         Modifier.padding(horizontal = 12.dp),
         maxItemsInEachRow = 3,
@@ -1200,15 +1460,27 @@ private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: B
     val c = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) c.primaryContainer else c.surfaceContainerHigh,
-        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, c.primary) else null,
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) c.primary.copy(alpha = 0.15f) else c.surfaceContainerHigh.copy(alpha = 0.65f),
+        border = BorderStroke(
+            if (selected) 1.5.dp else 1.dp,
+            if (selected) c.primary.copy(alpha = 0.7f) else c.outlineVariant.copy(alpha = 0.55f),
+        ),
         modifier = modifier,
     ) {
         Column(Modifier.padding(14.dp)) {
-            Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) c.primaryContainer else c.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.height(9.dp))
             Text(title, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(2.dp))
             Text(desc, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
         }
     }
@@ -1225,32 +1497,61 @@ private fun Action(
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    Column(
-        modifier
+    val tileShape = RoundedCornerShape(18.dp)
+    val tileBg = when {
+        danger -> c.errorContainer.copy(alpha = 0.28f)
+        active -> c.primary.copy(alpha = 0.14f)
+        else -> c.surfaceContainerHigh.copy(alpha = 0.55f)
+    }
+    val tileBorder = when {
+        danger -> c.error.copy(alpha = 0.35f)
+        active -> c.primary.copy(alpha = 0.45f)
+        else -> c.outlineVariant.copy(alpha = 0.45f)
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = tileShape,
+        color = tileBg,
+        border = BorderStroke(1.dp, tileBorder),
+        modifier = modifier
             .padding(4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp)
             .alpha(if (enabled) 1f else 0.38f),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        danger -> c.errorContainer
-                        active -> c.primaryContainer
-                        else -> c.surfaceContainerHighest
-                    },
-                ),
-            contentAlignment = Alignment.Center,
+        Column(
+            Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(icon, null, tint = if (danger) c.error else if (active) c.primary else c.onSurface)
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        when {
+                            danger -> c.errorContainer.copy(alpha = 0.72f)
+                            active -> c.primaryContainer
+                            else -> c.surfaceContainerHighest.copy(alpha = 0.8f)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    null,
+                    tint = if (danger) c.error else if (active) c.primary else c.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (danger) c.error else c.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
     }
 }
 
@@ -2224,81 +2525,108 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
 @Composable
 private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false, onHide: () -> Unit, modifier: Modifier) {
     val meta = if (os == OsKind.MAC) "⌘" else if (os == OsKind.ANDROID) "◯" else "Win"
-    Row(
-        modifier
-            .fillMaxWidth()
-            .background(Color(0xFF1B1F2B)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(modifier.fillMaxWidth().background(Brand.keyBarBg)) {
+        HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.14f))
         Row(
-            Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().weight(1f),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Key("Esc", compact) { kb.press("Escape") }
-            Key("Tab", compact) { kb.press("Tab") }
-            ModKey("Ctrl", kb, KeyboardController.Mod.CTRL, compact)
-            ModKey(if (os == OsKind.MAC) "⌥" else "Alt", kb, KeyboardController.Mod.ALT, compact)
-            ModKey("⇧", kb, KeyboardController.Mod.SHIFT, compact)
-            ModKey(meta, kb, KeyboardController.Mod.META, compact)
-            Key("←", compact) { kb.press("ArrowLeft") }
-            Key("↑", compact) { kb.press("ArrowUp") }
-            Key("↓", compact) { kb.press("ArrowDown") }
-            Key("→", compact) { kb.press("ArrowRight") }
-            Key("Del", compact) { kb.press("Delete") }
-            Key("Home", compact) { kb.press("Home") }
-            Key("End", compact) { kb.press("End") }
-            Key("PgUp", compact) { kb.press("PageUp") }
-            Key("PgDn", compact) { kb.press("PageDown") }
-            for (i in 1..12) Key("F$i", compact) { kb.press("F$i") }
-        }
-        IconButton(onClick = onHide, modifier = Modifier.size(if (compact) 36.dp else 44.dp)) {
-            Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Color.White)
+            Row(
+                Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Key("Esc", compact) { kb.press("Escape") }
+                Key("Tab", compact) { kb.press("Tab") }
+                ModKey("Ctrl", kb, KeyboardController.Mod.CTRL, compact)
+                ModKey(if (os == OsKind.MAC) "⌥" else "Alt", kb, KeyboardController.Mod.ALT, compact)
+                ModKey("⇧", kb, KeyboardController.Mod.SHIFT, compact)
+                ModKey(meta, kb, KeyboardController.Mod.META, compact)
+                Key("←", compact) { kb.press("ArrowLeft") }
+                Key("↑", compact) { kb.press("ArrowUp") }
+                Key("↓", compact) { kb.press("ArrowDown") }
+                Key("→", compact) { kb.press("ArrowRight") }
+                Key("Del", compact) { kb.press("Delete") }
+                Key("Home", compact) { kb.press("Home") }
+                Key("End", compact) { kb.press("End") }
+                Key("PgUp", compact) { kb.press("PageUp") }
+                Key("PgDn", compact) { kb.press("PageDown") }
+                for (i in 1..12) Key("F$i", compact) { kb.press("F$i") }
+            }
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(Color.White.copy(alpha = 0.12f)),
+            )
+            IconButton(onClick = onHide, modifier = Modifier.size(if (compact) 36.dp else 44.dp)) {
+                Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Color.White.copy(alpha = 0.9f))
+            }
         }
     }
 }
 
 @Composable
 private fun Key(label: String, compact: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
     Box(
         Modifier
-            .padding(horizontal = 2.dp, vertical = if (compact) 3.dp else 4.dp)
-            .widthIn(min = if (compact) 40.dp else 44.dp)
-            .height(if (compact) 30.dp else 36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF2C3244))
+            .widthIn(min = if (compact) 38.dp else 42.dp)
+            .height(if (compact) 28.dp else 34.dp)
+            .clip(shape)
+            .background(Brand.keyCapBg)
+            .border(1.dp, Brand.keyCapBorder, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 8.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp)
+        Text(
+            label,
+            color = Color(0xFFF1F5F9),
+            fontSize = if (compact) 12.5.sp else 13.5.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
 @Composable
 private fun ModKey(label: String, kb: KeyboardController, m: KeyboardController.Mod, compact: Boolean = false) {
     val st = kb.state(m)
+    val shape = RoundedCornerShape(9.dp)
+    val bg by animateColorAsState(
+        targetValue = when (st) {
+            KeyboardController.Sticky.LOCK -> Brand.accent
+            KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.42f)
+            KeyboardController.Sticky.OFF -> Brand.keyCapBg
+        },
+        animationSpec = tween(140),
+        label = "modKeyBg",
+    )
+    val borderColor = when (st) {
+        KeyboardController.Sticky.LOCK -> Color.White.copy(alpha = 0.72f)
+        KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.85f)
+        KeyboardController.Sticky.OFF -> Brand.keyCapBorder
+    }
     Box(
         Modifier
-            .padding(horizontal = 2.dp, vertical = if (compact) 3.dp else 4.dp)
-            .widthIn(min = if (compact) 44.dp else 48.dp)
-            .height(if (compact) 30.dp else 36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when (st) {
-                    KeyboardController.Sticky.LOCK -> Brand.accent
-                    KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.45f)
-                    KeyboardController.Sticky.OFF -> Color(0xFF2C3244)
-                },
-            )
-            .then(if (st == KeyboardController.Sticky.LOCK) Modifier.border(2.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(8.dp)) else Modifier)
+            .widthIn(min = if (compact) 42.dp else 46.dp)
+            .height(if (compact) 28.dp else 34.dp)
+            .clip(shape)
+            .background(bg)
+            .border(if (st == KeyboardController.Sticky.LOCK) 1.5.dp else 1.dp, borderColor, shape)
             .clickable { kb.toggle(m) }
             .padding(horizontal = if (compact) 8.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp, fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.Bold else FontWeight.Normal)
+        Text(
+            label,
+            color = Color.White,
+            fontSize = if (compact) 12.5.sp else 13.5.sp,
+            fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.SemiBold else FontWeight.Medium,
+        )
     }
 }
 
@@ -2340,13 +2668,18 @@ private fun NavKey(symbol: String, desc: String, onClick: () -> Unit) {
 @Composable
 private fun NoticePill(text: String, onDismiss: () -> Unit) {
     AnimatedVisibility(true, enter = fadeIn(), exit = fadeOut()) {
-        Surface(shape = RoundedCornerShape(14.dp), color = Color(0xE6261E10)) {
-            Row(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(18.dp))
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xE81C1810),
+            border = BorderStroke(1.dp, Brand.warn.copy(alpha = 0.42f)),
+            shadowElevation = 8.dp,
+        ) {
+            Row(Modifier.padding(start = 12.dp, top = 7.dp, bottom = 7.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(text, color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White, modifier = Modifier.size(16.dp))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
                 }
             }
         }

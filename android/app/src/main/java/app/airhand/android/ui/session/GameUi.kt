@@ -1,6 +1,7 @@
 package app.airhand.android.ui.session
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -97,6 +98,7 @@ import app.airhand.android.data.GameTemplate
 import app.airhand.android.data.KeyMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
+import app.airhand.android.ui.theme.Brand
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -406,8 +408,9 @@ fun GameEditOverlay(ed: LayoutEditor, onCancel: () -> Unit, onDone: () -> Unit) 
 private fun EditToolbar(ed: LayoutEditor, onAdd: () -> Unit, onCancel: () -> Unit, onDone: () -> Unit, onDrag: (Offset) -> Unit) {
     Surface(
         shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        shadowElevation = 6.dp,
+        color = Brand.sheetGlass,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+        shadowElevation = 12.dp,
     ) {
         Row(
             Modifier
@@ -456,9 +459,10 @@ private fun EditToolbar(ed: LayoutEditor, onAdd: () -> Unit, onCancel: () -> Uni
 @Composable
 private fun BoxScope.SidePanel(left: Boolean, content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
-        shadowElevation = 8.dp,
+        shape = RoundedCornerShape(22.dp),
+        color = Brand.sheetGlass,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        shadowElevation = 14.dp,
         modifier = Modifier
             .align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
             .padding(top = 64.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)

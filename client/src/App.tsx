@@ -1,13 +1,23 @@
 import { useEffect, useRef } from "react";
+import { SettingsModal } from "./components/AppMenu";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
 import { GridView } from "./components/GridView";
 import { Popouts } from "./components/PopoutView";
+import { QrShareModal } from "./components/QrModal";
 import { ServerOnboarding } from "./components/ServerOnboarding";
 import { SessionView } from "./components/SessionView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, runWebDavAutoSync } from "./lib/actions";
+import {
+  allowClose,
+  applyFullscreen,
+  closeTab,
+  loadDevices,
+  openHostQrModal,
+  reopenLast,
+  runWebDavAutoSync,
+} from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
@@ -31,7 +41,9 @@ export function App() {
 function shortcut(e: KeyboardEvent): boolean {
   if (api.kind !== "desktop" || !e.ctrlKey || e.altKey || e.metaKey) return false;
   const st = store.get();
-  if (st.confirm || st.sessions.find((s) => s.id === st.view)?.state === "live") return false;
+  if (st.confirm || st.settingsTab || st.qrModal || st.sessions.find((s) => s.id === st.view)?.state === "live") {
+    return false;
+  }
   const key = e.key.toLowerCase();
   if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
@@ -53,6 +65,7 @@ function Console() {
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
   const app = useStore((s) => s.app);
+  const qrModal = useStore((s) => s.qrModal);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -61,6 +74,17 @@ function Console() {
       setLang(info.lang);
     });
     void api.serverStatus().then(store.setServer);
+    // 桌面版托盘状态统一订阅（供标题栏、主页本机卡片与设置中心共享，避免各组件重复拉取）
+    const unTray = api.tray?.onChanged(store.setTray);
+    void api.tray?.state().then(store.setTray);
+    // 托盘菜单点击"本机配对二维码…"时，在任意页面都能直接弹出二维码弹窗
+    const unHostQr = api.onOpenHostQr?.(() => {
+      void api.takeOpenHostQr?.();
+      void openHostQrModal();
+    });
+    void api.takeOpenHostQr?.().then((pending) => {
+      if (pending) void openHostQrModal();
+    });
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
@@ -80,7 +104,9 @@ function Console() {
     };
     window.addEventListener("keydown", onKey);
     const noMenu = (e: MouseEvent) => {
-      if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault();
+      }
     };
     window.addEventListener("contextmenu", noMenu);
     // 网页版：关闭或刷新标签页会断开所有会话，先让浏览器确认一下
@@ -101,6 +127,8 @@ function Console() {
       unStatus();
       unOnline();
       unLang();
+      unTray?.();
+      unHostQr?.();
       unUpdate?.();
       unClose?.();
       unWinFs();
@@ -135,6 +163,16 @@ function Console() {
         )}
       </main>
       <ConfirmDialog />
+      <SettingsModal />
+      {qrModal && (
+        <QrShareModal
+          title={qrModal.title}
+          subtitle={qrModal.subtitle}
+          uri={qrModal.uri}
+          warning={qrModal.warning}
+          onClose={() => store.closeQrModal()}
+        />
+      )}
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />
     </div>

@@ -14,7 +14,7 @@ import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import type { RemoteSession } from "../lib/session";
 import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { HostConnectedIndicator, ServerIndicator, SettingsButton } from "./AppMenu";
+import { HostConnectedIndicator, QuickDropButton, ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose,
   IconGrid,
@@ -40,6 +40,7 @@ export function TitleBar() {
       <TabStrip />
       <div className="title-actions">
         <HostConnectedIndicator />
+        <QuickDropButton />
         <ServerIndicator />
         <SettingsButton />
       </div>

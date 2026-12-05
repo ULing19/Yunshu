@@ -2,9 +2,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { setLang, useT, type Lang } from "../lib/i18n";
 import { encodeQrMatrix } from "../lib/qr";
 import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
 import { ScanDropRtcBridge } from "../lib/scandropRtc";
+import {
+  IconCheck,
+  IconClose,
+  IconCopy,
+  IconDrop,
+  IconExternal,
+  IconQr,
+  IconRefresh,
+  IconSettings,
+} from "./Icons";
 
 interface ClipboardPreview {
   kind: "none" | "text" | "image" | "files";
@@ -52,7 +63,7 @@ interface ScanDropSnapshot {
 
 type ViewTab = "transfer" | "pair" | "settings";
 
-function QrSvg({ text, size = 176 }: { text: string; size?: number }) {
+function QrSvg({ text, size = 180 }: { text: string; size?: number }) {
   const matrix = useMemo(() => (text ? encodeQrMatrix(text) : []), [text]);
   if (!matrix.length) return null;
   const n = matrix.length;
@@ -67,29 +78,20 @@ function QrSvg({ text, size = 176 }: { text: string; size?: number }) {
     }
   }
   return (
-    <svg
-      viewBox={`0 0 ${viewSize} ${viewSize}`}
-      width={size}
-      height={size}
-      style={{
-        background: "#ffffff",
-        borderRadius: 12,
-        padding: 6,
-        display: "block",
-        boxShadow: "0 4px 18px rgba(0, 0, 0, 0.28)",
-      }}
-    >
+    <svg viewBox={`0 0 ${viewSize} ${viewSize}`} width={size} height={size} className="sd-qr-svg">
       <path d={rects.join("")} fill="#0f172a" />
     </svg>
   );
 }
 
 export function ScanDropWindow() {
+  const t = useT();
   const [snap, setSnap] = useState<ScanDropSnapshot | null>(null);
-  const [tab, setTab] = useState<ViewTab>("pair");
-  const tabRef = useRef<ViewTab>("pair");
+  const [tab, setTab] = useState<ViewTab>("transfer");
+  const tabRef = useRef<ViewTab>("transfer");
   tabRef.current = tab;
   const prevPeersRef = useRef(0);
+  const toastTimerRef = useRef<number | undefined>(undefined);
 
   const [pairQrKind, setPairQrKind] = useState<"room" | "server">("room");
   const [urlInput, setUrlInput] = useState("");
@@ -103,16 +105,19 @@ export function ScanDropWindow() {
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const showToast = (msg: string, ms = 2200) => {
+  const showToast = (msg: string, ms = 2400) => {
+    window.clearTimeout(toastTimerRef.current);
     setBusyMsg(msg);
-    window.setTimeout(() => setBusyMsg((cur) => (cur === msg ? null : cur)), ms);
+    toastTimerRef.current = window.setTimeout(() => setBusyMsg(null), ms);
   };
 
   useEffect(() => {
     const rtc = new ScanDropRtcBridge();
     void rtc.start();
 
-    invoke<ScanDropSnapshot>("scandrop_state").then((s) => {
+    const unlistenLang = listen<Lang>("lang-changed", (ev) => setLang(ev.payload));
+
+    void invoke<ScanDropSnapshot>("scandrop_state").then((s) => {
       const totalPeers = s.peerCount + (s.remotePeerCount ?? 0);
       setSnap(s);
       rtc.reconcile(s);
@@ -123,10 +128,10 @@ export function ScanDropWindow() {
       setTempDaysInput(String(s.dropTempDays));
       if (totalPeers > 0) {
         setTab("transfer");
-      } else if (!s.configured) {
-        setTab("settings");
-      } else {
+      } else if (s.configured) {
         setTab("pair");
+      } else {
+        setTab("transfer");
       }
     });
 
@@ -137,7 +142,7 @@ export function ScanDropWindow() {
       prevPeersRef.current = nextPeers;
       setSnap(next);
       rtc.reconcile(next);
-      // 首次配对或远控设备接入时自动切到独立的文件传输页，不再用配对二维码占屏
+      // 首次配对或远控设备接入时自动切到文件传输页
       if (prevPeers === 0 && nextPeers > 0 && (tabRef.current === "pair" || tabRef.current === "settings")) {
         setTab("transfer");
       }
@@ -154,16 +159,16 @@ export function ScanDropWindow() {
         const paths = ev.payload.paths;
         if (paths.length > 0) {
           if (prevPeersRef.current <= 0) {
-            showToast("尚未连接手机或平板，请先扫码配对或在平板端连接本机", 3200);
+            showToast(t("sd.toastNoPeer"), 3200);
             return;
           }
-          showToast(`正在发送 ${paths.length} 个文件…`, 3500);
+          showToast(t("sd.toastSending", { count: paths.length }), 3500);
           try {
             await invoke("scandrop_send_files", { paths });
             setTab("transfer");
-            showToast(`已发送 ${paths.length} 个文件`);
+            showToast(t("sd.toastSentFiles", { count: paths.length }));
           } catch (e) {
-            showToast(`发送失败：${String(e)}`, 3200);
+            showToast(t("sd.toastSendFail", { err: String(e) }), 3200);
           }
         }
       }
@@ -181,30 +186,17 @@ export function ScanDropWindow() {
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      window.clearTimeout(toastTimerRef.current);
       rtc.dispose();
       window.removeEventListener("keydown", onKeyDown);
-      unlistenState.then((fn) => fn());
-      unlistenDrop.then((fn) => fn());
+      void unlistenLang.then((fn) => fn());
+      void unlistenState.then((fn) => fn());
+      void unlistenDrop.then((fn) => fn());
     };
-  }, []);
+  }, [t]);
 
   if (!snap) {
-    return (
-      <div
-        style={{
-          height: "100vh",
-          background: "#0b0f17",
-          color: "#94a3b8",
-          fontFamily: "system-ui, -apple-system, sans-serif",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          fontSize: 12,
-        }}
-      >
-        加载中…
-      </div>
-    );
+    return <div className="sd-shell sd-loading">{t("sd.loading")}</div>;
   }
 
   const closeWindow = () => {
@@ -227,21 +219,20 @@ export function ScanDropWindow() {
         scandropFloatEnabled: floatEnabledInput,
         dropTempDays: days,
       });
-      if (floatEnabledInput) {
-        const hasAny = snap.peerCount > 0 || (snap.remotePeerCount ?? 0) > 0;
-        setTab(hasAny ? "transfer" : "pair");
-      }
+      const hasAny = snap.peerCount > 0 || (snap.remotePeerCount ?? 0) > 0;
+      setTab(hasAny || !cleanUrl ? "transfer" : "pair");
+      showToast(t("sd.toastSaved"));
     } catch (e) {
-      showToast(`保存失败：${String(e)}`, 3000);
+      showToast(t("sd.toastSaveFail", { err: String(e) }), 3000);
     }
   };
 
   const sendClipboard = async () => {
     try {
       await invoke("scandrop_send_clipboard");
-      showToast("已发送剪贴板");
+      showToast(t("sd.toastSentClip"));
     } catch (e) {
-      showToast(`发送失败：${String(e)}`, 2800);
+      showToast(t("sd.toastSendFail", { err: String(e) }), 2800);
     }
   };
 
@@ -251,69 +242,81 @@ export function ScanDropWindow() {
     try {
       await invoke("scandrop_send_text", { text: trimmed });
       setTextDraft("");
-      showToast("已发送文本");
+      showToast(t("sd.toastSentText"));
     } catch (e) {
-      showToast(`发送失败：${String(e)}`, 2800);
+      showToast(t("sd.toastSendFail", { err: String(e) }), 2800);
     }
   };
 
   const onPickFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    showToast(`正在发送 ${files.length} 个文件…`, 4000);
+    showToast(t("sd.toastSending", { count: files.length }), 4000);
     let ok = 0;
     for (const f of files) {
       try {
         const buf = await f.arrayBuffer();
-        await invoke("scandrop_send_blob", {
-          name: f.name,
-          mime: f.type || "application/octet-stream",
-          data: Array.from(new Uint8Array(buf)),
+        // 使用原始二进制 IPC 传输，避免 JSON 数组序列化导致大文件卡顿/内存暴涨
+        await invoke("scandrop_send_blob", buf, {
+          headers: {
+            "x-file-name": encodeURIComponent(f.name),
+            "x-file-mime": f.type || "application/octet-stream",
+          },
         });
         ok += 1;
       } catch (e) {
-        showToast(`发送 ${f.name} 失败：${String(e)}`, 3000);
+        showToast(t("sd.toastSendFail", { err: String(e) }), 3000);
         break;
       }
     }
-    if (ok > 0) showToast(`已发送 ${ok} 个文件`);
+    if (ok > 0) showToast(t("sd.toastSentFiles", { count: ok }));
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const clearRecords = async () => {
     await invoke("scandrop_clear_records");
-    showToast("已清空传输记录", 1500);
+    showToast(t("sd.toastCleared"), 1600);
+  };
+
+  const copyRecord = async (id: number) => {
+    try {
+      await invoke("scandrop_copy_record", { id });
+      showToast(t("sd.toastCopied"), 1500);
+    } catch (e) {
+      showToast(String(e), 2400);
+    }
   };
 
   const hasScanDrop = snap.peerCount > 0;
   const hasRemote = (snap.remotePeerCount ?? 0) > 0;
   const paired = hasScanDrop || hasRemote;
-  const dotColor = paired ? "#22c55e" : snap.wsConnected ? "#38bdf8" : "#64748b";
+  const dotKind = paired ? "live" : snap.wsConnected ? "connecting" : "idle";
   const routeLabel = snap.p2pConnected
     ? snap.p2pRoute === "lan"
-      ? "局域网直连"
+      ? t("sd.routeLan")
       : snap.p2pRoute === "ts"
-        ? "Tailscale直连"
+        ? t("sd.routeTs")
         : snap.p2pRoute === "ipv6"
-          ? "IPv6直连"
-          : "P2P直连"
-    : "中继";
+          ? t("sd.routeIpv6")
+          : t("sd.routeP2p")
+    : t("sd.routeRelay");
+
   const headerStatus =
     hasRemote && !hasScanDrop
       ? snap.remotePeerName
-        ? `远控直连 · ${snap.remotePeerName}`
-        : `远控直连 · ${snap.remotePeerCount} 台`
+        ? t("sd.statusRemote", { name: snap.remotePeerName })
+        : t("sd.statusRemoteCount", { count: snap.remotePeerCount ?? 1 })
       : hasRemote && hasScanDrop
-        ? `直连 · ${snap.peerName || snap.remotePeerName || "已连接"}`
+        ? t("sd.statusBoth", { name: snap.peerName || snap.remotePeerName || "" })
         : hasScanDrop
           ? snap.peerName
-            ? `${routeLabel} · ${snap.peerName}`
-            : `已连接 ${snap.peerCount} 台（${routeLabel}）`
+            ? t("sd.statusPeer", { route: routeLabel, name: snap.peerName })
+            : t("sd.statusPeers", { count: snap.peerCount, route: routeLabel })
           : snap.wsConnected
-            ? "待配对"
+            ? t("sd.statusWaiting")
             : snap.configured
               ? snap.statusText
-              : "未配置";
+              : t("sd.statusUnconfigured");
 
   let serverShareUri = "";
   if (snap.scandropUrl) {
@@ -326,350 +329,251 @@ export function ScanDropWindow() {
   const activeQrUri = pairQrKind === "server" && serverShareUri ? serverShareUri : snap.qrUrl;
 
   return (
-    <div
-      style={{
-        height: "100vh",
-        background: "#0b0f17",
-        color: "#e2e8f0",
-        fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif",
-        boxSizing: "border-box",
-        display: "flex",
-        flexDirection: "column",
-        border: dragActive ? "1.5px dashed #38bdf8" : "1px solid rgba(148, 163, 184, 0.16)",
-        overflow: "hidden",
-        userSelect: "none",
-      }}
-    >
-      {/* 极简顶部拖拽栏 */}
-      <div
-        style={{
-          height: 36,
-          padding: "0 8px 0 12px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          borderBottom: "1px solid rgba(148, 163, 184, 0.1)",
-          flexShrink: 0,
-        }}
-      >
-        <div
-          data-tauri-drag-region
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 7,
-            minWidth: 0,
-            flex: 1,
-            height: "100%",
-          }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: dotColor,
-              boxShadow: paired ? "0 0 8px #22c55e" : "none",
-              flexShrink: 0,
-            }}
-          />
-          <span
-            data-tauri-drag-region
-            style={{
-              fontSize: 12,
-              fontWeight: 500,
-              color: paired ? "#e2e8f0" : "#94a3b8",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {headerStatus}
-          </span>
+    <div className={`sd-shell ${dragActive ? "dragging" : ""}`}>
+      {/* 顶部拖拽标题栏 */}
+      <header className="sd-header">
+        <div className="sd-drag" data-tauri-drag-region="deep">
+          <span className={`sd-dot ${dotKind}`} />
+          <span className="sd-status-text">{headerStatus}</span>
         </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-          <button
-            onClick={() => setTab((cur) => (cur === "settings" ? (paired ? "transfer" : "pair") : "settings"))}
-            style={{
-              ...iconBtnStyle,
-              color: tab === "settings" ? "#38bdf8" : "#94a3b8",
-            }}
-            title="设置"
-            aria-label="设置"
-          >
-            ⚙
-          </button>
-          <button onClick={closeWindow} style={iconBtnStyle} title="关闭 (Esc)" aria-label="关闭">
-            ×
-          </button>
-        </div>
-      </div>
-
-      {/* 模块分离导航：文件传输 vs 配对/分享（不塞同一个视图；有远控直连时即使未配 ScanDrop 也可直接传文件） */}
-      {(snap.configured || hasRemote) && tab !== "settings" && (
-        <div
-          style={{
-            display: "flex",
-            gap: 6,
-            padding: "8px 12px 0",
-            flexShrink: 0,
-          }}
-        >
+        <div className="sd-header-actions">
           <button
             type="button"
-            onClick={() => setTab("transfer")}
-            style={tab === "transfer" ? segBtnActiveStyle : segBtnStyle}
+            className={`icon-btn ${tab === "settings" ? "on" : ""}`}
+            onClick={() => setTab((cur) => (cur === "settings" ? (paired ? "transfer" : "pair") : "settings"))}
+            title={t("sd.settings")}
+            aria-label={t("sd.settings")}
           >
-            文件传输{snap.records.length > 0 ? ` (${snap.records.length})` : ""}
+            <IconSettings size={15} />
           </button>
-          {snap.configured && (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={closeWindow}
+            title={t("sd.close")}
+            aria-label={t("sd.close")}
+          >
+            <IconClose size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* 分段导航：文件传输 / 扫码配对 */}
+      {tab !== "settings" && (
+        <div className="sd-tabs">
+          <div className="segmented" role="tablist">
             <button
               type="button"
-              onClick={() => setTab("pair")}
-              style={tab === "pair" ? segBtnActiveStyle : segBtnStyle}
+              role="tab"
+              aria-selected={tab === "transfer"}
+              className={tab === "transfer" ? "active" : ""}
+              onClick={() => setTab("transfer")}
             >
-              {hasScanDrop ? "分享加入" : "扫码配对"}
+              {t("sd.tabTransfer")}
+              {snap.records.length > 0 ? ` (${snap.records.length})` : ""}
             </button>
-          )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "pair"}
+              className={tab === "pair" ? "active" : ""}
+              onClick={() => setTab("pair")}
+            >
+              {hasScanDrop ? t("sd.tabShare") : t("sd.tabPair")}
+            </button>
+          </div>
         </div>
       )}
 
       {/* 主内容区 */}
-      <div
-        style={{
-          flex: 1,
-          padding: "10px 12px 12px",
-          display: "flex",
-          flexDirection: "column",
-          gap: 10,
-          overflowY: "auto",
-        }}
-      >
+      <main className="sd-body">
         {snap.errorText && (
-          <div
-            style={{
-              fontSize: 11,
-              color: "#fca5a5",
-              background: "rgba(127, 29, 29, 0.35)",
-              border: "1px solid rgba(239, 68, 68, 0.35)",
-              padding: "6px 8px",
-              borderRadius: 8,
-              lineHeight: 1.4,
-            }}
-          >
+          <div className="wd-status err" role="alert">
             {snap.errorText}
           </div>
         )}
 
-        {/* 模块 A：设置页 */}
+        {/* 设置页 */}
         {tab === "settings" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <label style={labelStyle}>ScanDrop 服务地址（支持粘贴 airhand://scandrop 配置码）</label>
-            <input
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://drop.example.com/"
-              style={inputStyle}
-            />
-            <label style={labelStyle}>全局快捷键</label>
-            <input
-              value={hotkeyInput}
-              onChange={(e) => setHotkeyInput(e.target.value)}
-              placeholder="Alt+Shift+Q"
-              style={inputStyle}
-            />
-            <label style={labelStyle}>临时图片保留天数（0 不清理）</label>
-            <input
-              type="number"
-              min={0}
-              value={tempDaysInput}
-              onChange={(e) => setTempDaysInput(e.target.value)}
-              style={inputStyle}
-            />
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                fontSize: 12,
-                color: "#cbd5e1",
-                padding: "6px 2px",
-                cursor: "pointer",
-              }}
-            >
-              <span>启用桌面独立传文件悬浮窗</span>
+          <div className="sd-settings">
+            <label className="sp-input-group">
+              <span className="am-label">{t("drop.urlLabel")}</span>
               <input
-                type="checkbox"
-                checked={floatEnabledInput}
-                onChange={(e) => setFloatEnabledInput(e.target.checked)}
-                style={{ accentColor: "#38bdf8" }}
+                className="sp-input mono"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder={t("drop.urlPlaceholder")}
+                spellCheck={false}
               />
             </label>
-            <button onClick={saveConfig} style={{ ...primaryBtnStyle, marginTop: 4, width: "100%", padding: "8px 12px" }}>
-              保存设置
+            <label className="sp-input-group">
+              <span className="am-label">{t("drop.hotkeyLabel")}</span>
+              <input
+                className="sp-input mono"
+                value={hotkeyInput}
+                onChange={(e) => setHotkeyInput(e.target.value)}
+                placeholder={t("drop.hotkeyPlaceholder")}
+                spellCheck={false}
+              />
+            </label>
+            <label className="sp-input-group">
+              <span className="am-label">{t("drop.tempDaysLabel")}</span>
+              <input
+                className="sp-input mono"
+                type="number"
+                min={0}
+                value={tempDaysInput}
+                onChange={(e) => setTempDaysInput(e.target.value)}
+              />
+              <span className="am-hint">{t("drop.tempDaysHint")}</span>
+            </label>
+            <label className="sd-switch-row">
+              <span>{t("drop.floatToggle")}</span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={floatEnabledInput}
+                onChange={(e) => setFloatEnabledInput(e.target.checked)}
+              />
+            </label>
+            <button type="button" className="primary-btn small" style={{ width: "100%" }} onClick={() => void saveConfig()}>
+              {t("drop.save")}
             </button>
           </div>
         )}
 
-        {/* 模块 B：独立配对 / 分享页 */}
+        {/* 配对 / 分享页 */}
         {tab === "pair" && (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, paddingTop: 4 }}>
-            {paired ? (
-              <div
-                style={{
-                  width: "100%",
-                  fontSize: 11,
-                  color: "#86efac",
-                  background: "rgba(20, 83, 45, 0.28)",
-                  border: "1px solid rgba(34, 197, 94, 0.28)",
-                  borderRadius: 8,
-                  padding: "6px 9px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  boxSizing: "border-box",
-                }}
-              >
-                <span>已有 {snap.peerCount} 台设备在线，可扫码加入更多设备</span>
-                <button style={miniBtnStyle} onClick={() => setTab("transfer")}>
-                  去传文件
-                </button>
+          <div className="sd-pair">
+            {!snap.configured ? (
+              <div className="sd-card sd-empty-pair">
+                <IconQr size={28} className="muted" />
+                <p className="muted small">{t("sd.pairUnconfigured")}</p>
+                <div className="am-btn-row" style={{ justifyContent: "center" }}>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => setTab("settings")}>
+                    {t("sd.goConfig")}
+                  </button>
+                  {hasRemote && (
+                    <button type="button" className="btn btn-sm" onClick={() => setTab("transfer")}>
+                      {t("sd.goTransfer")}
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
-              <div style={{ fontSize: 11, color: "#94a3b8", textAlign: "center" }}>
-                使用手机扫描二维码即可建立端到端加密通道
-              </div>
-            )}
+              <>
+                {paired ? (
+                  <div className="sd-banner ok">
+                    <span>{t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })}</span>
+                    <button type="button" className="chip-btn accent" onClick={() => setTab("transfer")}>
+                      {t("sd.goTransfer")}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="muted small center">{t("sd.pairHint")}</div>
+                )}
 
-            {serverShareUri && (
-              <div style={{ display: "flex", gap: 6, width: "100%" }}>
-                <button
-                  type="button"
-                  onClick={() => setPairQrKind("room")}
-                  style={pairQrKind === "room" ? miniTabActiveStyle : miniTabStyle}
-                >
-                  当前房间二维码
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPairQrKind("server")}
-                  style={pairQrKind === "server" ? miniTabActiveStyle : miniTabStyle}
-                >
-                  服务地址二维码
-                </button>
-              </div>
-            )}
+                {serverShareUri && (
+                  <div className="segmented sd-qr-switch">
+                    <button
+                      type="button"
+                      className={pairQrKind === "room" ? "active" : ""}
+                      onClick={() => setPairQrKind("room")}
+                    >
+                      {t("sd.qrRoom")}
+                    </button>
+                    <button
+                      type="button"
+                      className={pairQrKind === "server" ? "active" : ""}
+                      onClick={() => setPairQrKind("server")}
+                    >
+                      {t("sd.qrServer")}
+                    </button>
+                  </div>
+                )}
 
-            <QrSvg text={activeQrUri} />
+                <div className="sd-qr-wrap">
+                  <QrSvg text={activeQrUri} />
+                </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#94a3b8" }}>
-              {pairQrKind === "room" ? (
-                <>
-                  <span>房间号</span>
-                  <span
-                    style={{
-                      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                      color: "#e2e8f0",
-                      letterSpacing: 1.2,
-                      fontSize: 12,
+                <div className="sd-room-meta small muted">
+                  {pairQrKind === "room" ? (
+                    <>
+                      <span>{t("sd.roomId")}</span>
+                      <code className="am-code">{snap.roomId}</code>
+                    </>
+                  ) : (
+                    <span>{t("sd.serverQrHint")}</span>
+                  )}
+                </div>
+
+                <div className="sd-pair-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      if (!activeQrUri) return;
+                      void navigator.clipboard.writeText(activeQrUri).then(() => {
+                        setCopiedLink(true);
+                        window.setTimeout(() => setCopiedLink(false), 1600);
+                      });
                     }}
                   >
-                    {snap.roomId}
-                  </span>
-                </>
-              ) : (
-                <span>扫码可同步 ScanDrop 服务地址</span>
-              )}
-            </div>
-
-            <div style={{ display: "flex", gap: 8, width: "100%" }}>
-              <button
-                type="button"
-                style={{ ...secondaryBtnStyle, flex: 1 }}
-                onClick={() => {
-                  if (!activeQrUri) return;
-                  void navigator.clipboard.writeText(activeQrUri).then(() => {
-                    setCopiedLink(true);
-                    window.setTimeout(() => setCopiedLink(false), 1600);
-                  });
-                }}
-              >
-                {copiedLink ? "已复制链接" : "复制链接"}
-              </button>
-              {pairQrKind === "room" && (
-                <button
-                  type="button"
-                  style={{ ...secondaryBtnStyle, flex: 1 }}
-                  onClick={() => invoke("scandrop_refresh")}
-                >
-                  换新房间
-                </button>
-              )}
-            </div>
+                    {copiedLink ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                    <span>{copiedLink ? t("sd.copiedLink") : t("sd.copyLink")}</span>
+                  </button>
+                  {pairQrKind === "room" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={() => void invoke("scandrop_refresh")}
+                    >
+                      <IconRefresh size={13} />
+                      <span>{t("sd.newRoom")}</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
 
-        {/* 模块 C：独立文件传输页（已配对或已建立远控连接时不显示配对码，支持任意文件、图片、文本与剪贴板） */}
+        {/* 文件传输页 */}
         {tab === "transfer" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="sd-transfer">
             {hasRemote && !hasScanDrop && (
-              <div
-                style={{
-                  fontSize: 11,
-                  color: "#86efac",
-                  background: "rgba(20, 83, 45, 0.28)",
-                  border: "1px solid rgba(34, 197, 94, 0.28)",
-                  borderRadius: 8,
-                  padding: "6px 9px",
-                  lineHeight: 1.4,
-                }}
-              >
-                已通过远控直连 {snap.remotePeerName || "设备"}，拖入文件或发文字将直接传到对方平板/手机
+              <div className="sd-banner ok">
+                <span>{t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })}</span>
               </div>
             )}
             {!paired && (
-              <div
-                style={{
-                  fontSize: 11,
-                  color: "#cbd5e1",
-                  background: "rgba(30, 41, 59, 0.55)",
-                  border: "1px solid rgba(148, 163, 184, 0.14)",
-                  borderRadius: 8,
-                  padding: "7px 9px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <span>暂无已连接设备（可远控连接或扫码）</span>
-                {snap.configured && (
-                  <button style={primaryBtnStyle} onClick={() => setTab("pair")}>
-                    去扫码配对
-                  </button>
-                )}
+              <div className="sd-banner info">
+                <span>{t("sd.noPeerBanner")}</span>
+                <button
+                  type="button"
+                  className="chip-btn accent"
+                  onClick={() => setTab(snap.configured ? "pair" : "settings")}
+                >
+                  {snap.configured ? t("sd.goPair") : t("sd.goConfig")}
+                </button>
               </div>
             )}
 
-            {/* 拖拽 / 选择任意文件与图片 */}
+            {/* 拖拽 / 选择文件区 */}
             <div
+              className={`sd-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
+              role="button"
+              tabIndex={paired ? 0 : -1}
               onClick={() => paired && fileInputRef.current?.click()}
-              style={{
-                border: dragActive ? "1.5px dashed #38bdf8" : "1.5px dashed rgba(148, 163, 184, 0.25)",
-                background: dragActive ? "rgba(56, 189, 248, 0.1)" : "rgba(15, 23, 42, 0.65)",
-                borderRadius: 10,
-                padding: "14px 10px",
-                textAlign: "center",
-                cursor: paired ? "pointer" : "default",
-                opacity: paired ? 1 : 0.6,
-              }}
+              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && paired && fileInputRef.current?.click()}
             >
-              <div style={{ fontSize: 12, fontWeight: 500, color: "#e2e8f0" }}>
-                拖拽任意文件 / 图片到这里，或点击选择
+              <div className="sd-dropzone-icon">
+                <IconDrop size={20} />
               </div>
-              <div style={{ fontSize: 11, color: "#64748b", marginTop: 3 }}>
-                支持文档、压缩包、音视频、图片等所有格式
-              </div>
+              <div className="sd-dropzone-title">{t("sd.dropTitle")}</div>
+              <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -680,191 +584,127 @@ export function ScanDropWindow() {
             </div>
 
             {/* 发送文本 */}
-            <div style={{ display: "flex", gap: 6 }}>
+            <div className="sd-text-row">
               <input
+                className="sp-input"
                 value={textDraft}
                 onChange={(e) => setTextDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && paired) void sendText();
                 }}
-                placeholder="输入文字或链接直接发送…"
+                placeholder={t("sd.textPlaceholder")}
                 disabled={!paired}
-                style={{ ...inputStyle, flex: 1, minWidth: 0, userSelect: "text" }}
               />
               <button
                 type="button"
+                className="btn btn-sm btn-primary"
                 disabled={!paired || !textDraft.trim()}
                 onClick={() => void sendText()}
-                style={{
-                  ...primaryBtnStyle,
-                  opacity: !paired || !textDraft.trim() ? 0.38 : 1,
-                }}
               >
-                发送
+                {t("sd.send")}
               </button>
             </div>
 
-            {/* 剪贴板同步条（保留原有文字/图片剪贴板同步能力） */}
-            <div
-              style={{
-                background: "rgba(30, 41, 59, 0.5)",
-                border: "1px solid rgba(148, 163, 184, 0.12)",
-                borderRadius: 10,
-                padding: "8px 10px",
-                display: "flex",
-                flexDirection: "column",
-                gap: 7,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                <div
-                  style={{
-                    fontSize: 11,
-                    color: "#94a3b8",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    flex: 1,
-                  }}
-                  title={snap.clipPreview.summary}
-                >
-                  剪贴板：<span style={{ color: "#e2e8f0" }}>{snap.clipPreview.summary}</span>
+            {/* 剪贴板同步条 */}
+            <div className="sd-card sd-clip">
+              <div className="sd-clip-top">
+                <div className="sd-clip-preview ellipsis" title={snap.clipPreview.summary}>
+                  <span className="muted">{t("sd.clipboard")}：</span>
+                  <span>{snap.clipPreview.summary}</span>
                 </div>
                 <button
                   type="button"
-                  style={miniBtnStyle}
-                  onClick={() => invoke("scandrop_refresh_clipboard")}
-                  title="刷新剪贴板"
+                  className="icon-btn"
+                  style={{ width: 24, height: 24 }}
+                  onClick={() => void invoke("scandrop_refresh_clipboard")}
+                  title={t("sd.clipRefresh")}
+                  aria-label={t("sd.clipRefresh")}
                 >
-                  ↻
+                  <IconRefresh size={13} />
                 </button>
               </div>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <label
-                  style={{
-                    fontSize: 11,
-                    color: "#94a3b8",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 5,
-                    cursor: "pointer",
-                  }}
-                >
+              <div className="sd-clip-bottom">
+                <label className="wd-check small">
                   <input
                     type="checkbox"
                     checked={snap.autoSendOnJoin}
-                    onChange={(e) => invoke("scandrop_set_auto_send", { on: e.target.checked })}
-                    style={{ margin: 0, accentColor: "#38bdf8" }}
+                    onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
                   />
-                  扫码自动发剪贴板
+                  <span className="muted">{t("sd.autoSendClip")}</span>
                 </label>
                 <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
                   disabled={snap.clipPreview.kind === "none" || !paired}
-                  onClick={sendClipboard}
-                  style={{
-                    ...primaryBtnStyle,
-                    opacity: snap.clipPreview.kind === "none" || !paired ? 0.38 : 1,
-                    cursor: snap.clipPreview.kind === "none" || !paired ? "default" : "pointer",
-                  }}
+                  onClick={() => void sendClipboard()}
                 >
-                  发剪贴板
+                  {t("sd.sendClip")}
                 </button>
               </div>
             </div>
 
-            {busyMsg && <div style={{ fontSize: 11, color: "#7dd3fc", textAlign: "center" }}>{busyMsg}</div>}
+            {busyMsg && <div className="sd-toast">{busyMsg}</div>}
 
-            {/* 传输记录（支持单条删除与一键清理记录） */}
+            {/* 传输记录 */}
             {snap.records.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 2px" }}>
-                  <span style={{ fontSize: 11, color: "#64748b" }}>最近传输 ({snap.records.length})</span>
-                  <button
-                    type="button"
-                    style={{ ...miniBtnStyle, color: "#fca5a5" }}
-                    onClick={() => void clearRecords()}
-                  >
-                    清理记录
+              <div className="sd-records">
+                <div className="sd-records-head">
+                  <span className="muted small">{t("sd.recent", { count: snap.records.length })}</span>
+                  <button type="button" className="text-btn sd-clear-btn" onClick={() => void clearRecords()}>
+                    {t("sd.clearRecords")}
                   </button>
                 </div>
                 {snap.records.map((rec) => (
-                  <div
-                    key={rec.id}
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                      padding: "7px 9px",
-                      borderRadius: 8,
-                      background: rec.dangerous ? "rgba(127, 29, 29, 0.25)" : "rgba(30, 41, 59, 0.45)",
-                      border: rec.dangerous
-                        ? "1px solid rgba(239, 68, 68, 0.45)"
-                        : "1px solid rgba(148, 163, 184, 0.1)",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: "1px 5px",
-                          borderRadius: 4,
-                          background: rec.outgoing ? "rgba(37, 99, 235, 0.3)" : "rgba(22, 163, 74, 0.28)",
-                          color: rec.outgoing ? "#93c5fd" : "#86efac",
-                          flexShrink: 0,
-                        }}
-                      >
-                        {rec.outgoing ? "发" : "收"}
+                  <div key={rec.id} className={`sd-rec ${rec.dangerous ? "danger" : ""}`}>
+                    <div className="sd-rec-top">
+                      <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
+                        {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
                       </span>
-                      <div
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 500,
-                          color: rec.dangerous ? "#fca5a5" : "#f1f5f9",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          flex: 1,
-                        }}
-                      >
-                        {rec.title}
-                      </div>
+                      <span className="sd-rec-title ellipsis">{rec.title}</span>
                       <button
                         type="button"
-                        style={{ ...iconBtnStyle, width: 20, height: 20, fontSize: 12 }}
-                        title="移除记录"
-                        onClick={() => invoke("scandrop_remove_record", { id: rec.id })}
+                        className="icon-btn"
+                        style={{ width: 20, height: 20 }}
+                        title={t("sd.removeRecord")}
+                        onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
                       >
-                        ×
+                        <IconClose size={11} />
                       </button>
                     </div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        color: rec.dangerous ? "#fecaca" : "#94a3b8",
-                        wordBreak: "break-all",
-                      }}
-                    >
-                      {rec.preview}
-                    </div>
-                    <div style={{ display: "flex", gap: 6, marginTop: 1 }}>
+                    <div className="sd-rec-preview">{rec.preview}</div>
+                    <div className="sd-rec-actions">
                       {rec.url && (
-                        <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_url", { url: rec.url })}>
-                          打开链接
+                        <button
+                          type="button"
+                          className="chip-btn"
+                          onClick={() => void invoke("scandrop_open_url", { url: rec.url })}
+                        >
+                          <IconExternal size={11} />
+                          <span>{t("sd.openUrl")}</span>
                         </button>
                       )}
                       {rec.path && !rec.dangerous && (
-                        <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_file", { path: rec.path })}>
-                          打开文件
+                        <button
+                          type="button"
+                          className="chip-btn"
+                          onClick={() => void invoke("scandrop_open_file", { path: rec.path })}
+                        >
+                          <span>{t("sd.openFile")}</span>
                         </button>
                       )}
                       {rec.path && (
-                        <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_folder", { path: rec.path })}>
-                          打开目录
+                        <button
+                          type="button"
+                          className="chip-btn"
+                          onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
+                        >
+                          <span>{t("sd.openFolder")}</span>
                         </button>
                       )}
                       {!rec.dangerous && (
-                        <button style={miniBtnStyle} onClick={() => invoke("scandrop_copy_record", { id: rec.id })}>
-                          复制
+                        <button type="button" className="chip-btn" onClick={() => void copyRecord(rec.id)}>
+                          <IconCopy size={11} />
+                          <span>{t("sd.copy")}</span>
                         </button>
                       )}
                     </div>
@@ -874,107 +714,7 @@ export function ScanDropWindow() {
             )}
           </div>
         )}
-      </div>
+      </main>
     </div>
   );
 }
-
-const labelStyle: React.CSSProperties = {
-  fontSize: 11,
-  color: "#94a3b8",
-};
-
-const inputStyle: React.CSSProperties = {
-  background: "#111827",
-  color: "#f8fafc",
-  border: "1px solid rgba(148, 163, 184, 0.2)",
-  borderRadius: 7,
-  padding: "6px 9px",
-  fontSize: 12,
-  outline: "none",
-};
-
-const iconBtnStyle: React.CSSProperties = {
-  background: "transparent",
-  color: "#94a3b8",
-  border: "none",
-  borderRadius: 6,
-  width: 26,
-  height: 26,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  fontSize: 14,
-  lineHeight: 1,
-  cursor: "pointer",
-};
-
-const segBtnStyle: React.CSSProperties = {
-  flex: 1,
-  background: "rgba(30, 41, 59, 0.45)",
-  color: "#94a3b8",
-  border: "1px solid rgba(148, 163, 184, 0.12)",
-  borderRadius: 8,
-  padding: "6px 8px",
-  fontSize: 12,
-  fontWeight: 500,
-  cursor: "pointer",
-};
-
-const segBtnActiveStyle: React.CSSProperties = {
-  ...segBtnStyle,
-  background: "rgba(37, 99, 235, 0.22)",
-  color: "#e0f2fe",
-  border: "1px solid rgba(56, 189, 248, 0.45)",
-};
-
-const miniTabStyle: React.CSSProperties = {
-  flex: 1,
-  background: "rgba(30, 41, 59, 0.4)",
-  color: "#94a3b8",
-  border: "1px solid rgba(148, 163, 184, 0.12)",
-  borderRadius: 6,
-  padding: "4px 6px",
-  fontSize: 11,
-  cursor: "pointer",
-};
-
-const miniTabActiveStyle: React.CSSProperties = {
-  ...miniTabStyle,
-  background: "rgba(56, 189, 248, 0.18)",
-  color: "#7dd3fc",
-  border: "1px solid rgba(56, 189, 248, 0.4)",
-};
-
-const primaryBtnStyle: React.CSSProperties = {
-  background: "#2563eb",
-  color: "#fff",
-  border: "none",
-  borderRadius: 6,
-  padding: "5px 12px",
-  fontSize: 11,
-  fontWeight: 500,
-  cursor: "pointer",
-  flexShrink: 0,
-};
-
-const secondaryBtnStyle: React.CSSProperties = {
-  background: "rgba(51, 65, 85, 0.65)",
-  color: "#e2e8f0",
-  border: "1px solid rgba(148, 163, 184, 0.16)",
-  borderRadius: 7,
-  padding: "6px 10px",
-  fontSize: 11,
-  fontWeight: 500,
-  cursor: "pointer",
-};
-
-const miniBtnStyle: React.CSSProperties = {
-  background: "rgba(51, 65, 85, 0.7)",
-  color: "#e2e8f0",
-  border: "none",
-  borderRadius: 5,
-  padding: "2px 8px",
-  fontSize: 11,
-  cursor: "pointer",
-};
