@@ -3,12 +3,19 @@
 //! 优先让系统把混音格式自动转换为 48 kHz 立体声 float（Windows 10 起支持）；
 //! 不支持时按设备混音格式采集，自己做声道下混与线性重采样。
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use std::mem::ManuallyDrop;
+use std::sync::{Arc, Condvar, Mutex};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    IAgileObject,
 };
-use windows::core::GUID;
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Variant::VT_BLOB;
+use windows::core::{GUID, Interface, implement};
 
 use std::time::{Duration, Instant};
 
@@ -23,17 +30,189 @@ const SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa0
 const SPEAKER_FRONT_LEFT: u32 = 0x1;
 const SPEAKER_FRONT_RIGHT: u32 = 0x2;
 
+/// 静音被控端本机默认扬声器，并在 Drop 时无条件恢复原始静音状态。
+struct HostMuteGuard {
+    volume: IAudioEndpointVolume,
+    prev_muted: bool,
+}
+
+impl HostMuteGuard {
+    unsafe fn mute_device(device: &IMMDevice) -> Result<Self> {
+        let volume: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None)? };
+        let prev_muted = unsafe { volume.GetMute()?.as_bool() };
+        if !prev_muted {
+            unsafe { volume.SetMute(true, std::ptr::null())? };
+        }
+        Ok(Self { volume, prev_muted })
+    }
+}
+
+impl Drop for HostMuteGuard {
+    fn drop(&mut self) {
+        if !self.prev_muted {
+            unsafe {
+                let _ = self.volume.SetMute(false, std::ptr::null());
+            }
+        }
+    }
+}
+
+#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+struct ProcessLoopbackHandler {
+    done: Arc<(Mutex<Option<windows::core::Result<IAudioClient>>>, Condvar)>,
+}
+
+impl windows::Win32::System::Com::IAgileObject_Impl for ProcessLoopbackHandler_Impl {}
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for ProcessLoopbackHandler_Impl {
+    fn ActivateCompleted(
+        &self,
+        activateoperation: windows_core::Ref<'_, IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows_core::Result<()> {
+        let result = (|| -> windows::core::Result<IAudioClient> {
+            let op = activateoperation
+                .as_ref()
+                .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+            let mut hr = windows::core::HRESULT(0);
+            let mut iface = None;
+            unsafe { op.GetActivateResult(&mut hr, &mut iface)? };
+            hr.ok()?;
+            let unk = iface
+                .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_NOINTERFACE))?;
+            unk.cast::<IAudioClient>()
+        })();
+        let (lock, cv) = &*self.done;
+        *lock.lock().unwrap() = Some(result);
+        cv.notify_all();
+        Ok(())
+    }
+}
+
+/// Windows 10 2004+ 进程树环回：在硬件端点主静音（IAudioEndpointVolume）之前采集除本进程外的所有系统音频，
+/// 从而支持“被控端本机静音、仅控制端播放声音”，且无需任何虚拟声卡驱动。
+unsafe fn activate_process_loopback() -> Result<IAudioClient> {
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: unsafe { GetCurrentProcessId() },
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+    let mut raw: PROPVARIANT_0_0 = unsafe { std::mem::zeroed() };
+    raw.vt = VT_BLOB;
+    raw.Anonymous.blob = BLOB {
+        cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+        pBlobData: (&mut params as *mut AUDIOCLIENT_ACTIVATION_PARAMS).cast::<u8>(),
+    };
+    // 借用栈上 params：必须用 ManuallyDrop 避免 Drop 调用 PropVariantClear 误释放栈内存
+    let prop = ManuallyDrop::new(PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: ManuallyDrop::new(raw),
+        },
+    });
+    let done = Arc::new((Mutex::new(None), Condvar::new()));
+    let handler: IActivateAudioInterfaceCompletionHandler = ProcessLoopbackHandler {
+        done: done.clone(),
+    }
+    .into();
+    let _op = unsafe {
+        ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some(&*prop as *const PROPVARIANT),
+            &handler,
+        )
+        .context("ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK) failed")?
+    };
+    let (lock, cv) = &*done;
+    let mut guard = lock.lock().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while guard.is_none() {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            bail!("timed out waiting for WASAPI process loopback activation");
+        };
+        let (g, res) = cv.wait_timeout(guard, left).unwrap();
+        guard = g;
+        if res.timed_out() && guard.is_none() {
+            bail!("timed out waiting for WASAPI process loopback activation");
+        }
+    }
+    guard
+        .take()
+        .ok_or_else(|| anyhow!("process loopback activation produced no result"))?
+        .context("WASAPI process loopback activation failed")
+}
+
 pub struct Loopback {
     enumerator: IMMDeviceEnumerator,
     device_id: String,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     conv: Converter,
+    _mute_guard: Option<HostMuteGuard>,
 }
 
 impl Loopback {
+    #[allow(dead_code)]
     pub fn open() -> Result<Self> {
+        Self::open_with_mute(false)
+    }
+
+    pub fn open_with_mute(mute_host: bool) -> Result<Self> {
+        if mute_host {
+            match Self::open_process_loopback_muted() {
+                Ok(cap) => return Ok(cap),
+                Err(e) => {
+                    tracing::warn!(
+                        "process loopback unavailable ({e:#}); falling back to standard loopback without muting host speakers"
+                    );
+                }
+            }
+        }
         Self::open_with(true)
+    }
+
+    fn open_process_loopback_muted() -> Result<Self> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .context("can't create MMDeviceEnumerator")?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .context("no default audio output device")?;
+            let device_id = device_id(&device)?;
+
+            let client = activate_process_loopback()?;
+            let want = float_stereo(AUDIO_SAMPLE_RATE);
+            let want_ptr = (&raw const want).cast::<WAVEFORMATEX>();
+            let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+                | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_HNS, 0, want_ptr, None)
+                .context("can't initialize process loopback audio capture")?;
+            let capture: IAudioCaptureClient = client.GetService()?;
+            client.Start()?;
+            let mute_guard = HostMuteGuard::mute_device(&device)
+                .context("can't mute default audio output device")?;
+            tracing::info!(
+                rate = AUDIO_SAMPLE_RATE,
+                channels = 2,
+                muted_host = true,
+                "audio capture opened via process loopback (host speakers muted)"
+            );
+            Ok(Self {
+                enumerator,
+                device_id,
+                client,
+                capture,
+                conv: Converter::new(Format::native()),
+                _mute_guard: Some(mute_guard),
+            })
+        }
     }
 
     /// `auto_convert=false` 时直接按设备混音格式采集（测试兜底路径用）。
@@ -106,6 +285,7 @@ impl Loopback {
                 client,
                 capture,
                 conv,
+                _mute_guard: None,
             })
         }
     }

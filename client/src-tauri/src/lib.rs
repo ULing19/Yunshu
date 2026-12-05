@@ -42,6 +42,7 @@ mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
+mod webdav;
 #[cfg(windows)]
 mod winsvc;
 
@@ -740,10 +741,15 @@ async fn devices_save(
     state: tauri::State<'_, AppState>,
     devices: Vec<devices::Device>,
 ) -> Result<(), Problem> {
-    let list = tauri::async_runtime::spawn_blocking(move || devices::for_file(devices))
-        .await
-        .map_err(Problem::failed)?
-        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    let incoming = devices.clone();
+    let list = tauri::async_runtime::spawn_blocking(move || {
+        let prev = devices::load();
+        webdav::note_devices_diff(&prev, &incoming);
+        devices::for_file(devices)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
     // Windows 安装版：配置文件在安装目录里，由服务里的被控端维护（托盘没有写权限），经命名管道交给它写
     #[cfg(windows)]
     if state.service_mode {
@@ -888,6 +894,162 @@ async fn switch_to_host(app: AppHandle) -> Result<(), Problem> {
     let a = app.clone();
     app.run_on_main_thread(move || set_mode(&a, Mode::Host))
         .map_err(Problem::failed)
+}
+
+fn current_host_code_str(state: &AppState) -> Option<String> {
+    let st = state.hub.borrow();
+    st.host.code.map(|c| format!("{c:06}"))
+}
+
+#[tauri::command]
+async fn webdav_load_config() -> webdav::WebDavConfig {
+    tauri::async_runtime::spawn_blocking(webdav::load_config)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn webdav_save_config(mut config: webdav::WebDavConfig) -> Result<webdav::WebDavConfig, Problem> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let existing = webdav::load_config();
+        if config.profile_id.trim().is_empty() {
+            config.profile_id = existing.profile_id;
+        }
+        if config.deleted_devices.is_empty() {
+            config.deleted_devices = existing.deleted_devices;
+        }
+        webdav::save_config(&config)?;
+        Ok::<_, anyhow::Error>(webdav::load_config())
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn webdav_test(config: webdav::WebDavConfig) -> Result<Vec<webdav::RemoteProfileSummary>, Problem> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = config;
+        if cfg.profile_id.trim().is_empty() {
+            cfg.profile_id = webdav::load_config().profile_id;
+        }
+        webdav::test_connection(&cfg)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn webdav_backup(
+    state: tauri::State<'_, AppState>,
+    frontend: webdav::FrontendPrefs,
+) -> Result<webdav::SyncActionResult, Problem> {
+    let host_code = current_host_code_str(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = webdav::load_config();
+        let local_devices = devices::load();
+        let res = webdav::backup_now(&cfg, &local_devices, host_code, &frontend)?;
+        cfg.last_sync_at = res.synced_at;
+        cfg.last_sync_status = "ok".into();
+        let _ = webdav::save_config(&cfg);
+        Ok::<_, anyhow::Error>(res)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+async fn apply_webdav_result(
+    app: &AppHandle,
+    state: &tauri::State<'_, AppState>,
+    res: &webdav::SyncActionResult,
+) {
+    if let Some(devs) = &res.applied_devices {
+        let _ = devices_save(state.clone(), devs.clone()).await;
+    }
+    if let Some(srv) = &res.applied_server {
+        if !srv.server.trim().is_empty() {
+            let _ = save_server(state.clone(), srv.server.clone(), srv.fingerprint.clone()).await;
+        }
+    }
+    if let Some(desk) = res.applied_desktop.as_ref().and_then(|v| v.as_object()) {
+        if let Some(lang_str) = desk.get("language").and_then(|v| v.as_str()) {
+            let lang = match lang_str {
+                "en" => Some(Lang::En),
+                "zh" => Some(Lang::Zh),
+                _ => None,
+            };
+            if let Some(l) = lang {
+                set_lang(app, l);
+            }
+        }
+        if let Some(lock_on_end) = desk.get("lockOnEnd").and_then(|v| v.as_bool()) {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_lock_on_end(&state.hub, lock_on_end);
+            }
+        }
+        if let Some(prevent_sleep) = desk.get("preventSleep").and_then(|v| v.as_bool()) {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_prevent_sleep(&state.hub, prevent_sleep);
+            }
+        }
+        let chan = desk
+            .get("updateChannel")
+            .and_then(|v| serde_json::from_value::<update::Channel>(v.clone()).ok());
+        let auto_check = desk.get("checkUpdates").and_then(|v| v.as_bool());
+        if chan.is_some() || auto_check.is_some() {
+            set_update_prefs(app, chan, auto_check);
+        }
+    }
+}
+
+#[tauri::command]
+async fn webdav_restore(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    selection: webdav::SyncSelection,
+    frontend: webdav::FrontendPrefs,
+) -> Result<webdav::SyncActionResult, Problem> {
+    let host_code = current_host_code_str(&state);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = webdav::load_config();
+        let local_devices = devices::load();
+        let res = webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, false)?;
+        cfg.last_sync_at = res.synced_at;
+        cfg.last_sync_status = "ok".into();
+        let _ = webdav::save_config(&cfg);
+        Ok::<_, anyhow::Error>(res)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    apply_webdav_result(&app, &state, &res).await;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn webdav_sync(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    selection: webdav::SyncSelection,
+    frontend: webdav::FrontendPrefs,
+) -> Result<webdav::SyncActionResult, Problem> {
+    let host_code = current_host_code_str(&state);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = webdav::load_config();
+        let local_devices = devices::load();
+        let res = webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, true)?;
+        cfg.last_sync_at = res.synced_at;
+        cfg.last_sync_status = "ok".into();
+        let _ = webdav::save_config(&cfg);
+        Ok::<_, anyhow::Error>(res)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    apply_webdav_result(&app, &state, &res).await;
+    Ok(res)
 }
 
 // ───────────────────────────── 入口 ─────────────────────────────
@@ -1045,6 +1207,12 @@ pub fn run() {
             scandrop_p2p_state,
             scandrop_p2p_text,
             scandrop_p2p_binary,
+            webdav_load_config,
+            webdav_save_config,
+            webdav_test,
+            webdav_backup,
+            webdav_restore,
+            webdav_sync,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

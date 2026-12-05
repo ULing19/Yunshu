@@ -192,6 +192,10 @@ impl Loopback {
         Ok(me)
     }
 
+    pub fn open_with_mute(_mute_host: bool) -> Result<Self> {
+        Self::open()
+    }
+
     /// 读出当前已采集的全部数据（48 kHz 立体声交错 float），追加到 `out`。没有数据时立即返回。
     ///
     /// 返回追加的第一个采样的采集时间（按流的延迟推算；服务器还没给出时序信息时为 `None`）。

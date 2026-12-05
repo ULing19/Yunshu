@@ -259,6 +259,8 @@ export interface ConnectOptions {
   view?: StreamView[];
   /** 开始时要不要防窥模式：重连时带上现在的开关，对方的屏幕不会在重连的间隙里露出来；不带是不要 */
   privacy?: boolean;
+  /** 开始时是否静音被控端本机扬声器（仅在控制端播放） */
+  muteHostAudio?: boolean;
 }
 
 /**
@@ -387,6 +389,8 @@ export type SessionEvent =
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
   | { type: "fileError"; name: string; error: FileError }
+  /** 被控端文本输入框焦点变化（移动端控制电脑时自动弹出/收起软键盘） */
+  | { type: "textInputFocus"; active: boolean }
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -420,6 +424,8 @@ export type Command =
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
+  /** 开启 / 关闭被控端本机扬声器静音（仅控制端播放声音） */
+  | { cmd: "muteHostAudio"; sid: number; muted: boolean }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
@@ -433,6 +439,76 @@ export type Command =
   /** 收到了第 seq 帧画面（累积确认；控制台的 Worker 收到画面时自己发，走二进制，见 ack.ts） */
   | { cmd: "ack"; sid: number; seq: number; stream?: number }
   | { cmd: "disconnect"; sid: number };
+
+/** WebDAV 本地连接配置与同步偏好（与 Rust 端 webdav::WebDavConfig 对应） */
+export interface WebDavConfig {
+  url: string;
+  username: string;
+  password: string;
+  remoteFile: string;
+  profileId: string;
+  autoSync: boolean;
+  syncDevices: boolean;
+  syncServer: boolean;
+  syncSettings: boolean;
+  sourceProfile: string;
+  lastSyncAt: number;
+  lastSyncStatus: string;
+  deletedDevices: Record<string, number>;
+}
+
+/** 单次 WebDAV 恢复/同步的勾选范围 */
+export interface SyncSelection {
+  sourceProfile: string;
+  syncDevices: boolean;
+  syncServer: boolean;
+  syncSettings: boolean;
+}
+
+/** 远端 WebDAV 文档中记录的一台设备档案摘要 */
+export interface RemoteProfileSummary {
+  profileId: string;
+  deviceName: string;
+  platform: string;
+  hostCode?: string | null;
+  deviceCount: number;
+  updatedAt: number;
+  isSelf: boolean;
+}
+
+export interface ServerProfile {
+  server: string;
+  fingerprint: string;
+  trustedServer: string;
+  trustedFp: string;
+}
+
+/** 桌面前端 localStorage 偏好快照（供 WebDAV 跨端复用） */
+export interface FrontendPrefs {
+  shared?: Record<string, unknown> | null;
+  desktop?: Record<string, unknown> | null;
+}
+
+export interface SyncActionResult {
+  ok: boolean;
+  message: string;
+  syncedAt: number;
+  profiles: RemoteProfileSummary[];
+  appliedDevices?: SavedDevice[] | null;
+  appliedServer?: ServerProfile | null;
+  appliedShared?: Record<string, unknown> | null;
+  appliedDesktop?: Record<string, unknown> | null;
+}
+
+/** 桌面版 WebDAV 云同步 API（由 Rust webdav.rs 实现） */
+export interface WebDavApi {
+  loadConfig(): Promise<WebDavConfig>;
+  saveConfig(config: WebDavConfig): Promise<WebDavConfig>;
+  test(config: WebDavConfig): Promise<RemoteProfileSummary[]>;
+  backup(frontend: FrontendPrefs): Promise<SyncActionResult>;
+  restore(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
+  sync(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
+}
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
@@ -523,6 +599,8 @@ export interface Backend {
   readonly onOpenServerPanel?: (cb: () => void) => () => void;
   /** 读取并消费打开控制台前是否从托盘请求了展开服务器编辑面板 */
   readonly takeOpenServerPanel?: () => Promise<boolean>;
+  /** WebDAV 多设备配置复用与同步（只有桌面版） */
+  readonly webdav?: WebDavApi;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

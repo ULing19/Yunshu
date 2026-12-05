@@ -79,6 +79,7 @@ impl Place {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::LockState { .. }
+            | HostMsg::TextInputFocus { .. }
             | HostMsg::Files(_) => queued(None),
         }
     }

@@ -238,6 +238,12 @@ pub enum HostMsg {
         #[n(0)]
         locked: bool,
     },
+    /// 被控端文本输入框焦点状态（供手机/平板端在点击电脑输入框时自动弹出软键盘）
+    #[n(17)]
+    TextInputFocus {
+        #[n(0)]
+        active: bool,
+    },
 }
 
 /// 被控端每秒回报一次的采集、编码、码率与物理网卡状态。
@@ -343,7 +349,8 @@ impl HostMsg {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Stats(_)
-            | HostMsg::LockState { .. } => SessionLane::Control,
+            | HostMsg::LockState { .. }
+            | HostMsg::TextInputFocus { .. } => SessionLane::Control,
         }
     }
 }
@@ -830,6 +837,12 @@ pub enum ControllerMsg {
     /// 控制端请求被控端在桌面弹出双向 ScanDrop 浮窗（若锁屏或无托盘则静默忽略）
     #[n(16)]
     OpenScanDrop,
+    /// 控制端请求静音 / 取消静音被控端本机扬声器（仅在控制端播放声音）
+    #[n(17)]
+    MuteHostAudio {
+        #[n(0)]
+        muted: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -849,7 +862,8 @@ impl ControllerMsg {
             | Self::Privacy { .. }
             | Self::DisplayPref(_)
             | Self::Unlock { .. }
-            | Self::OpenScanDrop => SessionLane::Control,
+            | Self::OpenScanDrop
+            | Self::MuteHostAudio { .. } => SessionLane::Control,
         }
     }
 }

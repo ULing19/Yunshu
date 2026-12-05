@@ -121,6 +121,7 @@ class RemoteSession(
     val frameReady: StateFlow<Boolean> = _frameReady.asStateFlow()
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(app.settings.value.audio)
+    val muteHostAudioOn = MutableStateFlow(app.settings.value.muteHostAudio)
     val avSyncOn = MutableStateFlow(app.settings.value.avSync)
 
     /** 锁定鼠标：鼠标一直只发移动了多少、不发位置（被控端隐藏光标时会自动这样，这是手动打开的） */
@@ -176,6 +177,11 @@ class RemoteSession(
 
     /** 被控端复制了文本（已经写进本机剪贴板），界面提示一下 */
     val clipboardIn: SharedFlow<String> = _clipboard.asSharedFlow()
+
+    private val _textInputFocus = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
+
+    /** 被控端点击了可编辑输入框 / 离开了输入框（供手机/平板端自动弹出或收起软键盘） */
+    val textInputFocus: SharedFlow<Boolean> = _textInputFocus.asSharedFlow()
 
     /** 对方的平台：连上之后以对方报告的为准，之前按系统名称猜 */
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
@@ -331,7 +337,17 @@ class RemoteSession(
                 _connectStage.value = ConnectStage.CONNECTING
                 // 按协商的画质与本机显示参数建编码器/虚拟屏，避免声音采集与首帧争用资源，并让第 1 帧直接按最终分辨率出帧。
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, false, privacyWanted, currentDisplayPrefJson())
+                val cmd = Commands.connect(
+                    code,
+                    resume,
+                    settings,
+                    hostKey,
+                    pairing,
+                    false,
+                    privacyWanted,
+                    currentDisplayPrefJson(),
+                    !viewOnly && muteHostAudioOn.value,
+                )
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -713,6 +729,9 @@ class RemoteSession(
                     maybeAutoUnlock()
                 }
             }
+            "textInputFocus" -> {
+                _textInputFocus.tryEmit(e.optBoolean("active"))
+            }
             "directDiag" -> directDiag.value = DirectDiag(
                 round = e.optInt("round"),
                 stage = e.optString("stage"),
@@ -1015,6 +1034,16 @@ class RemoteSession(
     fun setAudio(on: Boolean) {
         audioOn.value = on
         if (on) scheduleAudio() else stopAudio()
+    }
+
+    /** 静音/恢复被控端本机扬声器（仅控制端播放），记住偏好并实时下发给被控端 */
+    fun setMuteHostAudio(muted: Boolean) {
+        if (viewOnly) return
+        muteHostAudioOn.value = muted
+        app.updateSettings { it.copy(muteHostAudio = muted) }
+        scope.launch(Dispatchers.IO) {
+            command { Commands.muteHostAudio(it, muted) }
+        }
     }
 
     /**

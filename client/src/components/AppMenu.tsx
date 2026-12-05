@@ -5,12 +5,37 @@
 //
 // 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
-import { api, toProblem, type UpdateChannel, type UpdateStatus } from "../lib/api";
-import { focusActive, requestToHost } from "../lib/actions";
+import {
+  api,
+  toProblem,
+  type RemoteProfileSummary,
+  type SyncSelection,
+  type UpdateChannel,
+  type UpdateStatus,
+  type WebDavConfig,
+} from "../lib/api";
+import { applyWebDavSyncResult, focusActive, requestToHost } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
-import { serverStatus, store, useStore } from "../lib/store";
-import { IconCheck, IconChevron, IconCopy, IconKeyboard, IconRefresh, IconServer, IconSettings, IconSwap, IconWarn } from "./Icons";
+import { exportFrontendPrefs, serverStatus, store, useStore } from "../lib/store";
+import {
+  IconCheck,
+  IconChevron,
+  IconCloud,
+  IconCloudDownload,
+  IconCloudUpload,
+  IconCopy,
+  IconFileText,
+  IconGlobe,
+  IconKeyboard,
+  IconMonitor,
+  IconRefresh,
+  IconServer,
+  IconSettings,
+  IconSparkle,
+  IconSwap,
+  IconWarn,
+} from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
 
@@ -55,6 +80,7 @@ function AppMenu({ onClose }: { onClose: () => void }) {
   const app = useStore((s) => s.app);
   const web = api.kind === "web";
   const [keys, setKeys] = useState(false);
+  const [cloud, setCloud] = useState(false);
 
   return (
     <Popover className="app-menu" onClose={onClose}>
@@ -68,20 +94,29 @@ function AppMenu({ onClose }: { onClose: () => void }) {
 
       <div className="am-group">
         <div className="am-row">
-          <span className="am-label">{t("menu.name")}</span>
+          <span className="am-label am-label-icon">
+            <IconMonitor size={14} />
+            {t("menu.name")}
+          </span>
           <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>
             {app?.hostname || t("common.thisComputer")}
           </span>
         </div>
         <div className="am-row">
-          <span className="am-label">{t("menu.language")}</span>
+          <span className="am-label am-label-icon">
+            <IconGlobe size={14} />
+            {t("menu.language")}
+          </span>
           <LangSwitch />
         </div>
         {/* 设置、本机的控制码、我的设备都在这个文件里 */}
         {app?.configPath && (
           <div className="am-row am-stack" title={t("menu.configHint")}>
             <div className="am-row-line">
-              <span className="am-label">{t("menu.config")}</span>
+              <span className="am-label am-label-icon">
+                <IconFileText size={14} />
+                {t("menu.config")}
+              </span>
               <CopyButton text={app.configPath} />
             </div>
             <div className="am-path">{breakablePath(app.configPath)}</div>
@@ -94,6 +129,25 @@ function AppMenu({ onClose }: { onClose: () => void }) {
       {/* 网页版没有被控端模式，浏览器也会拦下这些快捷键 */}
       {!web && (
         <div className="am-actions">
+          {api.webdav && (
+            <>
+              <button
+                className={`am-item ${cloud ? "open" : ""}`}
+                aria-expanded={cloud}
+                onClick={() => setCloud((c) => !c)}
+              >
+                <span className="am-item-icon">
+                  <IconCloud size={16} />
+                </span>
+                <span className="am-item-text">
+                  {t("webdav.title")}
+                  <span className="muted small block">{t("webdav.subtitle")}</span>
+                </span>
+                <IconChevron size={15} className="am-chevron" />
+              </button>
+              {cloud && <WebDavPanel />}
+            </>
+          )}
           <button
             className="am-item"
             onClick={() => {
@@ -134,6 +188,300 @@ function AppMenu({ onClose }: { onClose: () => void }) {
   );
 }
 
+// ───────────────────────── WebDAV 云同步 ─────────────────────────
+
+const EMPTY_WEBDAV: WebDavConfig = {
+  url: "",
+  username: "",
+  password: "",
+  remoteFile: "airhand-sync.json",
+  profileId: "",
+  autoSync: false,
+  syncDevices: true,
+  syncServer: true,
+  syncSettings: true,
+  sourceProfile: "__all__",
+  lastSyncAt: 0,
+  lastSyncStatus: "",
+  deletedDevices: {},
+};
+
+function formatSyncTime(ms: number): string {
+  if (!ms) return "";
+  try {
+    return new Date(ms).toLocaleString(undefined, {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+function WebDavPanel() {
+  const t = useT();
+  const dav = api.webdav;
+  const [cfg, setCfg] = useState<WebDavConfig>(EMPTY_WEBDAV);
+  const [loaded, setLoaded] = useState(false);
+  const [profiles, setProfiles] = useState<RemoteProfileSummary[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const autoId = useId();
+  const srcId = useId();
+
+  useEffect(() => {
+    if (!dav) return;
+    let alive = true;
+    void dav.loadConfig().then((c) => {
+      if (!alive) return;
+      setCfg(c);
+      setLoaded(true);
+      if (c.url.trim()) {
+        void dav.test(c).then(
+          (list) => {
+            if (alive) setProfiles(list);
+          },
+          () => {},
+        );
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [dav]);
+
+  if (!dav) return null;
+
+  const patch = (p: Partial<WebDavConfig>, saveNow = false) => {
+    setCfg((prev) => {
+      const next = { ...prev, ...p };
+      if (saveNow) void dav.saveConfig(next).catch(() => {});
+      return next;
+    });
+  };
+
+  const persistCurrent = async (): Promise<WebDavConfig> => {
+    const normalized: WebDavConfig = {
+      ...cfg,
+      url: cfg.url.trim(),
+      username: cfg.username.trim(),
+      remoteFile: cfg.remoteFile.trim() || "airhand-sync.json",
+      sourceProfile: cfg.sourceProfile || "__all__",
+    };
+    const saved = await dav.saveConfig(normalized);
+    setCfg(saved);
+    return saved;
+  };
+
+  const currentSelection = (c: WebDavConfig): SyncSelection => ({
+    sourceProfile: c.sourceProfile || "__all__",
+    syncDevices: c.syncDevices,
+    syncServer: c.syncServer,
+    syncSettings: c.syncSettings,
+  });
+
+  const runAction = async (kind: "test" | "backup" | "restore" | "sync") => {
+    if (busy) return;
+    if (!cfg.url.trim()) {
+      setNotice({ ok: false, text: t("webdav.needUrl") });
+      return;
+    }
+    if ((kind === "restore" || kind === "sync") && !cfg.syncDevices && !cfg.syncServer && !cfg.syncSettings) {
+      setNotice({ ok: false, text: t("webdav.needScope") });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const saved = await persistCurrent();
+      if (kind === "test") {
+        const list = await dav.test(saved);
+        setProfiles(list);
+        setNotice({
+          ok: true,
+          text: list.length > 0 ? t("webdav.testOk", { count: list.length }) : t("webdav.testEmpty"),
+        });
+      } else if (kind === "backup") {
+        const res = await dav.backup(exportFrontendPrefs());
+        setProfiles(res.profiles);
+        setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
+        setNotice({ ok: true, text: t("webdav.backupOk", { count: res.profiles.length }) });
+      } else if (kind === "restore") {
+        const res = await dav.restore(currentSelection(saved), exportFrontendPrefs());
+        await applyWebDavSyncResult(res);
+        setProfiles(res.profiles);
+        setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
+        setNotice({ ok: true, text: t("webdav.restoreOk") });
+      } else {
+        const res = await dav.sync(currentSelection(saved), exportFrontendPrefs());
+        await applyWebDavSyncResult(res);
+        setProfiles(res.profiles);
+        setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
+        setNotice({ ok: true, text: t("webdav.syncOk", { count: res.profiles.length }) });
+      }
+    } catch (ex) {
+      setNotice({ ok: false, text: problemText(toProblem(ex)) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="wd-panel">
+      <label className="sp-input-group">
+        <span className="am-label">{t("webdav.url")}</span>
+        <input
+          className="sp-input mono"
+          type="text"
+          value={cfg.url}
+          disabled={!loaded || busy}
+          placeholder={t("webdav.urlPlaceholder")}
+          spellCheck={false}
+          onChange={(e) => patch({ url: e.target.value })}
+        />
+      </label>
+      <div className="wd-grid-2">
+        <label className="sp-input-group">
+          <span className="am-label">{t("webdav.username")}</span>
+          <input
+            className="sp-input"
+            type="text"
+            value={cfg.username}
+            disabled={!loaded || busy}
+            spellCheck={false}
+            onChange={(e) => patch({ username: e.target.value })}
+          />
+        </label>
+        <label className="sp-input-group">
+          <span className="am-label">{t("webdav.password")}</span>
+          <input
+            className="sp-input"
+            type="password"
+            value={cfg.password}
+            disabled={!loaded || busy}
+            onChange={(e) => patch({ password: e.target.value })}
+          />
+        </label>
+      </div>
+      <label className="sp-input-group">
+        <span className="am-label">{t("webdav.remoteFile")}</span>
+        <input
+          className="sp-input mono"
+          type="text"
+          value={cfg.remoteFile}
+          disabled={!loaded || busy}
+          spellCheck={false}
+          onChange={(e) => patch({ remoteFile: e.target.value })}
+        />
+      </label>
+
+      <div className="wd-switch-row" title={t("webdav.autoSyncHint")}>
+        <label className="wd-switch-label" htmlFor={autoId}>
+          <span>{t("webdav.autoSync")}</span>
+          <span className="am-hint">{t("webdav.autoSyncHint")}</span>
+        </label>
+        <input
+          id={autoId}
+          type="checkbox"
+          className="switch"
+          checked={cfg.autoSync}
+          disabled={!loaded || busy}
+          onChange={(e) => patch({ autoSync: e.target.checked }, true)}
+        />
+      </div>
+
+      <label className="sp-input-group" htmlFor={srcId}>
+        <span className="am-label">{t("webdav.sourceProfile")}</span>
+        <select
+          id={srcId}
+          className="sp-input wd-select"
+          value={cfg.sourceProfile || "__all__"}
+          disabled={!loaded || busy}
+          onChange={(e) => patch({ sourceProfile: e.target.value }, true)}
+        >
+          <option value="__all__">{t("webdav.sourceAll")}</option>
+          {profiles.map((p) => (
+            <option key={p.profileId} value={p.profileId}>
+              {t("webdav.profileItem", {
+                name: p.isSelf ? `${p.deviceName} · ${t("webdav.profileSelf")}` : p.deviceName,
+                platform: p.platform || "unknown",
+                count: p.deviceCount,
+              })}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <div className="wd-scope">
+        <div className="am-label">{t("webdav.scope")}</div>
+        <label className="wd-check">
+          <input
+            type="checkbox"
+            checked={cfg.syncDevices}
+            disabled={!loaded || busy}
+            onChange={(e) => patch({ syncDevices: e.target.checked }, true)}
+          />
+          <span>{t("webdav.scopeDevices")}</span>
+        </label>
+        <label className="wd-check">
+          <input
+            type="checkbox"
+            checked={cfg.syncServer}
+            disabled={!loaded || busy}
+            onChange={(e) => patch({ syncServer: e.target.checked }, true)}
+          />
+          <span>{t("webdav.scopeServer")}</span>
+        </label>
+        <label className="wd-check">
+          <input
+            type="checkbox"
+            checked={cfg.syncSettings}
+            disabled={!loaded || busy}
+            onChange={(e) => patch({ syncSettings: e.target.checked }, true)}
+          />
+          <span>{t("webdav.scopeSettings")}</span>
+        </label>
+      </div>
+
+      <div className="wd-actions">
+        <button type="button" className="chip-btn" disabled={!loaded || busy} onClick={() => void runAction("test")}>
+          <IconRefresh size={13} className={busy ? "spin" : undefined} />
+          <span>{t("webdav.test")}</span>
+        </button>
+        <button type="button" className="chip-btn" disabled={!loaded || busy} onClick={() => void runAction("backup")}>
+          <IconCloudUpload size={13} />
+          <span>{t("webdav.backup")}</span>
+        </button>
+        <button type="button" className="chip-btn" disabled={!loaded || busy} onClick={() => void runAction("restore")}>
+          <IconCloudDownload size={13} />
+          <span>{t("webdav.restore")}</span>
+        </button>
+        <button
+          type="button"
+          className="chip-btn accent"
+          disabled={!loaded || busy}
+          onClick={() => void runAction("sync")}
+        >
+          <IconCloud size={13} />
+          <span>{busy ? t("webdav.busy") : t("webdav.sync")}</span>
+        </button>
+      </div>
+
+      {notice && (
+        <div className={`wd-status ${notice.ok ? "ok" : "err"}`} role={notice.ok ? "status" : "alert"}>
+          {notice.text}
+        </div>
+      )}
+      {cfg.lastSyncAt > 0 && (
+        <div className="am-hint">{t("webdav.lastSync", { time: formatSyncTime(cfg.lastSyncAt) })}</div>
+      )}
+      <div className="am-hint">{t("webdav.securityHint")}</div>
+    </div>
+  );
+}
+
 // ───────────────────────── 自动更新 ─────────────────────────
 
 const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
@@ -155,7 +503,10 @@ function UpdateGroup() {
     <div className="am-group">
       <div className="am-row am-stack">
         <div className="am-row-line">
-          <span className="am-label">{t("update.title")}</span>
+          <span className="am-label am-label-icon">
+            <IconSparkle size={14} />
+            {t("update.title")}
+          </span>
           <UpdateButton u={u} />
         </div>
         <div className={`am-update ${u.state}`} role={u.state === "failed" ? "alert" : undefined}>

@@ -221,6 +221,68 @@ export const IconSearch = (p: P) =>
       <path d="M16 16l4.5 4.5" />
     </>,
   );
+/** 云同步（WebDAV） */
+export const IconCloud = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M7 18.5h10a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7 9a4.5 4.5 0 0 0 0 9.5z" />
+    </>,
+  );
+/** 上传到云端（备份） */
+export const IconCloudUpload = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M8 18.5H7a4.5 4.5 0 0 1 0-9A5.5 5.5 0 0 1 17.6 10.55a4 4 0 0 1-.6 7.95h-1" />
+      <path d="M12 13v7M9.5 15.5L12 13l2.5 2.5" />
+    </>,
+  );
+/** 从云端下载（恢复） */
+export const IconCloudDownload = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M8 18.5H7a4.5 4.5 0 0 1 0-9A5.5 5.5 0 0 1 17.6 10.55a4 4 0 0 1-.6 7.95h-1" />
+      <path d="M12 12.5v7M9.5 17l2.5 2.5 2.5-2.5" />
+    </>,
+  );
+/** 地球（语言） */
+export const IconGlobe = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.5 12h17M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18" />
+    </>,
+  );
+/** 文档（配置文件） */
+export const IconFileText = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M7 3.5h7l4.5 4.5v12.5a1.5 1.5 0 0 1-1.5 1.5H7a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 7 3.5z" />
+      <path d="M14 3.5V8h4.5M9 12.5h6M9 16h4" />
+    </>,
+  );
+/** 耳机（静音被控端本机，仅在控制端听） */
+export const IconHeadphones = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M4 13a8 8 0 0 1 16 0" />
+      <rect x="3" y="13" width="4" height="6.5" rx="1.8" />
+      <rect x="17" y="13" width="4" height="6.5" rx="1.8" />
+    </>,
+  );
+/** 更新下载 */
+export const IconSparkle = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" />
+    </>,
+  );
 
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {

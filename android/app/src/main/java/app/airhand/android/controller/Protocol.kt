@@ -189,7 +189,8 @@ object Commands {
         audio: Boolean = false,
         privacy: Boolean = false,
         display: JSONObject? = null,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display).put("cmd", "connect").put("code", code)
+        muteHostAudio: Boolean = false,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio).put("cmd", "connect").put("code", code)
 
     /** 连接选项（`ConnectOptions`） */
     fun options(
@@ -200,6 +201,7 @@ object Commands {
         audio: Boolean,
         privacy: Boolean,
         display: JSONObject? = null,
+        muteHostAudio: Boolean = false,
     ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
@@ -208,7 +210,10 @@ object Commands {
             .put("settings", settings.toJson())
             .put("audio", audio)
             .put("privacy", privacy)
-            .apply { if (display != null) put("display", display) }
+            .apply {
+                if (display != null) put("display", display)
+                if (muteHostAudio) put("muteHostAudio", true)
+            }
 
     /** 客户端显示参数（像素、DPI、刷新率、是否匹配控制端全屏），随握手预协商或运行中旋转/分屏重协商发送 */
     fun displaySpec(width: Int, height: Int, dpi: Int, refreshHz: Int, matchClient: Boolean = false): JSONObject =
@@ -228,6 +233,7 @@ object Commands {
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
+    fun muteHostAudio(sid: Int, muted: Boolean): JSONObject = cmd("muteHostAudio", sid).put("muted", muted)
 
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)

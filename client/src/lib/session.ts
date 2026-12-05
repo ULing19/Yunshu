@@ -186,6 +186,8 @@ export class RemoteSession {
   clipboardSync = true;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
+  /** 静音被控端本机扬声器（仅在控制端播放声音） */
+  muteHostAudio = store.get().muteHostAudio;
   /** 音画同步开关（用户设置；实际只在播放声音时生效） */
   avSync = false;
   /** 对方能不能接本机的麦克风（hello 之后对方会说）；对方的版本旧、还没说时为 null：不显示麦克风 */
@@ -465,6 +467,7 @@ export class RemoteSession {
           audio,
           view,
           privacy: this.privacyWanted,
+          muteHostAudio: this.muteHostAudio,
         },
         this.view,
         onEvent,
@@ -1342,6 +1345,14 @@ export class RemoteSession {
   setAudioEnabled(v: boolean) {
     this.audioEnabled = v;
     this.syncAudio();
+    this.emit();
+  }
+
+  /** 开启/关闭被控端本机扬声器静音（仅控制端播放声音） */
+  setMuteHostAudio(v: boolean) {
+    this.muteHostAudio = v;
+    store.setMuteHostAudio(v);
+    if (this.sid !== null) this.command({ cmd: "muteHostAudio", sid: this.sid, muted: v });
     this.emit();
   }
 

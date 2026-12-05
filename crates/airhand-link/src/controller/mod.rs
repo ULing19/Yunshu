@@ -272,6 +272,11 @@ pub enum Command {
     OpenScanDrop {
         sid: u32,
     },
+    /// 静音 / 取消静音被控端本机扬声器（仅控制端播放声音）
+    MuteHostAudio {
+        sid: u32,
+        muted: bool,
+    },
 }
 
 impl Command {
@@ -293,7 +298,8 @@ impl Command {
             | Command::ClipboardCleared { sid }
             | Command::Ack { sid, .. }
             | Command::Disconnect { sid }
-            | Command::OpenScanDrop { sid } => *sid,
+            | Command::OpenScanDrop { sid }
+            | Command::MuteHostAudio { sid, .. } => *sid,
         }
     }
 }
@@ -330,6 +336,9 @@ pub struct ConnectOptions {
     /// 首帧前预协商的客户端显示参数（像素/DPI/刷新率）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<ClientDisplayPref>,
+    /// 开始时是否静音被控端本机扬声器（仅控制端播放声音）
+    #[serde(default)]
+    pub mute_host_audio: bool,
 }
 
 #[derive(Clone)]
@@ -458,7 +467,7 @@ impl ControllerService {
         };
         // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
         // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
-        let intro = secure::controller_intro_with_display(
+        let intro = secure::controller_intro_full(
             &self.inner.cfg.name,
             &self.inner.cfg.os,
             opts.settings,
@@ -466,6 +475,7 @@ impl ControllerService {
             opts.view,
             opts.privacy,
             opts.display,
+            opts.mute_host_audio,
         );
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
@@ -694,6 +704,9 @@ impl ControllerService {
                 },
             ),
             Command::OpenScanDrop { sid } => (sid, ControllerMsg::OpenScanDrop),
+            Command::MuteHostAudio { sid, muted } => {
+                (sid, ControllerMsg::MuteHostAudio { muted })
+            }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

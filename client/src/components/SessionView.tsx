@@ -572,7 +572,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {s.audioEnabled && s.audioError !== null ? (
                 <span className="tb-dot warn" />
               ) : (
-                s.audioEnabled && s.avSync && <span className="tb-dot" />
+                s.audioEnabled && (s.avSync || s.muteHostAudio) && <span className="tb-dot" />
               )}
             </button>
             {menu === "audio" && (
@@ -587,6 +587,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     className="switch"
                     checked={s.audioEnabled}
                     onChange={(e) => s.setAudioEnabled(e.target.checked)}
+                  />
+                </label>
+                <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
+                  <span>
+                    {t("session.muteHostAudio")}
+                    <span className="muted small block">{t("session.muteHostAudioHint")}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    checked={s.muteHostAudio}
+                    disabled={!s.audioEnabled}
+                    onChange={(e) => s.setMuteHostAudio(e.target.checked)}
                   />
                 </label>
                 <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>

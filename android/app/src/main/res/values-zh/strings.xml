@@ -670,4 +670,51 @@
     <string name="drop_auto_paste_desc">传输落盘并写入剪贴板后自动触发 Ctrl+V / Cmd+V</string>
     <string name="drop_sent">已直传到电脑</string>
     <string name="drop_scandrop_sent">已请求电脑弹出 ScanDrop 浮窗</string>
+
+    <!-- 被控端静音、自动弹软键盘、WebDAV 云同步 -->
+    <string name="mute_host_audio">静音被控端本机声音</string>
+    <string name="mute_host_audio_desc">仅在当前控制端播放声音，关闭 Windows 被控端本机扬声器（断开后自动恢复）</string>
+    <string name="auto_show_keyboard">点击输入框自动弹出键盘</string>
+    <string name="auto_show_keyboard_desc">在电脑上点击文本输入框时自动弹出输入法软键盘（使用外接物理键盘控制远端时自动避让）</string>
+
+    <string name="cat_cloud_sync">云同步（WebDAV）</string>
+    <string name="webdav_not_configured">未配置 · 跨端备份、恢复与复用配置和连接列表</string>
+    <string name="webdav_configured_summary">自动同步 %1$s · %2$s</string>
+    <string name="webdav_section_server">WebDAV 服务器</string>
+    <string name="webdav_url">WebDAV 地址</string>
+    <string name="webdav_url_hint">目录地址或完整 .json 地址，如 https://dav.jianguoyun.com/dav/Airhand/</string>
+    <string name="webdav_url_empty">未填写</string>
+    <string name="webdav_user">用户名</string>
+    <string name="webdav_user_hint">WebDAV 账号或邮箱</string>
+    <string name="webdav_password">密码 / 应用密码</string>
+    <string name="webdav_password_hint">仅保存在本机，绝不上传至云端</string>
+    <string name="webdav_password_saved">已安全保存在本机</string>
+    <string name="webdav_remote_file">远端文件名</string>
+    <string name="webdav_remote_file_hint">默认 airhand-sync.json（Windows 与 Android 共用）</string>
+    <string name="webdav_auto_sync">自动同步</string>
+    <string name="webdav_auto_sync_desc">启动时及修改配置或连接列表后自动合并同步</string>
+    <string name="webdav_section_scope">多端复用与勾选同步项</string>
+    <string name="webdav_source_profile">选择来源设备档案</string>
+    <string name="webdav_source_all">全部设备汇总</string>
+    <string name="webdav_source_profile_item">%1$s（%2$s）· %3$d 台设备</string>
+    <string name="webdav_sync_devices">被控端连接列表</string>
+    <string name="webdav_sync_devices_desc">复用已保存的主机列表（自动排除本机自身控制码，并自动纳入来源设备自身）</string>
+    <string name="webdav_sync_server">中转服务器与证书指纹</string>
+    <string name="webdav_sync_server_desc">复用中转服务器地址和信任指纹</string>
+    <string name="webdav_sync_settings">通用与操作偏好设置</string>
+    <string name="webdav_sync_settings_desc">复用画质、声音、本机静音、触控板、按键映射、自动弹键盘等偏好</string>
+    <string name="webdav_section_actions">备份与恢复操作</string>
+    <string name="webdav_test">测试连接并刷新设备档案</string>
+    <string name="webdav_backup">立即备份（上传本机档案）</string>
+    <string name="webdav_restore">按勾选恢复（拉取覆盖）</string>
+    <string name="webdav_sync_now">智能合并同步</string>
+    <string name="webdav_last_sync">上次同步：%1$s</string>
+    <string name="webdav_never_synced">尚未同步过</string>
+    <string name="webdav_test_ok">连接成功 · 远端已有 %1$d 份设备档案</string>
+    <string name="webdav_backup_ok">已备份本机配置与设备列表到 WebDAV</string>
+    <string name="webdav_restore_ok">已按勾选项从 WebDAV 恢复</string>
+    <string name="webdav_sync_ok">已与 WebDAV 完成智能合并同步</string>
+    <string name="webdav_failed">WebDAV 同步失败：%1$s</string>
+    <string name="webdav_select_one_scope">请至少勾选一项要恢复或同步的内容</string>
+    <string name="webdav_need_url">请先填写 WebDAV 地址</string>
 </resources>

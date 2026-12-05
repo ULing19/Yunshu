@@ -677,4 +677,51 @@
     <string name="drop_auto_paste_desc">Automatically send Ctrl+V / Cmd+V after saving</string>
     <string name="drop_sent">Sent to computer</string>
     <string name="drop_scandrop_sent">Requested ScanDrop window on PC</string>
+
+    <!-- Host speaker mute, auto soft keyboard, WebDAV cloud sync -->
+    <string name="mute_host_audio">Mute host speakers</string>
+    <string name="mute_host_audio_desc">Play audio only on this device and silence the remote Windows PC speakers (auto-restores on disconnect)</string>
+    <string name="auto_show_keyboard">Auto-show keyboard on text fields</string>
+    <string name="auto_show_keyboard_desc">Automatically pop up the on-screen keyboard when clicking a text input on PC (skipped when an external keyboard is controlling remote)</string>
+
+    <string name="cat_cloud_sync">Cloud Sync (WebDAV)</string>
+    <string name="webdav_not_configured">Not configured · backup &amp; reuse settings and device list</string>
+    <string name="webdav_configured_summary">Auto-sync %1$s · %2$s</string>
+    <string name="webdav_section_server">WebDAV server</string>
+    <string name="webdav_url">WebDAV URL</string>
+    <string name="webdav_url_hint">Directory or full .json URL, e.g. https://dav.jianguoyun.com/dav/Airhand/</string>
+    <string name="webdav_url_empty">Not set</string>
+    <string name="webdav_user">Username</string>
+    <string name="webdav_user_hint">WebDAV account or email</string>
+    <string name="webdav_password">Password / App password</string>
+    <string name="webdav_password_hint">Stored locally only and never uploaded</string>
+    <string name="webdav_password_saved">Saved securely locally</string>
+    <string name="webdav_remote_file">Remote filename</string>
+    <string name="webdav_remote_file_hint">Default airhand-sync.json (shared across Windows &amp; Android)</string>
+    <string name="webdav_auto_sync">Auto-sync</string>
+    <string name="webdav_auto_sync_desc">Automatically merge and sync on startup and when settings or devices change</string>
+    <string name="webdav_section_scope">Reuse &amp; selective sync</string>
+    <string name="webdav_source_profile">Source device profile</string>
+    <string name="webdav_source_all">All devices combined</string>
+    <string name="webdav_source_profile_item">%1$s (%2$s) · %3$d devices</string>
+    <string name="webdav_sync_devices">Remote device list</string>
+    <string name="webdav_sync_devices_desc">Sync saved hosts (auto-excludes this device\'s own code and includes peer host code)</string>
+    <string name="webdav_sync_server">Relay server &amp; fingerprint</string>
+    <string name="webdav_sync_server_desc">Reuse relay server address and certificate fingerprint</string>
+    <string name="webdav_sync_settings">General &amp; input preferences</string>
+    <string name="webdav_sync_settings_desc">Reuse quality, audio, trackpad, key remaps, and other preferences</string>
+    <string name="webdav_section_actions">Backup &amp; restore</string>
+    <string name="webdav_test">Test connection &amp; refresh profiles</string>
+    <string name="webdav_backup">Backup now (upload this device)</string>
+    <string name="webdav_restore">Restore selected items</string>
+    <string name="webdav_sync_now">Smart merge sync</string>
+    <string name="webdav_last_sync">Last sync: %1$s</string>
+    <string name="webdav_never_synced">Never synced yet</string>
+    <string name="webdav_test_ok">Connected · found %1$d device profile(s)</string>
+    <string name="webdav_backup_ok">Backup uploaded to WebDAV</string>
+    <string name="webdav_restore_ok">Restored selected items from WebDAV</string>
+    <string name="webdav_sync_ok">Merged and synced with WebDAV</string>
+    <string name="webdav_failed">WebDAV error: %1$s</string>
+    <string name="webdav_select_one_scope">Select at least one item to sync or restore</string>
+    <string name="webdav_need_url">Please enter a WebDAV URL first</string>
 </resources>

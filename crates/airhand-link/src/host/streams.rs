@@ -330,6 +330,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             }
         }
         ControllerMsg::OpenScanDrop => Request::OpenScanDrop,
+        ControllerMsg::MuteHostAudio { muted } => Request::MuteHostAudio(muted),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
     })
@@ -388,6 +389,8 @@ pub struct Admitted {
     pub caps: u32,
     /// 控制端首帧前预协商的显示参数（像素/DPI/刷新率）
     pub display: Option<airhand_proto::session::ClientDisplayPref>,
+    /// 开始时是否静音被控端本机扬声器（仅控制端播放声音）
+    pub mute_host_audio: bool,
 }
 
 impl HostStreams {
@@ -432,6 +435,7 @@ impl HostStreams {
             privacy: r.intro.privacy,
             caps: r.intro.caps,
             display: r.intro.display.filter(|d| d.is_valid()),
+            mute_host_audio: r.intro.mute_host_audio,
         };
         info!(
             session_id,

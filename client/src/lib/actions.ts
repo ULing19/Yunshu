@@ -1,9 +1,10 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
-import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
+import { api, toProblem, type QualitySettings, type SavedDevice, type SyncActionResult } from "./api";
 import * as devices from "./devices";
+import { setLang } from "./i18n";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
-import { emptyDraft, store } from "./store";
+import { applyFrontendPrefs, emptyDraft, exportFrontendPrefs, store } from "./store";
 
 export { fmtCode } from "./devices";
 
@@ -115,10 +116,70 @@ function saveDevices() {
       if (!dirty) return;
       dirty = false;
       await api.saveDevices(store.get().devices).catch((e) => console.warn("can't save the devices", e));
+      scheduleWebDavAutoSync();
     } finally {
       unsaved--;
     }
   });
+}
+
+// ── WebDAV 自动同步与结果应用 ──
+
+let suppressAutoSync = false;
+let autoSyncTimer: number | undefined;
+
+/** 把 WebDAV 恢复/同步返回的设备、服务器与前端偏好立即反映到界面与状态里 */
+export async function applyWebDavSyncResult(res: SyncActionResult): Promise<void> {
+  suppressAutoSync = true;
+  try {
+    if (res.appliedDevices) {
+      store.setDevices(res.appliedDevices, store.get().devicesSaved);
+    }
+    if (res.appliedShared || res.appliedDesktop) {
+      applyFrontendPrefs(res.appliedShared, res.appliedDesktop);
+    }
+    if (res.appliedServer || res.appliedDesktop) {
+      const info = await api.appInfo().catch(() => null);
+      if (info) {
+        store.setApp(info);
+        setLang(info.lang);
+      }
+    }
+  } finally {
+    suppressAutoSync = false;
+  }
+}
+
+/** 延迟触发一次 WebDAV 智能同步（仅在用户已开启自动同步且填写了地址时生效） */
+export function scheduleWebDavAutoSync(delayMs = 2500) {
+  if (!api.webdav || suppressAutoSync) return;
+  clearTimeout(autoSyncTimer);
+  autoSyncTimer = window.setTimeout(() => {
+    autoSyncTimer = undefined;
+    void runWebDavAutoSync();
+  }, delayMs);
+}
+
+/** 启动时或变更防抖后执行一次静默 WebDAV 智能同步 */
+export async function runWebDavAutoSync(): Promise<void> {
+  const dav = api.webdav;
+  if (!dav || suppressAutoSync) return;
+  try {
+    const cfg = await dav.loadConfig();
+    if (!cfg.autoSync || !cfg.url.trim()) return;
+    const res = await dav.sync(
+      {
+        sourceProfile: cfg.sourceProfile || "__all__",
+        syncDevices: cfg.syncDevices,
+        syncServer: cfg.syncServer,
+        syncSettings: cfg.syncSettings,
+      },
+      exportFrontendPrefs(),
+    );
+    await applyWebDavSyncResult(res);
+  } catch (e) {
+    console.warn("WebDAV auto-sync failed", e);
+  }
 }
 
 function setDevices(list: SavedDevice[]) {

@@ -160,6 +160,22 @@ data class Settings(
     val dropOriginalQuality: Boolean = false,
     /** 拍照/相册直传电脑写入剪贴板后自动触发粘贴（Ctrl+V / Cmd+V） */
     val dropAutoPaste: Boolean = false,
+    /** 开启声音时静音被控端本机扬声器，仅在控制端播放 */
+    val muteHostAudio: Boolean = false,
+    /** 在电脑上点击输入框时，手机/平板自动弹出输入法软键盘（连接物理外接键盘且控制远端时自动避让） */
+    val autoShowKeyboard: Boolean = true,
+    /** WebDAV 云同步配置（本地保存，密码绝不上传） */
+    val webdavUrl: String = "",
+    val webdavUser: String = "",
+    val webdavPassword: String = "",
+    val webdavRemoteFile: String = WebDavSync.DEFAULT_REMOTE_FILE,
+    val webdavProfileId: String = "",
+    val webdavAutoSync: Boolean = false,
+    val webdavSyncDevices: Boolean = true,
+    val webdavSyncServer: Boolean = true,
+    val webdavSyncSettings: Boolean = true,
+    val webdavSourceProfile: String = WebDavSync.SOURCE_ALL,
+    val webdavLastSyncAt: Long = 0L,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -207,6 +223,19 @@ data class Settings(
         .put("externalKeyboardToRemote", externalKeyboardToRemote)
         .put("dropOriginalQuality", dropOriginalQuality)
         .put("dropAutoPaste", dropAutoPaste)
+        .put("muteHostAudio", muteHostAudio)
+        .put("autoShowKeyboard", autoShowKeyboard)
+        .put("webdavUrl", webdavUrl)
+        .put("webdavUser", webdavUser)
+        .put("webdavPassword", webdavPassword)
+        .put("webdavRemoteFile", webdavRemoteFile)
+        .put("webdavProfileId", webdavProfileId)
+        .put("webdavAutoSync", webdavAutoSync)
+        .put("webdavSyncDevices", webdavSyncDevices)
+        .put("webdavSyncServer", webdavSyncServer)
+        .put("webdavSyncSettings", webdavSyncSettings)
+        .put("webdavSourceProfile", webdavSourceProfile)
+        .put("webdavLastSyncAt", webdavLastSyncAt)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -273,6 +302,19 @@ data class Settings(
                 externalKeyboardToRemote = o.optBoolean("externalKeyboardToRemote", d.externalKeyboardToRemote),
                 dropOriginalQuality = o.optBoolean("dropOriginalQuality", d.dropOriginalQuality),
                 dropAutoPaste = o.optBoolean("dropAutoPaste", d.dropAutoPaste),
+                muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
+                autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
+                webdavUrl = o.optString("webdavUrl", d.webdavUrl),
+                webdavUser = o.optString("webdavUser", d.webdavUser),
+                webdavPassword = o.optString("webdavPassword", d.webdavPassword),
+                webdavRemoteFile = o.optString("webdavRemoteFile", d.webdavRemoteFile).ifBlank { d.webdavRemoteFile },
+                webdavProfileId = o.optString("webdavProfileId", d.webdavProfileId),
+                webdavAutoSync = o.optBoolean("webdavAutoSync", d.webdavAutoSync),
+                webdavSyncDevices = o.optBoolean("webdavSyncDevices", d.webdavSyncDevices),
+                webdavSyncServer = o.optBoolean("webdavSyncServer", d.webdavSyncServer),
+                webdavSyncSettings = o.optBoolean("webdavSyncSettings", d.webdavSyncSettings),
+                webdavSourceProfile = o.optString("webdavSourceProfile", d.webdavSourceProfile).ifBlank { d.webdavSourceProfile },
+                webdavLastSyncAt = o.optLong("webdavLastSyncAt", 0L),
             )
         }
     }
@@ -395,10 +437,36 @@ class DeviceStore(
     context: Context,
     private val onRemoved: (String) -> Unit = {},
     private val onCleared: () -> Unit = {},
+    private val onChanged: () -> Unit = {},
 ) {
     private val file = File(context.filesDir, "devices.json")
+    private val deletedFile = File(context.filesDir, "deleted_devices.json")
     private val _flow = MutableStateFlow(load())
     val flow: StateFlow<List<SavedDevice>> = _flow.asStateFlow()
+    private val deleted = loadDeleted()
+
+    private fun loadDeleted(): MutableMap<String, Long> {
+        val text = JsonFile.read(deletedFile) ?: return HashMap()
+        return runCatching {
+            val o = JSONObject(text)
+            val m = HashMap<String, Long>()
+            val ks = o.keys()
+            while (ks.hasNext()) {
+                val k = ks.next()
+                m[k] = o.optLong(k, 0L)
+            }
+            m
+        }.getOrDefault(HashMap())
+    }
+
+    private fun saveDeleted() {
+        val o = JSONObject()
+        deleted.entries.sortedByDescending { it.value }.take(200).forEach { (k, v) -> o.put(k, v) }
+        JsonFile.write(deletedFile, o.toString())
+    }
+
+    @Synchronized
+    fun deletedMap(): Map<String, Long> = HashMap(deleted)
 
     private fun load(): List<SavedDevice> {
         val text = JsonFile.read(file) ?: return emptyList()
@@ -409,10 +477,19 @@ class DeviceStore(
     }
 
     @Synchronized
-    private fun set(list: List<SavedDevice>) {
+    private fun set(list: List<SavedDevice>, notifyChange: Boolean = true) {
         val sorted = list.sortedByDescending { it.lastUsed }.take(MAX)
         _flow.value = sorted
         JsonFile.write(file, JSONArray(sorted.map { it.toJson() }).toString())
+        if (notifyChange) onChanged()
+    }
+
+    /** WebDAV 同步/恢复批量替换设备列表（不触发自动同步回环，不误删已有解锁凭据） */
+    @Synchronized
+    fun replaceAll(list: List<SavedDevice>) {
+        list.forEach { deleted.remove(it.code) }
+        saveDeleted()
+        set(list, notifyChange = false)
     }
 
     fun get(code: String): SavedDevice? = _flow.value.firstOrNull { it.code == code }
@@ -420,6 +497,7 @@ class DeviceStore(
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
     fun connected(code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
+        if (deleted.remove(code) != null) saveDeleted()
         val old = get(code)
         val d = (old ?: SavedDevice(code)).copy(
             hostName = hostName.ifBlank { old?.hostName ?: "" },
@@ -461,16 +539,24 @@ class DeviceStore(
 
     @Synchronized
     fun delete(code: String) {
+        deleted[code] = System.currentTimeMillis()
+        saveDeleted()
         set(_flow.value.filter { it.code != code })
         onRemoved(code)
     }
 
     /** 撤销删除 */
     @Synchronized
-    fun restore(d: SavedDevice) = set(_flow.value.filter { it.code != d.code } + d)
+    fun restore(d: SavedDevice) {
+        if (deleted.remove(d.code) != null) saveDeleted()
+        set(_flow.value.filter { it.code != d.code } + d)
+    }
 
     @Synchronized
     fun clear() {
+        val now = System.currentTimeMillis()
+        _flow.value.forEach { deleted[it.code] = now }
+        saveDeleted()
         set(emptyList())
         onCleared()
     }

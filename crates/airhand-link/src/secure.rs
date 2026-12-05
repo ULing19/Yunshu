@@ -1015,6 +1015,21 @@ pub fn controller_intro_with_display(
     privacy: bool,
     display: Option<airhand_proto::session::ClientDisplayPref>,
 ) -> ControllerIntro {
+    controller_intro_full(name, os, settings, audio, view, privacy, display, false)
+}
+
+/// 同 [`controller_intro_with_display`]，并附带初始静音被控端本机扬声器选项
+#[allow(clippy::too_many_arguments)]
+pub fn controller_intro_full(
+    name: &str,
+    os: &str,
+    settings: QualitySettings,
+    audio: bool,
+    view: Vec<StreamView>,
+    privacy: bool,
+    display: Option<airhand_proto::session::ClientDisplayPref>,
+    mute_host_audio: bool,
+) -> ControllerIntro {
     ControllerIntro {
         version: SESSION_VERSION,
         name: name.to_string(),
@@ -1025,6 +1040,7 @@ pub fn controller_intro_with_display(
         privacy,
         caps: CONTROLLER_CAPS,
         display: display.filter(|d| d.is_valid()),
+        mute_host_audio,
     }
 }
 

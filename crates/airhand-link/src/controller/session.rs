@@ -343,6 +343,10 @@ pub enum SessionEvent {
     LockState {
         locked: bool,
     },
+    /// 被控端文本输入框焦点状态（供手机/平板端自动弹出软键盘）
+    TextInputFocus {
+        active: bool,
+    },
     /// 本轮 P2P 打洞实时诊断快照（仅供前端显示/复制排障，不改变线上协议）
     DirectDiag {
         round: u32,
@@ -962,6 +966,9 @@ pub(super) async fn run(
                 }
                 HostMsg::LockState { locked } => {
                     let _ = out.event(SessionEvent::LockState { locked });
+                }
+                HostMsg::TextInputFocus { active } => {
+                    let _ = out.event(SessionEvent::TextInputFocus { active });
                 }
             }
         }

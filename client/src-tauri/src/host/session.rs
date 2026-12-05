@@ -242,6 +242,8 @@ struct Desktop {
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: InjectorThread,
     sound: Option<AudioSubscription>,
+    /// 该控制端是否要求被控端本机静音（仅在控制端播放声音）
+    mute_host_audio: bool,
     clip: ClipSync,
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
@@ -286,6 +288,13 @@ struct Desktop {
     lock_tick: Interval,
     #[cfg(windows)]
     lock_sent: Option<bool>,
+    /// Windows：监听控制端点击事件并在短暂延迟后探测文本输入焦点（供手机/平板端自动弹出软键盘）
+    #[cfg(windows)]
+    click_rx: watch::Receiver<u64>,
+    #[cfg(windows)]
+    focus_probe_at: Option<tokio::time::Instant>,
+    #[cfg(windows)]
+    text_focus_sent: Option<bool>,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -346,6 +355,12 @@ enum Tick {
     /// Windows：检查会话是否锁屏
     #[cfg(windows)]
     LockState,
+    /// Windows：控制端完成一次点击，安排延迟探测输入焦点
+    #[cfg(windows)]
+    ClickObserved,
+    /// Windows：执行点击后的文本输入焦点探测
+    #[cfg(windows)]
+    FocusProbe,
 }
 
 impl Desktop {
@@ -356,6 +371,9 @@ impl Desktop {
         nic: Option<String>,
     ) -> Self {
         let screens = virtual_display::join(session_id);
+        let injector = InjectorThread::new();
+        #[cfg(windows)]
+        let click_rx = injector.click_receiver();
         Self {
             session_id,
             identity: None,
@@ -368,8 +386,9 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
-            injector: InjectorThread::new(),
+            injector,
             sound: None,
+            mute_host_audio: false,
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
@@ -409,6 +428,12 @@ impl Desktop {
             lock_tick: ticker(LOCK_CHECK),
             #[cfg(windows)]
             lock_sent: None,
+            #[cfg(windows)]
+            click_rx,
+            #[cfg(windows)]
+            focus_probe_at: None,
+            #[cfg(windows)]
+            text_focus_sent: None,
         }
     }
 
@@ -577,7 +602,7 @@ impl Desktop {
     }
 
     fn subscribe_audio(&mut self) -> Result<()> {
-        let s = audio::subscribe(self.audio.clone());
+        let s = audio::subscribe_with_mute(self.audio.clone(), self.mute_host_audio);
         // 别的会话已经在采集、并且正打不开：马上告诉这个控制端
         if let Some(detail) = s.failure() {
             self.out.send(&notice(Notice::AudioFailed { detail }))?;
@@ -750,6 +775,7 @@ impl Platform for Desktop {
         } else {
             self.apply_view(view).await;
         }
+        self.mute_host_audio = start.mute_host_audio;
         if start.audio {
             self.subscribe_audio()?;
         }
@@ -842,6 +868,12 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
+            Request::MuteHostAudio(muted) => {
+                self.mute_host_audio = muted;
+                if let Some(s) = &self.sound {
+                    s.set_mute_host(muted);
+                }
+            }
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
@@ -921,6 +953,14 @@ impl Platform for Desktop {
         let lock_fut = self.lock_tick.tick();
         #[cfg(not(windows))]
         let lock_fut = std::future::pending::<tokio::time::Instant>();
+        #[cfg(windows)]
+        let click_fut = self.click_rx.changed();
+        #[cfg(not(windows))]
+        let click_fut = std::future::pending::<Result<(), watch::error::RecvError>>();
+        #[cfg(windows)]
+        let focus_deadline = self.focus_probe_at;
+        #[cfg(not(windows))]
+        let focus_deadline: Option<tokio::time::Instant> = None;
 
         tokio::select! {
             _ = self.clip_tick.tick() => Tick::Clipboard,
@@ -941,6 +981,31 @@ impl Platform for Desktop {
                 #[cfg(windows)]
                 {
                     Tick::LockState
+                }
+                #[cfg(not(windows))]
+                {
+                    unreachable!()
+                }
+            }
+            res = click_fut => {
+                #[cfg(windows)]
+                {
+                    if res.is_ok() {
+                        Tick::ClickObserved
+                    } else {
+                        std::future::pending().await
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = res;
+                    unreachable!()
+                }
+            }
+            () = deadline_due(focus_deadline) => {
+                #[cfg(windows)]
+                {
+                    Tick::FocusProbe
                 }
                 #[cfg(not(windows))]
                 {
@@ -1054,6 +1119,25 @@ impl Platform for Desktop {
                     .await
                     .unwrap_or(false);
                 self.send_lock_state(locked)?;
+            }
+            #[cfg(windows)]
+            Tick::ClickObserved => {
+                // 等待 90ms 让目标窗口完成焦点切换与光标创建，再异步探测是否点进了可编辑输入框
+                self.focus_probe_at =
+                    Some(tokio::time::Instant::now() + Duration::from_millis(90));
+            }
+            #[cfg(windows)]
+            Tick::FocusProbe => {
+                self.focus_probe_at = None;
+                let active = tokio::task::spawn_blocking(super::input_focus::is_text_input_focused)
+                    .await
+                    .unwrap_or(false);
+                // 点进输入框时总是发送 true（即使用户手动收起过手机键盘，再点一次输入框也能重新弹出）；
+                // 离开输入框时仅在 true → false 边沿发一次 false，避免普通点击产生多余控制消息。
+                if active || self.text_focus_sent == Some(true) {
+                    self.text_focus_sent = Some(active);
+                    self.out.send(&HostMsg::TextInputFocus { active })?;
+                }
             }
         }
         Ok(())

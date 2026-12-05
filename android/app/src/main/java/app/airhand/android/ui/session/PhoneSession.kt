@@ -1,5 +1,6 @@
 package app.airhand.android.ui.session
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
@@ -300,13 +302,38 @@ private fun PhoneSessionControls(
         view.showCursor = gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH
     }
 
-    // 键盘：由菜单打开；用系统的返回收起时同步状态
+    // 键盘：由菜单打开，或在电脑点击文本输入框时自动弹出；用系统的返回收起时同步状态
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
+    var keyboardAutoOpened by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen.value) { if (keyboardOpen.value) view.showKeyboard() else view.hideKeyboard() }
     LaunchedEffect(imeVisible) {
-        if (imeWasVisible && !imeVisible) keyboardOpen.value = false
+        if (imeWasVisible && !imeVisible) {
+            keyboardOpen.value = false
+            keyboardAutoOpened = false
+        }
         imeWasVisible = imeVisible
+    }
+    LaunchedEffect(session, settings.autoShowKeyboard, settings.externalKeyboardToRemote) {
+        session.textInputFocus.collect { active ->
+            if (active) {
+                if (!live || menu || editor != null || !settings.autoShowKeyboard) return@collect
+                val cfg = ctx.resources.configuration
+                val hwKbControllingRemote = settings.externalKeyboardToRemote &&
+                    cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                    cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+                if (hwKbControllingRemote) return@collect
+                keyboardAutoOpened = true
+                if (keyboardOpen.value) {
+                    view.showKeyboard()
+                } else {
+                    keyboardOpen.value = true
+                }
+            } else if (keyboardAutoOpened && keyboardOpen.value) {
+                keyboardAutoOpened = false
+                keyboardOpen.value = false
+            }
+        }
     }
 
     // 保持远程画面持有焦点，防止菜单关闭或浮层重组抢走焦点导致外接键盘事件绕行本机输入法 Binder IPC
@@ -456,6 +483,7 @@ private fun PhoneSessionControls(
                         },
                         onKeyboard = {
                             menu = false
+                            keyboardAutoOpened = false
                             keyboardOpen.value = true
                         },
                         onPage = { page = it },
@@ -936,12 +964,13 @@ private fun MainMenu(
         maxItemsInEachRow = 3,
     ) {
         val cell = Modifier.weight(1f)
+        val muteHostOn by session.muteHostAudioOn.collectAsState()
         Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true) { onPage(Page.VIDEO) }
-        Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
+        Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn || muteHostOn) && audioOn) { onPage(Page.AUDIO) }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_drop), cell) { onPage(Page.DROP) }
+        Action(Icons.Outlined.PhotoCamera, stringResource(R.string.cat_drop), cell) { onPage(Page.DROP) }
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
     }
 }
@@ -1330,16 +1359,23 @@ private fun VideoCategoryPage(
     }
 }
 
-/** 分类 2：音频（声音开关、音画同步） */
+/** 分类 2：音频（声音开关、被控端静音、音画同步） */
 @Composable
 private fun AudioCategoryPage(session: RemoteSession) {
     val audioOn by session.audioOn.collectAsState()
+    val muteHostOn by session.muteHostAudioOn.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     ToggleRow(
         title = stringResource(R.string.play_audio),
         desc = stringResource(R.string.play_audio_desc),
         checked = audioOn,
     ) { v -> session.setAudio(v) }
+    ToggleRow(
+        title = stringResource(R.string.mute_host_audio),
+        desc = stringResource(R.string.mute_host_audio_desc),
+        checked = muteHostOn,
+        enabled = audioOn,
+    ) { v -> session.setMuteHostAudio(v) }
     ToggleRow(
         title = stringResource(R.string.av_sync),
         desc = stringResource(R.string.av_sync_desc),
@@ -1506,6 +1542,11 @@ private fun KeyboardCategoryPage(
     }
 
     MenuSection(stringResource(R.string.key_remap_section))
+    ToggleRow(
+        title = stringResource(R.string.auto_show_keyboard),
+        desc = stringResource(R.string.auto_show_keyboard_desc),
+        checked = settings.autoShowKeyboard,
+    ) { v -> onUpdate { it.copy(autoShowKeyboard = v) } }
     ToggleRow(
         title = stringResource(R.string.external_keyboard_to_remote),
         desc = stringResource(

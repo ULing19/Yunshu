@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 use airhand_link::host::InputSink;
-use airhand_proto::session::{DisplayInfo, InputEvent};
+use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use tracing::warn;
 
 use super::Injector;
@@ -71,6 +71,8 @@ struct ExpressState {
     displays: RwLock<Vec<DisplayInfo>>,
     dropping: AtomicBool,
     shared: Arc<Shared>,
+    /// 左键抬起或触摸抬起时递增，通知会话按需探测远端文本输入焦点（供手机端自动弹出软键盘）
+    click_tx: tokio::sync::watch::Sender<u64>,
 }
 
 impl ExpressState {
@@ -79,6 +81,15 @@ impl ExpressState {
             return;
         }
         self.shared.activity.fetch_add(1, Ordering::Relaxed);
+        let clicked = events.iter().any(|ev| {
+            matches!(
+                ev,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                }
+            )
+        });
         let cost = cost(&events);
         let queued = self.shared.queued.load(Ordering::Acquire);
         let dropping = self.dropping.load(Ordering::Acquire);
@@ -100,6 +111,9 @@ impl ExpressState {
             displays: displays.to_vec(),
             cost,
         });
+        if clicked {
+            self.click_tx.send_modify(|v| *v = v.wrapping_add(1));
+        }
     }
 
     fn send(&self, job: Job) {
@@ -163,14 +177,22 @@ impl InjectorThread {
         if let Err(e) = &spawned {
             warn!("can't start the input thread, this controller's input will be ignored: {e}");
         }
+        let (click_tx, _) = tokio::sync::watch::channel(0u64);
         Self {
             state: Arc::new(ExpressState {
                 tx: Mutex::new(spawned.is_ok().then_some(tx)),
                 displays: RwLock::new(Vec::new()),
                 dropping: AtomicBool::new(false),
                 shared,
+                click_tx,
             }),
         }
+    }
+
+    /// 订阅左键点击 / 触摸抬起通知（供会话在点击后异步探测文本输入框焦点）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn click_receiver(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.state.click_tx.subscribe()
     }
 
     /// 更新当前各路画面对应的显示器列表，供 `datagram::INPUT` 极速直通路径坐标换算使用。

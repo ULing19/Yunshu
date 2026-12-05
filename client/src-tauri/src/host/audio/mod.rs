@@ -188,11 +188,15 @@ struct Subscriber {
     tx: mpsc::Sender<Bytes>,
     /// 还没有收到过包：第一包要标记为 start
     fresh: bool,
+    /// 该控制端是否要求被控端本机静音（仅在控制端播放）
+    mute_host: bool,
 }
 
 struct Shared {
     subs: Mutex<Vec<Subscriber>>,
     stop: AtomicBool,
+    /// 当前是否至少有一个订阅者要求被控端本机静音
+    mute_host_wanted: AtomicBool,
     /// 打不开声音采集的原因（英文技术信息，见 `capture::wire_detail`）。正常时为 `None`；
     /// 缺少系统权限时也是 `None`：会话已经用 `Notice::MissingPermissions` 说明了
     failure: watch::Sender<Option<String>>,
@@ -223,6 +227,21 @@ impl AudioSubscription {
         self.failure.borrow().clone()
     }
 
+    /// 动态切换是否静音被控端本机扬声器（仅在控制端播放）
+    pub fn set_mute_host(&self, mute_host: bool) {
+        let mut subs = self.shared.subs.lock().unwrap();
+        for s in subs.iter_mut() {
+            if s.id == self.id {
+                s.mute_host = mute_host;
+                break;
+            }
+        }
+        let any_muted = subs.iter().any(|s| s.mute_host);
+        self.shared
+            .mute_host_wanted
+            .store(any_muted, Ordering::Release);
+    }
+
     /// 等到采集状态有变化，返回新的状态（取消安全）
     pub async fn failure_changed(&mut self) -> Option<String> {
         // 发送端在 Shared 里，订阅存在期间不会被释放，所以不会出错
@@ -239,6 +258,10 @@ impl Drop for AudioSubscription {
         let mut hub = HUB.lock().unwrap();
         let mut subs = self.shared.subs.lock().unwrap();
         subs.retain(|s| s.id != self.id);
+        let any_muted = subs.iter().any(|s| s.mute_host);
+        self.shared
+            .mute_host_wanted
+            .store(any_muted, Ordering::Release);
         if subs.is_empty() {
             self.shared.stop.store(true, Ordering::Release);
             if std::ptr::eq(hub.as_ptr(), Arc::as_ptr(&self.shared)) {
@@ -249,23 +272,35 @@ impl Drop for AudioSubscription {
 }
 
 /// 订阅被控端声音：声音包（[`media::frame`] 编好的，带长度前缀）会发到 `tx`。
+#[allow(dead_code)]
 pub fn subscribe(tx: mpsc::Sender<Bytes>) -> AudioSubscription {
+    subscribe_with_mute(tx, false)
+}
+
+/// 订阅被控端声音，并可选择静音被控端本机扬声器（仅在控制端播放）。
+pub fn subscribe_with_mute(tx: mpsc::Sender<Bytes>, mute_host: bool) -> AudioSubscription {
     let mut hub = HUB.lock().unwrap();
     let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
     let sub = Subscriber {
         id,
         tx,
         fresh: true,
+        mute_host,
     };
     if let Some(shared) = hub.upgrade()
         && !shared.stop.load(Ordering::Acquire)
     {
-        shared.subs.lock().unwrap().push(sub);
+        let mut subs = shared.subs.lock().unwrap();
+        subs.push(sub);
+        let any_muted = subs.iter().any(|s| s.mute_host);
+        shared.mute_host_wanted.store(any_muted, Ordering::Release);
+        drop(subs);
         return AudioSubscription::new(shared, id);
     }
     let shared = Arc::new(Shared {
         subs: Mutex::new(vec![sub]),
         stop: AtomicBool::new(false),
+        mute_host_wanted: AtomicBool::new(mute_host),
         failure: watch::Sender::new(None),
     });
     *hub = Arc::downgrade(&shared);
@@ -362,6 +397,7 @@ fn capture_loop(shared: Arc<Shared>) {
         broadcast(&shared, seq, data, start, captured);
     };
     let mut cap: Option<backend::Loopback> = None;
+    let mut cap_muted = false;
     let mut failures = 0u32;
     let mut pcm = Vec::with_capacity(AUDIO_SAMPLE_RATE as usize / 10 * CHANNELS);
     let mut last_data = Instant::now();
@@ -370,11 +406,20 @@ fn capture_loop(shared: Arc<Shared>) {
     info!("audio capture started");
 
     while !shared.stop.load(Ordering::Acquire) {
+        let want_mute = shared.mute_host_wanted.load(Ordering::Acquire);
+        if cap.is_some() && cap_muted != want_mute {
+            info!(
+                muted = want_mute,
+                "switching host audio capture mode for local speaker mute"
+            );
+            cap = None;
+        }
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match backend::Loopback::open() {
+            None => match backend::Loopback::open_with_mute(want_mute) {
                 Ok(c) => {
                     failures = 0;
+                    cap_muted = want_mute;
                     last_check = Instant::now();
                     set_failure(&shared, None);
                     cap.insert(c)
@@ -637,6 +682,7 @@ mod tests {
         let shared = Arc::new(Shared {
             subs: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
+            mute_host_wanted: AtomicBool::new(false),
             failure: watch::Sender::new(None),
         });
         set_failure(&shared, Some("no default audio output device".into()));

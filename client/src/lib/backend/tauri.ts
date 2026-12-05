@@ -6,7 +6,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { AppInfo, Backend, PopoutFrames, SavedDevice, UpdateStatus, Updates, WindowFrame } from "../api";
+import type {
+  AppInfo,
+  Backend,
+  FrontendPrefs,
+  PopoutFrames,
+  RemoteProfileSummary,
+  SavedDevice,
+  SyncActionResult,
+  SyncSelection,
+  UpdateStatus,
+  Updates,
+  WebDavApi,
+  WebDavConfig,
+  WindowFrame,
+} from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -55,11 +69,24 @@ const updates: Updates = {
   setAutoCheck: (on) => invoke<void>("update_set_auto_check", { on }),
 };
 
+/** WebDAV 跨端配置同步（见 src-tauri/src/webdav.rs） */
+const webdavApi: WebDavApi = {
+  loadConfig: () => invoke<WebDavConfig>("webdav_load_config"),
+  saveConfig: (config: WebDavConfig) => invoke<WebDavConfig>("webdav_save_config", { config }),
+  test: (config: WebDavConfig) => invoke<RemoteProfileSummary[]>("webdav_test", { config }),
+  backup: (frontend: FrontendPrefs) => invoke<SyncActionResult>("webdav_backup", { frontend }),
+  restore: (selection: SyncSelection, frontend: FrontendPrefs) =>
+    invoke<SyncActionResult>("webdav_restore", { selection, frontend }),
+  sync: (selection: SyncSelection, frontend: FrontendPrefs) =>
+    invoke<SyncActionResult>("webdav_sync", { selection, frontend }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
   readonly updates = updates;
+  readonly webdav = webdavApi;
 
   constructor() {
     super(() => invoke<string>("console_url"));

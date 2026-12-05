@@ -44,6 +44,10 @@ pub struct Loopback {
 }
 
 impl Loopback {
+    pub fn open_with_mute(_mute_host: bool) -> Result<Self> {
+        Self::open()
+    }
+
     pub fn open() -> Result<Self> {
         macos::check_screen_permission()?;
         let display = macos::displays()

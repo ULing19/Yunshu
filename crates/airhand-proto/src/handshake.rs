@@ -223,6 +223,8 @@ pub struct ControllerIntro {
     pub caps: u32,
     /// 控制端首帧前预协商的显示参数（像素/DPI/刷新率）；省略时保持旧版 6~8 元素数组编码。
     pub display: Option<ClientDisplayPref>,
+    /// 开始时是否静音被控端本机扬声器（仅控制端播放声音）；缺省 false，开启时数组扩展为 10 项。
+    pub mute_host_audio: bool,
 }
 
 impl<C> Encode<C> for ControllerIntro {
@@ -231,7 +233,9 @@ impl<C> Encode<C> for ControllerIntro {
         e: &mut minicbor::Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        let len = if self.display.is_some() {
+        let len = if self.mute_host_audio {
+            10
+        } else if self.display.is_some() {
             9
         } else if self.caps != 0 {
             8
@@ -255,6 +259,9 @@ impl<C> Encode<C> for ControllerIntro {
         }
         if len >= 9 {
             self.display.encode(e, ctx)?;
+        }
+        if len >= 10 {
+            self.mute_host_audio.encode(e, ctx)?;
         }
         Ok(())
     }
@@ -315,6 +322,17 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
         } else {
             None
         };
+        let mute_host_audio = if more(d, idx)? {
+            idx += 1;
+            if d.datatype()? == minicbor::data::Type::Null {
+                d.null()?;
+                false
+            } else {
+                bool::decode(d, ctx)?
+            }
+        } else {
+            false
+        };
         while more(d, idx)? {
             d.skip()?;
             idx += 1;
@@ -332,6 +350,7 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
             privacy,
             caps,
             display,
+            mute_host_audio,
         })
     }
 }

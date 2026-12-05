@@ -181,6 +181,8 @@ pub enum Request {
     },
     /// 控制端请求在被控端桌面弹出双向 ScanDrop 浮窗
     OpenScanDrop,
+    /// 控制端请求静音 / 取消静音被控端本机扬声器（仅控制端播放声音）
+    MuteHostAudio(bool),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -216,6 +218,8 @@ pub struct Start {
     pub caps: u32,
     /// 控制端首帧前预协商的显示参数（像素/DPI/刷新率）
     pub display: Option<airhand_proto::session::ClientDisplayPref>,
+    /// 开始时是否静音被控端本机扬声器（仅控制端播放声音）
+    pub mute_host_audio: bool,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -371,6 +375,7 @@ async fn drive<P: Platform>(
             privacy: admitted.privacy,
             caps: admitted.caps,
             display: admitted.display,
+            mute_host_audio: admitted.mute_host_audio,
         })
         .await?;
     info!(session_id, "session started");
@@ -535,6 +540,7 @@ mod tests {
             privacy: false,
             caps: 0,
             display: None,
+            mute_host_audio: false,
         }
     }
 
@@ -710,6 +716,7 @@ mod tests {
                     privacy: false,
                     caps: 0,
                     display: None,
+                    mute_host_audio: false,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

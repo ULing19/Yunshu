@@ -2,7 +2,7 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { AppInfo, Codec, FrontendPrefs, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -65,12 +65,15 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  /** 播放远程声音时是否默认静音被控端本机扬声器（所有会话通用） */
+  muteHostAudio: boolean;
 }
 
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
+const MUTE_HOST_AUDIO_KEY = "airhand.muteHostAudio";
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -98,6 +101,15 @@ export function loadScrollStyle(): ScrollStyle {
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
   } catch {
     return "auto";
+  }
+}
+
+/** 静音被控端本机扬声器的默认开关（读不到就是关闭） */
+export function loadMuteHostAudio(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(MUTE_HOST_AUDIO_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -135,6 +147,7 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  muteHostAudio: loadMuteHostAudio(),
 };
 
 const listeners = new Set<() => void>();
@@ -214,6 +227,12 @@ export const store = {
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
   },
+  /** 静音被控端本机扬声器（仅控制端播放）：记下来供新会话复用 */
+  setMuteHostAudio: (muteHostAudio: boolean) => {
+    if (muteHostAudio === state.muteHostAudio) return;
+    saveLocal(MUTE_HOST_AUDIO_KEY, muteHostAudio ? "1" : "0");
+    set({ muteHostAudio });
+  },
 
   // ── 标签 ──
 
@@ -285,6 +304,39 @@ export const store = {
 
 export function useStore<T>(select: (s: State) => T): T {
   return useSyncExternalStore(store.subscribe, () => select(state));
+}
+
+/** 导出当前前端偏好快照供 WebDAV 备份/同步 */
+export function exportFrontendPrefs(): FrontendPrefs {
+  return {
+    shared: {
+      localCursor: state.localCursor,
+      muteHostAudio: state.muteHostAudio,
+    },
+    desktop: {
+      enhance: state.enhance,
+      scrollStyle: state.scrollStyle,
+    },
+  };
+}
+
+/** 将 WebDAV 恢复/同步得到的偏好应用到本机 */
+export function applyFrontendPrefs(
+  shared?: Record<string, unknown> | null,
+  desktop?: Record<string, unknown> | null,
+) {
+  if (shared) {
+    if (typeof shared.localCursor === "boolean") store.setLocalCursor(shared.localCursor);
+    if (typeof shared.muteHostAudio === "boolean") store.setMuteHostAudio(shared.muteHostAudio);
+  }
+  if (desktop) {
+    if (typeof desktop.enhance === "string" && ENHANCE_LEVELS.includes(desktop.enhance as EnhanceLevel)) {
+      store.setEnhance(desktop.enhance as EnhanceLevel);
+    }
+    if (typeof desktop.scrollStyle === "string" && SCROLL_STYLES.includes(desktop.scrollStyle as ScrollStyle)) {
+      store.setScrollStyle(desktop.scrollStyle as ScrollStyle);
+    }
+  }
 }
 
 /** 会话显示的名字：在我的设备里起过名字就用它，否则用对方的设备名，都没有就是控制码 */
