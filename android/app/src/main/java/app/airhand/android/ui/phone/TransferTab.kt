@@ -78,6 +78,7 @@ import app.airhand.android.core.QrInvite
 import app.airhand.android.core.TransferHistory
 import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.Messages
+import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.QrImportDialog
 import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.QrShareDialog
@@ -88,6 +89,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class HistoryFilter { ALL, INCOMING, OUTGOING }
+private enum class TransferChannel { REMOTE, SCANDROP }
 
 /**
  * 独立的「传文件」主页签：
@@ -116,6 +118,12 @@ fun TransferTab(
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
     var showRoomQr by remember { mutableStateOf(false) }
     var showPasteDialog by remember { mutableStateOf(false) }
+    var channel by remember(liveSession != null, dropState.active) {
+        mutableStateOf(
+            if (liveSession != null && !dropState.active) TransferChannel.REMOTE else TransferChannel.SCANDROP,
+        )
+    }
+    val activeChannel = if (liveSession == null) TransferChannel.SCANDROP else channel
 
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
@@ -157,7 +165,24 @@ fun TransferTab(
             val ok = ClipFiles.offerAnyDropUris(
                 context = ctx,
                 uris = uris,
-                originalQuality = true,
+                originalQuality = settings.dropOriginalQuality,
+                autoPaste = settings.dropAutoPaste,
+                batchDir = null,
+            ) { files, hint -> s.offerFiles(files, hint) }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(ctx, if (ok) R.string.drop_sent else R.string.clip_files_no_target, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val pickRemoteImages = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        val s = liveSession ?: return@rememberLauncherForActivityResult
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val ok = ClipFiles.offerAnyDropUris(
+                context = ctx,
+                uris = uris,
+                originalQuality = settings.dropOriginalQuality,
                 autoPaste = settings.dropAutoPaste,
                 batchDir = null,
             ) { files, hint -> s.offerFiles(files, hint) }
@@ -180,34 +205,26 @@ fun TransferTab(
         horizontalAlignment = Alignment.CenterHorizontally,
         contentPadding = PaddingValues(bottom = 28.dp),
     ) {
-        // 顶栏
+        // 统一顶栏
         item {
-            Row(
-                Modifier
-                    .widthIn(max = ContentMaxWidth)
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(R.string.tab_transfer),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
-                    Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.scandrop_scan_join))
-                }
-                IconButton(onClick = {
-                    if (!ClipFiles.openDownloadsFolder(ctx)) {
-                        Toast.makeText(ctx, R.string.transfer_cannot_open, Toast.LENGTH_SHORT).show()
+            PageHeader(
+                title = stringResource(R.string.tab_transfer),
+                actions = {
+                    IconButton(onClick = { scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
+                        Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.scandrop_scan_join))
                     }
-                }) {
-                    Icon(Icons.Outlined.FolderOpen, stringResource(R.string.transfer_open_downloads))
-                }
-            }
+                    IconButton(onClick = {
+                        if (!ClipFiles.openDownloadsFolder(ctx)) {
+                            Toast.makeText(ctx, R.string.transfer_cannot_open, Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(Icons.Outlined.FolderOpen, stringResource(R.string.transfer_open_downloads))
+                    }
+                },
+            )
         }
 
-        // 模块 1：ScanDrop 原生快传卡片
+        // 模块 1：统一传输工作台卡片（远控直传与 ScanDrop 扫码快传二合一通道切换，消除双横幅与重复发文件按钮）
         item {
             Card(
                 Modifier
@@ -219,7 +236,123 @@ fun TransferTab(
                 border = cardBorder(),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (!dropState.active) {
+                    if (liveSession != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = activeChannel == TransferChannel.REMOTE,
+                                onClick = { channel = TransferChannel.REMOTE },
+                                label = { Text(stringResource(R.string.drop_channel_remote)) },
+                            )
+                            FilterChip(
+                                selected = activeChannel == TransferChannel.SCANDROP,
+                                onClick = { channel = TransferChannel.SCANDROP },
+                                label = { Text(stringResource(R.string.drop_channel_scandrop)) },
+                            )
+                        }
+                    }
+
+                    if (activeChannel == TransferChannel.REMOTE && liveSession != null) {
+                        val hostName by liveSession.hostName.collectAsState()
+                        val label = hostName.ifBlank { Code.format(liveSession.code) }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(9.dp).clip(CircleShape).background(Brand.good))
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.transfer_remote_ready, label),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    stringResource(R.string.transfer_direct_badge),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { pickRemoteFiles.launch(arrayOf("*/*")) },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.UploadFile, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.transfer_notif_action_file), maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { pickRemoteImages.launch("image/*") },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.transfer_notif_action_image), maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val clip = app.clipboard.read()
+                                    if (clip.isNullOrBlank()) {
+                                        Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        liveSession.sendClipboard(clip)
+                                        TransferHistory.recordText(
+                                            text = clip,
+                                            outgoing = true,
+                                            source = TransferHistory.Source.REMOTE,
+                                            fromClipboard = true,
+                                        )
+                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
+                            }
+                        }
+
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = textDraft,
+                                onValueChange = { textDraft = it },
+                                placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                enabled = textDraft.isNotBlank(),
+                                onClick = {
+                                    val msg = textDraft.trim()
+                                    if (msg.isNotEmpty()) {
+                                        liveSession.sendClipboard(msg)
+                                        TransferHistory.recordText(
+                                            text = msg,
+                                            outgoing = true,
+                                            source = TransferHistory.Source.REMOTE,
+                                            fromClipboard = false,
+                                        )
+                                        textDraft = ""
+                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(stringResource(R.string.transfer_send_text))
+                            }
+                        }
+                    } else if (!dropState.active) {
                         Text(stringResource(R.string.scandrop_card_title), style = MaterialTheme.typography.titleMedium)
                         Text(
                             stringResource(R.string.scandrop_card_idle_desc),
@@ -388,39 +521,6 @@ fun TransferTab(
                             ) {
                                 Text(stringResource(R.string.transfer_send_text))
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 模块 2：当前活跃远控会话直连条（无需额外配对）
-        if (liveSession != null) {
-            item {
-                val hostName by liveSession.hostName.collectAsState()
-                val label = hostName.ifBlank { Code.format(liveSession.code) }
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = ContentMaxWidth)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                ) {
-                    Row(
-                        Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            stringResource(R.string.transfer_remote_ready, label),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        TextButton(onClick = { pickRemoteFiles.launch(arrayOf("*/*")) }) {
-                            Text(stringResource(R.string.transfer_notif_action_file))
                         }
                     }
                 }

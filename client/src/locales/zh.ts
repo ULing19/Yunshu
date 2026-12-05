@@ -172,14 +172,16 @@ export default {
   "confirm.cancel": "取消",
 
   // 新建连接
-  "connect.title": "连接到远程电脑",
+  "connect.title": "控制远程设备",
+  "connect.shortHint": "输入对方 6 位控制码，建立端到端加密连接",
   "connect.hint": "打开对方电脑上 Airhand 托盘图标的菜单（Windows 在右下角点右键，macOS 在屏幕顶部的菜单栏），即可看到 6 位控制码",
   "connect.prefer": "优先使用 {codec}",
   "connect.busy": "正在连接…",
   "connect.waitServer": "等待服务器连接…",
-  "connect.go": "连接",
-  "connect.code": "控制码",
-  "connect.quality": "画质",
+  "connect.go": "远程控制",
+  "connect.code": "远程控制码",
+  "connect.quality": "画质模式",
+  "connect.moreQuality": "更多画质…",
   "connect.clear": "清空",
   "connect.pairing": "配对码",
   "connect.pairingHint": "对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住本机，下次不用再输",
@@ -198,6 +200,8 @@ export default {
   "devices.undo": "撤销",
   "devices.open": "已打开",
   "devices.known": "我的设备：{name}",
+  "devices.filterAll": "全部（{count}）",
+  "devices.filterMobile": "手机/平板",
 
   // 画质预设
   "preset.saver": "省流",
@@ -559,6 +563,7 @@ export default {
   "qr.deviceTitle": "分享 {name}",
   "qr.deviceSubtitle": "使用 Airhand 扫码即可快速连接这台设备。",
   "qr.importBtn": "导入二维码 / 配置码",
+  "qr.importShort": "导入配置码",
   "qr.importPlaceholder": "粘贴 airhand://device、server、webdav 或 scandrop 配置码",
   "qr.importApply": "导入",
   "qr.importInvalid": "无法识别的 Airhand 二维码或配置码",
@@ -608,6 +613,8 @@ export default {
 
   // 主页本机被控卡片
   "hostCard.title": "本机被控端",
+  "hostCard.allowTitle": "允许控制本机",
+  "hostCard.autostartShort": "开机自启",
   "hostCard.online": "可被连接",
   "hostCard.connecting": "连接中…",
   "hostCard.offline": "未在线",
@@ -712,19 +719,19 @@ export default {
   "sd.toastSaveFail": "保存失败：{err}",
   "sd.goTransfer": "去传文件",
 
-  // 桌面左侧导航与多页工作台（参考 UU 远程 / FlClash 信息架构）
-  "nav.sectionMain": "常用功能",
+  // 桌面左侧导航与多页工作台（参考 UU 远程极简四分区）
+  "nav.sectionMain": "工作台",
   "nav.sectionManage": "配置与进阶",
   "nav.remote": "远程控制",
-  "nav.remoteSub": "输入控制码快速连接与本机控制码",
-  "nav.devices": "我的设备",
-  "nav.devicesSub": "一键重连历史设备、搜索、备注与分享",
+  "nav.remoteSub": "允许控制本机与连接远程设备",
+  "nav.devices": "设备列表",
+  "nav.devicesSub": "按系统筛选、搜索、备注与一键重连历史设备",
   "nav.drop": "文件快传",
-  "nav.dropSub": "跨端文件/文字/剪贴板互传与浮窗配置",
+  "nav.dropSub": "跨端文件、图片、剪贴板直传与桌面悬浮球",
   "nav.host": "本机被控",
   "nav.hostSub": "控制码、配对码、安全选项与连接管理",
   "nav.settings": "常规设置",
-  "nav.settingsSub": "语言、开机启动、软件更新与运行控制",
+  "nav.settingsSub": "通用选项、本机安全、多节点服务器与 WebDAV 云同步",
   "nav.pro": "专业设置",
   "nav.proSub": "多节点中转服务器、WebDAV 云同步与配置分享",
   "nav.proBadge": "PRO",

@@ -43,11 +43,12 @@ export interface Recent {
 /** 等用户确认的操作：关闭控制台 / 切换为被控端都会断开所有会话 */
 export type Confirm = null | { kind: "close" | "toHost"; sessions: number };
 
-/** 桌面控制台主页面导航（左侧边栏切换，参考 UU 远程 / FlClash 的多页工作台布局） */
-export type NavPage = "remote" | "devices" | "drop" | "host" | "settings" | "pro";
+/** 桌面控制台主页面导航（左侧边栏切换，参考 UU 远程极简四分区，零重复入口） */
+export type NavPage = "remote" | "devices" | "drop" | "settings";
 
-/** 设置中心当前激活的分类标签；null 表示未打开 */
-export type SettingsTab = "general" | "host" | "server" | "drop" | "sync" | "updates";
+/** 设置中心当前激活的分类子页签 */
+export type SettingsSection = "general" | "host" | "server" | "sync";
+export type SettingsTab = SettingsSection | "drop" | "updates";
 
 /** 全局二维码分享弹窗内容（支持在任意页面触发，如托盘菜单、会话页、主页） */
 export interface QrModalData {
@@ -80,7 +81,9 @@ interface State {
   tray: TraySnapshot | null;
   /** 左侧主导航当前页面（仅在非远程会话视图时生效） */
   navPage: NavPage;
-  /** 设置中心当前打开的分类，null 表示关闭 */
+  /** 设置中心当前打开的子分类（统一在设置页横向切换，消除多处入口重复） */
+  settingsSection: SettingsSection;
+  /** 兼容快捷键判断的旧字段，常驻为 null */
   settingsTab: SettingsTab | null;
   /** 全局二维码分享弹窗 */
   qrModal: QrModalData | null;
@@ -175,6 +178,7 @@ let state: State = {
   app: null,
   tray: null,
   navPage: "remote",
+  settingsSection: "general",
   settingsTab: null,
   qrModal: null,
   update: null,
@@ -242,20 +246,22 @@ export const store = {
   setApp: (app: AppInfo) => set({ app }),
   setTray: (tray: TraySnapshot | null) => set({ tray }),
   setNavPage: (navPage: NavPage) => set({ navPage, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
+  setSettingsSection: (settingsSection: SettingsSection) =>
+    set({ navPage: "settings", settingsSection, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
   openSettings: (tab: SettingsTab = "general") => {
-    if (tab === "host") {
-      set({ navPage: "host", settingsTab: null, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
-      return;
-    }
     if (tab === "drop") {
       set({ navPage: "drop", settingsTab: null, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
       return;
     }
-    if (tab === "server" || tab === "sync") {
-      set({ navPage: "pro", settingsTab: tab, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
-      return;
-    }
-    set({ navPage: "settings", settingsTab: tab, draft: state.draft ?? emptyDraft(), view: "new", immersive: false });
+    const settingsSection: SettingsSection = tab === "updates" ? "general" : tab;
+    set({
+      navPage: "settings",
+      settingsSection,
+      settingsTab: null,
+      draft: state.draft ?? emptyDraft(),
+      view: "new",
+      immersive: false,
+    });
   },
   closeSettings: () => set({ settingsTab: null }),
   openQrModal: (qrModal: QrModalData) => set({ qrModal }),

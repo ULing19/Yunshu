@@ -201,18 +201,18 @@ export function EmbeddedDropPanel() {
 
   return (
     <div className="dp-grid">
-      {/* 左侧主传输区：支持直接 HTML5 拖拽或点击选择文件、发文字、发剪贴板 */}
-      <div className="dp-main">
-        {hasRemote && !hasScanDrop && (
-          <div className="sd-banner ok">
-            <span>{t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })}</span>
-          </div>
-        )}
-        {!paired && (
-          <div className="sd-banner info">
-            <span>{t("sd.noPeerBanner")}</span>
-          </div>
-        )}
+      {/* 左侧主传输区：整装面板，支持直接 HTML5 拖拽或点击选择文件、发文字、发剪贴板 */}
+      <div className="dp-main uu-panel">
+        <div className="dp-main-head">
+          <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
+          <span className="dp-main-status">
+            {hasRemote && !hasScanDrop
+              ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
+              : paired
+                ? t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })
+                : t("sd.noPeerBanner")}
+          </span>
+        </div>
 
         <div
           className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}

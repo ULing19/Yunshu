@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -49,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -97,6 +99,7 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.session.SessionActivity
@@ -138,6 +141,7 @@ fun ConnectTab(
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     var importQrOpen by remember { mutableStateOf(false) }
     var sharingDevice by remember { mutableStateOf<SavedDevice?>(null) }
+    var deviceQuery by rememberSaveable { mutableStateOf("") }
     val clipHasText = rememberClipHasText()
 
     val directScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -200,6 +204,18 @@ fun ConnectTab(
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
+    val filteredDevices = remember(devices, deviceQuery) {
+        val q = deviceQuery.trim()
+        if (q.isEmpty()) devices
+        else {
+            val digits = q.filter(Char::isDigit)
+            devices.filter { d ->
+                d.title().contains(q, ignoreCase = true) ||
+                    d.hostName.contains(q, ignoreCase = true) ||
+                    (digits.isNotEmpty() && d.code.contains(digits))
+            }
+        }
+    }
 
     LazyColumn(
         modifier.fillMaxSize(),
@@ -207,21 +223,17 @@ fun ConnectTab(
         contentPadding = PaddingValues(bottom = 28.dp),
     ) {
         item {
-            Row(
-                Modifier
-                    .widthIn(max = ContentMaxWidth)
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Logo(32.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
-                    Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
-                }
-                ServerPill(server) { serverDetails = true }
-            }
+            PageHeader(
+                title = stringResource(R.string.app_name),
+                leading = { Logo(30.dp) },
+                actions = {
+                    IconButton(onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
+                        Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    ServerPill(server) { serverDetails = true }
+                },
+            )
         }
 
         item {
@@ -229,20 +241,49 @@ fun ConnectTab(
                 Modifier
                     .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(24.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = cardBorder(),
             ) {
-                Column(Modifier.padding(20.dp).animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
-                    Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.connect_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(16.dp))
+                Column(Modifier.padding(18.dp).animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                stringResource(R.string.connect_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (busyCode == null && clipHasText) {
+                            TextButton(
+                                onClick = {
+                                    val found = Code.find(app.clipboard.read())
+                                    if (found != null) {
+                                        code = found
+                                        connect(found)
+                                    } else {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.connect_paste))
+                            }
+                        }
+                        if (busyCode == null) {
+                            IconButton(
+                                onClick = { importQrOpen = true },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(Icons.Outlined.QrCode2, stringResource(R.string.qr_import_btn), Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
                     CodeInput(
                         value = code,
                         onValueChange = {
@@ -262,15 +303,15 @@ fun ConnectTab(
                             error ?: "",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 12.dp),
+                            modifier = Modifier.padding(top = 10.dp),
                         )
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { connect(code, monitorMode = true) },
                             enabled = code.length == 6 && busyCode == null,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(13.dp),
                             modifier = Modifier.weight(1f).height(46.dp),
                         ) {
                             Icon(Icons.Outlined.Monitor, null, Modifier.size(18.dp))
@@ -280,7 +321,7 @@ fun ConnectTab(
                         Button(
                             onClick = { connect(code, monitorMode = false) },
                             enabled = code.length == 6 && busyCode == null,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(13.dp),
                             modifier = Modifier.weight(1f).height(46.dp),
                         ) {
                             if (busyCode != null && busyCode == Code.parse(code)) {
@@ -289,34 +330,6 @@ fun ConnectTab(
                                 Text(stringResource(R.string.connecting), maxLines = 1)
                             } else {
                                 Text(stringResource(R.string.connect), maxLines = 1)
-                            }
-                        }
-                    }
-                    if (busyCode == null) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (clipHasText) {
-                                TextButton(onClick = {
-                                    val found = Code.find(app.clipboard.read())
-                                    if (found != null) {
-                                        code = found
-                                        connect(found)
-                                    } else {
-                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
-                                    }
-                                }) {
-                                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.connect_paste))
-                                }
-                            }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { importQrOpen = true }) {
-                                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.qr_import_btn))
                             }
                         }
                     }
@@ -345,10 +358,26 @@ fun ConnectTab(
         }
 
         item { SectionTitle(stringResource(R.string.my_devices), modifier = Modifier.widthIn(max = ContentMaxWidth), count = devices.size.takeIf { it > 0 }) }
+        if (devices.size >= 5) {
+            item {
+                OutlinedTextField(
+                    value = deviceQuery,
+                    onValueChange = { deviceQuery = it },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
+                    placeholder = { Text(stringResource(R.string.my_devices)) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .widthIn(max = ContentMaxWidth)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+        }
         if (devices.isEmpty()) {
             item { EmptyDevices() }
         }
-        items(devices, key = { it.code }) { d ->
+        items(filteredDevices, key = { it.code }) { d ->
             DeviceRow(
                 d,
                 modifier = Modifier.animateItem(),

@@ -158,7 +158,9 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
+import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
@@ -255,11 +257,7 @@ fun SettingsTab(
             .padding(bottom = 28.dp),
     ) {
         if (current == null) {
-            Text(
-                stringResource(R.string.tab_settings),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 8.dp),
-            )
+            PageHeader(title = stringResource(R.string.tab_settings))
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
             CategoryRow(
@@ -320,140 +318,155 @@ fun SettingsTab(
             when (current) {
                 SettingsCategory.DISPLAY_AUDIO -> {
                     SectionTitle(stringResource(R.string.cat_video))
-                    Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
-                    Toggle(Icons.Outlined.ScreenRotation, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
-                        app.updateSettings { it.copy(autoRotate = v) }
-                    }
-                    Toggle(
-                        Icons.Outlined.VisibilityOff,
-                        stringResource(R.string.floating_handle_auto_hide),
-                        stringResource(R.string.floating_handle_auto_hide_desc),
-                        s.floatingHandleAutoHide,
-                    ) { v ->
-                        app.updateSettings { it.copy(floatingHandleAutoHide = v) }
-                    }
-                    Item(
-                        Icons.Outlined.Tune,
-                        stringResource(R.string.floating_handle_opacity),
-                        stringResource(R.string.percent, s.floatingHandleOpacity),
-                    ) { dialog = "floatOpacity" }
-                    Item(
-                        Icons.Outlined.Smartphone,
-                        stringResource(R.string.session_menu_style),
-                        stringResource(
-                            if (s.sessionMenuStyle == SessionMenuStyle.FLOATING) R.string.session_menu_style_floating
-                            else R.string.session_menu_style_sheet,
-                        ),
-                    ) { dialog = "menuStyle" }
-                    Toggle(
-                        Icons.Outlined.PictureInPictureAlt,
-                        stringResource(R.string.auto_pip_all),
-                        stringResource(R.string.auto_pip_all_desc),
-                        s.tabletAutoPip,
-                    ) { v ->
-                        app.updateSettings { it.copy(tabletAutoPip = v) }
-                    }
-                    if (s.tabletAutoPip) {
+                    SettingsGroupCard {
+                        Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
+                        Toggle(Icons.Outlined.ScreenRotation, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
+                            app.updateSettings { it.copy(autoRotate = v) }
+                        }
                         Toggle(
-                            Icons.Outlined.ScreenRotation,
-                            stringResource(R.string.pip_force_landscape),
-                            stringResource(R.string.pip_force_landscape_desc),
-                            s.pipForceLandscape,
+                            Icons.Outlined.VisibilityOff,
+                            stringResource(R.string.floating_handle_auto_hide),
+                            stringResource(R.string.floating_handle_auto_hide_desc),
+                            s.floatingHandleAutoHide,
                         ) { v ->
-                            app.updateSettings { it.copy(pipForceLandscape = v) }
+                            app.updateSettings { it.copy(floatingHandleAutoHide = v) }
+                        }
+                        Item(
+                            Icons.Outlined.Tune,
+                            stringResource(R.string.floating_handle_opacity),
+                            stringResource(R.string.percent, s.floatingHandleOpacity),
+                        ) { dialog = "floatOpacity" }
+                        Item(
+                            Icons.Outlined.Smartphone,
+                            stringResource(R.string.session_menu_style),
+                            stringResource(
+                                if (s.sessionMenuStyle == SessionMenuStyle.FLOATING) R.string.session_menu_style_floating
+                                else R.string.session_menu_style_sheet,
+                            ),
+                        ) { dialog = "menuStyle" }
+                        Toggle(
+                            Icons.Outlined.PictureInPictureAlt,
+                            stringResource(R.string.auto_pip_all),
+                            stringResource(R.string.auto_pip_all_desc),
+                            s.tabletAutoPip,
+                        ) { v ->
+                            app.updateSettings { it.copy(tabletAutoPip = v) }
+                        }
+                        if (s.tabletAutoPip) {
+                            Toggle(
+                                Icons.Outlined.ScreenRotation,
+                                stringResource(R.string.pip_force_landscape),
+                                stringResource(R.string.pip_force_landscape_desc),
+                                s.pipForceLandscape,
+                            ) { v ->
+                                app.updateSettings { it.copy(pipForceLandscape = v) }
+                            }
                         }
                     }
+
                     SectionTitle(stringResource(R.string.cat_audio))
-                    Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
-                        app.updateSettings { it.copy(audio = v) }
+                    SettingsGroupCard {
+                        Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
+                            app.updateSettings { it.copy(audio = v) }
+                        }
+                        Toggle(Icons.AutoMirrored.Outlined.VolumeOff, stringResource(R.string.mute_host_audio), stringResource(R.string.mute_host_audio_desc), s.muteHostAudio) { v ->
+                            app.updateSettings { it.copy(muteHostAudio = v) }
+                        }
+                        Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
+                            app.updateSettings { it.copy(avSync = v) }
+                        }
                     }
-                    Toggle(Icons.AutoMirrored.Outlined.VolumeOff, stringResource(R.string.mute_host_audio), stringResource(R.string.mute_host_audio_desc), s.muteHostAudio) { v ->
-                        app.updateSettings { it.copy(muteHostAudio = v) }
-                    }
-                    Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
-                        app.updateSettings { it.copy(avSync = v) }
-                    }
+
                     ProSectionHeader(
                         expanded = proVideoExpanded,
                         onToggle = { proVideoExpanded = !proVideoExpanded },
                     )
                     if (proVideoExpanded) {
-                        Toggle(Icons.Outlined.HdrOn, stringResource(R.string.quality_hdr), stringResource(R.string.quality_hdr_desc), s.hdr) { v ->
-                            app.updateSettings { it.copy(hdr = v) }
-                        }
-                        Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
-                            app.updateSettings { it.copy(showStats = v) }
-                        }
-                        Toggle(Icons.Outlined.AspectRatio, stringResource(R.string.adaptive_resolution), stringResource(R.string.adaptive_resolution_desc), s.adaptiveResolution) { v ->
-                            app.updateSettings { it.copy(adaptiveResolution = v) }
-                        }
-                        Toggle(Icons.Outlined.VisibilityOff, stringResource(R.string.auto_privacy), stringResource(R.string.auto_privacy_desc), s.autoPrivacy) { v ->
-                            app.updateSettings { it.copy(autoPrivacy = v) }
+                        SettingsGroupCard {
+                            Toggle(Icons.Outlined.HdrOn, stringResource(R.string.quality_hdr), stringResource(R.string.quality_hdr_desc), s.hdr) { v ->
+                                app.updateSettings { it.copy(hdr = v) }
+                            }
+                            Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
+                                app.updateSettings { it.copy(showStats = v) }
+                            }
+                            Toggle(Icons.Outlined.AspectRatio, stringResource(R.string.adaptive_resolution), stringResource(R.string.adaptive_resolution_desc), s.adaptiveResolution) { v ->
+                                app.updateSettings { it.copy(adaptiveResolution = v) }
+                            }
+                            Toggle(Icons.Outlined.VisibilityOff, stringResource(R.string.auto_privacy), stringResource(R.string.auto_privacy_desc), s.autoPrivacy) { v ->
+                                app.updateSettings { it.copy(autoPrivacy = v) }
+                            }
                         }
                     }
                 }
                 SettingsCategory.TRANSFER_SYNC -> {
                     SectionTitle(stringResource(R.string.cat_drop))
-                    Toggle(
-                        Icons.Outlined.PhotoCamera,
-                        stringResource(R.string.transfer_float_menu),
-                        stringResource(R.string.transfer_float_menu_desc),
-                        s.transferFloatMenu,
-                    ) { v ->
-                        app.updateSettings { it.copy(transferFloatMenu = v) }
-                    }
-                    Toggle(
-                        Icons.Outlined.NotificationsActive,
-                        stringResource(R.string.transfer_notif_pin),
-                        stringResource(R.string.transfer_notif_pin_desc),
-                        s.transferNotificationPinned,
-                    ) { v ->
-                        app.updateSettings { it.copy(transferNotificationPinned = v) }
-                    }
-                    Toggle(
-                        Icons.Outlined.PhotoLibrary,
-                        stringResource(R.string.drop_original_quality),
-                        stringResource(R.string.drop_original_quality_desc),
-                        s.dropOriginalQuality,
-                    ) { v ->
-                        app.updateSettings { it.copy(dropOriginalQuality = v) }
-                    }
-                    Toggle(
-                        Icons.Outlined.ContentPaste,
-                        stringResource(R.string.drop_auto_paste),
-                        stringResource(R.string.drop_auto_paste_desc),
-                        s.dropAutoPaste,
-                    ) { v ->
-                        app.updateSettings { it.copy(dropAutoPaste = v) }
-                    }
-                    SectionTitle("ScanDrop")
-                    Item(
-                        Icons.Outlined.Link,
-                        stringResource(R.string.qr_scandrop_url),
-                        s.scandropUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
-                    ) { dialog = "scandropUrl" }
-                    Item(
-                        Icons.Outlined.QrCode2,
-                        stringResource(R.string.qr_scandrop_share),
-                        enabled = s.scandropUrl.isNotBlank(),
-                    ) {
-                        if (s.scandropUrl.isBlank()) {
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_need_url)) }
-                        } else {
-                            dialog = "scandropQrShare"
+                    SettingsGroupCard {
+                        Toggle(
+                            Icons.Outlined.PhotoCamera,
+                            stringResource(R.string.transfer_float_menu),
+                            stringResource(R.string.transfer_float_menu_desc),
+                            s.transferFloatMenu,
+                        ) { v ->
+                            app.updateSettings { it.copy(transferFloatMenu = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.NotificationsActive,
+                            stringResource(R.string.transfer_notif_pin),
+                            stringResource(R.string.transfer_notif_pin_desc),
+                            s.transferNotificationPinned,
+                        ) { v ->
+                            app.updateSettings { it.copy(transferNotificationPinned = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.PhotoLibrary,
+                            stringResource(R.string.drop_original_quality),
+                            stringResource(R.string.drop_original_quality_desc),
+                            s.dropOriginalQuality,
+                        ) { v ->
+                            app.updateSettings { it.copy(dropOriginalQuality = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.ContentPaste,
+                            stringResource(R.string.drop_auto_paste),
+                            stringResource(R.string.drop_auto_paste_desc),
+                            s.dropAutoPaste,
+                        ) { v ->
+                            app.updateSettings { it.copy(dropAutoPaste = v) }
                         }
                     }
-                    Item(
-                        Icons.Outlined.QrCodeScanner,
-                        stringResource(R.string.qr_scandrop_import),
-                    ) { dialog = "scandropQrImport" }
+
+                    SectionTitle("ScanDrop")
+                    SettingsGroupCard {
+                        Item(
+                            Icons.Outlined.Link,
+                            stringResource(R.string.qr_scandrop_url),
+                            s.scandropUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
+                        ) { dialog = "scandropUrl" }
+                        Item(
+                            Icons.Outlined.QrCode2,
+                            stringResource(R.string.qr_scandrop_share),
+                            enabled = s.scandropUrl.isNotBlank(),
+                        ) {
+                            if (s.scandropUrl.isBlank()) {
+                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_need_url)) }
+                            } else {
+                                dialog = "scandropQrShare"
+                            }
+                        }
+                        Item(
+                            Icons.Outlined.QrCodeScanner,
+                            stringResource(R.string.qr_scandrop_import),
+                        ) { dialog = "scandropQrImport" }
+                    }
 
                     SectionTitle(stringResource(R.string.share_cfg_title))
-                    Item(
-                        Icons.Outlined.Share,
-                        stringResource(R.string.share_cfg_title),
-                        stringResource(R.string.share_cfg_desc),
-                    ) { dialog = "shareConfig" }
+                    SettingsGroupCard {
+                        Item(
+                            Icons.Outlined.Share,
+                            stringResource(R.string.share_cfg_title),
+                            stringResource(R.string.share_cfg_desc),
+                        ) { dialog = "shareConfig" }
+                    }
 
                     SectionTitle(stringResource(R.string.cat_cloud_sync))
                     val onText = stringResource(R.string.on)
@@ -464,250 +477,262 @@ fun SettingsTab(
                         val last = if (s.webdavLastSyncAt > 0L) Messages.ago(ctx, s.webdavLastSyncAt) else stringResource(R.string.webdav_never_synced)
                         stringResource(R.string.webdav_configured_summary, if (s.webdavAutoSync) onText else offText, last)
                     }
-                    Item(
-                        if (webdavExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        stringResource(R.string.cat_cloud_sync),
-                        davSummary,
-                    ) { webdavExpanded = !webdavExpanded }
+                    SettingsGroupCard {
+                        Item(
+                            if (webdavExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            stringResource(R.string.cat_cloud_sync),
+                            davSummary,
+                        ) { webdavExpanded = !webdavExpanded }
+                    }
                     if (webdavExpanded) {
-                    SectionTitle(stringResource(R.string.webdav_section_server))
-                    Item(
-                        Icons.Outlined.Link,
-                        stringResource(R.string.webdav_url),
-                        s.webdavUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
-                    ) { dialog = "webdavUrl" }
-                    Item(
-                        Icons.Outlined.Person,
-                        stringResource(R.string.webdav_user),
-                        s.webdavUser.ifBlank { stringResource(R.string.webdav_url_empty) },
-                    ) { dialog = "webdavUser" }
-                    Item(
-                        Icons.Outlined.Lock,
-                        stringResource(R.string.webdav_password),
-                        if (s.webdavPassword.isNotEmpty()) stringResource(R.string.webdav_password_saved) else stringResource(R.string.webdav_url_empty),
-                    ) { dialog = "webdavPassword" }
-                    Item(
-                        Icons.Outlined.Description,
-                        stringResource(R.string.webdav_remote_file),
-                        s.webdavRemoteFile.ifBlank { WebDavSync.DEFAULT_REMOTE_FILE },
-                    ) { dialog = "webdavRemoteFile" }
-                    Item(
-                        Icons.Outlined.QrCode2,
-                        stringResource(R.string.qr_webdav_share),
-                        enabled = s.webdavUrl.isNotBlank(),
-                    ) { dialog = "webdavQrShare" }
-                    Item(
-                        Icons.Outlined.QrCodeScanner,
-                        stringResource(R.string.qr_webdav_import),
-                    ) { dialog = "webdavQrImport" }
-                    Toggle(
-                        Icons.Outlined.Sync,
-                        stringResource(R.string.webdav_auto_sync),
-                        stringResource(R.string.webdav_auto_sync_desc),
-                        s.webdavAutoSync,
-                    ) { v ->
-                        app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
-                        if (v && s.webdavUrl.isNotBlank()) app.scheduleWebDavAutoSync(500L)
-                    }
-                    Item(
-                        Icons.Outlined.Schedule,
-                        stringResource(R.string.webdav_auto_sync_interval),
-                        webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
-                        enabled = s.webdavAutoSync,
-                    ) { dialog = "webdavInterval" }
-                    Item(
-                        Icons.Outlined.History,
-                        stringResource(R.string.webdav_backup_retention),
-                        stringResource(R.string.webdav_backup_retention_value, s.webdavBackupRetention),
-                    ) { dialog = "webdavRetention" }
-
-                    SectionTitle(stringResource(R.string.webdav_section_scope))
-                    val sourceLabel = if (s.webdavSourceProfile == WebDavSync.SOURCE_ALL) {
-                        stringResource(R.string.webdav_source_all)
-                    } else {
-                        webdavProfiles.firstOrNull { it.profileId == s.webdavSourceProfile }?.let {
-                            stringResource(R.string.webdav_source_profile_item, it.deviceName, it.platform, it.deviceCount)
-                        } ?: s.webdavSourceProfile
-                    }
-                    Item(Icons.Outlined.Devices, stringResource(R.string.webdav_source_profile), sourceLabel) {
-                        dialog = "webdavSource"
-                    }
-                    if (webdavBackups.isNotEmpty()) {
-                        val versionLabel = webdavSelectedBackup?.let { sel ->
-                            webdavBackups.firstOrNull { it.fileName == sel }?.let { b ->
-                                stringResource(
-                                    R.string.webdav_version_item,
-                                    Messages.ago(ctx, b.createdAt),
-                                    b.deviceName.ifBlank { b.platform.ifBlank { "—" } },
-                                    b.profileCount,
-                                )
+                        SectionTitle(stringResource(R.string.webdav_section_server))
+                        SettingsGroupCard {
+                            Item(
+                                Icons.Outlined.Link,
+                                stringResource(R.string.webdav_url),
+                                s.webdavUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
+                            ) { dialog = "webdavUrl" }
+                            Item(
+                                Icons.Outlined.Person,
+                                stringResource(R.string.webdav_user),
+                                s.webdavUser.ifBlank { stringResource(R.string.webdav_url_empty) },
+                            ) { dialog = "webdavUser" }
+                            Item(
+                                Icons.Outlined.Lock,
+                                stringResource(R.string.webdav_password),
+                                if (s.webdavPassword.isNotEmpty()) stringResource(R.string.webdav_password_saved) else stringResource(R.string.webdav_url_empty),
+                            ) { dialog = "webdavPassword" }
+                            Item(
+                                Icons.Outlined.Description,
+                                stringResource(R.string.webdav_remote_file),
+                                s.webdavRemoteFile.ifBlank { WebDavSync.DEFAULT_REMOTE_FILE },
+                            ) { dialog = "webdavRemoteFile" }
+                            Item(
+                                Icons.Outlined.QrCode2,
+                                stringResource(R.string.qr_webdav_share),
+                                enabled = s.webdavUrl.isNotBlank(),
+                            ) { dialog = "webdavQrShare" }
+                            Item(
+                                Icons.Outlined.QrCodeScanner,
+                                stringResource(R.string.qr_webdav_import),
+                            ) { dialog = "webdavQrImport" }
+                            Toggle(
+                                Icons.Outlined.Sync,
+                                stringResource(R.string.webdav_auto_sync),
+                                stringResource(R.string.webdav_auto_sync_desc),
+                                s.webdavAutoSync,
+                            ) { v ->
+                                app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
+                                if (v && s.webdavUrl.isNotBlank()) app.scheduleWebDavAutoSync(500L)
                             }
-                        } ?: stringResource(R.string.webdav_version_latest)
-                        Item(Icons.Outlined.Restore, stringResource(R.string.webdav_restore_version), versionLabel) {
-                            dialog = "webdavBackupVersion"
+                            Item(
+                                Icons.Outlined.Schedule,
+                                stringResource(R.string.webdav_auto_sync_interval),
+                                webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
+                                enabled = s.webdavAutoSync,
+                            ) { dialog = "webdavInterval" }
+                            Item(
+                                Icons.Outlined.History,
+                                stringResource(R.string.webdav_backup_retention),
+                                stringResource(R.string.webdav_backup_retention_value, s.webdavBackupRetention),
+                            ) { dialog = "webdavRetention" }
                         }
-                    }
-                    CheckRow(
-                        Icons.Outlined.Devices,
-                        stringResource(R.string.webdav_sync_devices),
-                        stringResource(R.string.webdav_sync_devices_desc),
-                        s.webdavSyncDevices,
-                    ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncDevices = v) } }
-                    CheckRow(
-                        Icons.Outlined.Dns,
-                        stringResource(R.string.webdav_sync_server),
-                        stringResource(R.string.webdav_sync_server_desc),
-                        s.webdavSyncServer,
-                    ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncServer = v) } }
-                    CheckRow(
-                        Icons.Outlined.Tune,
-                        stringResource(R.string.webdav_sync_settings),
-                        stringResource(R.string.webdav_sync_settings_desc),
-                        s.webdavSyncSettings,
-                    ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncSettings = v) } }
 
-                    SectionTitle(stringResource(R.string.webdav_section_actions))
-                    val lastText = if (s.webdavLastSyncAt > 0L) {
-                        stringResource(R.string.webdav_last_sync, Messages.ago(ctx, s.webdavLastSyncAt))
-                    } else {
-                        stringResource(R.string.webdav_never_synced)
-                    }
-                    Item(Icons.Outlined.CheckCircle, stringResource(R.string.webdav_test), lastText, enabled = !webdavBusy) {
-                        if (s.webdavUrl.isBlank()) {
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                            return@Item
+                        SectionTitle(stringResource(R.string.webdav_section_scope))
+                        val sourceLabel = if (s.webdavSourceProfile == WebDavSync.SOURCE_ALL) {
+                            stringResource(R.string.webdav_source_all)
+                        } else {
+                            webdavProfiles.firstOrNull { it.profileId == s.webdavSourceProfile }?.let {
+                                stringResource(R.string.webdav_source_profile_item, it.deviceName, it.platform, it.deviceCount)
+                            } ?: s.webdavSourceProfile
                         }
-                        webdavBusy = true
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                WebDavSync.ensureProfileId(app)
-                                WebDavSync.testConnection(app.settings.value)
+                        SettingsGroupCard {
+                            Item(Icons.Outlined.Devices, stringResource(R.string.webdav_source_profile), sourceLabel) {
+                                dialog = "webdavSource"
                             }
-                            webdavBusy = false
-                            res.onSuccess { r ->
-                                webdavProfiles = r.profiles
-                                webdavBackups = r.backups
-                                if (webdavSelectedBackup != null && r.backups.none { it.fileName == webdavSelectedBackup }) {
-                                    webdavSelectedBackup = null
+                            if (webdavBackups.isNotEmpty()) {
+                                val versionLabel = webdavSelectedBackup?.let { sel ->
+                                    webdavBackups.firstOrNull { it.fileName == sel }?.let { b ->
+                                        stringResource(
+                                            R.string.webdav_version_item,
+                                            Messages.ago(ctx, b.createdAt),
+                                            b.deviceName.ifBlank { b.platform.ifBlank { "—" } },
+                                            b.profileCount,
+                                        )
+                                    }
+                                } ?: stringResource(R.string.webdav_version_latest)
+                                Item(Icons.Outlined.Restore, stringResource(R.string.webdav_restore_version), versionLabel) {
+                                    dialog = "webdavBackupVersion"
                                 }
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_test_ok, r.profiles.size, r.backups.size + 1))
-                            }.onFailure { e ->
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                            }
+                            CheckRow(
+                                Icons.Outlined.Devices,
+                                stringResource(R.string.webdav_sync_devices),
+                                stringResource(R.string.webdav_sync_devices_desc),
+                                s.webdavSyncDevices,
+                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncDevices = v) } }
+                            CheckRow(
+                                Icons.Outlined.Dns,
+                                stringResource(R.string.webdav_sync_server),
+                                stringResource(R.string.webdav_sync_server_desc),
+                                s.webdavSyncServer,
+                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncServer = v) } }
+                            CheckRow(
+                                Icons.Outlined.Tune,
+                                stringResource(R.string.webdav_sync_settings),
+                                stringResource(R.string.webdav_sync_settings_desc),
+                                s.webdavSyncSettings,
+                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncSettings = v) } }
+                        }
+
+                        SectionTitle(stringResource(R.string.webdav_section_actions))
+                        val lastText = if (s.webdavLastSyncAt > 0L) {
+                            stringResource(R.string.webdav_last_sync, Messages.ago(ctx, s.webdavLastSyncAt))
+                        } else {
+                            stringResource(R.string.webdav_never_synced)
+                        }
+                        SettingsGroupCard {
+                            Item(Icons.Outlined.CheckCircle, stringResource(R.string.webdav_test), lastText, enabled = !webdavBusy) {
+                                if (s.webdavUrl.isBlank()) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                    return@Item
+                                }
+                                webdavBusy = true
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        WebDavSync.ensureProfileId(app)
+                                        WebDavSync.testConnection(app.settings.value)
+                                    }
+                                    webdavBusy = false
+                                    res.onSuccess { r ->
+                                        webdavProfiles = r.profiles
+                                        webdavBackups = r.backups
+                                        if (webdavSelectedBackup != null && r.backups.none { it.fileName == webdavSelectedBackup }) {
+                                            webdavSelectedBackup = null
+                                        }
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_test_ok, r.profiles.size, r.backups.size + 1))
+                                    }.onFailure { e ->
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                    }
+                                }
+                            }
+                            Item(Icons.Outlined.CloudUpload, stringResource(R.string.webdav_backup), enabled = !webdavBusy) {
+                                if (s.webdavUrl.isBlank()) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                    return@Item
+                                }
+                                webdavBusy = true
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.backup(app) }
+                                    webdavBusy = false
+                                    res.onSuccess { r ->
+                                        webdavProfiles = r.profiles
+                                        webdavBackups = r.backups
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_backup_ok, r.backups.size + 1))
+                                    }.onFailure { e ->
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                    }
+                                }
+                            }
+                            Item(Icons.Outlined.CloudDownload, stringResource(R.string.webdav_restore), enabled = !webdavBusy) {
+                                if (s.webdavUrl.isBlank()) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                    return@Item
+                                }
+                                if (!s.webdavSyncDevices && !s.webdavSyncServer && !s.webdavSyncSettings) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
+                                    return@Item
+                                }
+                                webdavBusy = true
+                                scope.launch {
+                                    val sel = WebDavSync.Selection(
+                                        sourceProfile = s.webdavSourceProfile,
+                                        syncDevices = s.webdavSyncDevices,
+                                        syncServer = s.webdavSyncServer,
+                                        syncSettings = s.webdavSyncSettings,
+                                        backupFile = webdavSelectedBackup,
+                                    )
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
+                                    webdavBusy = false
+                                    res.onSuccess { r ->
+                                        webdavProfiles = r.profiles
+                                        webdavBackups = r.backups
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_restore_ok))
+                                    }.onFailure { e ->
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                    }
+                                }
+                            }
+                            Item(Icons.Outlined.CloudSync, stringResource(R.string.webdav_sync_now), enabled = !webdavBusy) {
+                                if (s.webdavUrl.isBlank()) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                    return@Item
+                                }
+                                if (!s.webdavSyncDevices && !s.webdavSyncServer && !s.webdavSyncSettings) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
+                                    return@Item
+                                }
+                                webdavBusy = true
+                                scope.launch {
+                                    val sel = WebDavSync.Selection(s.webdavSourceProfile, s.webdavSyncDevices, s.webdavSyncServer, s.webdavSyncSettings)
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
+                                    webdavBusy = false
+                                    res.onSuccess { r ->
+                                        webdavProfiles = r.profiles
+                                        webdavBackups = r.backups
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_sync_ok))
+                                    }.onFailure { e ->
+                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                    }
+                                }
                             }
                         }
-                    }
-                    Item(Icons.Outlined.CloudUpload, stringResource(R.string.webdav_backup), enabled = !webdavBusy) {
-                        if (s.webdavUrl.isBlank()) {
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                            return@Item
-                        }
-                        webdavBusy = true
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) { WebDavSync.backup(app) }
-                            webdavBusy = false
-                            res.onSuccess { r ->
-                                webdavProfiles = r.profiles
-                                webdavBackups = r.backups
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_backup_ok, r.backups.size + 1))
-                            }.onFailure { e ->
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
-                            }
-                        }
-                    }
-                    Item(Icons.Outlined.CloudDownload, stringResource(R.string.webdav_restore), enabled = !webdavBusy) {
-                        if (s.webdavUrl.isBlank()) {
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                            return@Item
-                        }
-                        if (!s.webdavSyncDevices && !s.webdavSyncServer && !s.webdavSyncSettings) {
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
-                            return@Item
-                        }
-                        webdavBusy = true
-                        scope.launch {
-                            val sel = WebDavSync.Selection(
-                                sourceProfile = s.webdavSourceProfile,
-                                syncDevices = s.webdavSyncDevices,
-                                syncServer = s.webdavSyncServer,
-                                syncSettings = s.webdavSyncSettings,
-                                backupFile = webdavSelectedBackup,
-                            )
-                            val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
-                            webdavBusy = false
-                            res.onSuccess { r ->
-                                webdavProfiles = r.profiles
-                                webdavBackups = r.backups
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_restore_ok))
-                            }.onFailure { e ->
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
-                            }
-                        }
-                    }
-                    Item(Icons.Outlined.CloudSync, stringResource(R.string.webdav_sync_now), enabled = !webdavBusy) {
-                        if (s.webdavUrl.isBlank()) {
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                            return@Item
-                        }
-                        if (!s.webdavSyncDevices && !s.webdavSyncServer && !s.webdavSyncSettings) {
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
-                            return@Item
-                        }
-                        webdavBusy = true
-                        scope.launch {
-                            val sel = WebDavSync.Selection(s.webdavSourceProfile, s.webdavSyncDevices, s.webdavSyncServer, s.webdavSyncSettings)
-                            val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
-                            webdavBusy = false
-                            res.onSuccess { r ->
-                                webdavProfiles = r.profiles
-                                webdavBackups = r.backups
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_sync_ok))
-                            }.onFailure { e ->
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
-                            }
-                        }
-                    }
                     }
                 }
                 SettingsCategory.INPUT -> {
                     SectionTitle(stringResource(R.string.cat_mouse_touch))
-                    Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
-                    Item(Icons.Outlined.Speed, stringResource(R.string.trackpad_sensitivity), stringResource(R.string.percent, s.trackpadSensitivity)) { dialog = "trackpadSensitivity" }
-                    Item(Icons.Outlined.TouchApp, stringResource(R.string.touch_scroll_speed), stringResource(R.string.percent, s.touchScrollSpeed)) { dialog = "touchScrollSpeed" }
-                    Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }
+                    SettingsGroupCard {
+                        Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
+                        Item(Icons.Outlined.Speed, stringResource(R.string.trackpad_sensitivity), stringResource(R.string.percent, s.trackpadSensitivity)) { dialog = "trackpadSensitivity" }
+                        Item(Icons.Outlined.TouchApp, stringResource(R.string.touch_scroll_speed), stringResource(R.string.percent, s.touchScrollSpeed)) { dialog = "touchScrollSpeed" }
+                        Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }
+                    }
 
                     SectionTitle(stringResource(R.string.cat_keyboard))
-                    Toggle(
-                        Icons.Outlined.KeyboardAlt,
-                        stringResource(R.string.auto_show_keyboard),
-                        stringResource(R.string.auto_show_keyboard_desc),
-                        s.autoShowKeyboard,
-                    ) { v ->
-                        app.updateSettings { it.copy(autoShowKeyboard = v) }
-                    }
-                    Toggle(
-                        Icons.Outlined.Keyboard,
-                        stringResource(R.string.external_keyboard_to_remote),
-                        stringResource(
-                            if (s.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
-                            else R.string.external_keyboard_to_remote_off,
-                        ),
-                        s.externalKeyboardToRemote,
-                    ) { v ->
-                        app.updateSettings { it.copy(externalKeyboardToRemote = v) }
-                    }
-                    Toggle(
-                        Icons.Outlined.Mouse,
-                        stringResource(R.string.external_pointer_to_remote),
-                        stringResource(
-                            if (s.externalPointerToRemote) R.string.external_pointer_to_remote_on
-                            else R.string.external_pointer_to_remote_off,
-                        ),
-                        s.externalPointerToRemote,
-                    ) { v ->
-                        app.updateSettings { it.copy(externalPointerToRemote = v) }
-                    }
-                    Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
-                        app.updateSettings { it.copy(navKeys = v) }
+                    SettingsGroupCard {
+                        Toggle(
+                            Icons.Outlined.KeyboardAlt,
+                            stringResource(R.string.auto_show_keyboard),
+                            stringResource(R.string.auto_show_keyboard_desc),
+                            s.autoShowKeyboard,
+                        ) { v ->
+                            app.updateSettings { it.copy(autoShowKeyboard = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.Keyboard,
+                            stringResource(R.string.external_keyboard_to_remote),
+                            stringResource(
+                                if (s.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
+                                else R.string.external_keyboard_to_remote_off,
+                            ),
+                            s.externalKeyboardToRemote,
+                        ) { v ->
+                            app.updateSettings { it.copy(externalKeyboardToRemote = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.Mouse,
+                            stringResource(R.string.external_pointer_to_remote),
+                            stringResource(
+                                if (s.externalPointerToRemote) R.string.external_pointer_to_remote_on
+                                else R.string.external_pointer_to_remote_off,
+                            ),
+                            s.externalPointerToRemote,
+                        ) { v ->
+                            app.updateSettings { it.copy(externalPointerToRemote = v) }
+                        }
+                        Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
+                            app.updateSettings { it.copy(navKeys = v) }
+                        }
                     }
 
                     ProSectionHeader(
@@ -715,128 +740,147 @@ fun SettingsTab(
                         onToggle = { proTouchExpanded = !proTouchExpanded },
                     )
                     if (proTouchExpanded) {
-                        Toggle(Icons.Outlined.NearMe, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
-                            app.updateSettings { it.copy(localCursor = v) }
+                        SettingsGroupCard {
+                            Toggle(Icons.Outlined.NearMe, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
+                                app.updateSettings { it.copy(localCursor = v) }
+                            }
                         }
                         SectionTitle(stringResource(R.string.trackpad_section))
-                        Toggle(Icons.Outlined.PanTool, stringResource(R.string.three_finger_drag), stringResource(R.string.three_finger_drag_desc), s.threeFingerDrag) { v ->
-                            app.updateSettings { it.copy(threeFingerDrag = v) }
-                        }
-                        Toggle(Icons.Outlined.Gesture, stringResource(R.string.two_finger_swipe_nav), stringResource(R.string.two_finger_swipe_nav_desc), s.twoFingerSwipeNav) { v ->
-                            app.updateSettings { it.copy(twoFingerSwipeNav = v) }
-                        }
-                        Toggle(Icons.Outlined.ZoomIn, stringResource(R.string.pinch_remote_zoom), stringResource(R.string.pinch_remote_zoom_desc), s.pinchRemoteZoom) { v ->
-                            app.updateSettings { it.copy(pinchRemoteZoom = v) }
-                        }
-                        Toggle(Icons.Outlined.Lock, stringResource(R.string.dual_edge_pin), stringResource(R.string.dual_edge_pin_desc), s.dualEdgePin) { v ->
-                            app.updateSettings { it.copy(dualEdgePin = v) }
+                        SettingsGroupCard {
+                            Toggle(Icons.Outlined.PanTool, stringResource(R.string.three_finger_drag), stringResource(R.string.three_finger_drag_desc), s.threeFingerDrag) { v ->
+                                app.updateSettings { it.copy(threeFingerDrag = v) }
+                            }
+                            Toggle(Icons.Outlined.Gesture, stringResource(R.string.two_finger_swipe_nav), stringResource(R.string.two_finger_swipe_nav_desc), s.twoFingerSwipeNav) { v ->
+                                app.updateSettings { it.copy(twoFingerSwipeNav = v) }
+                            }
+                            Toggle(Icons.Outlined.ZoomIn, stringResource(R.string.pinch_remote_zoom), stringResource(R.string.pinch_remote_zoom_desc), s.pinchRemoteZoom) { v ->
+                                app.updateSettings { it.copy(pinchRemoteZoom = v) }
+                            }
+                            Toggle(Icons.Outlined.Lock, stringResource(R.string.dual_edge_pin), stringResource(R.string.dual_edge_pin_desc), s.dualEdgePin) { v ->
+                                app.updateSettings { it.copy(dualEdgePin = v) }
+                            }
                         }
                         SectionTitle(stringResource(R.string.scroll_section_mouse))
-                        Item(Icons.Outlined.Tune, stringResource(R.string.wheel_mode), wheelModeName(s.wheelMode)) { dialog = "wheelMode" }
-                        Toggle(Icons.Outlined.Waves, stringResource(R.string.smooth_wheel), stringResource(R.string.smooth_wheel_desc), s.smoothWheel) { v ->
-                            app.updateSettings { it.copy(smoothWheel = v) }
-                        }
-                        Toggle(Icons.Outlined.SwapVert, stringResource(R.string.reverse_wheel), stringResource(R.string.reverse_wheel_desc), s.reverseWheel) { v ->
-                            app.updateSettings { it.copy(reverseWheel = v) }
+                        SettingsGroupCard {
+                            Item(Icons.Outlined.Tune, stringResource(R.string.wheel_mode), wheelModeName(s.wheelMode)) { dialog = "wheelMode" }
+                            Toggle(Icons.Outlined.Waves, stringResource(R.string.smooth_wheel), stringResource(R.string.smooth_wheel_desc), s.smoothWheel) { v ->
+                                app.updateSettings { it.copy(smoothWheel = v) }
+                            }
+                            Toggle(Icons.Outlined.SwapVert, stringResource(R.string.reverse_wheel), stringResource(R.string.reverse_wheel_desc), s.reverseWheel) { v ->
+                                app.updateSettings { it.copy(reverseWheel = v) }
+                            }
                         }
                         SectionTitle(stringResource(R.string.scroll_section_touch))
-                        Toggle(Icons.Outlined.SwipeVertical, stringResource(R.string.touch_scroll_fling), stringResource(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
-                            app.updateSettings { it.copy(touchScrollFling = v) }
+                        SettingsGroupCard {
+                            Toggle(Icons.Outlined.SwipeVertical, stringResource(R.string.touch_scroll_fling), stringResource(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
+                                app.updateSettings { it.copy(touchScrollFling = v) }
+                            }
                         }
                         SectionTitle(stringResource(R.string.key_remap_section))
-                        KeyRemapSection(
-                            settings = s,
-                            onUpdate = { app.updateSettings(it) },
-                            horizontalPadding = 20,
-                        )
+                        SettingsGroupCard {
+                            KeyRemapSection(
+                                settings = s,
+                                onUpdate = { app.updateSettings(it) },
+                                horizontalPadding = 16,
+                            )
+                        }
                     }
                 }
                 SettingsCategory.CONNECTION -> {
                     SectionTitle(stringResource(R.string.settings_server))
-                    Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
-                    val learned = s.learnedFp
-                    Item(
-                        Icons.Outlined.VerifiedUser,
-                        stringResource(R.string.server_fingerprint),
-                        when {
-                            s.fingerprint.isNotBlank() -> s.fingerprint
-                            learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
-                            else -> stringResource(R.string.fingerprint_none)
-                        },
-                    ) { dialog = "fingerprint" }
-                    Text(
-                        Messages.server(ctx, server),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
-                    )
-                    Item(
-                        Icons.Outlined.QrCode2,
-                        stringResource(R.string.qr_server_share),
-                        enabled = s.server.isNotBlank(),
-                    ) { dialog = "serverQrShare" }
-                    Item(
-                        Icons.Outlined.QrCodeScanner,
-                        stringResource(R.string.qr_server_import),
-                    ) { dialog = "serverQrImport" }
+                    SettingsGroupCard {
+                        Item(
+                            Icons.Outlined.Dns,
+                            stringResource(R.string.server_address),
+                            "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}",
+                        ) { dialog = "server" }
+                        val learned = s.learnedFp
+                        Item(
+                            Icons.Outlined.VerifiedUser,
+                            stringResource(R.string.server_fingerprint),
+                            when {
+                                s.fingerprint.isNotBlank() -> s.fingerprint
+                                learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
+                                else -> stringResource(R.string.fingerprint_none)
+                            },
+                        ) { dialog = "fingerprint" }
+                        Item(
+                            Icons.Outlined.QrCode2,
+                            stringResource(R.string.qr_server_share),
+                            enabled = s.server.isNotBlank(),
+                        ) { dialog = "serverQrShare" }
+                        Item(
+                            Icons.Outlined.QrCodeScanner,
+                            stringResource(R.string.qr_server_import),
+                        ) { dialog = "serverQrImport" }
+                    }
 
                     SectionTitle(stringResource(R.string.settings_this_device))
-                    Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
-                    val saved = host.code ?: app.hostCodes.load()?.code?.toString()
-                    Item(
-                        Icons.Outlined.Refresh,
-                        stringResource(R.string.share_new_code),
-                        if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
-                        enabled = saved != null,
-                    ) { dialog = "newCode" }
-                    Item(
-                        Icons.Outlined.Devices,
-                        stringResource(R.string.settings_paired),
-                        if (paired > 0) pluralStringResource(R.plurals.settings_paired_count, paired, paired) else stringResource(R.string.settings_paired_none),
-                        enabled = paired > 0,
-                    ) { dialog = "forgetPaired" }
+                    SettingsGroupCard {
+                        Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
+                        if (!host.running) {
+                            val saved = host.code ?: app.hostCodes.load()?.code?.toString()
+                            Item(
+                                Icons.Outlined.Refresh,
+                                stringResource(R.string.share_new_code),
+                                if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
+                                enabled = saved != null,
+                            ) { dialog = "newCode" }
+                            if (paired > 0) {
+                                Item(
+                                    Icons.Outlined.Devices,
+                                    stringResource(R.string.settings_paired),
+                                    pluralStringResource(R.plurals.settings_paired_count, paired, paired),
+                                ) { dialog = "forgetPaired" }
+                            }
+                        }
+                    }
                 }
                 SettingsCategory.ABOUT -> {
                     SectionTitle(stringResource(R.string.settings_data))
-                    Item(
-                        Icons.Outlined.DeleteSweep,
-                        stringResource(R.string.settings_clear_transfer_history),
-                        stringResource(R.string.settings_clear_transfer_history_desc, transferHistory.size),
-                        enabled = transferHistory.isNotEmpty(),
-                    ) {
-                        TransferHistory.clear()
-                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.transfer_history_cleared)) }
+                    SettingsGroupCard {
+                        Item(
+                            Icons.Outlined.DeleteSweep,
+                            stringResource(R.string.settings_clear_transfer_history),
+                            stringResource(R.string.settings_clear_transfer_history_desc, transferHistory.size),
+                            enabled = transferHistory.isNotEmpty(),
+                        ) {
+                            TransferHistory.clear()
+                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.transfer_history_cleared)) }
+                        }
+                        Item(
+                            Icons.Outlined.DeleteSweep,
+                            stringResource(R.string.clear_devices),
+                            stringResource(R.string.clear_devices_desc, devices.size),
+                            enabled = devices.isNotEmpty(),
+                        ) { dialog = "clear" }
                     }
-                    Item(
-                        Icons.Outlined.DeleteSweep,
-                        stringResource(R.string.clear_devices),
-                        stringResource(R.string.clear_devices_desc, devices.size),
-                        enabled = devices.isNotEmpty(),
-                    ) { dialog = "clear" }
                     Text(
                         stringResource(R.string.data_note),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
 
                     SectionTitle(stringResource(R.string.settings_about))
-                    Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
-                    if (app.updater.enabled) {
-                        UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
-                            app.updateSettings { it.copy(checkUpdates = v) }
+                    SettingsGroupCard {
+                        Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
+                        if (app.updater.enabled) {
+                            UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
+                                app.updateSettings { it.copy(checkUpdates = v) }
+                            }
                         }
+                        Item(
+                            Icons.Outlined.BugReport,
+                            stringResource(R.string.crash_log),
+                            if (crashes.count == 0) {
+                                stringResource(R.string.crash_log_none)
+                            } else {
+                                pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))
+                            },
+                            enabled = crashes.count > 0,
+                        ) { dialog = "crashLog" }
                     }
-                    Item(
-                        Icons.Outlined.BugReport,
-                        stringResource(R.string.crash_log),
-                        if (crashes.count == 0) {
-                            stringResource(R.string.crash_log_none)
-                        } else {
-                            pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))
-                        },
-                        enabled = crashes.count > 0,
-                    ) { dialog = "crashLog" }
                 }
             }
         }
@@ -1548,7 +1592,7 @@ private fun UpdateItems(
             stringResource(note),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
+            modifier = Modifier.padding(start = 52.dp, end = 18.dp, top = 2.dp, bottom = 8.dp),
         )
     }
 }

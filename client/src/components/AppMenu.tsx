@@ -219,12 +219,12 @@ export function QuickDropButton() {
   );
 }
 
-/** 设置入口齿轮：点击直接跳到左侧导航的「常规设置」页，不再挤小弹窗 */
+/** 设置入口齿轮：在活跃会话标签栏中点击直接跳到左侧导航的「设置中心」页 */
 export function SettingsButton() {
   const t = useT();
   const navPage = useStore((s) => s.navPage);
   const view = useStore((s) => s.view);
-  const active = view === "new" && (navPage === "settings" || navPage === "pro");
+  const active = view === "new" && navPage === "settings";
   const update = useStore((s) => (s.update?.enabled && s.update.state === "available" ? s.update.release.version : null));
   const title = update ? `${t("menu.title")} · ${t("update.badge", { version: update })}` : t("menu.title");
   return (
@@ -720,7 +720,7 @@ export function ServerSettingsTab() {
 
 // ── Tab 4: 文件快传（ScanDrop） ──
 
-export function DropSettingsTab() {
+export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boolean } = {}) {
   const t = useT();
   const sd = api.scandrop;
   const [form, setForm] = useState<ScanDropSettings>({
@@ -793,28 +793,30 @@ export function DropSettingsTab() {
 
   return (
     <div className="st-stack">
-      <div className="st-card st-hero-strip">
-        <div className="st-row-main">
-          <span className="st-row-title">{t("tray.scandrop")}</span>
-          <span className="st-row-hint">{t("drop.subtitle")}</span>
-        </div>
-        <div className="am-btn-row" style={{ marginTop: 0 }}>
-          {form.scandropUrl.trim() && (
-            <button type="button" className="btn btn-sm" onClick={onShareServerQr}>
-              <IconQr size={13} />
-              <span>{t("drop.shareServerQr")}</span>
+      {!compactHeader && (
+        <div className="st-card st-hero-strip">
+          <div className="st-row-main">
+            <span className="st-row-title">{t("tray.scandrop")}</span>
+            <span className="st-row-hint">{t("drop.subtitle")}</span>
+          </div>
+          <div className="am-btn-row" style={{ marginTop: 0 }}>
+            {form.scandropUrl.trim() && (
+              <button type="button" className="btn btn-sm" onClick={onShareServerQr}>
+                <IconQr size={13} />
+                <span>{t("drop.shareServerQr")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => void sd.openWindow().catch(() => {})}
+            >
+              <IconDrop size={13} />
+              <span>{t("drop.openNow")}</span>
             </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => void sd.openWindow().catch(() => {})}
-          >
-            <IconDrop size={13} />
-            <span>{t("drop.openNow")}</span>
-          </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <form className="st-card st-form-card" onSubmit={(e) => void onSave(e)}>
         <label className="sp-input-group" htmlFor={urlId}>
@@ -884,6 +886,12 @@ export function DropSettingsTab() {
         )}
 
         <div className="sp-actions">
+          {compactHeader && form.scandropUrl.trim() && (
+            <button type="button" className="btn btn-sm" onClick={onShareServerQr}>
+              <IconQr size={13} />
+              <span>{t("drop.shareServerQr")}</span>
+            </button>
+          )}
           <button type="submit" className="btn btn-sm btn-primary" disabled={!loaded || saving}>
             {t("drop.save")}
           </button>
@@ -1663,19 +1671,6 @@ export function ServerIndicator() {
     focusActive();
   }, []);
   const toggle = useCallback(() => setOpen((o) => !o), []);
-
-  useEffect(() => {
-    const openServerSettings = () => {
-      // 消费并清除 pending 标记，防止下次打开控制台误弹
-      void api.takeOpenServerPanel?.();
-      setOpen(false);
-      store.openSettings("server");
-    };
-    void api.takeOpenServerPanel?.().then((yes) => {
-      if (yes) store.openSettings("server");
-    });
-    return api.onOpenServerPanel?.(openServerSettings);
-  }, []);
 
   const label = t(`server.${server.state}`);
   return (

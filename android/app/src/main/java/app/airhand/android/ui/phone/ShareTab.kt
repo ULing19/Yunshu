@@ -48,6 +48,8 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -61,6 +63,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -98,10 +101,13 @@ import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.Messages
+import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.CodeStyle
+import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.launch
 
 /**
@@ -165,11 +171,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             .fillMaxWidth()
             .padding(bottom = 28.dp),
     ) {
-        Text(
-            stringResource(R.string.share_title),
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
-        )
+        PageHeader(title = stringResource(R.string.share_title))
 
         AnimatedContent(
             targetState = st.running,
@@ -188,24 +190,24 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             Card(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(24.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = cardBorder(),
             ) {
-                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier
-                            .size(68.dp)
-                            .clip(RoundedCornerShape(22.dp))
+                            .size(60.dp)
+                            .clip(RoundedCornerShape(20.dp))
                             .background(Brand.gradient),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(36.dp))
+                        Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(32.dp))
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     Text(stringResource(R.string.share_intro_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         stringResource(R.string.share_intro_body),
                         style = MaterialTheme.typography.bodyMedium,
@@ -213,26 +215,33 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         textAlign = TextAlign.Center,
                     )
                     st.stoppedReason?.let {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                     }
-                    Spacer(Modifier.height(20.dp))
-                    Button(onClick = { start() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                    Spacer(Modifier.height(18.dp))
+                    Button(onClick = { start() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
                         Text(stringResource(R.string.share_start), style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
         } else {
-            SharingCard(
+            UnifiedHostPanel(
                 code = st.code,
                 server = st.server,
-                onCopy = {
+                pairingCode = pairing?.code,
+                pairingLocked = pairing?.locked == true,
+                pairedCount = pairing?.paired?.size ?: 0,
+                onCopyCode = {
                     st.code?.let { app.clipboard.write(Code.format(it)) }
                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
                 },
-                onShare = {
+                onCopyPairing = {
+                    pairing?.code?.let { app.clipboard.write(Code.format(it)) }
+                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                },
+                onShowQr = { if (st.code != null) showQrDialog = true },
+                onShareText = {
                     st.code?.let { c ->
-                        // 配对码也一起发：对方第一次连接时要用（之后只要控制码）
                         val p = pairing?.takeIf { !it.locked }?.code
                         val text = if (p != null) {
                             ctx.getString(R.string.share_codes_message, Code.format(c), Code.format(p))
@@ -244,76 +253,51 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         )
                     }
                 },
-                onShowQr = { if (st.code != null) showQrDialog = true },
+                onNewPairing = { HostService.newPairingCode() },
+                onForgetPaired = { confirmForget = true },
+                onNewCode = { confirmNewCode = true },
+                onStop = { if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true },
             )
 
-            PairingCard(
-                code = pairing?.code,
-                locked = pairing?.locked == true,
-                paired = pairing?.paired?.size ?: 0,
-                onCopy = {
-                    pairing?.code?.let { app.clipboard.write(Code.format(it)) }
-                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                },
-                onShowQr = { if (st.code != null) showQrDialog = true },
-                onNewCode = { HostService.newPairingCode() },
-                onForget = { confirmForget = true },
-            )
-
-            SectionTitle(stringResource(R.string.share_viewers))
-            Card(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                border = cardBorder(),
-            ) {
+            SectionTitle(stringResource(R.string.share_viewers), count = st.viewers.size.takeIf { it > 0 })
+            SettingsGroupCard {
                 if (st.viewers.isEmpty()) {
                     Text(
                         stringResource(R.string.share_no_viewers),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(20.dp),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                     )
                 } else {
-                    Column(Modifier.padding(vertical = 8.dp)) {
-                        st.viewers.forEach { v ->
-                            Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(Brand.good))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
-                                    // 安全码：对方显示的是同一个，不一样就是中间有人
-                                    Text(
-                                        "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                    st.viewers.forEachIndexed { idx, v ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                Modifier.padding(horizontal = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            )
+                        }
+                        Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(Brand.good))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                        TextButton(onClick = { confirmKick = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
-                            Text(stringResource(R.string.share_kick_all), color = MaterialTheme.colorScheme.error)
-                        }
                     }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { confirmNewCode = true }, modifier = Modifier.weight(1f).height(48.dp), enabled = st.server == ServerState.Connected) {
-                    Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.share_new_code_button), maxLines = 1)
-                }
-                Button(
-                    onClick = { if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text(stringResource(R.string.share_stop))
+                    HorizontalDivider(
+                        Modifier.padding(top = 4.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                    )
+                    TextButton(onClick = { confirmKick = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                        Text(stringResource(R.string.share_kick_all), color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
@@ -321,52 +305,47 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         }
 
         SectionTitle(stringResource(R.string.permissions))
-        Card(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        ) {
-            Column(Modifier.padding(vertical = 4.dp)) {
+        SettingsGroupCard {
+            PermissionRow(
+                icon = Icons.Outlined.TouchApp,
+                title = stringResource(R.string.perm_control),
+                desc = stringResource(R.string.perm_control_desc),
+                granted = perms.accessibility,
+                action = stringResource(R.string.turn_on),
+                onAction = { showA11yGuide = true },
+            )
+            if (Build.VERSION.SDK_INT >= 29) {
+                HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 PermissionRow(
-                    icon = Icons.Outlined.TouchApp,
-                    title = stringResource(R.string.perm_control),
-                    desc = stringResource(R.string.perm_control_desc),
-                    granted = perms.accessibility,
-                    action = stringResource(R.string.turn_on),
-                    onAction = { showA11yGuide = true },
-                )
-                if (Build.VERSION.SDK_INT >= 29) {
-                    PermissionRow(
-                        icon = Icons.AutoMirrored.Outlined.VolumeUp,
-                        title = stringResource(R.string.perm_audio),
-                        desc = stringResource(R.string.perm_audio_desc),
-                        granted = perms.audio,
-                        action = stringResource(R.string.allow),
-                        onAction = { runtime.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
-                        problem = st.audioProblem.takeIf { st.running },
-                    )
-                }
-                if (Build.VERSION.SDK_INT >= 33) {
-                    PermissionRow(
-                        icon = Icons.Outlined.Notifications,
-                        title = stringResource(R.string.perm_notifications),
-                        desc = stringResource(R.string.perm_notifications_desc),
-                        granted = perms.notifications,
-                        action = stringResource(R.string.allow),
-                        onAction = { runtime.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) },
-                    )
-                }
-                PermissionRow(
-                    icon = Icons.Outlined.BatteryAlert,
-                    title = stringResource(R.string.perm_battery),
-                    desc = stringResource(R.string.perm_battery_desc),
-                    granted = perms.battery,
+                    icon = Icons.AutoMirrored.Outlined.VolumeUp,
+                    title = stringResource(R.string.perm_audio),
+                    desc = stringResource(R.string.perm_audio_desc),
+                    granted = perms.audio,
                     action = stringResource(R.string.allow),
-                    onAction = { requestIgnoreBattery(ctx) },
+                    onAction = { runtime.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
+                    problem = st.audioProblem.takeIf { st.running },
                 )
             }
+            if (Build.VERSION.SDK_INT >= 33) {
+                HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                PermissionRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = stringResource(R.string.perm_notifications),
+                    desc = stringResource(R.string.perm_notifications_desc),
+                    granted = perms.notifications,
+                    action = stringResource(R.string.allow),
+                    onAction = { runtime.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) },
+                )
+            }
+            HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            PermissionRow(
+                icon = Icons.Outlined.BatteryAlert,
+                title = stringResource(R.string.perm_battery),
+                desc = stringResource(R.string.perm_battery_desc),
+                granted = perms.battery,
+                action = stringResource(R.string.allow),
+                onAction = { requestIgnoreBattery(ctx) },
+            )
         }
     }
     }
@@ -451,140 +430,175 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
 }
 
 /**
- * 配对码：第一次连接本机的设备除了控制码还要输入它（配对之后记住那台设备，以后只要控制码）。
- * 已经配对过设备时，不再反复提醒配对，仅展示简洁状态并支持通过二维码分享给其他设备加入。
+ * UU 远程风格一体化被控主面板：
+ * 将本机控制码、连接配对码、复制/二维码/分享入口、更换控制码与停止共享整合到同一张清晰面板中，
+ * 消除原来两张不同底色卡片 + 重复分享二维码按钮 + 散落底部按钮的碎片化问题。
  */
 @Composable
-private fun PairingCard(
+private fun UnifiedHostPanel(
     code: String?,
-    locked: Boolean,
-    paired: Int,
-    onCopy: () -> Unit,
+    server: ServerState,
+    pairingCode: String?,
+    pairingLocked: Boolean,
+    pairedCount: Int,
+    onCopyCode: () -> Unit,
+    onCopyPairing: () -> Unit,
     onShowQr: () -> Unit,
+    onShareText: () -> Unit,
+    onNewPairing: () -> Unit,
+    onForgetPaired: () -> Unit,
     onNewCode: () -> Unit,
-    onForget: () -> Unit,
+    onStop: () -> Unit,
 ) {
+    val ctx = LocalContext.current
+    var revealPairing by remember { mutableStateOf(false) }
+
     Card(
         Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp),
-        shape = RoundedCornerShape(20.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = cardBorder(),
     ) {
-        Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp)) {
-            if (paired > 0 && !locked) {
-                Text(
-                    stringResource(R.string.share_paired_ready, paired),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onShowQr) {
-                        Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.share_qr_invite_more))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onForget) {
-                        Text(pluralStringResource(R.plurals.share_forget_paired, paired, paired), color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.share_pairing), style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            code?.let { Code.format(it) } ?: "––– –––",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (locked || code == null) 0.45f else 1f),
-                        )
-                    }
-                    IconButton(onClick = onCopy, enabled = code != null && !locked) {
-                        Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy))
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                if (locked) {
-                    Text(stringResource(R.string.share_pairing_locked), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                } else {
-                    Text(
-                        stringResource(R.string.share_pairing_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onNewCode, enabled = code != null) {
-                        Text(stringResource(R.string.share_pairing_new))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (paired > 0) {
-                        TextButton(onClick = onForget) {
-                            Text(pluralStringResource(R.plurals.share_forget_paired, paired, paired), color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SharingCard(
-    code: String?,
-    server: ServerState,
-    onCopy: () -> Unit,
-    onShare: () -> Unit,
-    onShowQr: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    Card(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                stringResource(R.string.share_your_code),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                code?.let { Code.format(it) } ?: "––– –––",
-                style = CodeStyle,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = if (server == ServerState.Connected) 1f else 0.45f),
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // 顶部状态条
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(server)))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (server == ServerState.Connected) stringResource(R.string.share_ready) else Messages.server(ctx, server),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
                 )
-            }
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = onCopy, enabled = code != null) {
-                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.copy))
-                }
-                FilledTonalButton(onClick = onShowQr, enabled = code != null) {
-                    Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
+                FilledTonalButton(
+                    onClick = onShowQr,
+                    enabled = code != null,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Outlined.QrCode2, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.qr_share_device))
                 }
-                FilledTonalButton(onClick = onShare, enabled = code != null) {
-                    Icon(Icons.Outlined.Share, null, Modifier.size(18.dp))
+            }
+
+            // 本机控制码大字展示区
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.share_your_code),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            code?.let { Code.format(it) } ?: "––– –––",
+                            style = CodeStyle,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (server == ServerState.Connected) 1f else 0.45f),
+                        )
+                    }
+                    IconButton(onClick = onCopyCode, enabled = code != null) {
+                        Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy))
+                    }
+                    IconButton(onClick = onShareText, enabled = code != null) {
+                        Icon(Icons.Outlined.Share, stringResource(R.string.share))
+                    }
+                }
+            }
+
+            // 配对码与已配对管理行
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = cardBorder(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            val subLabel = if (pairedCount > 0) {
+                                stringResource(R.string.share_pairing) + " · " + stringResource(R.string.share_paired_ready, pairedCount)
+                            } else {
+                                stringResource(R.string.share_pairing)
+                            }
+                            Text(
+                                subLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                when {
+                                    pairingLocked -> stringResource(R.string.share_pairing_locked)
+                                    pairingCode == null -> "––– –––"
+                                    pairedCount == 0 || revealPairing -> Code.format(pairingCode)
+                                    else -> "••• •••"
+                                },
+                                fontFamily = if (pairingLocked) null else Mono,
+                                style = if (pairingLocked) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleLarge,
+                                color = if (pairingLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        if (!pairingLocked && pairingCode != null) {
+                            if (pairedCount > 0) {
+                                IconButton(onClick = { revealPairing = !revealPairing }) {
+                                    Icon(
+                                        if (revealPairing) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        null,
+                                        Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onCopyPairing) {
+                                Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy), Modifier.size(19.dp))
+                            }
+                        }
+                        IconButton(onClick = onNewPairing, enabled = pairingCode != null) {
+                            Icon(Icons.Outlined.Refresh, stringResource(R.string.share_pairing_new), Modifier.size(19.dp))
+                        }
+                    }
+                    if (pairedCount > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = onForgetPaired) {
+                                Text(
+                                    pluralStringResource(R.plurals.share_forget_paired, pairedCount, pairedCount),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 底部控制操作栏：更换控制码 + 停止共享
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onNewCode,
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    enabled = server == ServerState.Connected,
+                ) {
+                    Icon(Icons.Outlined.Refresh, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.share))
+                    Text(stringResource(R.string.share_new_code_button), maxLines = 1)
+                }
+                Button(
+                    onClick = onStop,
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(stringResource(R.string.share_stop), maxLines = 1)
                 }
             }
         }

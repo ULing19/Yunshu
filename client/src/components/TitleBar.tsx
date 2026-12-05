@@ -1,11 +1,8 @@
 // 标签栏：也是无边框窗口的标题栏。
 //
-// [Logo] [多屏总览] [会话标签…] [新建连接] [+]  ……空白（拖动窗口 / 双击最大化）……  [服务器状态] [设置] [— □ ×]
-//
-// macOS 上最左边是系统的红绿灯按钮（没有 Logo），右边没有窗口按钮。能点的按钮都在右边，不和红绿灯挤在一起。
-//
-// 和浏览器一样：按下就切换、拖动排序、中键关闭、关掉当前标签后显示右边的。
-// 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：按钮、标签（role="tab"）不会触发拖动。
+// - 工作台状态（0 个远控会话）：参考 UU 远程极简顶栏，不显示重复的 Logo、新建连接标签、快传胶囊、服务器状态或齿轮按钮
+//   （左侧导航栏已统一承载品牌、页面切换与服务器状态），顶栏仅作清爽窗口拖拽条 + 右上角窗口控制按钮。
+// - 会话状态（≥1 个远控会话）：展示多会话标签栏与快捷入口，可随时在活跃远程画面与主工作台之间无缝切换。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
@@ -29,20 +26,44 @@ import {
 import { Logo } from "./Logo";
 
 export function TitleBar() {
+  const sessionsCount = useStore((s) => s.sessions.length);
+  const view = useStore((s) => s.view);
+  const app = useStore((s) => s.app);
+  const inOnboarding = api.kind === "desktop" && !!app && app.configured === false;
+  // 没有任何活跃远控会话且停留在工作台时，收起冗余的浏览器式标签栏与重复顶栏按钮
+  const minimalChrome = !inOnboarding && sessionsCount === 0 && view === "new";
+
+  useEffect(() => {
+    const openServerSettings = () => {
+      void api.takeOpenServerPanel?.();
+      store.openSettings("server");
+    };
+    void api.takeOpenServerPanel?.().then((yes) => {
+      if (yes) store.openSettings("server");
+    });
+    return api.onOpenServerPanel?.(openServerSettings);
+  }, []);
+
   return (
-    <header className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
-      {/* 只是标识，不能点（也是拖动窗口的地方）；macOS 这里是红绿灯 */}
-      {!NATIVE_WINDOW_BUTTONS && (
+    <header
+      className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""} ${minimalChrome ? "is-workbench" : ""}`}
+      data-tauri-drag-region="deep"
+    >
+      {!NATIVE_WINDOW_BUTTONS && !minimalChrome && (
         <div className="brand" aria-hidden>
           <Logo size={18} />
         </div>
       )}
-      <TabStrip />
+      {minimalChrome ? <div className="title-drag-spacer" /> : <TabStrip />}
       <div className="title-actions">
         <HostConnectedIndicator />
-        <QuickDropButton />
-        <ServerIndicator />
-        <SettingsButton />
+        {!minimalChrome && (
+          <>
+            <QuickDropButton />
+            <ServerIndicator />
+            <SettingsButton />
+          </>
+        )}
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
     </header>

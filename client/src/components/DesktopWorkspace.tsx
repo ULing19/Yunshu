@@ -1,7 +1,6 @@
-// 桌面端左侧边栏多页工作台（参考 UU 远程的清晰功能分区 + FlClash 的左侧极简玻璃导航）：
-// - 常用功能：远程控制（直连+本机卡片+最近设备）、我的设备（全量矩阵+搜索管理）、文件快传（独立快传配置与浮窗唤起）、本机被控（控制码/配对/安全）
-// - 配置与进阶：常规设置（语言/启动/更新/运行控制）、专业设置（多节点服务器/WebDAV 云同步/配置分享）
-// 新手默认停留在「远程控制」即可一键开用；高手点击「专业设置」即可精细掌控所有底层项。
+// 桌面端左侧边栏多页工作台（参考网易 UU 远程的极简双栏架构）：
+// - 左侧唯一固定导航栏：品牌标识 + 4 个零重叠核心一级页（远程控制 / 设备列表 / 文件快传 / 设置中心）+ 底部唯一服务器状态卡
+// - 彻底消除「本机被控」与主页重复、「常规设置」与「专业设置」割裂以及多处重复状态展示。
 import { useState, type ReactNode } from "react";
 import { openSession } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
@@ -11,7 +10,7 @@ import { useT } from "../lib/i18n";
 import { OS } from "../lib/platform";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
-import { serverStatus, store, useStore, type NavPage } from "../lib/store";
+import { serverStatus, store, useStore, type NavPage, type SettingsSection } from "../lib/store";
 import {
   DropSettingsTab,
   GeneralSettingsTab,
@@ -24,12 +23,12 @@ import { ConnectView, MyDevices } from "./ConnectView";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
 import {
   IconBolt,
+  IconCloud,
   IconDrop,
   IconGrid,
-  IconMonitor,
+  IconServer,
   IconSettings,
   IconShield,
-  IconSliders,
 } from "./Icons";
 import { Logo } from "./Logo";
 
@@ -39,7 +38,6 @@ interface NavItem {
   icon: ReactNode;
   badge?: string | number | null;
   dot?: boolean;
-  pro?: boolean;
   show: boolean;
 }
 
@@ -53,15 +51,15 @@ export function DesktopWorkspace() {
   const status = useStore(serverStatus);
   const web = api.kind === "web";
 
-  const hasHost = !web && !!tray && (tray.showsHost || tray.serviceMode);
   const hasDrop = !web && !!api.scandrop;
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
 
-  const rawMainItems: NavItem[] = [
+  const rawItems: NavItem[] = [
     {
       id: "remote",
       label: t("nav.remote"),
       icon: <IconBolt size={17} />,
+      badge: tray && tray.controllerCount > 0 ? tray.controllerCount : null,
       show: true,
     },
     {
@@ -78,35 +76,15 @@ export function DesktopWorkspace() {
       show: hasDrop,
     },
     {
-      id: "host",
-      label: t("nav.host"),
-      icon: <IconShield size={17} />,
-      badge: tray && tray.controllerCount > 0 ? tray.controllerCount : null,
-      show: hasHost,
-    },
-  ];
-  const mainItems = rawMainItems.filter((x) => x.show);
-
-  const rawManageItems: NavItem[] = [
-    {
       id: "settings",
-      label: t("nav.settings"),
+      label: t("settings.title"),
       icon: <IconSettings size={17} />,
       dot: hasUpdateBadge,
       show: true,
     },
-    {
-      id: "pro",
-      label: t("nav.pro"),
-      icon: <IconSliders size={17} />,
-      pro: true,
-      show: !web || !!app,
-    },
   ];
-  const manageItems = rawManageItems.filter((x) => x.show);
-
-  const allItems = [...mainItems, ...manageItems];
-  const activePage: NavPage = allItems.some((x) => x.id === navPage) ? navPage : "remote";
+  const navItems = rawItems.filter((x) => x.show);
+  const activePage: NavPage = navItems.some((x) => x.id === navPage) ? navPage : "remote";
 
   const versionKey = web ? "menu.versionWeb" : OS === "win" ? "menu.versionBoth" : "menu.version";
 
@@ -121,9 +99,8 @@ export function DesktopWorkspace() {
           </div>
         </div>
 
-        <div className="ws-nav-group">
-          <div className="ws-nav-title">{t("nav.sectionMain")}</div>
-          {mainItems.map((item) => (
+        <nav className="ws-nav-group" aria-label={t("nav.sectionMain")}>
+          {navItems.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -134,33 +111,16 @@ export function DesktopWorkspace() {
               <span className="ws-nav-icon">{item.icon}</span>
               <span className="ws-nav-label">{item.label}</span>
               {item.badge != null && <span className="ws-nav-count">{item.badge}</span>}
-            </button>
-          ))}
-        </div>
-
-        <div className="ws-nav-group">
-          <div className="ws-nav-title">{t("nav.sectionManage")}</div>
-          {manageItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`ws-nav-item ${activePage === item.id ? "active" : ""}`}
-              aria-current={activePage === item.id ? "page" : undefined}
-              onClick={() => store.setNavPage(item.id)}
-            >
-              <span className="ws-nav-icon">{item.icon}</span>
-              <span className="ws-nav-label">{item.label}</span>
-              {item.pro && <span className="ws-pro-pill">{t("nav.proBadge")}</span>}
               {item.dot && <span className="st-nav-dot" />}
             </button>
           ))}
-        </div>
+        </nav>
 
         <div className="ws-sidebar-foot">
           <button
             type="button"
             className={`ws-status-card ${status}`}
-            onClick={() => store.setNavPage("pro")}
+            onClick={() => store.openSettings("server")}
             title={app?.server || t("server.title")}
           >
             <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
@@ -176,25 +136,36 @@ export function DesktopWorkspace() {
         {activePage === "remote" && <ConnectView />}
         {activePage === "devices" && <DevicesPage />}
         {activePage === "drop" && <DropPage />}
-        {activePage === "host" && <HostPage />}
         {activePage === "settings" && <SettingsPage />}
-        {activePage === "pro" && <ProPage />}
       </div>
     </div>
   );
 }
 
-function PageShell({ title, subtitle, actions, children }: { title: string; subtitle: string; actions?: ReactNode; children: ReactNode }) {
+function PageShell({
+  title,
+  subtitle,
+  actions,
+  subnav,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  actions?: ReactNode;
+  subnav?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <div className="ws-page">
       <div className="ws-page-inner">
         <header className="ws-page-head">
           <div className="ws-page-head-text">
             <h1>{title}</h1>
-            <p className="muted small">{subtitle}</p>
+            {subtitle && <p className="muted small">{subtitle}</p>}
           </div>
           {actions && <div className="ws-page-actions">{actions}</div>}
         </header>
+        {subnav}
         {children}
       </div>
     </div>
@@ -240,11 +211,11 @@ function DevicesPage() {
       actions={
         <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
           <IconBolt size={14} />
-          <span>{t("tabs.new")}</span>
+          <span>{t("nav.remote")}</span>
         </button>
       }
     >
-      <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} />
+      <MyDevices onOpen={openDevice} onShare={shareDevice} disabled={busy || !online} directoryMode />
     </PageShell>
   );
 }
@@ -281,58 +252,84 @@ function DropPage() {
     >
       <EmbeddedDropPanel />
       {showSettings && (
-        <section className="st-section" style={{ marginTop: 6 }}>
+        <section className="st-section">
           <div className="st-section-title">{t("drop.inlineSettings")}</div>
-          <DropSettingsTab />
+          <DropSettingsTab compactHeader />
         </section>
       )}
     </PageShell>
   );
 }
 
-function HostPage() {
-  const t = useT();
-  return (
-    <PageShell title={t("nav.host")} subtitle={t("nav.hostSub")}>
-      <HostSettingsTab />
-    </PageShell>
-  );
+interface SubTabItem {
+  id: SettingsSection;
+  label: string;
+  icon: ReactNode;
+  dot?: boolean;
+  show: boolean;
 }
 
 function SettingsPage() {
   const t = useT();
+  const section = useStore((s) => s.settingsSection);
+  const app = useStore((s) => s.app);
+  const tray = useStore((s) => s.tray);
   const update = useStore((s) => s.update);
-  return (
-    <PageShell title={t("nav.settings")} subtitle={t("nav.settingsSub")}>
-      <div className="st-stack">
-        {update?.enabled && api.updates && (
-          <section className="st-section">
-            <div className="st-section-title">{t("settings.tab.updates")}</div>
-            <UpdateSettingsTab />
-          </section>
-        )}
-        <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
-      </div>
-    </PageShell>
-  );
-}
-
-function ProPage() {
-  const t = useT();
   const web = api.kind === "web";
+
+  const hasHost = !web && !!tray && (tray.showsHost || tray.serviceMode);
+  const hasServer = !!app;
+  const hasSync = !web && !!(api.webdav || api.shareConfig);
+  const hasUpdateBadge = !!(update?.enabled && update.state === "available");
+
+  const rawTabs: SubTabItem[] = [
+    { id: "general", label: t("settings.tab.general"), icon: <IconSettings size={14} />, dot: hasUpdateBadge, show: true },
+    { id: "host", label: t("settings.tab.host"), icon: <IconShield size={14} />, show: hasHost },
+    { id: "server", label: t("settings.tab.server"), icon: <IconServer size={14} />, show: hasServer },
+    { id: "sync", label: t("settings.tab.sync"), icon: <IconCloud size={14} />, show: hasSync },
+  ];
+  const tabs = rawTabs.filter((x) => x.show);
+  const activeSection: SettingsSection = tabs.some((x) => x.id === section) ? section : "general";
+
   return (
-    <PageShell title={t("nav.pro")} subtitle={t("nav.proSub")}>
-      <div className="st-stack">
-        <div className="ws-pro-banner">
-          <IconMonitor size={16} />
-          <span>{t("nav.proBanner")}</span>
+    <PageShell
+      title={t("settings.title")}
+      subtitle={t("nav.settingsSub")}
+      subnav={
+        tabs.length > 1 ? (
+          <div className="ws-subtabs" role="tablist" aria-label={t("settings.title")}>
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeSection === tab.id}
+                className={`ws-subtab ${activeSection === tab.id ? "active" : ""}`}
+                onClick={() => store.setSettingsSection(tab.id)}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {tab.dot && <span className="st-nav-dot" />}
+              </button>
+            ))}
+          </div>
+        ) : undefined
+      }
+    >
+      {activeSection === "general" && (
+        <div className="st-stack">
+          {update?.enabled && api.updates && (
+            <section className="st-section">
+              <div className="st-section-title">{t("settings.tab.updates")}</div>
+              <UpdateSettingsTab />
+            </section>
+          )}
+          <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
         </div>
-        <section className="st-section">
-          <div className="st-section-title">{t("settings.tab.server")}</div>
-          <ServerSettingsTab />
-        </section>
-        {!web && (api.webdav || api.shareConfig) && <SyncSettingsTab />}
-      </div>
+      )}
+      {activeSection === "host" && <HostSettingsTab />}
+      {activeSection === "server" && <ServerSettingsTab />}
+      {activeSection === "sync" && <SyncSettingsTab />}
     </PageShell>
   );
 }
