@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.HdrOn
 import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
@@ -48,6 +49,8 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
@@ -158,10 +161,23 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     var dialog by remember { mutableStateOf<String?>(null) }
     var webdavBusy by remember { mutableStateOf(false) }
     var webdavProfiles by remember { mutableStateOf<List<WebDavSync.ProfileSummary>>(emptyList()) }
+    var webdavBackups by remember { mutableStateOf<List<WebDavSync.BackupEntry>>(emptyList()) }
+    var webdavSelectedBackup by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
 
     BackHandler(enabled = category != null) { category = null }
-    LaunchedEffect(category) { scroll.scrollTo(0) }
+    LaunchedEffect(category) {
+        scroll.scrollTo(0)
+        if (category == SettingsCategory.CLOUD_SYNC && s.webdavUrl.isNotBlank() && webdavProfiles.isEmpty()) {
+            withContext(Dispatchers.IO) {
+                WebDavSync.ensureProfileId(app)
+                WebDavSync.testConnection(app.settings.value)
+            }.onSuccess { res ->
+                webdavProfiles = res.profiles
+                webdavBackups = res.backups
+            }
+        }
+    }
 
     Column(
         modifier
@@ -346,6 +362,17 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
                         if (v && s.webdavUrl.isNotBlank()) app.scheduleWebDavAutoSync(500L)
                     }
+                    Item(
+                        Icons.Outlined.Schedule,
+                        stringResource(R.string.webdav_auto_sync_interval),
+                        webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
+                        enabled = s.webdavAutoSync,
+                    ) { dialog = "webdavInterval" }
+                    Item(
+                        Icons.Outlined.History,
+                        stringResource(R.string.webdav_backup_retention),
+                        stringResource(R.string.webdav_backup_retention_value, s.webdavBackupRetention),
+                    ) { dialog = "webdavRetention" }
 
                     SectionTitle(stringResource(R.string.webdav_section_scope))
                     val sourceLabel = if (s.webdavSourceProfile == WebDavSync.SOURCE_ALL) {
@@ -357,6 +384,21 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     }
                     Item(Icons.Outlined.Devices, stringResource(R.string.webdav_source_profile), sourceLabel) {
                         dialog = "webdavSource"
+                    }
+                    if (webdavBackups.isNotEmpty()) {
+                        val versionLabel = webdavSelectedBackup?.let { sel ->
+                            webdavBackups.firstOrNull { it.fileName == sel }?.let { b ->
+                                stringResource(
+                                    R.string.webdav_version_item,
+                                    Messages.ago(ctx, b.createdAt),
+                                    b.deviceName.ifBlank { b.platform.ifBlank { "—" } },
+                                    b.profileCount,
+                                )
+                            }
+                        } ?: stringResource(R.string.webdav_version_latest)
+                        Item(Icons.Outlined.Restore, stringResource(R.string.webdav_restore_version), versionLabel) {
+                            dialog = "webdavBackupVersion"
+                        }
                     }
                     CheckRow(
                         Icons.Outlined.Devices,
@@ -395,9 +437,13 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                                 WebDavSync.testConnection(app.settings.value)
                             }
                             webdavBusy = false
-                            res.onSuccess { list ->
-                                webdavProfiles = list
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_test_ok, list.size))
+                            res.onSuccess { r ->
+                                webdavProfiles = r.profiles
+                                webdavBackups = r.backups
+                                if (webdavSelectedBackup != null && r.backups.none { it.fileName == webdavSelectedBackup }) {
+                                    webdavSelectedBackup = null
+                                }
+                                snackbar.showSnackbar(ctx.getString(R.string.webdav_test_ok, r.profiles.size, r.backups.size + 1))
                             }.onFailure { e ->
                                 snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
                             }
@@ -414,7 +460,8 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                             webdavBusy = false
                             res.onSuccess { r ->
                                 webdavProfiles = r.profiles
-                                snackbar.showSnackbar(ctx.getString(R.string.webdav_backup_ok))
+                                webdavBackups = r.backups
+                                snackbar.showSnackbar(ctx.getString(R.string.webdav_backup_ok, r.backups.size + 1))
                             }.onFailure { e ->
                                 snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
                             }
@@ -431,11 +478,18 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         }
                         webdavBusy = true
                         scope.launch {
-                            val sel = WebDavSync.Selection(s.webdavSourceProfile, s.webdavSyncDevices, s.webdavSyncServer, s.webdavSyncSettings)
+                            val sel = WebDavSync.Selection(
+                                sourceProfile = s.webdavSourceProfile,
+                                syncDevices = s.webdavSyncDevices,
+                                syncServer = s.webdavSyncServer,
+                                syncSettings = s.webdavSyncSettings,
+                                backupFile = webdavSelectedBackup,
+                            )
                             val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
                             webdavBusy = false
                             res.onSuccess { r ->
                                 webdavProfiles = r.profiles
+                                webdavBackups = r.backups
                                 snackbar.showSnackbar(ctx.getString(R.string.webdav_restore_ok))
                             }.onFailure { e ->
                                 snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
@@ -458,6 +512,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                             webdavBusy = false
                             res.onSuccess { r ->
                                 webdavProfiles = r.profiles
+                                webdavBackups = r.backups
                                 snackbar.showSnackbar(ctx.getString(R.string.webdav_sync_ok))
                             }.onFailure { e ->
                                 snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
@@ -718,6 +773,70 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 onSelect = { id ->
                     dialog = null
                     app.updateSettings(skipAutoSync = true) { it.copy(webdavSourceProfile = id) }
+                },
+            )
+        }
+        "webdavInterval" -> {
+            val intervals = listOf(0, 5, 15, 30, 60, 360, 1440)
+            ChoiceDialog(
+                title = stringResource(R.string.webdav_auto_sync_interval),
+                options = intervals,
+                selected = s.webdavAutoSyncIntervalMin,
+                label = { min -> Text(webdavIntervalLabel(min)) },
+                onDismiss = { dialog = null },
+                onSelect = { min ->
+                    dialog = null
+                    app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSyncIntervalMin = min) }
+                },
+            )
+        }
+        "webdavRetention" -> EditTextDialog(
+            title = stringResource(R.string.webdav_backup_retention),
+            initial = s.webdavBackupRetention.toString(),
+            placeholder = WebDavSync.DEFAULT_BACKUP_RETENTION.toString(),
+            supporting = stringResource(R.string.webdav_backup_retention_hint),
+            keyboardType = KeyboardType.Number,
+            validate = { v ->
+                val n = v.trim().toIntOrNull()
+                if (n != null && n in WebDavSync.MIN_BACKUP_RETENTION..WebDavSync.MAX_BACKUP_RETENTION) {
+                    null
+                } else {
+                    ctx.getString(R.string.webdav_backup_retention_invalid)
+                }
+            },
+            onDismiss = { dialog = null },
+            onSave = { v ->
+                dialog = null
+                val n = v.trim().toIntOrNull()
+                    ?.coerceIn(WebDavSync.MIN_BACKUP_RETENTION, WebDavSync.MAX_BACKUP_RETENTION)
+                    ?: WebDavSync.DEFAULT_BACKUP_RETENTION
+                app.updateSettings(skipAutoSync = true) { it.copy(webdavBackupRetention = n) }
+            },
+        )
+        "webdavBackupVersion" -> {
+            val latestKey = ""
+            val options = buildList<Pair<String, String>> {
+                add(latestKey to stringResource(R.string.webdav_version_latest))
+                webdavBackups.forEach { b ->
+                    add(
+                        b.fileName to stringResource(
+                            R.string.webdav_version_item,
+                            Messages.ago(ctx, b.createdAt),
+                            b.deviceName.ifBlank { b.platform.ifBlank { "—" } },
+                            b.profileCount,
+                        ),
+                    )
+                }
+            }
+            ChoiceDialog(
+                title = stringResource(R.string.webdav_restore_version),
+                options = options.map { it.first },
+                selected = webdavSelectedBackup ?: latestKey,
+                label = { k -> Text(options.firstOrNull { it.first == k }?.second ?: k) },
+                onDismiss = { dialog = null },
+                onSelect = { k ->
+                    dialog = null
+                    webdavSelectedBackup = k.takeIf { it.isNotEmpty() }
                 },
             )
         }
@@ -995,6 +1114,18 @@ fun updateChannelName(c: UpdateChannel): String = stringResource(
         UpdateChannel.PRERELEASE -> R.string.update_channel_prerelease
     },
 )
+
+@Composable
+private fun webdavIntervalLabel(min: Int): String = when (min) {
+    0 -> stringResource(R.string.webdav_interval_change_only)
+    5 -> stringResource(R.string.webdav_interval_5m)
+    15 -> stringResource(R.string.webdav_interval_15m)
+    30 -> stringResource(R.string.webdav_interval_30m)
+    60 -> stringResource(R.string.webdav_interval_1h)
+    360 -> stringResource(R.string.webdav_interval_6h)
+    1440 -> stringResource(R.string.webdav_interval_24h)
+    else -> stringResource(R.string.webdav_interval_custom_min, min)
+}
 
 /** 预览只显示开头这么多（长文本放进 Text 里会卡），复制、分享的是全部 */
 private const val CRASH_PREVIEW_CHARS = 8_000

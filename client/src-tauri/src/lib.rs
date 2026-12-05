@@ -927,7 +927,7 @@ async fn webdav_save_config(mut config: webdav::WebDavConfig) -> Result<webdav::
 }
 
 #[tauri::command]
-async fn webdav_test(config: webdav::WebDavConfig) -> Result<Vec<webdav::RemoteProfileSummary>, Problem> {
+async fn webdav_test(config: webdav::WebDavConfig) -> Result<webdav::WebDavTestResult, Problem> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut cfg = config;
         if cfg.profile_id.trim().is_empty() {

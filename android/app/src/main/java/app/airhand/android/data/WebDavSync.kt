@@ -28,6 +28,11 @@ object WebDavSync {
     const val SCHEMA_VERSION = 2
     const val DEFAULT_REMOTE_FILE = "airhand-sync.json"
     const val SOURCE_ALL = "__all__"
+    const val DEFAULT_BACKUP_RETENTION = 5
+    const val MIN_BACKUP_RETENTION = 1
+    const val MAX_BACKUP_RETENTION = 50
+    const val DEFAULT_AUTO_SYNC_INTERVAL_MIN = 30
+    private const val AUTO_SYNC_ARCHIVE_COOLDOWN_MS = 60_000L
     private const val TIMEOUT_MS = 15_000
 
     data class Selection(
@@ -35,6 +40,27 @@ object WebDavSync {
         val syncDevices: Boolean = true,
         val syncServer: Boolean = true,
         val syncSettings: Boolean = true,
+        val backupFile: String? = null,
+    )
+
+    data class BackupEntry(
+        val fileName: String,
+        val createdAt: Long,
+        val deviceName: String,
+        val platform: String,
+        val profileCount: Int,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("fileName", fileName)
+            .put("createdAt", createdAt)
+            .put("deviceName", deviceName)
+            .put("platform", platform)
+            .put("profileCount", profileCount)
+    }
+
+    data class TestResult(
+        val profiles: List<ProfileSummary> = emptyList(),
+        val backups: List<BackupEntry> = emptyList(),
     )
 
     data class ProfileSummary(
@@ -52,6 +78,7 @@ object WebDavSync {
         val message: String,
         val syncedAt: Long = System.currentTimeMillis(),
         val profiles: List<ProfileSummary> = emptyList(),
+        val backups: List<BackupEntry> = emptyList(),
         val appliedDevices: Int? = null,
     )
 
@@ -87,6 +114,66 @@ object WebDavSync {
         return fileUrl.substring(0, idx + 1)
     }
 
+    fun siblingFileUrl(mainFileUrl: String, siblingName: String): String {
+        val clean = siblingName.trim().substringAfterLast('/').trim()
+        require(clean.isNotEmpty() && clean != "." && clean != ".." && !clean.contains('\\')) {
+            "invalid backup snapshot filename"
+        }
+        val parent = parentCollectionUrl(mainFileUrl) ?: error("cannot resolve WebDAV parent directory")
+        return "$parent$clean"
+    }
+
+    /** 与桌面端 `webdav.rs::format_utc_compact` 一致的 UTC 紧凑时间戳 `YYYYMMDD-HHMMSS-mmm` */
+    fun formatUtcCompact(ms: Long): String {
+        val clamped = ms.coerceAtLeast(0L)
+        val totalSecs = clamped / 1000L
+        val millis = clamped % 1000L
+        val secsOfDay = totalSecs % 86_400L
+        val hour = secsOfDay / 3600L
+        val minute = (secsOfDay % 3600L) / 60L
+        val second = secsOfDay % 60L
+
+        val z = totalSecs / 86_400L + 719_468L
+        val era = (if (z >= 0L) z else z - 146_096L) / 146_097L
+        val doe = z - era * 146_097L
+        val yoe = (doe - doe / 1460L + doe / 36_524L - doe / 146_096L) / 365L
+        var y = yoe + era * 400L
+        val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+        val mp = (5L * doy + 2L) / 153L
+        val d = doy - (153L * mp + 2L) / 5L + 1L
+        val m = if (mp < 10L) mp + 3L else mp - 9L
+        if (m <= 2L) y += 1L
+        return "%04d%02d%02d-%02d%02d%02d-%03d".format(y, m, d, hour, minute, second, millis)
+    }
+
+    fun backupSnapshotFilename(mainFileUrl: String, createdAtMs: Long): String {
+        val base = mainFileUrl.substringAfterLast('/').ifBlank { DEFAULT_REMOTE_FILE }
+        val stem = when {
+            base.endsWith(".json", ignoreCase = true) -> base.dropLast(5)
+            else -> base
+        }.ifBlank { "airhand-sync" }
+        return "$stem.bak-${formatUtcCompact(createdAtMs)}.json"
+    }
+
+    fun listBackups(doc: JSONObject): List<BackupEntry> {
+        val arr = doc.optJSONArray("backups") ?: return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<BackupEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("fileName", "").trim()
+            if (name.isEmpty() || !seen.add(name)) continue
+            out += BackupEntry(
+                fileName = name,
+                createdAt = o.optLong("createdAt", 0L),
+                deviceName = o.optString("deviceName", ""),
+                platform = o.optString("platform", ""),
+                profileCount = o.optInt("profileCount", 0),
+            )
+        }
+        return out.sortedWith(compareByDescending<BackupEntry> { it.createdAt }.thenByDescending { it.fileName })
+    }
+
     private fun authHeader(user: String, pass: String): String? {
         if (user.isEmpty() && pass.isEmpty()) return null
         val token = Base64.encodeToString("$user:$pass".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
@@ -108,14 +195,17 @@ object WebDavSync {
         return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
     }
 
-    fun testConnection(s: Settings): Result<List<ProfileSummary>> = runCatching {
+    fun testConnection(s: Settings): Result<TestResult> = runCatching {
         val fileUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
         val conn = openConn(fileUrl, "GET", s.webdavUser, s.webdavPassword)
         try {
             when (val code = conn.responseCode) {
                 200 -> {
                     val doc = JSONObject(readBody(conn))
-                    listProfiles(doc, s.webdavProfileId)
+                    TestResult(
+                        profiles = listProfiles(doc, s.webdavProfileId),
+                        backups = listBackups(doc),
+                    )
                 }
                 404 -> {
                     parentCollectionUrl(fileUrl)?.let { parent ->
@@ -127,7 +217,7 @@ object WebDavSync {
                             opt.disconnect()
                         }
                     }
-                    emptyList()
+                    TestResult()
                 }
                 401, 403 -> error("HTTP $code")
                 else -> error("HTTP $code")
@@ -137,8 +227,7 @@ object WebDavSync {
         }
     }
 
-    private fun downloadDoc(s: Settings): JSONObject? {
-        val fileUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
+    private fun downloadDocAt(s: Settings, fileUrl: String): JSONObject? {
         val conn = openConn(fileUrl, "GET", s.webdavUser, s.webdavPassword)
         try {
             return when (val code = conn.responseCode) {
@@ -152,8 +241,7 @@ object WebDavSync {
         }
     }
 
-    private fun uploadDoc(s: Settings, doc: JSONObject) {
-        val fileUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
+    private fun uploadDocAt(s: Settings, fileUrl: String, doc: JSONObject) {
         val payload = doc.toString(2).toByteArray(Charsets.UTF_8)
 
         fun doPut(): Int {
@@ -186,6 +274,86 @@ object WebDavSync {
         if (status !in 200..299) {
             error("WebDAV PUT failed (HTTP $status)")
         }
+    }
+
+    private fun deleteRemoteUrl(s: Settings, fileUrl: String) {
+        runCatching {
+            val conn = openConn(fileUrl, "DELETE", s.webdavUser, s.webdavPassword)
+            try {
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    /** 覆盖主文件前按 `webdavBackupRetention` 留存上一版快照并自动删除超额最旧副本 */
+    private fun archiveAndPrune(
+        s: Settings,
+        mainUrl: String,
+        prevDoc: JSONObject?,
+        nextDoc: JSONObject,
+        createSnapshot: Boolean,
+    ): List<BackupEntry> {
+        val keepHistory = (s.webdavBackupRetention.coerceIn(MIN_BACKUP_RETENTION, MAX_BACKUP_RETENTION) - 1).coerceAtLeast(0)
+        val backups = (prevDoc?.let { listBackups(it) } ?: emptyList()).toMutableList()
+
+        if (createSnapshot && keepHistory > 0 && prevDoc != null) {
+            val prevProfiles = prevDoc.optJSONObject("profiles")
+            if (prevProfiles != null && prevProfiles.length() > 0) {
+                val snapDoc = JSONObject(prevDoc.toString())
+                snapDoc.remove("backups")
+                val snapTs = prevDoc.optLong("updatedAt", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
+                var fileName = backupSnapshotFilename(mainUrl, snapTs)
+                if (backups.any { it.fileName == fileName }) {
+                    fileName = backupSnapshotFilename(mainUrl, maxOf(System.currentTimeMillis(), snapTs + 1L))
+                }
+                val snapUrl = siblingFileUrl(mainUrl, fileName)
+                uploadDocAt(s, snapUrl, snapDoc)
+
+                val latestId = prevDoc.optString("latestProfileId", "")
+                var latestProf = prevProfiles.optJSONObject(latestId)
+                if (latestProf == null) {
+                    var bestTs = Long.MIN_VALUE
+                    val keys = prevProfiles.keys()
+                    while (keys.hasNext()) {
+                        val p = prevProfiles.optJSONObject(keys.next()) ?: continue
+                        val ts = p.optLong("updatedAt", 0L)
+                        if (ts >= bestTs) {
+                            bestTs = ts
+                            latestProf = p
+                        }
+                    }
+                }
+                backups.add(
+                    0,
+                    BackupEntry(
+                        fileName = fileName,
+                        createdAt = snapTs,
+                        deviceName = latestProf?.optString("deviceName", "") ?: "",
+                        platform = latestProf?.optString("platform", "") ?: "",
+                        profileCount = prevProfiles.length(),
+                    ),
+                )
+            }
+        }
+
+        val sorted = backups
+            .distinctBy { it.fileName }
+            .sortedWith(compareByDescending<BackupEntry> { it.createdAt }.thenByDescending { it.fileName })
+            .toMutableList()
+        while (sorted.size > keepHistory) {
+            val expired = sorted.removeAt(sorted.lastIndex)
+            runCatching { siblingFileUrl(mainUrl, expired.fileName) }.getOrNull()?.let {
+                deleteRemoteUrl(s, it)
+            }
+        }
+
+        val arr = JSONArray()
+        sorted.forEach { arr.put(it.toJson()) }
+        nextDoc.put("backups", arr)
+        uploadDocAt(s, mainUrl, nextDoc)
+        return sorted
     }
 
     fun listProfiles(doc: JSONObject, selfProfileId: String): List<ProfileSummary> {
@@ -565,11 +733,13 @@ object WebDavSync {
         return next
     }
 
-    /** 备份本机档案到 WebDAV（不覆盖其它设备档案） */
+    /** 备份本机档案到 WebDAV（不覆盖其它设备档案，并按 `webdavBackupRetention` 留存与清理历史份） */
     fun backup(app: AirhandApp): Result<SyncResult> = runCatching {
         val pid = ensureProfileId(app)
         val s = app.settings.value
-        val doc = downloadDoc(s) ?: JSONObject()
+        val mainUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
+        val prevDoc = downloadDocAt(s, mainUrl)
+        val doc = prevDoc?.let { JSONObject(it.toString()) } ?: JSONObject()
         val profiles = doc.optJSONObject("profiles") ?: JSONObject().also { doc.put("profiles", it) }
         val now = System.currentTimeMillis()
         val hostCode = app.hostCodes.load()?.code?.let { "%06d".format(it) }
@@ -586,12 +756,18 @@ object WebDavSync {
         doc.put("schemaVersion", SCHEMA_VERSION)
         doc.put("updatedAt", now)
         doc.put("latestProfileId", pid)
-        uploadDoc(s, doc)
+        val backups = archiveAndPrune(s, mainUrl, prevDoc, doc, createSnapshot = true)
         app.settings.update { it.copy(webdavLastSyncAt = now) }
-        SyncResult(ok = true, message = "backup_ok", syncedAt = now, profiles = listProfiles(doc, pid))
+        SyncResult(
+            ok = true,
+            message = "backup_ok",
+            syncedAt = now,
+            profiles = listProfiles(doc, pid),
+            backups = backups,
+        )
     }
 
-    /** 恢复（覆盖）或智能合并同步 */
+    /** 恢复（支持最新或指定历史备份快照）或智能合并同步 */
     fun pullOrSync(
         app: AirhandApp,
         selection: Selection,
@@ -599,17 +775,27 @@ object WebDavSync {
     ): Result<SyncResult> = runCatching {
         val pid = ensureProfileId(app)
         val s = app.settings.value
-        val existingDoc = downloadDoc(s)
-        if (existingDoc == null) {
+        val mainUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
+        val prevDoc = downloadDocAt(s, mainUrl)
+        if (prevDoc == null) {
             if (uploadAfterMerge) return backup(app)
             error("no backup found on WebDAV server")
         }
+
+        val snapName = selection.backupFile?.trim()?.takeIf { it.isNotEmpty() }
+        val sourceDoc = if (!uploadAfterMerge && snapName != null) {
+            val snapUrl = siblingFileUrl(mainUrl, snapName)
+            downloadDocAt(s, snapUrl) ?: error("selected backup snapshot not found on WebDAV")
+        } else {
+            prevDoc
+        }
+
         val now = System.currentTimeMillis()
         val hostCode = app.hostCodes.load()?.code?.let { "%06d".format(it) }
         var appliedCount: Int? = null
         if (selection.syncDevices) {
             val merged = selectDevices(
-                doc = existingDoc,
+                doc = sourceDoc,
                 sourceProfile = selection.sourceProfile,
                 selfProfileId = pid,
                 selfHostCode = hostCode,
@@ -623,11 +809,13 @@ object WebDavSync {
         }
         if (selection.syncServer || selection.syncSettings) {
             app.updateSettings(skipAutoSync = true) { cur ->
-                applySettingsFromDoc(cur, existingDoc, selection)
+                applySettingsFromDoc(cur, sourceDoc, selection)
             }
         }
+        var doc = JSONObject(prevDoc.toString())
+        var backups = listBackups(prevDoc)
         if (uploadAfterMerge) {
-            val profiles = existingDoc.optJSONObject("profiles") ?: JSONObject().also { existingDoc.put("profiles", it) }
+            val profiles = doc.optJSONObject("profiles") ?: JSONObject().also { doc.put("profiles", it) }
             val latest = app.settings.value
             val localProf = buildLocalProfile(
                 profileId = pid,
@@ -639,17 +827,20 @@ object WebDavSync {
                 nowMs = now,
             )
             profiles.put(pid, localProf)
-            existingDoc.put("schemaVersion", SCHEMA_VERSION)
-            existingDoc.put("updatedAt", now)
-            existingDoc.put("latestProfileId", pid)
-            uploadDoc(latest, existingDoc)
+            doc.put("schemaVersion", SCHEMA_VERSION)
+            doc.put("updatedAt", now)
+            doc.put("latestProfileId", pid)
+            val prevUpdated = prevDoc.optLong("updatedAt", 0L)
+            val shouldArchive = prevUpdated > 0L && (now - prevUpdated) >= AUTO_SYNC_ARCHIVE_COOLDOWN_MS
+            backups = archiveAndPrune(latest, mainUrl, prevDoc, doc, createSnapshot = shouldArchive)
         }
         app.settings.update { it.copy(webdavLastSyncAt = now) }
         SyncResult(
             ok = true,
             message = if (uploadAfterMerge) "sync_ok" else "restore_ok",
             syncedAt = now,
-            profiles = listProfiles(existingDoc, pid),
+            profiles = listProfiles(doc, pid),
+            backups = backups,
             appliedDevices = appliedCount,
         )
     }.onFailure {

@@ -171,6 +171,10 @@ data class Settings(
     val webdavRemoteFile: String = WebDavSync.DEFAULT_REMOTE_FILE,
     val webdavProfileId: String = "",
     val webdavAutoSync: Boolean = false,
+    /** 自动同步周期（分钟）：0 = 仅启动/变更触发，>0 = 按周期定时同步 */
+    val webdavAutoSyncIntervalMin: Int = WebDavSync.DEFAULT_AUTO_SYNC_INTERVAL_MIN,
+    /** 留存备份总份数（含最新主文件，范围 1..50） */
+    val webdavBackupRetention: Int = WebDavSync.DEFAULT_BACKUP_RETENTION,
     val webdavSyncDevices: Boolean = true,
     val webdavSyncServer: Boolean = true,
     val webdavSyncSettings: Boolean = true,
@@ -231,6 +235,8 @@ data class Settings(
         .put("webdavRemoteFile", webdavRemoteFile)
         .put("webdavProfileId", webdavProfileId)
         .put("webdavAutoSync", webdavAutoSync)
+        .put("webdavAutoSyncIntervalMin", webdavAutoSyncIntervalMin)
+        .put("webdavBackupRetention", webdavBackupRetention)
         .put("webdavSyncDevices", webdavSyncDevices)
         .put("webdavSyncServer", webdavSyncServer)
         .put("webdavSyncSettings", webdavSyncSettings)
@@ -310,6 +316,9 @@ data class Settings(
                 webdavRemoteFile = o.optString("webdavRemoteFile", d.webdavRemoteFile).ifBlank { d.webdavRemoteFile },
                 webdavProfileId = o.optString("webdavProfileId", d.webdavProfileId),
                 webdavAutoSync = o.optBoolean("webdavAutoSync", d.webdavAutoSync),
+                webdavAutoSyncIntervalMin = o.optInt("webdavAutoSyncIntervalMin", d.webdavAutoSyncIntervalMin).coerceAtLeast(0),
+                webdavBackupRetention = o.optInt("webdavBackupRetention", d.webdavBackupRetention)
+                    .coerceIn(WebDavSync.MIN_BACKUP_RETENTION, WebDavSync.MAX_BACKUP_RETENTION),
                 webdavSyncDevices = o.optBoolean("webdavSyncDevices", d.webdavSyncDevices),
                 webdavSyncServer = o.optBoolean("webdavSyncServer", d.webdavSyncServer),
                 webdavSyncSettings = o.optBoolean("webdavSyncSettings", d.webdavSyncSettings),

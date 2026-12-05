@@ -25,6 +25,11 @@ use crate::devices::{self, Device};
 pub const SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_REMOTE_FILE: &str = "airhand-sync.json";
 pub const SOURCE_ALL: &str = "__all__";
+pub const DEFAULT_BACKUP_RETENTION: u32 = 5;
+pub const MIN_BACKUP_RETENTION: u32 = 1;
+pub const MAX_BACKUP_RETENTION: u32 = 50;
+pub const DEFAULT_AUTO_SYNC_INTERVAL_MIN: u32 = 30;
+const AUTO_SYNC_ARCHIVE_COOLDOWN_MS: i64 = 60_000;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn default_true() -> bool {
@@ -37,6 +42,18 @@ fn default_remote_file() -> String {
 
 fn default_source_profile() -> String {
     SOURCE_ALL.to_string()
+}
+
+fn default_backup_retention() -> u32 {
+    DEFAULT_BACKUP_RETENTION
+}
+
+fn default_auto_sync_interval_min() -> u32 {
+    DEFAULT_AUTO_SYNC_INTERVAL_MIN
+}
+
+pub fn clamp_retention(v: u32) -> u32 {
+    v.clamp(MIN_BACKUP_RETENTION, MAX_BACKUP_RETENTION)
 }
 
 pub fn now_ms() -> i64 {
@@ -73,6 +90,12 @@ pub struct WebDavConfig {
     pub profile_id: String,
     #[serde(default)]
     pub auto_sync: bool,
+    /// 自动同步周期（分钟）：0 = 仅启动/变更触发，>0 = 按周期定时合并同步
+    #[serde(default = "default_auto_sync_interval_min")]
+    pub auto_sync_interval_min: u32,
+    /// 远端留存备份总份数（含当前最新主文件，范围 1..=50；1 表示仅覆盖保留最新 1 份）
+    #[serde(default = "default_backup_retention")]
+    pub backup_retention: u32,
     #[serde(default = "default_true")]
     pub sync_devices: bool,
     #[serde(default = "default_true")]
@@ -99,6 +122,8 @@ impl Default for WebDavConfig {
             remote_file: default_remote_file(),
             profile_id: String::new(),
             auto_sync: false,
+            auto_sync_interval_min: DEFAULT_AUTO_SYNC_INTERVAL_MIN,
+            backup_retention: DEFAULT_BACKUP_RETENTION,
             sync_devices: true,
             sync_server: true,
             sync_settings: true,
@@ -122,6 +147,9 @@ pub struct SyncSelection {
     pub sync_server: bool,
     #[serde(default = "default_true")]
     pub sync_settings: bool,
+    /// 可选：指定从某份历史备份快照文件恢复（空/None 表示从最新主文件恢复）
+    #[serde(default)]
+    pub backup_file: Option<String>,
 }
 
 impl Default for SyncSelection {
@@ -131,8 +159,31 @@ impl Default for SyncSelection {
             sync_devices: true,
             sync_server: true,
             sync_settings: true,
+            backup_file: None,
         }
     }
+}
+
+/// 留存在 WebDAV 上的历史备份快照索引条目
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupEntry {
+    pub file_name: String,
+    pub created_at: i64,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub profile_count: usize,
+}
+
+/// 测试连接返回结果（远端设备档案列表 + 历史备份快照清单）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavTestResult {
+    pub profiles: Vec<RemoteProfileSummary>,
+    pub backups: Vec<BackupEntry>,
 }
 
 /// 远端档案摘要（给前端下拉框/选择列表展示）
@@ -161,6 +212,9 @@ pub struct SyncDocument {
     pub latest_profile_id: String,
     #[serde(default)]
     pub profiles: BTreeMap<String, DeviceProfile>,
+    /// 留存的历史备份快照清单（最新在前，便于各端不依赖 PROPFIND 即可按版本恢复与自动清理）
+    #[serde(default)]
+    pub backups: Vec<BackupEntry>,
 }
 
 fn default_schema_version() -> u32 {
@@ -310,6 +364,8 @@ pub struct SyncActionResult {
     pub message: String,
     pub synced_at: i64,
     pub profiles: Vec<RemoteProfileSummary>,
+    #[serde(default)]
+    pub backups: Vec<BackupEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied_devices: Option<Vec<Device>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -374,6 +430,7 @@ pub fn load_config() -> WebDavConfig {
     if cfg.source_profile.trim().is_empty() {
         cfg.source_profile = default_source_profile();
     }
+    cfg.backup_retention = clamp_retention(cfg.backup_retention);
     if cfg.profile_id.trim().is_empty() {
         let host = crate::sysinfo::host_identity().0;
         cfg.profile_id = generate_profile_id(&host);
@@ -394,6 +451,7 @@ pub fn save_config(cfg: &WebDavConfig) -> Result<()> {
     if disk.source_profile.trim().is_empty() {
         disk.source_profile = default_source_profile();
     }
+    disk.backup_retention = clamp_retention(disk.backup_retention);
     if disk.profile_id.trim().is_empty() {
         let host = crate::sysinfo::host_identity().0;
         disk.profile_id = generate_profile_id(&host);
@@ -488,6 +546,62 @@ fn parent_collection_url(file_url: &str) -> Option<String> {
     Some(file_url[..=idx].to_string())
 }
 
+/// 将主同步文件 URL 的文件名替换为同目录下的快照文件名
+pub fn sibling_file_url(main_file_url: &str, sibling_name: &str) -> Result<String> {
+    let clean = sibling_name
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if clean.is_empty() || clean == "." || clean == ".." || clean.contains('\\') {
+        bail!("invalid backup snapshot filename");
+    }
+    let parent = parent_collection_url(main_file_url)
+        .ok_or_else(|| anyhow!("cannot resolve WebDAV parent directory"))?;
+    Ok(format!("{parent}{clean}"))
+}
+
+/// 将 Unix 毫秒时间戳格式化为 UTC 紧凑字符串 `YYYYMMDD-HHMMSS-mmm`（零外部依赖）
+pub fn format_utc_compact(ms: i64) -> String {
+    let clamped = ms.max(0) as u64;
+    let total_secs = clamped / 1000;
+    let millis = clamped % 1000;
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant civil-from-days algorithm (days since 1970-01-01)
+    let z = (total_secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}{m:02}{d:02}-{hour:02}{minute:02}{second:02}-{millis:03}")
+}
+
+/// 根据主文件名与时间戳生成同目录历史备份快照文件名
+pub fn backup_snapshot_filename(main_file_url: &str, created_at_ms: i64) -> String {
+    let base = main_file_url
+        .rsplit('/')
+        .next()
+        .unwrap_or(DEFAULT_REMOTE_FILE);
+    let stem = base
+        .strip_suffix(".json")
+        .or_else(|| base.strip_suffix(".JSON"))
+        .unwrap_or(base);
+    let stem = if stem.is_empty() { "airhand-sync" } else { stem };
+    format!("{stem}.bak-{}.json", format_utc_compact(created_at_ms))
+}
+
 fn auth_header(username: &str, password: &str) -> Option<String> {
     if username.is_empty() && password.is_empty() {
         return None;
@@ -504,12 +618,12 @@ fn http_agent() -> ureq::Agent {
         .into()
 }
 
-pub fn test_connection(cfg: &WebDavConfig) -> Result<Vec<RemoteProfileSummary>> {
+pub fn test_connection(cfg: &WebDavConfig) -> Result<WebDavTestResult> {
     let file_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
     let agent = http_agent();
     let auth = auth_header(&cfg.username, &cfg.password);
 
-    // 优先直接尝试 GET 同步文件：既验证了鉴权与连通性，又能顺便返回已有远端设备档案列表
+    // 优先直接尝试 GET 同步文件：既验证了鉴权与连通性，又能顺便返回已有远端设备档案列表和历史备份清单
     let mut req = agent.get(&file_url);
     if let Some(a) = &auth {
         req = req.header("Authorization", a);
@@ -524,10 +638,13 @@ pub fn test_connection(cfg: &WebDavConfig) -> Result<Vec<RemoteProfileSummary>> 
                 .context("failed to read WebDAV response")?;
             let doc: SyncDocument =
                 serde_json::from_str(&body).context("remote sync file is not valid JSON")?;
-            Ok(list_profiles(&doc, &cfg.profile_id))
+            Ok(WebDavTestResult {
+                profiles: list_profiles(&doc, &cfg.profile_id),
+                backups: sorted_backups(&doc.backups),
+            })
         }
         404 => {
-            // 文件尚未创建：再对父目录发一次 OPTIONS / PROPFIND 确认凭据与目录可访问
+            // 文件尚未创建：再对父目录发一次 OPTIONS 确认凭据与目录可访问
             if let Some(parent) = parent_collection_url(&file_url) {
                 let mut opt = agent.options(&parent);
                 if let Some(a) = &auth {
@@ -540,17 +657,16 @@ pub fn test_connection(cfg: &WebDavConfig) -> Result<Vec<RemoteProfileSummary>> 
                     }
                 }
             }
-            Ok(Vec::new())
+            Ok(WebDavTestResult::default())
         }
         401 | 403 => bail!("WebDAV authentication failed (HTTP {code})"),
         other => bail!("WebDAV server returned HTTP {other}"),
     }
 }
 
-pub fn download_doc(cfg: &WebDavConfig) -> Result<Option<SyncDocument>> {
-    let file_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+pub fn download_doc_at(cfg: &WebDavConfig, file_url: &str) -> Result<Option<SyncDocument>> {
     let agent = http_agent();
-    let mut req = agent.get(&file_url);
+    let mut req = agent.get(file_url);
     if let Some(a) = auth_header(&cfg.username, &cfg.password) {
         req = req.header("Authorization", &a);
     }
@@ -572,15 +688,19 @@ pub fn download_doc(cfg: &WebDavConfig) -> Result<Option<SyncDocument>> {
     }
 }
 
-pub fn upload_doc(cfg: &WebDavConfig, doc: &SyncDocument) -> Result<()> {
+pub fn download_doc(cfg: &WebDavConfig) -> Result<Option<SyncDocument>> {
     let file_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+    download_doc_at(cfg, &file_url)
+}
+
+pub fn upload_doc_at(cfg: &WebDavConfig, file_url: &str, doc: &SyncDocument) -> Result<()> {
     let body = serde_json::to_string_pretty(doc)?;
     let agent = http_agent();
     let auth = auth_header(&cfg.username, &cfg.password);
 
     let do_put = || -> Result<u16> {
         let mut req = agent
-            .put(&file_url)
+            .put(file_url)
             .header("Content-Type", "application/json; charset=utf-8");
         if let Some(a) = &auth {
             req = req.header("Authorization", a);
@@ -592,7 +712,7 @@ pub fn upload_doc(cfg: &WebDavConfig, doc: &SyncDocument) -> Result<()> {
     let mut status = do_put()?;
     if status == 404 || status == 409 {
         // 父目录不存在时尝试自动 MKCOL 创建后再重试 PUT
-        if let Some(parent) = parent_collection_url(&file_url) {
+        if let Some(parent) = parent_collection_url(file_url) {
             let mut b = ureq::http::Request::builder().method("MKCOL").uri(&parent);
             if let Some(a) = &auth {
                 b = b.header("Authorization", a);
@@ -610,6 +730,97 @@ pub fn upload_doc(cfg: &WebDavConfig, doc: &SyncDocument) -> Result<()> {
     } else {
         bail!("WebDAV PUT returned HTTP {status}")
     }
+}
+
+#[allow(dead_code)]
+pub fn upload_doc(cfg: &WebDavConfig, doc: &SyncDocument) -> Result<()> {
+    let file_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+    upload_doc_at(cfg, &file_url, doc)
+}
+
+fn delete_remote_url(cfg: &WebDavConfig, file_url: &str) {
+    let agent = http_agent();
+    let mut req = agent.delete(file_url);
+    if let Some(a) = auth_header(&cfg.username, &cfg.password) {
+        req = req.header("Authorization", &a);
+    }
+    let _ = req.call();
+}
+
+fn sorted_backups(list: &[BackupEntry]) -> Vec<BackupEntry> {
+    let mut out: Vec<BackupEntry> = list.to_vec();
+    out.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.file_name.cmp(&a.file_name))
+    });
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|e| !e.file_name.trim().is_empty() && seen.insert(e.file_name.clone()));
+    out
+}
+
+/// 在覆盖主文件前，按 `cfg.backup_retention` 留存上一版快照并自动删除超额的最旧历史备份
+fn archive_and_prune(
+    cfg: &WebDavConfig,
+    prev_doc: Option<&SyncDocument>,
+    next_doc: &mut SyncDocument,
+    create_snapshot: bool,
+) -> Result<()> {
+    let main_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+    let keep_history = clamp_retention(cfg.backup_retention).saturating_sub(1) as usize;
+    let mut backups = prev_doc
+        .map(|d| sorted_backups(&d.backups))
+        .unwrap_or_default();
+
+    if create_snapshot && keep_history > 0 {
+        if let Some(prev) = prev_doc.filter(|d| !d.profiles.is_empty()) {
+            let mut snapshot = prev.clone();
+            snapshot.backups.clear();
+            let snap_ts = if prev.updated_at > 0 {
+                prev.updated_at
+            } else {
+                now_ms()
+            };
+            let mut file_name = backup_snapshot_filename(&main_url, snap_ts);
+            if backups.iter().any(|b| b.file_name == file_name) {
+                file_name = backup_snapshot_filename(&main_url, now_ms().max(snap_ts + 1));
+            }
+            let snap_url = sibling_file_url(&main_url, &file_name)?;
+            upload_doc_at(cfg, &snap_url, &snapshot)?;
+
+            let latest_profile = prev
+                .profiles
+                .get(&prev.latest_profile_id)
+                .or_else(|| prev.profiles.values().max_by_key(|p| p.updated_at));
+            backups.insert(
+                0,
+                BackupEntry {
+                    file_name,
+                    created_at: snap_ts,
+                    device_name: latest_profile
+                        .map(|p| p.device_name.clone())
+                        .unwrap_or_default(),
+                    platform: latest_profile
+                        .map(|p| p.platform.clone())
+                        .unwrap_or_default(),
+                    profile_count: prev.profiles.len(),
+                },
+            );
+            backups = sorted_backups(&backups);
+        }
+    }
+
+    // 超出留存份数（总份数 = 1 份最新主文件 + keep_history 份历史快照）时自动清理最旧快照
+    while backups.len() > keep_history {
+        if let Some(expired) = backups.pop() {
+            if let Ok(expired_url) = sibling_file_url(&main_url, &expired.file_name) {
+                delete_remote_url(cfg, &expired_url);
+            }
+        }
+    }
+
+    next_doc.backups = backups;
+    upload_doc_at(cfg, &main_url, next_doc)
 }
 
 // ───────────────────────────── 多档案合并与选择性复用 ─────────────────────────────
@@ -922,18 +1133,20 @@ pub fn build_local_profile(
     }
 }
 
-/// 备份本机当前配置与设备列表到 WebDAV（保留其他设备的档案）
+/// 备份本机当前配置与设备列表到 WebDAV（保留其他设备的档案，并按 `backup_retention` 自动留存与清理历史份）
 pub fn backup_now(
     cfg: &WebDavConfig,
     local_devices: &[Device],
     host_code: Option<String>,
     frontend: &FrontendPrefs,
 ) -> Result<SyncActionResult> {
-    let mut doc = download_doc(cfg)?.unwrap_or_else(|| SyncDocument {
+    let prev_doc = download_doc(cfg)?;
+    let mut doc = prev_doc.clone().unwrap_or_else(|| SyncDocument {
         schema_version: SCHEMA_VERSION,
         updated_at: 0,
         latest_profile_id: String::new(),
         profiles: BTreeMap::new(),
+        backups: Vec::new(),
     });
     let mut profile = build_local_profile(cfg, local_devices, host_code, frontend);
     // 若远端已有本机条目里的 android 透传字段（极少见），保留
@@ -947,14 +1160,16 @@ pub fn backup_now(
     doc.updated_at = ts;
     doc.latest_profile_id = cfg.profile_id.clone();
     doc.profiles.insert(cfg.profile_id.clone(), profile);
-    upload_doc(cfg, &doc)?;
+    archive_and_prune(cfg, prev_doc.as_ref(), &mut doc, true)?;
 
     let profiles = list_profiles(&doc, &cfg.profile_id);
+    let backups = sorted_backups(&doc.backups);
     Ok(SyncActionResult {
         ok: true,
         message: "backup_ok".to_string(),
         synced_at: ts,
         profiles,
+        backups,
         applied_devices: None,
         applied_server: None,
         applied_shared: None,
@@ -962,7 +1177,7 @@ pub fn backup_now(
     })
 }
 
-/// 按用户勾选范围从 WebDAV 恢复（覆盖模式）或智能合并同步（先拉取合并再上传本机档案）
+/// 按用户勾选范围从 WebDAV 恢复（支持最新或指定历史快照）或智能合并同步（先拉取合并再上传本机档案）
 pub fn pull_or_sync(
     cfg: &WebDavConfig,
     selection: &SyncSelection,
@@ -971,17 +1186,36 @@ pub fn pull_or_sync(
     frontend: &FrontendPrefs,
     upload_after_merge: bool,
 ) -> Result<SyncActionResult> {
-    let existing_doc = download_doc(cfg)?;
-    let Some(mut doc) = existing_doc else {
+    let main_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+    let existing_doc = download_doc_at(cfg, &main_url)?;
+    let Some(prev_doc) = existing_doc else {
         if upload_after_merge {
             return backup_now(cfg, local_devices, host_code, frontend);
         }
         bail!("no backup found on WebDAV server yet");
     };
 
+    // 恢复时若用户指定了历史快照文件，则从该快照读取配置与设备列表
+    let source_doc = if !upload_after_merge {
+        if let Some(snap_name) = selection
+            .backup_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let snap_url = sibling_file_url(&main_url, snap_name)?;
+            download_doc_at(cfg, &snap_url)?
+                .ok_or_else(|| anyhow!("selected backup snapshot was not found on WebDAV"))?
+        } else {
+            prev_doc.clone()
+        }
+    } else {
+        prev_doc.clone()
+    };
+
     let applied_devices = if selection.sync_devices {
         Some(select_devices(
-            &doc,
+            &source_doc,
             &selection.source_profile,
             &cfg.profile_id,
             host_code.as_deref(),
@@ -993,7 +1227,8 @@ pub fn pull_or_sync(
         None
     };
 
-    let (raw_server, raw_shared, raw_desktop) = select_settings(&doc, &selection.source_profile);
+    let (raw_server, raw_shared, raw_desktop) =
+        select_settings(&source_doc, &selection.source_profile);
     let applied_server = if selection.sync_server {
         raw_server.filter(|s| !s.server.trim().is_empty())
     } else {
@@ -1011,6 +1246,7 @@ pub fn pull_or_sync(
     };
 
     let ts = now_ms();
+    let mut doc = prev_doc.clone();
     if upload_after_merge {
         let merged_devices = applied_devices.as_deref().unwrap_or(local_devices);
         let merged_frontend = FrontendPrefs {
@@ -1026,10 +1262,13 @@ pub fn pull_or_sync(
         doc.updated_at = ts;
         doc.latest_profile_id = cfg.profile_id.clone();
         doc.profiles.insert(cfg.profile_id.clone(), profile);
-        upload_doc(cfg, &doc)?;
+        let should_archive = prev_doc.updated_at > 0
+            && ts.saturating_sub(prev_doc.updated_at) >= AUTO_SYNC_ARCHIVE_COOLDOWN_MS;
+        archive_and_prune(cfg, Some(&prev_doc), &mut doc, should_archive)?;
     }
 
     let profiles = list_profiles(&doc, &cfg.profile_id);
+    let backups = sorted_backups(&doc.backups);
     Ok(SyncActionResult {
         ok: true,
         message: if upload_after_merge {
@@ -1039,6 +1278,7 @@ pub fn pull_or_sync(
         },
         synced_at: ts,
         profiles,
+        backups,
         applied_devices,
         applied_server,
         applied_shared,
@@ -1093,6 +1333,7 @@ mod tests {
             updated_at: 2000,
             latest_profile_id: "android-b".into(),
             profiles: BTreeMap::new(),
+            backups: Vec::new(),
         };
         doc.profiles.insert(
             "win-a".into(),
@@ -1185,6 +1426,27 @@ mod tests {
     }
 
     #[test]
+    fn utc_compact_and_snapshot_filename_format_cleanly() {
+        assert_eq!(format_utc_compact(0), "19700101-000000-000");
+        assert_eq!(
+            format_utc_compact(1_733_409_275_123),
+            "20241205-143435-123"
+        );
+        assert_eq!(
+            backup_snapshot_filename("https://dav.example.com/dav/airhand-sync.json", 0),
+            "airhand-sync.bak-19700101-000000-000.json"
+        );
+        assert_eq!(
+            sibling_file_url(
+                "https://dav.example.com/dav/airhand-sync.json",
+                "airhand-sync.bak-19700101-000000-000.json"
+            )
+            .unwrap(),
+            "https://dav.example.com/dav/airhand-sync.bak-19700101-000000-000.json"
+        );
+    }
+
+    #[test]
     #[ignore = "requires live WebDAV env vars AIRHAND_WEBDAV_TEST_URL/USER/PASS"]
     fn live_webdav_roundtrip_and_cleanup() {
         let url = std::env::var("AIRHAND_WEBDAV_TEST_URL").expect("AIRHAND_WEBDAV_TEST_URL");
@@ -1198,6 +1460,7 @@ mod tests {
             password: password.clone(),
             remote_file: remote_file.clone(),
             profile_id: "windows-device-a".into(),
+            backup_retention: 2, // 保留最新 1 份 + 历史 1 份（共 2 份）
             ..Default::default()
         };
         let cfg_b = WebDavConfig {
@@ -1206,6 +1469,7 @@ mod tests {
             password: password.clone(),
             remote_file: remote_file.clone(),
             profile_id: "android-device-b".into(),
+            backup_retention: 2,
             ..Default::default()
         };
         let cfg_c = WebDavConfig {
@@ -1214,25 +1478,36 @@ mod tests {
             password,
             remote_file,
             profile_id: "android-device-c".into(),
+            backup_retention: 2,
             ..Default::default()
         };
 
-        let cleanup = |cfg: &WebDavConfig| {
-            if let Ok(file_url) = remote_file_url(&cfg.url, &cfg.remote_file) {
-                let agent = http_agent();
-                let mut req = agent.delete(&file_url);
-                if let Some(a) = auth_header(&cfg.username, &cfg.password) {
-                    req = req.header("Authorization", &a);
+        let cleanup = |cfg: &WebDavConfig, extra_snaps: &[String]| {
+            if let Ok(main_url) = remote_file_url(&cfg.url, &cfg.remote_file) {
+                for name in extra_snaps {
+                    if let Ok(u) = sibling_file_url(&main_url, name) {
+                        delete_remote_url(cfg, &u);
+                    }
                 }
-                let _ = req.call();
+                if let Ok(Some(doc)) = download_doc_at(cfg, &main_url) {
+                    for b in &doc.backups {
+                        if let Ok(u) = sibling_file_url(&main_url, &b.file_name) {
+                            delete_remote_url(cfg, &u);
+                        }
+                    }
+                }
+                delete_remote_url(cfg, &main_url);
             }
         };
 
+        let mut seen_snaps: Vec<String> = Vec::new();
+
         // 1. Test connection before file exists (404 + OPTIONS check)
         let initial = test_connection(&cfg_a).expect("initial WebDAV test_connection");
-        assert!(initial.is_empty());
+        assert!(initial.profiles.is_empty());
+        assert!(initial.backups.is_empty());
 
-        // 2. Device A (Windows, 111111) backs up [B=222222, C=333333]
+        // 2. Backup #1: Device A (Windows, 111111) backs up [B=222222, C=333333]
         let a_devs = vec![
             Device {
                 code: "222222".into(),
@@ -1269,12 +1544,13 @@ mod tests {
             },
         );
         if a_res.is_err() {
-            cleanup(&cfg_a);
+            cleanup(&cfg_a, &seen_snaps);
         }
-        let a_res = a_res.expect("backup_now device A");
+        let a_res = a_res.expect("backup_now #1 device A");
         assert_eq!(a_res.profiles.len(), 1);
+        assert_eq!(a_res.backups.len(), 0);
 
-        // 3. Device B (Android, 222222) backs up [A=111111, C=333333]
+        // 3. Backup #2: Device B backs up -> archives Backup #1 (1 history + 1 latest = 2)
         let b_devs = vec![
             Device {
                 code: "111111".into(),
@@ -1311,12 +1587,40 @@ mod tests {
             },
         );
         if b_res.is_err() {
-            cleanup(&cfg_a);
+            cleanup(&cfg_a, &seen_snaps);
         }
-        let b_res = b_res.expect("backup_now device B");
+        let b_res = b_res.expect("backup_now #2 device B");
         assert_eq!(b_res.profiles.len(), 2);
+        assert_eq!(b_res.backups.len(), 1, "retention=2 should keep 1 historical snapshot");
+        let snap1 = b_res.backups[0].file_name.clone();
+        seen_snaps.push(snap1.clone());
 
-        // 4. Device C (Android, 333333) selectively restores ONLY devices from Device B
+        // 4. Backup #3: Device A backs up again with retention=2 -> archives #2 and auto-deletes snap1!
+        let a2_res = backup_now(
+            &cfg_a,
+            &a_devs,
+            Some("111111".into()),
+            &FrontendPrefs {
+                shared: Some(serde_json::json!({"muteHostAudio": false})),
+                desktop: None,
+            },
+        );
+        if a2_res.is_err() {
+            cleanup(&cfg_a, &seen_snaps);
+        }
+        let a2_res = a2_res.expect("backup_now #3 device A");
+        assert_eq!(a2_res.backups.len(), 1, "retention=2 should prune oldest snapshot");
+        let snap2 = a2_res.backups[0].file_name.clone();
+        assert_ne!(snap1, snap2);
+        seen_snaps.push(snap2.clone());
+
+        // Verify snap1 was actually deleted on WebDAV
+        let main_url = remote_file_url(&cfg_a.url, &cfg_a.remote_file).unwrap();
+        let snap1_url = sibling_file_url(&main_url, &snap1).unwrap();
+        let snap1_gone = download_doc_at(&cfg_a, &snap1_url).unwrap();
+        assert!(snap1_gone.is_none(), "expired snapshot should be deleted from WebDAV");
+
+        // 5. Device C selectively restores ONLY devices from Device B inside historical snapshot snap2
         let c_res = pull_or_sync(
             &cfg_c,
             &SyncSelection {
@@ -1324,16 +1628,17 @@ mod tests {
                 sync_devices: true,
                 sync_server: false,
                 sync_settings: false,
+                backup_file: Some(snap2),
             },
             &[],
             Some("333333".into()),
             &FrontendPrefs::default(),
             false,
         );
-        cleanup(&cfg_a);
-        let c_res = c_res.expect("pull_or_sync device C from B");
-        assert!(c_res.applied_server.is_none(), "sync_server=false should skip server");
-        assert!(c_res.applied_shared.is_none(), "sync_settings=false should skip settings");
+        cleanup(&cfg_a, &seen_snaps);
+        let c_res = c_res.expect("pull_or_sync device C from historical snap2");
+        assert!(c_res.applied_server.is_none());
+        assert!(c_res.applied_shared.is_none());
         let applied = c_res.applied_devices.expect("applied_devices");
         let codes: Vec<&str> = applied.iter().map(|d| d.code.as_str()).collect();
         assert!(codes.contains(&"111111"), "should include A from B's list");

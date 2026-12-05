@@ -8,13 +8,14 @@ import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode
 import {
   api,
   toProblem,
+  type BackupEntry,
   type RemoteProfileSummary,
   type SyncSelection,
   type UpdateChannel,
   type UpdateStatus,
   type WebDavConfig,
 } from "../lib/api";
-import { applyWebDavSyncResult, focusActive, requestToHost } from "../lib/actions";
+import { applyWebDavSyncResult, focusActive, refreshWebDavPeriodicSync, requestToHost } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { exportFrontendPrefs, serverStatus, store, useStore } from "../lib/store";
@@ -197,6 +198,8 @@ const EMPTY_WEBDAV: WebDavConfig = {
   remoteFile: "airhand-sync.json",
   profileId: "",
   autoSync: false,
+  autoSyncIntervalMin: 30,
+  backupRetention: 5,
   syncDevices: true,
   syncServer: true,
   syncSettings: true,
@@ -205,6 +208,29 @@ const EMPTY_WEBDAV: WebDavConfig = {
   lastSyncStatus: "",
   deletedDevices: {},
 };
+
+const SYNC_INTERVAL_OPTIONS = [0, 5, 15, 30, 60, 360, 1440] as const;
+
+function intervalLabel(min: number): string {
+  switch (min) {
+    case 0:
+      return t("webdav.interval.changeOnly");
+    case 5:
+      return t("webdav.interval.5m");
+    case 15:
+      return t("webdav.interval.15m");
+    case 30:
+      return t("webdav.interval.30m");
+    case 60:
+      return t("webdav.interval.1h");
+    case 360:
+      return t("webdav.interval.6h");
+    case 1440:
+      return t("webdav.interval.24h");
+    default:
+      return t("webdav.interval.customMin", { min });
+  }
+}
 
 function formatSyncTime(ms: number): string {
   if (!ms) return "";
@@ -226,10 +252,15 @@ function WebDavPanel() {
   const [cfg, setCfg] = useState<WebDavConfig>(EMPTY_WEBDAV);
   const [loaded, setLoaded] = useState(false);
   const [profiles, setProfiles] = useState<RemoteProfileSummary[]>([]);
+  const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [selectedBackup, setSelectedBackup] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const autoId = useId();
   const srcId = useId();
+  const snapId = useId();
+  const intervalId = useId();
+  const retentionId = useId();
 
   useEffect(() => {
     if (!dav) return;
@@ -240,8 +271,10 @@ function WebDavPanel() {
       setLoaded(true);
       if (c.url.trim()) {
         void dav.test(c).then(
-          (list) => {
-            if (alive) setProfiles(list);
+          (res) => {
+            if (!alive) return;
+            setProfiles(res.profiles);
+            setBackups(res.backups);
           },
           () => {},
         );
@@ -257,29 +290,39 @@ function WebDavPanel() {
   const patch = (p: Partial<WebDavConfig>, saveNow = false) => {
     setCfg((prev) => {
       const next = { ...prev, ...p };
-      if (saveNow) void dav.saveConfig(next).catch(() => {});
+      if (saveNow) {
+        void dav
+          .saveConfig(next)
+          .then((saved) => void refreshWebDavPeriodicSync(saved))
+          .catch(() => {});
+      }
       return next;
     });
   };
 
   const persistCurrent = async (): Promise<WebDavConfig> => {
+    const retention = Math.max(1, Math.min(50, Math.round(Number(cfg.backupRetention) || 5)));
     const normalized: WebDavConfig = {
       ...cfg,
       url: cfg.url.trim(),
       username: cfg.username.trim(),
       remoteFile: cfg.remoteFile.trim() || "airhand-sync.json",
       sourceProfile: cfg.sourceProfile || "__all__",
+      backupRetention: retention,
+      autoSyncIntervalMin: Math.max(0, Math.round(Number(cfg.autoSyncIntervalMin) || 0)),
     };
     const saved = await dav.saveConfig(normalized);
     setCfg(saved);
+    void refreshWebDavPeriodicSync(saved);
     return saved;
   };
 
-  const currentSelection = (c: WebDavConfig): SyncSelection => ({
+  const currentSelection = (c: WebDavConfig, includeBackupFile = false): SyncSelection => ({
     sourceProfile: c.sourceProfile || "__all__",
     syncDevices: c.syncDevices,
     syncServer: c.syncServer,
     syncSettings: c.syncSettings,
+    backupFile: includeBackupFile && selectedBackup ? selectedBackup : null,
   });
 
   const runAction = async (kind: "test" | "backup" | "restore" | "sync") => {
@@ -297,27 +340,40 @@ function WebDavPanel() {
     try {
       const saved = await persistCurrent();
       if (kind === "test") {
-        const list = await dav.test(saved);
-        setProfiles(list);
+        const res = await dav.test(saved);
+        setProfiles(res.profiles);
+        setBackups(res.backups);
+        if (selectedBackup && !res.backups.some((b) => b.fileName === selectedBackup)) {
+          setSelectedBackup("");
+        }
         setNotice({
           ok: true,
-          text: list.length > 0 ? t("webdav.testOk", { count: list.length }) : t("webdav.testEmpty"),
+          text:
+            res.profiles.length > 0
+              ? t("webdav.testOk", { count: res.profiles.length, backups: res.backups.length + 1 })
+              : t("webdav.testEmpty"),
         });
       } else if (kind === "backup") {
         const res = await dav.backup(exportFrontendPrefs());
         setProfiles(res.profiles);
+        setBackups(res.backups);
         setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
-        setNotice({ ok: true, text: t("webdav.backupOk", { count: res.profiles.length }) });
+        setNotice({
+          ok: true,
+          text: t("webdav.backupOk", { count: res.profiles.length, backups: res.backups.length + 1 }),
+        });
       } else if (kind === "restore") {
-        const res = await dav.restore(currentSelection(saved), exportFrontendPrefs());
+        const res = await dav.restore(currentSelection(saved, true), exportFrontendPrefs());
         await applyWebDavSyncResult(res);
         setProfiles(res.profiles);
+        setBackups(res.backups);
         setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
         setNotice({ ok: true, text: t("webdav.restoreOk") });
       } else {
-        const res = await dav.sync(currentSelection(saved), exportFrontendPrefs());
+        const res = await dav.sync(currentSelection(saved, false), exportFrontendPrefs());
         await applyWebDavSyncResult(res);
         setProfiles(res.profiles);
+        setBackups(res.backups);
         setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
         setNotice({ ok: true, text: t("webdav.syncOk", { count: res.profiles.length }) });
       }
@@ -392,6 +448,42 @@ function WebDavPanel() {
         />
       </div>
 
+      <div className="wd-grid-2">
+        <label className="sp-input-group" htmlFor={intervalId}>
+          <span className="am-label">{t("webdav.autoSyncInterval")}</span>
+          <select
+            id={intervalId}
+            className="sp-input wd-select"
+            value={cfg.autoSyncIntervalMin}
+            disabled={!loaded || busy || !cfg.autoSync}
+            onChange={(e) => patch({ autoSyncIntervalMin: Number(e.target.value) }, true)}
+          >
+            {SYNC_INTERVAL_OPTIONS.map((m) => (
+              <option key={m} value={m}>
+                {intervalLabel(m)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sp-input-group" htmlFor={retentionId} title={t("webdav.backupRetentionHint")}>
+          <span className="am-label">{t("webdav.backupRetention")}</span>
+          <input
+            id={retentionId}
+            className="sp-input mono"
+            type="number"
+            min={1}
+            max={50}
+            value={cfg.backupRetention}
+            disabled={!loaded || busy}
+            onChange={(e) => {
+              const v = Math.max(1, Math.min(50, Number(e.target.value) || 1));
+              patch({ backupRetention: v });
+            }}
+            onBlur={() => patch({ backupRetention: Math.max(1, Math.min(50, cfg.backupRetention || 1)) }, true)}
+          />
+        </label>
+      </div>
+
       <label className="sp-input-group" htmlFor={srcId}>
         <span className="am-label">{t("webdav.sourceProfile")}</span>
         <select
@@ -413,6 +505,30 @@ function WebDavPanel() {
           ))}
         </select>
       </label>
+
+      {backups.length > 0 && (
+        <label className="sp-input-group" htmlFor={snapId}>
+          <span className="am-label">{t("webdav.restoreVersion")}</span>
+          <select
+            id={snapId}
+            className="sp-input wd-select"
+            value={selectedBackup}
+            disabled={!loaded || busy}
+            onChange={(e) => setSelectedBackup(e.target.value)}
+          >
+            <option value="">{t("webdav.versionLatest")}</option>
+            {backups.map((b) => (
+              <option key={b.fileName} value={b.fileName}>
+                {t("webdav.versionItem", {
+                  time: formatSyncTime(b.createdAt) || b.fileName,
+                  name: b.deviceName || b.platform || "—",
+                  count: b.profileCount,
+                })}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       <div className="wd-scope">
         <div className="am-label">{t("webdav.scope")}</div>

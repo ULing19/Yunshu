@@ -1,5 +1,5 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
-import { api, toProblem, type QualitySettings, type SavedDevice, type SyncActionResult } from "./api";
+import { api, toProblem, type QualitySettings, type SavedDevice, type SyncActionResult, type WebDavConfig } from "./api";
 import * as devices from "./devices";
 import { setLang } from "./i18n";
 import { OS } from "./platform";
@@ -127,6 +127,8 @@ function saveDevices() {
 
 let suppressAutoSync = false;
 let autoSyncTimer: number | undefined;
+let periodicSyncTimer: number | undefined;
+let autoSyncInFlight = false;
 
 /** 把 WebDAV 恢复/同步返回的设备、服务器与前端偏好立即反映到界面与状态里 */
 export async function applyWebDavSyncResult(res: SyncActionResult): Promise<void> {
@@ -150,6 +152,24 @@ export async function applyWebDavSyncResult(res: SyncActionResult): Promise<void
   }
 }
 
+/** 按当前配置刷新 WebDAV 周期定时同步定时器（分钟数 <= 0 或关闭自动同步时停用） */
+export async function refreshWebDavPeriodicSync(cfg?: WebDavConfig): Promise<void> {
+  clearInterval(periodicSyncTimer);
+  periodicSyncTimer = undefined;
+  const dav = api.webdav;
+  if (!dav) return;
+  try {
+    const c = cfg ?? (await dav.loadConfig());
+    if (!c.autoSync || !c.url.trim() || c.autoSyncIntervalMin <= 0) return;
+    const ms = Math.max(60_000, c.autoSyncIntervalMin * 60_000);
+    periodicSyncTimer = window.setInterval(() => {
+      void runWebDavAutoSync();
+    }, ms);
+  } catch {
+    // 读配置失败时不启动定时器
+  }
+}
+
 /** 延迟触发一次 WebDAV 智能同步（仅在用户已开启自动同步且填写了地址时生效） */
 export function scheduleWebDavAutoSync(delayMs = 2500) {
   if (!api.webdav || suppressAutoSync) return;
@@ -160,12 +180,14 @@ export function scheduleWebDavAutoSync(delayMs = 2500) {
   }, delayMs);
 }
 
-/** 启动时或变更防抖后执行一次静默 WebDAV 智能同步 */
-export async function runWebDavAutoSync(): Promise<void> {
+/** 启动时或定时/变更防抖后执行一次静默 WebDAV 智能同步 */
+export async function runWebDavAutoSync(initPeriodic = false): Promise<void> {
   const dav = api.webdav;
-  if (!dav || suppressAutoSync) return;
+  if (!dav || suppressAutoSync || autoSyncInFlight) return;
+  autoSyncInFlight = true;
   try {
     const cfg = await dav.loadConfig();
+    if (initPeriodic) void refreshWebDavPeriodicSync(cfg);
     if (!cfg.autoSync || !cfg.url.trim()) return;
     const res = await dav.sync(
       {
@@ -179,6 +201,8 @@ export async function runWebDavAutoSync(): Promise<void> {
     await applyWebDavSyncResult(res);
   } catch (e) {
     console.warn("WebDAV auto-sync failed", e);
+  } finally {
+    autoSyncInFlight = false;
   }
 }
 

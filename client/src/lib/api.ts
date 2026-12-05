@@ -448,6 +448,10 @@ export interface WebDavConfig {
   remoteFile: string;
   profileId: string;
   autoSync: boolean;
+  /** 自动同步周期（分钟）：0 = 仅启动/变更触发，>0 = 按周期定时合并同步 */
+  autoSyncIntervalMin: number;
+  /** 留存备份总份数（含最新主文件，范围 1..50） */
+  backupRetention: number;
   syncDevices: boolean;
   syncServer: boolean;
   syncSettings: boolean;
@@ -463,6 +467,22 @@ export interface SyncSelection {
   syncDevices: boolean;
   syncServer: boolean;
   syncSettings: boolean;
+  /** 可选：指定从某份历史备份快照文件恢复（空/null 表示最新主文件） */
+  backupFile?: string | null;
+}
+
+/** 留存在 WebDAV 上的历史备份快照条目 */
+export interface BackupEntry {
+  fileName: string;
+  createdAt: number;
+  deviceName: string;
+  platform: string;
+  profileCount: number;
+}
+
+export interface WebDavTestResult {
+  profiles: RemoteProfileSummary[];
+  backups: BackupEntry[];
 }
 
 /** 远端 WebDAV 文档中记录的一台设备档案摘要 */
@@ -494,6 +514,7 @@ export interface SyncActionResult {
   message: string;
   syncedAt: number;
   profiles: RemoteProfileSummary[];
+  backups: BackupEntry[];
   appliedDevices?: SavedDevice[] | null;
   appliedServer?: ServerProfile | null;
   appliedShared?: Record<string, unknown> | null;
@@ -504,7 +525,7 @@ export interface SyncActionResult {
 export interface WebDavApi {
   loadConfig(): Promise<WebDavConfig>;
   saveConfig(config: WebDavConfig): Promise<WebDavConfig>;
-  test(config: WebDavConfig): Promise<RemoteProfileSummary[]>;
+  test(config: WebDavConfig): Promise<WebDavTestResult>;
   backup(frontend: FrontendPrefs): Promise<SyncActionResult>;
   restore(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
   sync(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;

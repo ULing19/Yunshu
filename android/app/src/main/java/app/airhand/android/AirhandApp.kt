@@ -32,7 +32,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AirhandApp : Application() {
     lateinit var settings: SettingsStore
@@ -60,6 +62,8 @@ class AirhandApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
+    private var periodicSyncJob: Job? = null
+    private val autoSyncInFlight = AtomicBoolean(false)
 
     private val _session = MutableStateFlow<RemoteSession?>(null)
 
@@ -95,17 +99,29 @@ class AirhandApp : Application() {
         if (settings.value.webdavAutoSync && settings.value.webdavUrl.isNotBlank()) {
             scheduleWebDavAutoSync(delayMs = 1500L)
         }
+        refreshWebDavPeriodicSync()
     }
 
-    /** 开启 WebDAV 自动同步后，在启动或配置/设备列表变更时防抖合并同步 */
-    fun scheduleWebDavAutoSync(delayMs: Long = 3500L) {
+    /** 按当前配置刷新 WebDAV 周期定时同步协程（周期 <= 0 或关闭自动同步时停止） */
+    fun refreshWebDavPeriodicSync() {
+        periodicSyncJob?.cancel()
+        periodicSyncJob = null
         val s = settings.value
-        if (!s.webdavAutoSync || s.webdavUrl.isBlank()) return
-        autoSyncJob?.cancel()
-        autoSyncJob = appScope.launch {
-            delay(delayMs)
-            val cur = settings.value
-            if (!cur.webdavAutoSync || cur.webdavUrl.isBlank()) return@launch
+        if (!s.webdavAutoSync || s.webdavUrl.isBlank() || s.webdavAutoSyncIntervalMin <= 0) return
+        val intervalMs = s.webdavAutoSyncIntervalMin.coerceAtLeast(1) * 60_000L
+        periodicSyncJob = appScope.launch {
+            while (isActive) {
+                delay(intervalMs)
+                runWebDavAutoSyncNow()
+            }
+        }
+    }
+
+    private fun runWebDavAutoSyncNow() {
+        val cur = settings.value
+        if (!cur.webdavAutoSync || cur.webdavUrl.isBlank()) return
+        if (!autoSyncInFlight.compareAndSet(false, true)) return
+        try {
             WebDavSync.pullOrSync(
                 app = this@AirhandApp,
                 selection = WebDavSync.Selection(
@@ -116,6 +132,19 @@ class AirhandApp : Application() {
                 ),
                 uploadAfterMerge = true,
             )
+        } finally {
+            autoSyncInFlight.set(false)
+        }
+    }
+
+    /** 开启 WebDAV 自动同步后，在启动或配置/设备列表变更时防抖合并同步 */
+    fun scheduleWebDavAutoSync(delayMs: Long = 3500L) {
+        val s = settings.value
+        if (!s.webdavAutoSync || s.webdavUrl.isBlank()) return
+        autoSyncJob?.cancel()
+        autoSyncJob = appScope.launch {
+            delay(delayMs)
+            runWebDavAutoSyncNow()
         }
     }
 
@@ -157,6 +186,12 @@ class AirhandApp : Application() {
             endSession()
             controller.restart()
             HostService.restartIfRunning(this)
+        }
+        if (old.webdavAutoSync != now.webdavAutoSync ||
+            old.webdavAutoSyncIntervalMin != now.webdavAutoSyncIntervalMin ||
+            old.webdavUrl != now.webdavUrl
+        ) {
+            refreshWebDavPeriodicSync()
         }
         if (!skipAutoSync && old != now && now.webdavAutoSync && now.webdavUrl.isNotBlank()) {
             // 仅更新时间/密码字段变更不重复触发同步

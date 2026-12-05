@@ -69,4 +69,32 @@ class WebDavSyncTest {
         assertTrue(updated.muteHostAudio)
         assertFalse(updated.autoShowKeyboard)
     }
+
+    @Test
+    fun backupSnapshotNamingAndListingSortNewestFirst() {
+        assertEquals("19700101-000000-000", WebDavSync.formatUtcCompact(0L))
+        assertEquals("20241205-143435-123", WebDavSync.formatUtcCompact(1_733_409_275_123L))
+        assertEquals(
+            "airhand-sync.bak-19700101-000000-000.json",
+            WebDavSync.backupSnapshotFilename("https://dav.example.com/dav/airhand-sync.json", 0L),
+        )
+        assertEquals(
+            "https://dav.example.com/dav/airhand-sync.bak-19700101-000000-000.json",
+            WebDavSync.siblingFileUrl(
+                "https://dav.example.com/dav/airhand-sync.json",
+                "airhand-sync.bak-19700101-000000-000.json",
+            ),
+        )
+        val doc = JSONObject().put(
+            "backups",
+            org.json.JSONArray()
+                .put(WebDavSync.BackupEntry("old.json", 1000L, "PC-A", "windows", 2).toJson())
+                .put(WebDavSync.BackupEntry("new.json", 2000L, "Tab-B", "android", 2).toJson())
+                .put(WebDavSync.BackupEntry("new.json", 2000L, "Tab-B", "android", 2).toJson()),
+        )
+        val list = WebDavSync.listBackups(doc)
+        assertEquals(2, list.size)
+        assertEquals("new.json", list[0].fileName)
+        assertEquals("old.json", list[1].fileName)
+    }
 }

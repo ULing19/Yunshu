@@ -11,7 +11,6 @@ import type {
   Backend,
   FrontendPrefs,
   PopoutFrames,
-  RemoteProfileSummary,
   SavedDevice,
   SyncActionResult,
   SyncSelection,
@@ -19,6 +18,7 @@ import type {
   Updates,
   WebDavApi,
   WebDavConfig,
+  WebDavTestResult,
   WindowFrame,
 } from "../api";
 import { ConsoleLink } from "../console";
@@ -73,7 +73,7 @@ const updates: Updates = {
 const webdavApi: WebDavApi = {
   loadConfig: () => invoke<WebDavConfig>("webdav_load_config"),
   saveConfig: (config: WebDavConfig) => invoke<WebDavConfig>("webdav_save_config", { config }),
-  test: (config: WebDavConfig) => invoke<RemoteProfileSummary[]>("webdav_test", { config }),
+  test: (config: WebDavConfig) => invoke<WebDavTestResult>("webdav_test", { config }),
   backup: (frontend: FrontendPrefs) => invoke<SyncActionResult>("webdav_backup", { frontend }),
   restore: (selection: SyncSelection, frontend: FrontendPrefs) =>
     invoke<SyncActionResult>("webdav_restore", { selection, frontend }),
