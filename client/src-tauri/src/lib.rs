@@ -1040,6 +1040,11 @@ pub fn run() {
             scandrop_open_folder,
             scandrop_open_url,
             scandrop_copy_record,
+            scandrop_p2p_attach,
+            scandrop_rtc_signal,
+            scandrop_p2p_state,
+            scandrop_p2p_text,
+            scandrop_p2p_binary,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1617,4 +1622,38 @@ fn scandrop_copy_record(id: u64) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"));
     }
     drop_sink::ingest_text(&rec.preview, false).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_p2p_attach(on_out: tauri::ipc::Channel<tauri::ipc::Response>) {
+    scandrop::attach_p2p_channel(on_out);
+}
+
+#[tauri::command]
+fn scandrop_rtc_signal(raw: String) -> Result<(), String> {
+    scandrop::send_rtc_signal(&raw).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn scandrop_p2p_state(
+    room_id: String,
+    connected: bool,
+    peer_id: Option<String>,
+    route: Option<String>,
+) {
+    scandrop::set_p2p_state(&room_id, connected, peer_id, route);
+}
+
+#[tauri::command]
+async fn scandrop_p2p_text(raw: String) {
+    scandrop::handle_p2p_text(&raw);
+}
+
+#[tauri::command]
+async fn scandrop_p2p_binary(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected raw binary body".into());
+    };
+    scandrop::handle_p2p_binary(bytes);
+    Ok(())
 }

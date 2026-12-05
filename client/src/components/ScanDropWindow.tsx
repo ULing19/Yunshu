@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { encodeQrMatrix } from "../lib/qr";
+import { ScanDropRtcBridge } from "../lib/scandropRtc";
 
 interface ClipboardPreview {
   kind: "none" | "text" | "image";
@@ -29,10 +30,14 @@ interface ScanDropSnapshot {
   scandropHotkey: string;
   dropTempDays: number;
   roomId: string;
+  selfClientId?: string | null;
   qrUrl: string;
   wsConnected: boolean;
   peerCount: number;
+  peerIds: string[];
   peerName?: string | null;
+  p2pConnected: boolean;
+  p2pRoute?: string | null;
   statusText: string;
   errorText?: string | null;
   clipPreview: ClipboardPreview;
@@ -84,8 +89,12 @@ export function ScanDropWindow() {
   const [dragActive, setDragActive] = useState(false);
 
   useEffect(() => {
+    const rtc = new ScanDropRtcBridge();
+    void rtc.start();
+
     invoke<ScanDropSnapshot>("scandrop_state").then((s) => {
       setSnap(s);
+      rtc.reconcile(s);
       setUrlInput(s.scandropUrl);
       setHotkeyInput(s.scandropHotkey);
       setTempDaysInput(String(s.dropTempDays));
@@ -94,6 +103,7 @@ export function ScanDropWindow() {
 
     const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
       setSnap(ev.payload);
+      rtc.reconcile(ev.payload);
     });
 
     const win = getCurrentWebviewWindow();
@@ -130,6 +140,7 @@ export function ScanDropWindow() {
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      rtc.dispose();
       window.removeEventListener("keydown", onKeyDown);
       unlistenState.then((fn) => fn());
       unlistenDrop.then((fn) => fn());
@@ -185,11 +196,21 @@ export function ScanDropWindow() {
   };
 
   const dotColor = snap.peerCount > 0 ? "#22c55e" : snap.wsConnected ? "#38bdf8" : "#64748b";
+  const routeLabel =
+    snap.p2pConnected
+      ? snap.p2pRoute === "lan"
+        ? "局域网直连"
+        : snap.p2pRoute === "ts"
+          ? "Tailscale直连"
+          : snap.p2pRoute === "ipv6"
+            ? "IPv6直连"
+            : "P2P直连"
+      : "中继";
   const headerStatus =
     snap.peerCount > 0
       ? snap.peerName
-        ? `已连接 · ${snap.peerName}`
-        : "手机已连接"
+        ? `${routeLabel} · ${snap.peerName}`
+        : `手机已连接（${routeLabel}）`
       : snap.wsConnected
         ? "等待手机扫码"
         : snap.configured
