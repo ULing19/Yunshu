@@ -7,7 +7,7 @@ import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
 import { ScanDropRtcBridge } from "../lib/scandropRtc";
 
 interface ClipboardPreview {
-  kind: "none" | "text" | "image";
+  kind: "none" | "text" | "image" | "files";
   summary: string;
   text?: string | null;
   imageWidth?: number | null;
@@ -39,6 +39,8 @@ interface ScanDropSnapshot {
   peerCount: number;
   peerIds: string[];
   peerName?: string | null;
+  remotePeerCount?: number;
+  remotePeerName?: string | null;
   p2pConnected: boolean;
   p2pRoute?: string | null;
   statusText: string;
@@ -111,17 +113,18 @@ export function ScanDropWindow() {
     void rtc.start();
 
     invoke<ScanDropSnapshot>("scandrop_state").then((s) => {
+      const totalPeers = s.peerCount + (s.remotePeerCount ?? 0);
       setSnap(s);
       rtc.reconcile(s);
-      prevPeersRef.current = s.peerCount;
+      prevPeersRef.current = totalPeers;
       setUrlInput(s.scandropUrl);
       setHotkeyInput(s.scandropHotkey);
       setFloatEnabledInput(s.scandropFloatEnabled !== false);
       setTempDaysInput(String(s.dropTempDays));
-      if (!s.configured) {
-        setTab("settings");
-      } else if (s.peerCount > 0) {
+      if (totalPeers > 0) {
         setTab("transfer");
+      } else if (!s.configured) {
+        setTab("settings");
       } else {
         setTab("pair");
       }
@@ -130,11 +133,12 @@ export function ScanDropWindow() {
     const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
       const next = ev.payload;
       const prevPeers = prevPeersRef.current;
-      prevPeersRef.current = next.peerCount;
+      const nextPeers = next.peerCount + (next.remotePeerCount ?? 0);
+      prevPeersRef.current = nextPeers;
       setSnap(next);
       rtc.reconcile(next);
-      // 首次配对成功时自动切到独立的文件传输页，不再用配对二维码占屏
-      if (prevPeers === 0 && next.peerCount > 0 && tabRef.current === "pair") {
+      // 首次配对或远控设备接入时自动切到独立的文件传输页，不再用配对二维码占屏
+      if (prevPeers === 0 && nextPeers > 0 && (tabRef.current === "pair" || tabRef.current === "settings")) {
         setTab("transfer");
       }
     });
@@ -149,6 +153,10 @@ export function ScanDropWindow() {
         setDragActive(false);
         const paths = ev.payload.paths;
         if (paths.length > 0) {
+          if (prevPeersRef.current <= 0) {
+            showToast("尚未连接手机或平板，请先扫码配对或在平板端连接本机", 3200);
+            return;
+          }
           showToast(`正在发送 ${paths.length} 个文件…`, 3500);
           try {
             await invoke("scandrop_send_files", { paths });
@@ -220,7 +228,8 @@ export function ScanDropWindow() {
         dropTempDays: days,
       });
       if (floatEnabledInput) {
-        setTab(snap.peerCount > 0 ? "transfer" : "pair");
+        const hasAny = snap.peerCount > 0 || (snap.remotePeerCount ?? 0) > 0;
+        setTab(hasAny ? "transfer" : "pair");
       }
     } catch (e) {
       showToast(`保存失败：${String(e)}`, 3000);
@@ -276,7 +285,9 @@ export function ScanDropWindow() {
     showToast("已清空传输记录", 1500);
   };
 
-  const paired = snap.peerCount > 0;
+  const hasScanDrop = snap.peerCount > 0;
+  const hasRemote = (snap.remotePeerCount ?? 0) > 0;
+  const paired = hasScanDrop || hasRemote;
   const dotColor = paired ? "#22c55e" : snap.wsConnected ? "#38bdf8" : "#64748b";
   const routeLabel = snap.p2pConnected
     ? snap.p2pRoute === "lan"
@@ -287,15 +298,22 @@ export function ScanDropWindow() {
           ? "IPv6直连"
           : "P2P直连"
     : "中继";
-  const headerStatus = paired
-    ? snap.peerName
-      ? `${routeLabel} · ${snap.peerName}`
-      : `已连接 ${snap.peerCount} 台（${routeLabel}）`
-    : snap.wsConnected
-      ? "待配对"
-      : snap.configured
-        ? snap.statusText
-        : "未配置";
+  const headerStatus =
+    hasRemote && !hasScanDrop
+      ? snap.remotePeerName
+        ? `远控直连 · ${snap.remotePeerName}`
+        : `远控直连 · ${snap.remotePeerCount} 台`
+      : hasRemote && hasScanDrop
+        ? `直连 · ${snap.peerName || snap.remotePeerName || "已连接"}`
+        : hasScanDrop
+          ? snap.peerName
+            ? `${routeLabel} · ${snap.peerName}`
+            : `已连接 ${snap.peerCount} 台（${routeLabel}）`
+          : snap.wsConnected
+            ? "待配对"
+            : snap.configured
+              ? snap.statusText
+              : "未配置";
 
   let serverShareUri = "";
   if (snap.scandropUrl) {
@@ -388,8 +406,8 @@ export function ScanDropWindow() {
         </div>
       </div>
 
-      {/* 模块分离导航：文件传输 vs 配对/分享（不塞同一个视图） */}
-      {snap.configured && tab !== "settings" && (
+      {/* 模块分离导航：文件传输 vs 配对/分享（不塞同一个视图；有远控直连时即使未配 ScanDrop 也可直接传文件） */}
+      {(snap.configured || hasRemote) && tab !== "settings" && (
         <div
           style={{
             display: "flex",
@@ -405,13 +423,15 @@ export function ScanDropWindow() {
           >
             文件传输{snap.records.length > 0 ? ` (${snap.records.length})` : ""}
           </button>
-          <button
-            type="button"
-            onClick={() => setTab("pair")}
-            style={tab === "pair" ? segBtnActiveStyle : segBtnStyle}
-          >
-            {paired ? "分享加入" : "扫码配对"}
-          </button>
+          {snap.configured && (
+            <button
+              type="button"
+              onClick={() => setTab("pair")}
+              style={tab === "pair" ? segBtnActiveStyle : segBtnStyle}
+            >
+              {hasScanDrop ? "分享加入" : "扫码配对"}
+            </button>
+          )}
         </div>
       )}
 
@@ -590,9 +610,24 @@ export function ScanDropWindow() {
           </div>
         )}
 
-        {/* 模块 C：独立文件传输页（已配对不显示配对码，支持任意文件、图片、文本与剪贴板，支持清空记录） */}
+        {/* 模块 C：独立文件传输页（已配对或已建立远控连接时不显示配对码，支持任意文件、图片、文本与剪贴板） */}
         {tab === "transfer" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {hasRemote && !hasScanDrop && (
+              <div
+                style={{
+                  fontSize: 11,
+                  color: "#86efac",
+                  background: "rgba(20, 83, 45, 0.28)",
+                  border: "1px solid rgba(34, 197, 94, 0.28)",
+                  borderRadius: 8,
+                  padding: "6px 9px",
+                  lineHeight: 1.4,
+                }}
+              >
+                已通过远控直连 {snap.remotePeerName || "设备"}，拖入文件或发文字将直接传到对方平板/手机
+              </div>
+            )}
             {!paired && (
               <div
                 style={{
@@ -607,10 +642,12 @@ export function ScanDropWindow() {
                   justifyContent: "space-between",
                 }}
               >
-                <span>暂无已连接设备</span>
-                <button style={primaryBtnStyle} onClick={() => setTab("pair")}>
-                  去扫码配对
-                </button>
+                <span>暂无已连接设备（可远控连接或扫码）</span>
+                {snap.configured && (
+                  <button style={primaryBtnStyle} onClick={() => setTab("pair")}>
+                    去扫码配对
+                  </button>
+                )}
               </div>
             )}
 

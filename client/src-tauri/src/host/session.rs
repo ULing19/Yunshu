@@ -248,6 +248,8 @@ struct Desktop {
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
+    /// 桌面传文件悬浮窗直接推送到活跃远控会话的文件/文本通道
+    push_rx: tokio::sync::broadcast::Receiver<super::HostPush>,
     permission_tick: Interval,
     display_tick: Interval,
     /// 缺少的系统权限（macOS），见 [`super::missing_permissions`]
@@ -349,6 +351,8 @@ impl Mic {
 /// 会话开始之后定时要做的事
 enum Tick {
     Clipboard,
+    /// 桌面传文件悬浮窗直推到活跃远控会话的文件或文本
+    HostPush(super::HostPush),
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
     Permissions,
@@ -405,6 +409,7 @@ impl Desktop {
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
+            push_rx: super::subscribe_push(),
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
             missing: (false, false),
@@ -1156,6 +1161,7 @@ impl Platform for Desktop {
 
         tokio::select! {
             _ = self.clip_tick.tick() => Tick::Clipboard,
+            push = recv_host_push(&mut self.push_rx) => Tick::HostPush(push),
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,
@@ -1231,6 +1237,18 @@ impl Platform for Desktop {
                 }
                 None => {}
             },
+            Tick::HostPush(super::HostPush::Text(text)) => {
+                if let Err(e) = self.out.send(&HostMsg::Clipboard { text }) {
+                    warn!(session_id, "dropped a pushed clipboard text: {e:#}");
+                }
+            }
+            Tick::HostPush(super::HostPush::Files(paths)) => {
+                if let Some(f) = self.files.clone()
+                    && let Some(provider) = super::clip_provider(paths).await
+                {
+                    f.offer(provider);
+                }
+            }
             Tick::Audio(failure) => {
                 self.out.send(&notice(match failure {
                     Some(detail) => Notice::AudioFailed { detail },
@@ -1404,6 +1422,20 @@ impl Platform for Desktop {
         }
         self.sound = None;
         self.mic.lease = None;
+    }
+}
+
+async fn recv_host_push(
+    rx: &mut tokio::sync::broadcast::Receiver<super::HostPush>,
+) -> super::HostPush {
+    loop {
+        match rx.recv().await {
+            Ok(msg) => return msg,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 }
 

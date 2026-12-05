@@ -170,6 +170,34 @@ impl Hosting {
             }),
         }
     }
+
+    fn push_files(&self, paths: Vec<PathBuf>) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        match self {
+            Hosting::InProcess(_) => host::push_files(paths),
+            #[cfg(windows)]
+            Hosting::Service(link) => {
+                link.send(winsvc::ipc::ToAgent::PushDropFiles { paths });
+                true
+            }
+        }
+    }
+
+    fn push_text(&self, text: String) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        match self {
+            Hosting::InProcess(_) => host::push_text(text),
+            #[cfg(windows)]
+            Hosting::Service(link) => {
+                link.send(winsvc::ipc::ToAgent::PushDropText { text });
+                true
+            }
+        }
+    }
 }
 
 // ───────────────────────────── 模式切换 ─────────────────────────────
@@ -677,6 +705,7 @@ struct TraySnapshot {
     pairing_locked: bool,
     paired: usize,
     controller_count: usize,
+    controller_names: Vec<String>,
     lock_on_end: Option<bool>,
     prevent_sleep: Option<bool>,
     autostart: Option<bool>,
@@ -700,6 +729,20 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
     #[cfg(not(target_os = "macos"))]
     let pause_awdl = None;
 
+    let controller_names = st
+        .host
+        .controllers
+        .iter()
+        .map(|c| {
+            let n = c.peer.name.trim();
+            if n.is_empty() {
+                c.peer.ip.to_string()
+            } else {
+                n.to_string()
+            }
+        })
+        .collect();
+
     TraySnapshot {
         mode: st.mode,
         shows_host: st.shows_host(),
@@ -709,6 +752,7 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
         pairing_locked: st.host.pairing_locked,
         paired: st.host.paired,
         controller_count: st.host.controllers.len(),
+        controller_names,
         lock_on_end: st.host.lock_on_end,
         prevent_sleep: st.host.prevent_sleep,
         autostart,
@@ -1691,8 +1735,15 @@ pub fn run() {
                     tray::refresh(&handle, &st);
                     let tray_snap = build_tray_snapshot(&st);
                     if last_tray.as_ref() != Some(&tray_snap) {
+                        let controllers_changed = last_tray.as_ref().is_none_or(|prev| {
+                            prev.controller_count != tray_snap.controller_count
+                                || prev.controller_names != tray_snap.controller_names
+                        });
                         let _ = handle.emit_to(CONSOLE, "tray-state", &tray_snap);
                         last_tray = Some(tray_snap);
+                        if controllers_changed {
+                            scandrop::notify_records_changed();
+                        }
                     }
                     let cur = i18n::current();
                     if lang.replace(cur) != Some(cur) {
@@ -2069,6 +2120,67 @@ fn hook_inject_paste() {
         return;
     }
     host::input::inject_paste();
+}
+
+/// 查询当前已连上本机被控端的远控控制端数量与首个设备名（供独立传文件悬浮窗显示与直传分流）
+pub(crate) fn remote_controllers_summary() -> (usize, Option<String>) {
+    let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone()) else {
+        return (0, None);
+    };
+    let state = app.state::<AppState>();
+    let st = state.hub.borrow();
+    let count = st.host.controllers.len();
+    let name = st.host.controllers.first().map(|c| {
+        let n = c.peer.name.trim();
+        if n.is_empty() {
+            c.peer.ip.to_string()
+        } else {
+            n.to_string()
+        }
+    });
+    (count, name)
+}
+
+/// 通过当前活跃远控会话向已连接控制端直接推送文件（无需额外扫描 ScanDrop 二维码）
+pub(crate) fn push_to_remote_controllers_files(paths: Vec<PathBuf>) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone()) else {
+        return false;
+    };
+    let state = app.state::<AppState>();
+    if state.hub.borrow().host.controllers.is_empty() {
+        return false;
+    }
+    state
+        .services
+        .lock()
+        .unwrap()
+        .host
+        .as_ref()
+        .is_some_and(|h| h.push_files(paths))
+}
+
+/// 通过当前活跃远控会话向已连接控制端直接推送文本
+pub(crate) fn push_to_remote_controllers_text(text: String) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone()) else {
+        return false;
+    };
+    let state = app.state::<AppState>();
+    if state.hub.borrow().host.controllers.is_empty() {
+        return false;
+    }
+    state
+        .services
+        .lock()
+        .unwrap()
+        .host
+        .as_ref()
+        .is_some_and(|h| h.push_text(text))
 }
 
 fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {

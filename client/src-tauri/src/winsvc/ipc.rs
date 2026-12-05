@@ -129,6 +129,14 @@ pub enum ToAgent {
     MarkClipboardSynced {
         hash: u64,
     },
+    /// 托盘/悬浮窗经当前活跃远控会话直接推送本机文件给已连接控制端
+    PushDropFiles {
+        paths: Vec<std::path::PathBuf>,
+    },
+    /// 托盘/悬浮窗经当前活跃远控会话直接推送文本给已连接控制端
+    PushDropText {
+        text: String,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -402,6 +410,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
         }
         ToAgent::MarkClipboardSynced { hash } => {
             crate::clipboard::mark_hash_synced(hash);
+        }
+        ToAgent::PushDropFiles { paths } => {
+            let _ = crate::host::push_files(paths);
+        }
+        ToAgent::PushDropText { text } => {
+            let _ = crate::host::push_text(text);
         }
     }
 }

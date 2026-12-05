@@ -522,6 +522,8 @@ export default {
   "tray.pairingLocked": "配对已暂停（输错过多）",
   "tray.controllers": "当前控制连接",
   "tray.controllersCount": "{count} 台设备正在连接",
+  "tray.remoteConnectedPill": "已连 · {name}",
+  "tray.remoteConnectedTip": "当前已有设备连接本机，点击打开传文件悬浮窗直接发文件",
   "tray.scandrop": "ScanDrop 跨端快传",
   "tray.serverSettings": "中转服务器设置",
   "tray.autostart": "开机 / 登录自动启动",

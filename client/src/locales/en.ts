@@ -511,6 +511,8 @@ const en: Record<MsgKey, Msg> = {
   "tray.pairingLocked": "Pairing paused (too many wrong codes)",
   "tray.controllers": "Active viewers",
   "tray.controllersCount": "{count} device(s) connected",
+  "tray.remoteConnectedPill": "Connected · {name}",
+  "tray.remoteConnectedTip": "A device is connected to this computer — click to open the file-transfer window",
   "tray.scandrop": "ScanDrop Quick Drop",
   "tray.serverSettings": "Relay server settings",
   "tray.autostart": "Start at sign-in / boot",

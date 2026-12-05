@@ -886,6 +886,8 @@
     <string name="transfer_source_scandrop">ScanDrop</string>
     <string name="transfer_tap_to_save">点击保存并打开</string>
     <string name="transfer_saved_in_downloads">已存至 下载/Airhand</string>
+    <string name="transfer_received_saved">已收到 %1$s，已存至下载/Airhand</string>
+    <string name="transfer_received_offer">收到 %1$s，可在传输记录中点击保存</string>
     <string name="transfer_save_and_open">保存并打开</string>
     <string name="transfer_saving">保存中…</string>
     <string name="transfer_open">打开</string>

@@ -1219,6 +1219,29 @@ export function LangSwitch() {
 
 // ───────────────────────── 服务器状态 ─────────────────────────
 
+/** 顶栏已连接远控设备提示：本机被平板/手机远控连接时直接绿点显示，点击打开文件快传悬浮窗 */
+export function HostConnectedIndicator() {
+  const t = useT();
+  const tray = useTraySnapshot();
+  if (api.kind === "web" || !tray || !tray.showsHost || tray.controllerCount <= 0) return null;
+  const first = tray.controllerNames?.[0]?.trim();
+  const name =
+    first && tray.controllerCount > 1
+      ? `${first} +${tray.controllerCount - 1}`
+      : first || `${tray.controllerCount}`;
+  return (
+    <button
+      type="button"
+      className="server-ind connected"
+      title={t("tray.remoteConnectedTip")}
+      onClick={() => void api.tray?.action("scandrop")}
+    >
+      <span className="dot" />
+      <span>{t("tray.remoteConnectedPill", { name })}</span>
+    </button>
+  );
+}
+
 /** 标签栏右侧的服务器状态：一直写着是什么状态；点一下在它下面打开服务器的详情 */
 export function ServerIndicator() {
   const t = useT();

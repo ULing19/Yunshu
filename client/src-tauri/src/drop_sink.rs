@@ -238,6 +238,13 @@ pub fn temp_root() -> PathBuf {
     downloads_root().join("tmp")
 }
 
+/// 将内存文件/剪贴板截图写入临时目录并返回路径（供远控直传读取，并由临时目录滚动清理）
+pub fn stage_outgoing_temp_file(raw_name: &str, data: &[u8]) -> Result<PathBuf> {
+    let dest = allocate_unique_path(&temp_root(), raw_name)?;
+    fs::write(&dest, data).with_context(|| format!("can't write {}", dest.display()))?;
+    Ok(dest)
+}
+
 pub fn is_pure_url(text: &str) -> bool {
     let t = text.trim();
     !t.is_empty()

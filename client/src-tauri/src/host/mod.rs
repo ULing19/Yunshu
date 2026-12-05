@@ -41,6 +41,37 @@ use tracing::{info, warn};
 
 pub use airhand_link::host::HostCmd;
 
+/// 托盘或独立传文件悬浮窗经当前活跃远控会话直接向已连接控制端推送文件或文本（无需覆盖本机剪贴板）。
+#[derive(Debug, Clone)]
+pub enum HostPush {
+    Files(Vec<std::path::PathBuf>),
+    Text(String),
+}
+
+fn push_channel() -> &'static tokio::sync::broadcast::Sender<HostPush> {
+    static TX: std::sync::OnceLock<tokio::sync::broadcast::Sender<HostPush>> =
+        std::sync::OnceLock::new();
+    TX.get_or_init(|| tokio::sync::broadcast::channel(32).0)
+}
+
+pub(crate) fn subscribe_push() -> tokio::sync::broadcast::Receiver<HostPush> {
+    push_channel().subscribe()
+}
+
+pub fn push_files(paths: Vec<std::path::PathBuf>) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    push_channel().send(HostPush::Files(paths)).is_ok()
+}
+
+pub fn push_text(text: String) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    push_channel().send(HostPush::Text(text)).is_ok()
+}
+
 use crate::config;
 use crate::status::StatusHub;
 

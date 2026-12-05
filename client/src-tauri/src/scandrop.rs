@@ -86,6 +86,8 @@ pub struct ScanDropSnapshot {
     pub peer_count: usize,
     pub peer_ids: Vec<String>,
     pub peer_name: Option<String>,
+    pub remote_peer_count: usize,
+    pub remote_peer_name: Option<String>,
     pub p2p_connected: bool,
     pub p2p_route: Option<String>,
     pub status_text: String,
@@ -482,6 +484,25 @@ pub fn unpack_chunk_frame(buf: &[u8]) -> Result<(String, u32, Vec<u8>, &[u8])> {
 }
 
 fn read_clipboard_preview_once() -> ClipboardPreview {
+    if let Some(files) = crate::clipboard::read_copied_files_any() {
+        let first = files
+            .first()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("file");
+        let summary = if files.len() == 1 {
+            format!("文件：{first}")
+        } else {
+            format!("{} 个文件：{first} 等", files.len())
+        };
+        return ClipboardPreview {
+            kind: "files".into(),
+            summary,
+            text: None,
+            image_width: None,
+            image_height: None,
+        };
+    }
     if let Ok((w, h, _)) = crate::clipboard::read_image_rgba() {
         return ClipboardPreview {
             kind: "image".into(),
@@ -527,6 +548,7 @@ fn hostname_label() -> String {
 pub fn current_snapshot() -> ScanDropSnapshot {
     let cfg = crate::config::drop_settings();
     let records = crate::drop_sink::recent_records();
+    let (remote_peer_count, remote_peer_name) = crate::remote_controllers_summary();
     let guard = active_room().lock().unwrap();
     if let Some(r) = guard.as_ref() {
         let peer_name = r.peers.values().next().cloned();
@@ -545,6 +567,8 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             peer_count: r.peers.len(),
             peer_ids,
             peer_name,
+            remote_peer_count,
+            remote_peer_name,
             p2p_connected: r.p2p_connected,
             p2p_route: r.p2p_route.clone(),
             status_text: r.status_text.clone(),
@@ -567,6 +591,8 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             peer_count: 0,
             peer_ids: Vec::new(),
             peer_name: None,
+            remote_peer_count,
+            remote_peer_name,
             p2p_connected: false,
             p2p_route: None,
             status_text: "未启动".into(),
@@ -767,12 +793,31 @@ pub fn refresh_clipboard_preview() {
     emit_snapshot();
 }
 
+fn has_scandrop_peer() -> bool {
+    let guard = active_room().lock().unwrap();
+    guard
+        .as_ref()
+        .is_some_and(|r| r.ws_connected && !r.peers.is_empty())
+}
+
 pub fn send_text_message(text: &str) -> Result<()> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         bail!("text is empty");
     }
-    send_text_to_room(trimmed)?;
+    let via_remote = crate::push_to_remote_controllers_text(trimmed.to_string());
+    let via_scandrop = if has_scandrop_peer() {
+        send_text_to_room(trimmed)?;
+        true
+    } else {
+        false
+    };
+    if !via_remote && !via_scandrop {
+        bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
+    }
+    if let Some(r) = active_room().lock().unwrap().as_mut() {
+        r.last_activity = Instant::now();
+    }
     let is_url = crate::drop_sink::is_pure_url(trimmed);
     let preview: String = trimmed.chars().take(120).collect();
     crate::drop_sink::record_outgoing(
@@ -782,7 +827,13 @@ pub fn send_text_message(text: &str) -> Result<()> {
             crate::drop_sink::DropKind::Text
         },
         if is_url {
-            "已发送链接".into()
+            if via_remote && !via_scandrop {
+                "已远控直传链接".into()
+            } else {
+                "已发送链接".into()
+            }
+        } else if via_remote && !via_scandrop {
+            "已远控直传文本".into()
         } else {
             "已发送文本".into()
         },
@@ -801,8 +852,37 @@ pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
         mime.trim()
     };
     let size = data.len();
-    send_memory_file_to_room(safe_name, mime_str, &data)?;
+    let has_remote = crate::remote_controllers_summary().0 > 0;
+    let has_drop = has_scandrop_peer();
+    if !has_remote && !has_drop {
+        bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
+    }
+    let mut staged_path: Option<PathBuf> = None;
+    let mut via_remote = false;
+    if has_remote {
+        let temp_path = crate::drop_sink::stage_outgoing_temp_file(safe_name, &data)?;
+        if crate::push_to_remote_controllers_files(vec![temp_path.clone()]) {
+            via_remote = true;
+            staged_path = Some(temp_path);
+        }
+    }
+    let mut via_scandrop = false;
+    if has_drop {
+        send_memory_file_to_room(safe_name, mime_str, &data)?;
+        via_scandrop = true;
+    }
+    if !via_remote && !via_scandrop {
+        bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
+    }
+    if let Some(r) = active_room().lock().unwrap().as_mut() {
+        r.last_activity = Instant::now();
+    }
     let is_img = mime_str.starts_with("image/");
+    let prefix = if via_remote && !via_scandrop {
+        "已远控直传"
+    } else {
+        "已发送"
+    };
     crate::drop_sink::record_outgoing(
         if is_img {
             crate::drop_sink::DropKind::Image
@@ -810,8 +890,8 @@ pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
             crate::drop_sink::DropKind::File
         },
         safe_name.to_string(),
-        format!("已发送 · {}", format_bytes(size as u64)),
-        None,
+        format!("{prefix} · {}", format_bytes(size as u64)),
+        staged_path,
         None,
     );
     Ok(())
@@ -839,16 +919,22 @@ pub fn set_auto_send_on_join(on: bool) {
 
 pub fn send_clipboard_now() -> Result<()> {
     let fresh = read_clipboard_preview_once();
-    let preview = {
+    {
         let mut guard = active_room().lock().unwrap();
-        let r = guard.as_mut().context("ScanDrop room is not active")?;
-        r.last_activity = Instant::now();
-        r.clip_preview = fresh.clone();
-        fresh
-    };
-    match preview.kind.as_str() {
+        if let Some(r) = guard.as_mut() {
+            r.last_activity = Instant::now();
+            r.clip_preview = fresh.clone();
+        }
+    }
+    emit_snapshot();
+    match fresh.kind.as_str() {
+        "files" => {
+            let files = crate::clipboard::read_copied_files_any()
+                .context("剪贴板中暂无可发送文件")?;
+            send_local_files(files)?;
+        }
         "text" => {
-            if let Some(text) = preview.text {
+            if let Some(text) = fresh.text {
                 send_text_message(&text)?;
             }
         }
@@ -865,17 +951,9 @@ pub fn send_clipboard_now() -> Result<()> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let name = format!("clipboard_{ts}.png");
-            let size = png_bytes.len() as u64;
-            send_memory_file_to_room(&name, "image/png", &png_bytes)?;
-            crate::drop_sink::record_outgoing(
-                crate::drop_sink::DropKind::Image,
-                name,
-                format!("已发送剪贴板图片 {w}×{h} · {}", format_bytes(size)),
-                None,
-                None,
-            );
+            send_blob_file(&name, "image/png", png_bytes)?;
         }
-        _ => bail!("no clipboard content to send"),
+        _ => bail!("剪贴板暂无可发送内容"),
     }
     Ok(())
 }
@@ -883,49 +961,98 @@ pub fn send_clipboard_now() -> Result<()> {
 pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
     let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
     if files.is_empty() {
+        bail!("未检测到可发送的文件（暂不支持直接拖入空文件夹）");
+    }
+    let has_remote = crate::remote_controllers_summary().0 > 0;
+    let has_drop = has_scandrop_peer();
+    if !has_remote && !has_drop {
+        bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
+    }
+
+    let via_remote = if has_remote {
+        crate::push_to_remote_controllers_files(files.clone())
+    } else {
+        false
+    };
+
+    if has_drop {
+        let (room_id, self_id, key, tx, use_p2p) = {
+            let mut guard = active_room().lock().unwrap();
+            let r = guard.as_mut().context("ScanDrop room is not active")?;
+            r.last_activity = Instant::now();
+            let tx = r.data_tx.clone().context("ScanDrop WebSocket not connected")?;
+            let use_p2p = r.p2p_connected && p2p_out_channel().lock().unwrap().is_some();
+            (r.room_id.clone(), r.self_client_id.clone(), r.key_bytes, tx, use_p2p)
+        };
+        let files_for_drop = files.clone();
+        tauri::async_runtime::spawn(async move {
+            for path in files_for_drop {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+                if let Err(e) =
+                    stream_disk_file_to_room(&path, &room_id, self_id.as_deref(), key, &tx, use_p2p)
+                        .await
+                {
+                    warn!(path = %path.display(), "ScanDrop send file failed: {e:#}");
+                    break;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let kind = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
+                    crate::drop_sink::DropKind::Image
+                } else {
+                    crate::drop_sink::DropKind::File
+                };
+                crate::drop_sink::record_outgoing(
+                    kind,
+                    name,
+                    format!("已发送 · {}", format_bytes(size)),
+                    Some(path),
+                    None,
+                );
+            }
+        });
         return Ok(());
     }
-    let (room_id, self_id, key, tx, use_p2p) = {
-        let mut guard = active_room().lock().unwrap();
-        let r = guard.as_mut().context("ScanDrop room is not active")?;
+
+    if !via_remote {
+        bail!("未能推送到远控设备，请确认手机/平板仍处于连接状态");
+    }
+    if let Some(r) = active_room().lock().unwrap().as_mut() {
         r.last_activity = Instant::now();
-        let tx = r.data_tx.clone().context("ScanDrop WebSocket not connected")?;
-        let use_p2p = r.p2p_connected && p2p_out_channel().lock().unwrap().is_some();
-        (r.room_id.clone(), r.self_client_id.clone(), r.key_bytes, tx, use_p2p)
-    };
-    tauri::async_runtime::spawn(async move {
-        for path in files {
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("file")
-                .to_string();
-            let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
-            if let Err(e) =
-                stream_disk_file_to_room(&path, &room_id, self_id.as_deref(), key, &tx, use_p2p).await
-            {
-                warn!(path = %path.display(), "ScanDrop send file failed: {e:#}");
-                break;
-            }
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let kind = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
-                crate::drop_sink::DropKind::Image
-            } else {
-                crate::drop_sink::DropKind::File
-            };
-            crate::drop_sink::record_outgoing(
-                kind,
-                name,
-                format!("已发送 · {}", format_bytes(size)),
-                Some(path),
-                None,
-            );
-        }
-    });
+    }
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_string();
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let kind = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
+            crate::drop_sink::DropKind::Image
+        } else {
+            crate::drop_sink::DropKind::File
+        };
+        crate::drop_sink::record_outgoing(
+            kind,
+            name,
+            format!("已远控直传 · {}", format_bytes(size)),
+            Some(path),
+            None,
+        );
+    }
     Ok(())
 }
 

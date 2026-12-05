@@ -893,6 +893,8 @@
     <string name="transfer_source_scandrop">ScanDrop</string>
     <string name="transfer_tap_to_save">Tap to save &amp; open</string>
     <string name="transfer_saved_in_downloads">Saved in Downloads/Airhand</string>
+    <string name="transfer_received_saved">Received %1$s · saved to Downloads/Airhand</string>
+    <string name="transfer_received_offer">Received %1$s · tap Transfer History to save</string>
     <string name="transfer_save_and_open">Save &amp; open</string>
     <string name="transfer_saving">Saving…</string>
     <string name="transfer_open">Open</string>

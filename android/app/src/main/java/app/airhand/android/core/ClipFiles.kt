@@ -241,6 +241,8 @@ object ClipFiles {
     const val ACTION_SAVE = "app.airhand.android.SAVE_CLIP_FILES"
     const val EXTRA_KEY = "key"
     private const val CHUNK = 1 shl 20
+    /** 远控传来的单个/批量文件总大小不超过 50 MiB 时自动落盘到 下载/Airhand，避免用户到处找文件 */
+    private const val AUTO_SAVE_MAX_BYTES = 50L * 1024 * 1024
 
     /** 远控画面顶部可一键处理的最新收到文件提示 */
     data class IncomingBanner(
@@ -363,6 +365,18 @@ object ClipFiles {
                 offerKey = key,
             )
             postIncomingBanner(recordId = recordId, title = title, offerKey = key, mimeType = mime)
+            val shouldAutoSave = entries.all { it.kind == "file" } && totalBytes in 0L..AUTO_SAVE_MAX_BYTES
+            if (shouldAutoSave) {
+                save(context, key, recordId = recordId, openAfter = false, autoSave = true)
+                return
+            }
+            mainHandler.post {
+                Toast.makeText(
+                    context.applicationContext,
+                    context.getString(R.string.transfer_received_offer, title),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
         notifyOffer(context, key, entries)
     }
@@ -431,7 +445,13 @@ object ClipFiles {
     }
 
     /** 把对方的公告 `key` 里的东西都保存到"下载/Airhand"（文件夹里的也是）；保存后更新记录并可选立即打开 */
-    fun save(context: Context, key: Long, recordId: Long? = null, openAfter: Boolean = false) {
+    fun save(
+        context: Context,
+        key: Long,
+        recordId: Long? = null,
+        openAfter: Boolean = false,
+        autoSave: Boolean = false,
+    ) {
         val entries = offers[key]
         val app = context.applicationContext
         val targetRecordId = recordId ?: TransferHistory.findByOfferKey(key)?.id
@@ -512,7 +532,19 @@ object ClipFiles {
                 }
             }
             if (firstSavedUri != null) {
-                dismissIncomingBanner(targetRecordId)
+                if (autoSave && targetRecordId != null) {
+                    val firstTitle = entries.firstOrNull()?.name ?: app.getString(R.string.clip_files_saved)
+                    val bannerTitle = if (savedCount <= 1) firstTitle else "$firstTitle +${savedCount - 1}"
+                    postIncomingBanner(
+                        recordId = targetRecordId,
+                        title = bannerTitle,
+                        offerKey = null,
+                        savedUri = firstSavedUri.toString(),
+                        mimeType = firstSavedMime,
+                    )
+                } else {
+                    dismissIncomingBanner(targetRecordId)
+                }
             }
             if (failed != null) {
                 val nm = ensureChannel(app)
@@ -531,7 +563,15 @@ object ClipFiles {
                 val firstTitle = entries.firstOrNull()?.name ?: app.getString(R.string.clip_files_saved)
                 val title = if (savedCount <= 1) firstTitle else "$firstTitle +${savedCount - 1}"
                 notifySavedFile(app, title, firstSavedUri, firstSavedMime)
-                if (openAfter && firstSavedUri != null) {
+                if (autoSave) {
+                    mainHandler.post {
+                        Toast.makeText(
+                            app,
+                            app.getString(R.string.transfer_received_saved, title),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                } else if (openAfter && firstSavedUri != null) {
                     mainHandler.post {
                         if (!openUri(app, firstSavedUri.toString(), firstSavedMime)) {
                             Toast.makeText(app, R.string.clip_files_saved, Toast.LENGTH_SHORT).show()

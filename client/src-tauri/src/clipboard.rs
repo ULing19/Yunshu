@@ -275,6 +275,14 @@ pub fn copied_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error>
     local_files()
 }
 
+/// 跨平台读取当前剪贴板中的本地文件列表（供独立传文件悬浮窗预览与一键发送剪贴板文件）
+pub fn read_copied_files_any() -> Option<Vec<std::path::PathBuf>> {
+    if crate::clipfiles::is_ours() || crate::drop_sink::is_last_drop_seq(sequence()) {
+        return None;
+    }
+    local_files().ok().flatten().filter(|v| !v.is_empty())
+}
+
 /// 本进程读剪贴板里复制的文件
 fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     if crate::drop_sink::is_last_drop_seq(sequence()) {

@@ -2,14 +2,18 @@ package app.airhand.android.core
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Log
+import android.widget.Toast
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +34,7 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -232,6 +237,11 @@ class ScanDropClient(private val app: AirhandApp) {
     val state: StateFlow<State> = _state.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 严格串行处理入站 WebSocket 帧，防止 file-start / 二进制分块 / file-end 在多线程 IO 上乱序竞态丢包 */
+    private val rxDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "scandrop-rx").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -522,12 +532,12 @@ class ScanDropClient(private val app: AirhandApp) {
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (sessionGen.get() != gen) return
-                    scope.launch { handleTextMessage(webSocket, gen, text) }
+                    scope.launch(rxDispatcher) { handleTextMessage(webSocket, gen, text) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (sessionGen.get() != gen) return
-                    scope.launch { handleBinaryMessage(webSocket, gen, bytes.toByteArray()) }
+                    scope.launch(rxDispatcher) { handleBinaryMessage(webSocket, gen, bytes.toByteArray()) }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -714,6 +724,13 @@ class ScanDropClient(private val app: AirhandApp) {
                             mimeType = tr.mime,
                         )
                         ClipFiles.notifySavedFile(app, tr.name, savedUri, tr.mime)
+                        mainHandler.post {
+                            Toast.makeText(
+                                app,
+                                app.getString(R.string.transfer_received_saved, tr.name),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     }
                 } else {
                     Log.w(TAG, "ScanDrop incomplete file discarded: ${tr.name} (${tr.nextContiguous}/${tr.totalChunks})")

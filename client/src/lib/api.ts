@@ -595,6 +595,7 @@ export interface TraySnapshot {
   pairingLocked: boolean;
   paired: number;
   controllerCount: number;
+  controllerNames?: string[];
   lockOnEnd: boolean | null;
   preventSleep: boolean | null;
   autostart: boolean | null;
