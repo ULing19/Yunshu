@@ -114,6 +114,7 @@ struct IncomingTransfer {
 
 struct RoomState {
     room_id: String,
+    self_client_id: Option<String>,
     key_bytes: [u8; 32],
     key_b64: String,
     key_fp: String,
@@ -195,7 +196,9 @@ pub fn build_urls(raw_url: &str, room_id: &str, key_b64: &str, device: &str) -> 
 }
 
 fn random_room_id() -> String {
-    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    // 必须使用全小写：ScanDrop 网页端（public/app.js）解析 ?room= 时会统一 .toLowerCase()，
+    // 服务端房间表若区分大小写，大写房间码会导致电脑与手机落入不同房间。
+    const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
     let mut rng = rand::rng();
     (0..8)
         .map(|_| CHARS[rng.random_range(0..CHARS.len())] as char)
@@ -412,6 +415,7 @@ fn start_or_refresh_room() {
         }
         *guard = Some(RoomState {
             room_id: room_id.clone(),
+            self_client_id: None,
             key_bytes,
             key_b64,
             key_fp,
@@ -476,8 +480,10 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
 
     let win = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html?scandrop=1".into()))
         .title("Airhand × ScanDrop")
-        .inner_size(380.0, 560.0)
-        .min_inner_size(340.0, 460.0)
+        .decorations(false)
+        .shadow(true)
+        .inner_size(312.0, 420.0)
+        .min_inner_size(288.0, 360.0)
         .resizable(true)
         .always_on_top(true)
         .build()
@@ -752,6 +758,8 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
                         return;
                     };
+                    r.self_client_id = None;
+                    r.peers.clear();
                     r.ws_connected = true;
                     r.error_text = None;
                     r.status_text = "已连接中继，等待手机加入…".into();
@@ -857,34 +865,66 @@ fn handle_ws_text(
     };
     let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match kind {
-        "peers" | "peer-joined" => {
+        "welcome" | "peers" | "peer-joined" => {
             let mut should_auto_send = false;
+            let mut new_peers: Vec<String> = Vec::new();
+            let mut local_fp = String::new();
             {
                 let mut guard = active_room().lock().unwrap();
                 if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
                     r.last_activity = Instant::now();
-                    if kind == "peers" {
-                        r.peers.clear();
+                    local_fp = r.key_fp.clone();
+                    if kind == "welcome" {
+                        if let Some(self_id) = val.get("clientId").and_then(|v| v.as_str()) {
+                            r.self_client_id = Some(self_id.to_string());
+                        }
+                    }
+                    if kind == "welcome" || kind == "peers" {
+                        let prev = std::mem::take(&mut r.peers);
                         if let Some(arr) = val.get("peers").and_then(|v| v.as_array()) {
                             for p in arr {
                                 if let Some(id) = p.get("clientId").and_then(|v| v.as_str()) {
+                                    if r.self_client_id.as_deref() == Some(id) {
+                                        continue;
+                                    }
                                     let dev = p.get("device").and_then(|v| v.as_str()).unwrap_or("手机");
+                                    if !prev.contains_key(id) {
+                                        new_peers.push(id.to_string());
+                                    }
                                     r.peers.insert(id.to_string(), dev.to_string());
                                 }
                             }
                         }
                     } else if let Some(id) = val.get("clientId").and_then(|v| v.as_str()) {
-                        let dev = val.get("device").and_then(|v| v.as_str()).unwrap_or("手机");
-                        r.peers.insert(id.to_string(), dev.to_string());
+                        if r.self_client_id.as_deref() != Some(id) {
+                            let dev = val.get("device").and_then(|v| v.as_str()).unwrap_or("手机");
+                            if !r.peers.contains_key(id) {
+                                new_peers.push(id.to_string());
+                            }
+                            r.peers.insert(id.to_string(), dev.to_string());
+                        }
                     }
                     if !r.peers.is_empty() {
-                        r.status_text = "已直连电脑 · 端到端加密".into();
+                        r.status_text = "手机已连接 · 端到端加密".into();
                         if r.auto_send_on_join && !r.auto_sent_once {
                             r.auto_sent_once = true;
                             should_auto_send = true;
                         }
+                    } else {
+                        r.status_text = "已连接中继，等待手机加入…".into();
                     }
                 }
+            }
+            for peer_id in new_peers {
+                let hello = serde_json::json!({
+                    "type": "crypto-hello",
+                    "to": peer_id,
+                    "e2ee": true,
+                    "keyFp": local_fp,
+                    "noRtc": true,
+                    "reply": false,
+                });
+                let _ = out_tx.send(Message::Text(hello.to_string().into()));
             }
             emit_snapshot();
             if should_auto_send {
@@ -1150,6 +1190,13 @@ fn handle_ws_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_room_id_is_lowercase() {
+        let id = random_room_id();
+        assert_eq!(id.len(), 8);
+        assert_eq!(id, id.to_ascii_lowercase());
+    }
 
     #[test]
     fn normalizes_subpath_urls() {

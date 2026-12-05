@@ -187,6 +187,16 @@ class VideoDecoder(
         handler.post { onPacket(p) }
     }
 
+    /** 从后台或系统相机/相册切回前台时，若尚未拿到新首帧则立即强制请求关键帧，避免 Surface 恢复后卡黑屏 */
+    fun requestResumeKeyframe() {
+        handler.post {
+            if (!released && surface != null && !frameReady) {
+                needKey = true
+                askKeyframe(force = true)
+            }
+        }
+    }
+
     /** 会话断了重连：之前排队的帧属于旧会话，丢掉（不再确认），从关键帧重新开始 */
     fun resetStream() {
         handler.post {

@@ -112,6 +112,7 @@ private enum class SettingsCategory {
     MOUSE_TOUCH,
     KEYBOARD,
     ON_SCREEN_KEYS,
+    DROP,
     NETWORK_DEVICE,
     ABOUT,
 }
@@ -181,6 +182,11 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
             ) { category = SettingsCategory.ON_SCREEN_KEYS }
             CategoryRow(
+                Icons.Outlined.Smartphone,
+                stringResource(R.string.cat_drop),
+                "${stringResource(R.string.drop_original_quality)} ${if (s.dropOriginalQuality) onText else offText} · ${stringResource(R.string.drop_auto_paste)} ${if (s.dropAutoPaste) onText else offText}",
+            ) { category = SettingsCategory.DROP }
+            CategoryRow(
                 Icons.Outlined.Dns,
                 stringResource(R.string.cat_network_device),
                 "${s.server} · ${Messages.server(ctx, server)}",
@@ -205,6 +211,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
                     SettingsCategory.KEYBOARD -> R.string.cat_keyboard
                     SettingsCategory.ON_SCREEN_KEYS -> R.string.cat_on_screen_keys
+                    SettingsCategory.DROP -> R.string.cat_drop
                     SettingsCategory.NETWORK_DEVICE -> R.string.cat_network_device
                     SettingsCategory.ABOUT -> R.string.cat_about_data
                 },
@@ -244,6 +251,24 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     }
                     Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
                         app.updateSettings { it.copy(avSync = v) }
+                    }
+                }
+                SettingsCategory.DROP -> {
+                    Toggle(
+                        Icons.Outlined.HighQuality,
+                        stringResource(R.string.drop_original_quality),
+                        stringResource(R.string.drop_original_quality_desc),
+                        s.dropOriginalQuality,
+                    ) { v ->
+                        app.updateSettings { it.copy(dropOriginalQuality = v) }
+                    }
+                    Toggle(
+                        Icons.Outlined.Sync,
+                        stringResource(R.string.drop_auto_paste),
+                        stringResource(R.string.drop_auto_paste_desc),
+                        s.dropAutoPaste,
+                    ) { v ->
+                        app.updateSettings { it.copy(dropAutoPaste = v) }
                     }
                 }
                 SettingsCategory.MOUSE_TOUCH -> {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -57,11 +57,17 @@ function QrSvg({ text }: { text: string }) {
   return (
     <svg
       viewBox={`0 0 ${size} ${size}`}
-      width="176"
-      height="176"
-      style={{ background: "#fff", borderRadius: 10, padding: 4, display: "block" }}
+      width="172"
+      height="172"
+      style={{
+        background: "#ffffff",
+        borderRadius: 12,
+        padding: 6,
+        display: "block",
+        boxShadow: "0 4px 18px rgba(0, 0, 0, 0.28)",
+      }}
     >
-      <path d={rects.join("")} fill="#111" />
+      <path d={rects.join("")} fill="#0f172a" />
     </svg>
   );
 }
@@ -69,6 +75,8 @@ function QrSvg({ text }: { text: string }) {
 export function ScanDropWindow() {
   const [snap, setSnap] = useState<ScanDropSnapshot | null>(null);
   const [editingCfg, setEditingCfg] = useState(false);
+  const editingCfgRef = useRef(false);
+  editingCfgRef.current = editingCfg;
   const [urlInput, setUrlInput] = useState("");
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [tempDaysInput, setTempDaysInput] = useState("7");
@@ -110,7 +118,19 @@ export function ScanDropWindow() {
       }
     });
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (editingCfgRef.current) {
+          setEditingCfg(false);
+        } else {
+          void win.close();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
     return () => {
+      window.removeEventListener("keydown", onKeyDown);
       unlistenState.then((fn) => fn());
       unlistenDrop.then((fn) => fn());
     };
@@ -118,11 +138,26 @@ export function ScanDropWindow() {
 
   if (!snap) {
     return (
-      <div style={{ padding: 20, color: "#e5e7eb", fontFamily: "system-ui, sans-serif" }}>
+      <div
+        style={{
+          height: "100vh",
+          background: "#0b0f17",
+          color: "#94a3b8",
+          fontFamily: "system-ui, -apple-system, sans-serif",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: 12,
+        }}
+      >
         加载中…
       </div>
     );
   }
+
+  const closeWindow = () => {
+    void getCurrentWebviewWindow().close();
+  };
 
   const saveConfig = async () => {
     const days = Math.max(0, Number.parseInt(tempDaysInput, 10) || 0);
@@ -149,194 +184,352 @@ export function ScanDropWindow() {
     setTimeout(() => setBusyMsg(null), 2200);
   };
 
+  const dotColor = snap.peerCount > 0 ? "#22c55e" : snap.wsConnected ? "#38bdf8" : "#64748b";
+  const headerStatus =
+    snap.peerCount > 0
+      ? snap.peerName
+        ? `已连接 · ${snap.peerName}`
+        : "手机已连接"
+      : snap.wsConnected
+        ? "等待手机扫码"
+        : snap.configured
+          ? "连接中继…"
+          : "未配置";
+
   return (
     <div
       style={{
-        minHeight: "100vh",
-        background: "#111827",
-        color: "#f3f4f6",
-        fontFamily: "system-ui, -apple-system, sans-serif",
-        padding: 14,
+        height: "100vh",
+        background: "#0b0f17",
+        color: "#e2e8f0",
+        fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif",
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
-        gap: 10,
-        border: dragActive ? "2px dashed #38bdf8" : "2px solid transparent",
+        border: dragActive ? "1.5px dashed #38bdf8" : "1px solid rgba(148, 163, 184, 0.16)",
+        overflow: "hidden",
+        userSelect: "none",
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 15 }}>Airhand × ScanDrop</div>
-          <div style={{ fontSize: 12, color: snap.peerCount > 0 ? "#34d399" : "#9ca3af" }}>
-            {snap.statusText}
-          </div>
-        </div>
-        <div style={{ display: "flex", gap: 6 }}>
-          <button
-            onClick={() => invoke("scandrop_refresh")}
-            style={btnStyle}
-            title="换新房间"
-          >
-            刷新
-          </button>
-          <button onClick={() => setEditingCfg((v) => !v)} style={btnStyle}>
-            {editingCfg ? "返回" : "设置"}
-          </button>
-        </div>
-      </div>
-
-      {snap.errorText && (
-        <div style={{ fontSize: 12, color: "#fca5a5", background: "#7f1d1d44", padding: "6px 8px", borderRadius: 6 }}>
-          {snap.errorText}
-        </div>
-      )}
-
-      {editingCfg ? (
-        <div style={cardStyle}>
-          <label style={labelStyle}>ScanDrop 服务地址</label>
-          <input
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="https://drop.example.com/"
-            style={inputStyle}
-          />
-          <label style={labelStyle}>全局快捷键</label>
-          <input
-            value={hotkeyInput}
-            onChange={(e) => setHotkeyInput(e.target.value)}
-            placeholder="Alt+Shift+Q"
-            style={inputStyle}
-          />
-          <label style={labelStyle}>临时图片保留天数（0 不清理）</label>
-          <input
-            type="number"
-            min={0}
-            value={tempDaysInput}
-            onChange={(e) => setTempDaysInput(e.target.value)}
-            style={inputStyle}
-          />
-          <button onClick={saveConfig} style={{ ...primaryBtnStyle, marginTop: 6 }}>
-            保存并生成二维码
-          </button>
-        </div>
-      ) : (
-        <div style={{ ...cardStyle, alignItems: "center", textAlign: "center" }}>
-          <QrSvg text={snap.qrUrl} />
-          <div style={{ fontSize: 12, color: "#9ca3af", marginTop: 4 }}>
-            房间号：<strong style={{ color: "#f9fafb", letterSpacing: 1 }}>{snap.roomId}</strong>
-            {" · "}拖入文件可直接回传手机
-          </div>
-        </div>
-      )}
-
-      <div style={cardStyle}>
-        <div style={{ fontSize: 12, color: "#9ca3af" }}>
-          当前剪贴板：<span style={{ color: "#e5e7eb" }}>{snap.clipPreview.summary}</span>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <label style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-            <input
-              type="checkbox"
-              checked={snap.autoSendOnJoin}
-              onChange={(e) => invoke("scandrop_set_auto_send", { on: e.target.checked })}
-            />
-            扫码后自动发
-          </label>
-          <button
-            disabled={snap.clipPreview.kind === "none" || snap.peerCount === 0}
-            onClick={sendClipboard}
+      {/* 极简无边框顶部拖拽条（拖拽区仅覆盖左侧状态与空白区，避免与右侧按钮冲突） */}
+      <div
+        style={{
+          height: 36,
+          padding: "0 10px 0 12px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          borderBottom: "1px solid rgba(148, 163, 184, 0.1)",
+          flexShrink: 0,
+        }}
+      >
+        <div
+          data-tauri-drag-region
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 7,
+            minWidth: 0,
+            flex: 1,
+            height: "100%",
+          }}
+        >
+          <span
             style={{
-              ...primaryBtnStyle,
-              opacity: snap.clipPreview.kind === "none" || snap.peerCount === 0 ? 0.45 : 1,
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              background: dotColor,
+              boxShadow: snap.peerCount > 0 ? "0 0 8px #22c55e" : "none",
+              flexShrink: 0,
+            }}
+          />
+          <span
+            data-tauri-drag-region
+            style={{
+              fontSize: 12,
+              fontWeight: 500,
+              color: snap.peerCount > 0 ? "#e2e8f0" : "#94a3b8",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
             }}
           >
-            立即发送
+            {headerStatus}
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+          <button
+            onClick={() => invoke("scandrop_refresh")}
+            style={iconBtnStyle}
+            title="换新房间"
+            aria-label="刷新房间"
+          >
+            ↻
+          </button>
+          <button
+            onClick={() => setEditingCfg((v) => !v)}
+            style={{
+              ...iconBtnStyle,
+              color: editingCfg ? "#38bdf8" : "#94a3b8",
+            }}
+            title={editingCfg ? "返回二维码" : "设置"}
+            aria-label="设置"
+          >
+            ⚙
+          </button>
+          <button
+            onClick={closeWindow}
+            style={iconBtnStyle}
+            title="关闭 (Esc)"
+            aria-label="关闭"
+          >
+            ×
           </button>
         </div>
       </div>
 
-      {busyMsg && <div style={{ fontSize: 12, color: "#93c5fd" }}>{busyMsg}</div>}
+      {/* 主体内容区 */}
+      <div
+        style={{
+          flex: 1,
+          padding: "12px 14px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+          overflowY: "auto",
+        }}
+      >
+        {snap.errorText && (
+          <div
+            style={{
+              fontSize: 11,
+              color: "#fca5a5",
+              background: "rgba(127, 29, 29, 0.35)",
+              border: "1px solid rgba(239, 68, 68, 0.35)",
+              padding: "6px 8px",
+              borderRadius: 8,
+              lineHeight: 1.4,
+            }}
+          >
+            {snap.errorText}
+          </div>
+        )}
 
-      <div style={{ ...cardStyle, flex: 1, overflowY: "auto" }}>
-        <div style={{ fontSize: 12, fontWeight: 600, color: "#9ca3af" }}>最近接收（仅本机内存）</div>
-        {snap.records.length === 0 ? (
-          <div style={{ fontSize: 12, color: "#6b7280" }}>暂无记录</div>
+        {editingCfg ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <label style={labelStyle}>ScanDrop 服务地址</label>
+            <input
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://drop.example.com/"
+              style={inputStyle}
+            />
+            <label style={labelStyle}>全局快捷键</label>
+            <input
+              value={hotkeyInput}
+              onChange={(e) => setHotkeyInput(e.target.value)}
+              placeholder="Alt+Shift+Q"
+              style={inputStyle}
+            />
+            <label style={labelStyle}>临时图片保留天数（0 不清理）</label>
+            <input
+              type="number"
+              min={0}
+              value={tempDaysInput}
+              onChange={(e) => setTempDaysInput(e.target.value)}
+              style={inputStyle}
+            />
+            <button onClick={saveConfig} style={{ ...primaryBtnStyle, marginTop: 6, width: "100%", padding: "7px 12px" }}>
+              保存并生成二维码
+            </button>
+          </div>
         ) : (
-          snap.records.map((rec) => (
-            <div
-              key={rec.id}
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 4,
-                padding: "6px 8px",
-                borderRadius: 6,
-                background: rec.dangerous ? "#7f1d1d33" : "#1f2937",
-                border: rec.dangerous ? "1px solid #ef4444" : "1px solid #374151",
-              }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 600, color: rec.dangerous ? "#fca5a5" : "#f3f4f6" }}>
-                {rec.title}
-              </div>
-              <div style={{ fontSize: 11, color: rec.dangerous ? "#fecaca" : "#9ca3af", wordBreak: "break-all" }}>
-                {rec.preview}
-              </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                {rec.url && (
-                  <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_url", { url: rec.url })}>
-                    浏览器打开
-                  </button>
-                )}
-                {rec.path && (
-                  <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_folder", { path: rec.path })}>
-                    打开所在文件夹
-                  </button>
-                )}
-                {!rec.dangerous && (
-                  <button style={miniBtnStyle} onClick={() => invoke("scandrop_copy_record", { id: rec.id })}>
-                    重新复制
-                  </button>
-                )}
-              </div>
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              padding: "6px 0 2px",
+            }}
+          >
+            <QrSvg text={snap.qrUrl} />
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#64748b" }}>
+              <span
+                style={{
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  color: "#cbd5e1",
+                  letterSpacing: 1.2,
+                  fontSize: 12,
+                }}
+              >
+                {snap.roomId}
+              </span>
+              <span>·</span>
+              <span>拖入文件回传手机</span>
             </div>
-          ))
+          </div>
+        )}
+
+        {/* 紧凑剪贴板发送条 */}
+        {!editingCfg && (
+          <div
+            style={{
+              background: "rgba(30, 41, 59, 0.55)",
+              border: "1px solid rgba(148, 163, 184, 0.12)",
+              borderRadius: 10,
+              padding: "8px 10px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 7,
+            }}
+          >
+            <div
+              style={{
+                fontSize: 11,
+                color: "#94a3b8",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={snap.clipPreview.summary}
+            >
+              剪贴板：<span style={{ color: "#e2e8f0" }}>{snap.clipPreview.summary}</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <label
+                style={{
+                  fontSize: 11,
+                  color: "#94a3b8",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={snap.autoSendOnJoin}
+                  onChange={(e) => invoke("scandrop_set_auto_send", { on: e.target.checked })}
+                  style={{ margin: 0, accentColor: "#38bdf8" }}
+                />
+                扫码自动发
+              </label>
+              <button
+                disabled={snap.clipPreview.kind === "none" || snap.peerCount === 0}
+                onClick={sendClipboard}
+                style={{
+                  ...primaryBtnStyle,
+                  opacity: snap.clipPreview.kind === "none" || snap.peerCount === 0 ? 0.38 : 1,
+                  cursor: snap.clipPreview.kind === "none" || snap.peerCount === 0 ? "default" : "pointer",
+                }}
+              >
+                发送
+              </button>
+            </div>
+          </div>
+        )}
+
+        {busyMsg && (
+          <div style={{ fontSize: 11, color: "#7dd3fc", textAlign: "center" }}>{busyMsg}</div>
+        )}
+
+        {/* 有接收记录时才轻量化展示，无记录时保持极简空白 */}
+        {!editingCfg && snap.records.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
+            <div style={{ fontSize: 11, color: "#64748b", paddingLeft: 2 }}>最近接收</div>
+            {snap.records.map((rec) => (
+              <div
+                key={rec.id}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  padding: "7px 9px",
+                  borderRadius: 8,
+                  background: rec.dangerous ? "rgba(127, 29, 29, 0.25)" : "rgba(30, 41, 59, 0.45)",
+                  border: rec.dangerous
+                    ? "1px solid rgba(239, 68, 68, 0.45)"
+                    : "1px solid rgba(148, 163, 184, 0.1)",
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: rec.dangerous ? "#fca5a5" : "#f1f5f9",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {rec.title}
+                </div>
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: rec.dangerous ? "#fecaca" : "#94a3b8",
+                    wordBreak: "break-all",
+                  }}
+                >
+                  {rec.preview}
+                </div>
+                <div style={{ display: "flex", gap: 6, marginTop: 1 }}>
+                  {rec.url && (
+                    <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_url", { url: rec.url })}>
+                      打开链接
+                    </button>
+                  )}
+                  {rec.path && (
+                    <button style={miniBtnStyle} onClick={() => invoke("scandrop_open_folder", { path: rec.path })}>
+                      打开目录
+                    </button>
+                  )}
+                  {!rec.dangerous && (
+                    <button style={miniBtnStyle} onClick={() => invoke("scandrop_copy_record", { id: rec.id })}>
+                      复制
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>
   );
 }
 
-const cardStyle: React.CSSProperties = {
-  background: "#1f2937aa",
-  border: "1px solid #374151",
-  borderRadius: 10,
-  padding: 10,
-  display: "flex",
-  flexDirection: "column",
-  gap: 6,
-};
-
 const labelStyle: React.CSSProperties = {
-  fontSize: 12,
-  color: "#9ca3af",
+  fontSize: 11,
+  color: "#94a3b8",
 };
 
 const inputStyle: React.CSSProperties = {
-  background: "#0f172a",
-  color: "#f9fafb",
-  border: "1px solid #374151",
-  borderRadius: 6,
-  padding: "6px 8px",
+  background: "#111827",
+  color: "#f8fafc",
+  border: "1px solid rgba(148, 163, 184, 0.2)",
+  borderRadius: 7,
+  padding: "6px 9px",
   fontSize: 12,
+  outline: "none",
 };
 
-const btnStyle: React.CSSProperties = {
-  background: "#374151",
-  color: "#f3f4f6",
+const iconBtnStyle: React.CSSProperties = {
+  background: "transparent",
+  color: "#94a3b8",
   border: "none",
   borderRadius: 6,
-  padding: "4px 10px",
-  fontSize: 12,
+  width: 26,
+  height: 26,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  fontSize: 14,
+  lineHeight: 1,
   cursor: "pointer",
 };
 
@@ -345,16 +538,17 @@ const primaryBtnStyle: React.CSSProperties = {
   color: "#fff",
   border: "none",
   borderRadius: 6,
-  padding: "5px 12px",
-  fontSize: 12,
+  padding: "4px 12px",
+  fontSize: 11,
+  fontWeight: 500,
   cursor: "pointer",
 };
 
 const miniBtnStyle: React.CSSProperties = {
-  background: "#374151",
-  color: "#e5e7eb",
+  background: "rgba(51, 65, 85, 0.7)",
+  color: "#e2e8f0",
   border: "none",
-  borderRadius: 4,
+  borderRadius: 5,
   padding: "2px 8px",
   fontSize: 11,
   cursor: "pointer",

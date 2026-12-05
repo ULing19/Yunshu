@@ -156,6 +156,10 @@ data class Settings(
     val externalPointerToRemote: Boolean = true,
     /** 外接物理键盘用于控制远端电脑；关闭时完全留给平板本机输入法与快捷键使用 */
     val externalKeyboardToRemote: Boolean = true,
+    /** 拍照/相册直传电脑时发送原图（关闭时默认长边压缩至 2048px JPEG） */
+    val dropOriginalQuality: Boolean = false,
+    /** 拍照/相册直传电脑写入剪贴板后自动触发粘贴（Ctrl+V / Cmd+V） */
+    val dropAutoPaste: Boolean = false,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -201,6 +205,8 @@ data class Settings(
         .put("phoneScale", phoneScale.id)
         .put("externalPointerToRemote", externalPointerToRemote)
         .put("externalKeyboardToRemote", externalKeyboardToRemote)
+        .put("dropOriginalQuality", dropOriginalQuality)
+        .put("dropAutoPaste", dropAutoPaste)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -265,6 +271,8 @@ data class Settings(
                 phoneScale = ScaleMode.of(o.optStringOrNull("phoneScale")),
                 externalPointerToRemote = o.optBoolean("externalPointerToRemote", d.externalPointerToRemote),
                 externalKeyboardToRemote = o.optBoolean("externalKeyboardToRemote", d.externalKeyboardToRemote),
+                dropOriginalQuality = o.optBoolean("dropOriginalQuality", d.dropOriginalQuality),
+                dropAutoPaste = o.optBoolean("dropAutoPaste", d.dropAutoPaste),
             )
         }
     }

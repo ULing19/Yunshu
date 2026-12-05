@@ -1900,10 +1900,12 @@ private fun NoticePill(text: String, onDismiss: () -> Unit) {
 
 @Composable
 private fun DropCategoryPage(session: RemoteSession) {
+    val app = AirhandApp.instance
+    val settings by app.settings.flow.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var originalQuality by remember { mutableStateOf(false) }
-    var autoPaste by remember { mutableStateOf(false) }
+    val originalQuality = settings.dropOriginalQuality
+    val autoPaste = settings.dropAutoPaste
     var pendingCamUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var burstMode by remember { mutableStateOf(false) }
     val burstUris = remember { mutableStateListOf<android.net.Uri>() }
@@ -2004,11 +2006,11 @@ private fun DropCategoryPage(session: RemoteSession) {
             title = stringResource(R.string.drop_original_quality),
             desc = stringResource(R.string.drop_original_quality_desc),
             checked = originalQuality,
-        ) { originalQuality = it }
+        ) { v -> app.updateSettings { it.copy(dropOriginalQuality = v) } }
         ToggleRow(
             title = stringResource(R.string.drop_auto_paste),
             desc = stringResource(R.string.drop_auto_paste_desc),
             checked = autoPaste,
-        ) { autoPaste = it }
+        ) { v -> app.updateSettings { it.copy(dropAutoPaste = v) } }
     }
 }

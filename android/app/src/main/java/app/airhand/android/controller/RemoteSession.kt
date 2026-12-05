@@ -1102,7 +1102,12 @@ class RemoteSession(
     private fun applyBackground() {
         decoder.setTargetFps(if (background) 0 else quality.value.fps)
         sendSettings()
-        if (background) stopAudio() else if (audioOn.value) scheduleAudio()
+        if (background) {
+            stopAudio()
+        } else {
+            decoder.requestResumeKeyframe()
+            if (audioOn.value) scheduleAudio()
+        }
     }
 
     fun close() {
