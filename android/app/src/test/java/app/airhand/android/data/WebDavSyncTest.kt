@@ -97,4 +97,65 @@ class WebDavSyncTest {
         assertEquals("new.json", list[0].fileName)
         assertEquals("old.json", list[1].fileName)
     }
+
+    @Test
+    fun mergeSyncDoesNotRevertLocalSettingsFromStaleSelfProfile() {
+        val doc = JSONObject()
+            .put("latestProfileId", "android-self")
+            .put(
+                "profiles",
+                JSONObject()
+                    .put(
+                        "android-self",
+                        WebDavSync.buildLocalProfile(
+                            profileId = "android-self",
+                            deviceName = "MyPhone",
+                            hostCode = "333333",
+                            s = Settings(autoRotate = true),
+                            localDevices = emptyList(),
+                            deletedDevices = emptyMap(),
+                            nowMs = 5000L,
+                        ),
+                    ),
+            )
+        // 云端最新档案仍是本机自己的旧快照时，合并同步不能把本机刚关闭的 autoRotate 覆盖回 true
+        assertFalse(
+            WebDavSync.shouldPullRemoteSettingsOnMerge(
+                doc = doc,
+                selection = WebDavSync.Selection(sourceProfile = WebDavSync.SOURCE_ALL),
+                selfProfileId = "android-self",
+                localLastSyncAt = 5000L,
+            ),
+        )
+        // 若另一台设备在本地上次同步之后推送了更新的档案，才允许拉取覆盖
+        doc.getJSONObject("profiles").put(
+            "android-peer",
+            WebDavSync.buildLocalProfile(
+                profileId = "android-peer",
+                deviceName = "OtherTab",
+                hostCode = "222222",
+                s = Settings(autoRotate = false),
+                localDevices = emptyList(),
+                deletedDevices = emptyMap(),
+                nowMs = 6000L,
+            ),
+        )
+        doc.put("latestProfileId", "android-peer")
+        assertTrue(
+            WebDavSync.shouldPullRemoteSettingsOnMerge(
+                doc = doc,
+                selection = WebDavSync.Selection(sourceProfile = WebDavSync.SOURCE_ALL),
+                selfProfileId = "android-self",
+                localLastSyncAt = 5000L,
+            ),
+        )
+        assertFalse(
+            WebDavSync.shouldPullRemoteSettingsOnMerge(
+                doc = doc,
+                selection = WebDavSync.Selection(sourceProfile = WebDavSync.SOURCE_ALL),
+                selfProfileId = "android-self",
+                localLastSyncAt = 7000L,
+            ),
+        )
+    }
 }

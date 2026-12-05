@@ -1177,6 +1177,33 @@ pub fn backup_now(
     })
 }
 
+/// 合并同步时判断是否应从远端覆盖本机服务器/偏好设置：
+/// 避免用本机自己的旧云端快照或在本地上次同步之前已同步过的旧档案反向回滚本机刚修改的设置。
+fn should_pull_remote_settings_on_merge(
+    doc: &SyncDocument,
+    source_profile: &str,
+    self_profile_id: &str,
+    local_last_sync_at: i64,
+) -> bool {
+    let target = if source_profile != SOURCE_ALL {
+        doc.profiles.get(source_profile)
+    } else {
+        doc.profiles
+            .get(&doc.latest_profile_id)
+            .or_else(|| doc.profiles.values().max_by_key(|p| p.updated_at))
+    };
+    let Some(prof) = target else {
+        return false;
+    };
+    if prof.profile_id == self_profile_id {
+        return false;
+    }
+    if source_profile != SOURCE_ALL {
+        return local_last_sync_at <= 0 || prof.updated_at > local_last_sync_at;
+    }
+    prof.updated_at > local_last_sync_at
+}
+
 /// 按用户勾选范围从 WebDAV 恢复（支持最新或指定历史快照）或智能合并同步（先拉取合并再上传本机档案）
 pub fn pull_or_sync(
     cfg: &WebDavConfig,
@@ -1227,19 +1254,26 @@ pub fn pull_or_sync(
         None
     };
 
+    let pull_settings = !upload_after_merge
+        || should_pull_remote_settings_on_merge(
+            &source_doc,
+            &selection.source_profile,
+            &cfg.profile_id,
+            cfg.last_sync_at,
+        );
     let (raw_server, raw_shared, raw_desktop) =
         select_settings(&source_doc, &selection.source_profile);
-    let applied_server = if selection.sync_server {
+    let applied_server = if pull_settings && selection.sync_server {
         raw_server.filter(|s| !s.server.trim().is_empty())
     } else {
         None
     };
-    let applied_shared = if selection.sync_settings {
+    let applied_shared = if pull_settings && selection.sync_settings {
         raw_shared
     } else {
         None
     };
-    let applied_desktop = if selection.sync_settings {
+    let applied_desktop = if pull_settings && selection.sync_settings {
         raw_desktop
     } else {
         None

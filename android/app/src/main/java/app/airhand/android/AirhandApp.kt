@@ -117,7 +117,7 @@ class AirhandApp : Application() {
         }
     }
 
-    private fun runWebDavAutoSyncNow() {
+    private fun runWebDavAutoSyncNow(pushLocalSettings: Boolean = false) {
         val cur = settings.value
         if (!cur.webdavAutoSync || cur.webdavUrl.isBlank()) return
         if (!autoSyncInFlight.compareAndSet(false, true)) return
@@ -131,6 +131,7 @@ class AirhandApp : Application() {
                     syncSettings = cur.webdavSyncSettings,
                 ),
                 uploadAfterMerge = true,
+                pushLocalSettings = pushLocalSettings,
             )
         } finally {
             autoSyncInFlight.set(false)
@@ -138,13 +139,13 @@ class AirhandApp : Application() {
     }
 
     /** 开启 WebDAV 自动同步后，在启动或配置/设备列表变更时防抖合并同步 */
-    fun scheduleWebDavAutoSync(delayMs: Long = 3500L) {
+    fun scheduleWebDavAutoSync(delayMs: Long = 3500L, pushLocalSettings: Boolean = false) {
         val s = settings.value
         if (!s.webdavAutoSync || s.webdavUrl.isBlank()) return
         autoSyncJob?.cancel()
         autoSyncJob = appScope.launch {
             delay(delayMs)
-            runWebDavAutoSyncNow()
+            runWebDavAutoSyncNow(pushLocalSettings = pushLocalSettings)
         }
     }
 
@@ -194,9 +195,9 @@ class AirhandApp : Application() {
             refreshWebDavPeriodicSync()
         }
         if (!skipAutoSync && old != now && now.webdavAutoSync && now.webdavUrl.isNotBlank()) {
-            // 仅更新时间/密码字段变更不重复触发同步
+            // 仅更新时间/密码字段变更不重复触发同步；本地修改设置后以本地新值为准推送，绝不用云端旧设置回滚
             val onlySyncMeta = old.copy(webdavLastSyncAt = now.webdavLastSyncAt) == now
-            if (!onlySyncMeta) scheduleWebDavAutoSync()
+            if (!onlySyncMeta) scheduleWebDavAutoSync(pushLocalSettings = true)
         }
     }
 

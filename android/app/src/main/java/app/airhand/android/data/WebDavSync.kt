@@ -767,11 +767,55 @@ object WebDavSync {
         )
     }
 
+    /**
+     * 判断在自动/合并同步时是否应使用远端设置覆盖本机设置：
+     * - 绝不用本机自己更旧的云端档案覆盖刚刚修改的本地设置（避免关闭自动旋转等开关后几秒又被自动同步改回旧值）；
+     * - 当用户明确选择了其它特定设备档案，或其它设备在本地上次同步之后推送了更新的档案时才拉取覆盖。
+     */
+    fun shouldPullRemoteSettingsOnMerge(
+        doc: JSONObject,
+        selection: Selection,
+        selfProfileId: String,
+        localLastSyncAt: Long,
+    ): Boolean {
+        val profiles = doc.optJSONObject("profiles") ?: return false
+        val targetId = if (selection.sourceProfile != SOURCE_ALL) {
+            selection.sourceProfile
+        } else {
+            val latestId = doc.optString("latestProfileId", "")
+            if (latestId.isNotEmpty() && profiles.has(latestId)) {
+                latestId
+            } else {
+                var bestId: String? = null
+                var bestTs = Long.MIN_VALUE
+                val keys = profiles.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val ts = profiles.optJSONObject(k)?.optLong("updatedAt", 0L) ?: 0L
+                    if (ts >= bestTs) {
+                        bestTs = ts
+                        bestId = k
+                    }
+                }
+                bestId ?: return false
+            }
+        }
+        val prof = profiles.optJSONObject(targetId) ?: return false
+        val pid = prof.optString("profileId", targetId).ifBlank { targetId }
+        if (pid == selfProfileId) return false
+        val updatedAt = prof.optLong("updatedAt", 0L)
+        if (selection.sourceProfile != SOURCE_ALL) {
+            return localLastSyncAt <= 0L || updatedAt > localLastSyncAt
+        }
+        return updatedAt > localLastSyncAt
+    }
+
     /** 恢复（支持最新或指定历史备份快照）或智能合并同步 */
     fun pullOrSync(
         app: AirhandApp,
         selection: Selection,
         uploadAfterMerge: Boolean,
+        pushLocalSettings: Boolean = false,
     ): Result<SyncResult> = runCatching {
         val pid = ensureProfileId(app)
         val s = app.settings.value
@@ -807,7 +851,15 @@ object WebDavSync {
             app.devices.replaceAll(merged)
             appliedCount = merged.size
         }
-        if (selection.syncServer || selection.syncSettings) {
+        val shouldApplySettings = if (!uploadAfterMerge) {
+            selection.syncServer || selection.syncSettings
+        } else if (pushLocalSettings) {
+            false
+        } else {
+            (selection.syncServer || selection.syncSettings) &&
+                shouldPullRemoteSettingsOnMerge(sourceDoc, selection, pid, s.webdavLastSyncAt)
+        }
+        if (shouldApplySettings) {
             app.updateSettings(skipAutoSync = true) { cur ->
                 applySettingsFromDoc(cur, sourceDoc, selection)
             }

@@ -70,7 +70,7 @@
             android:name=".ui.session.SessionActivity"
             android:exported="false"
             android:launchMode="singleTask"
-            android:screenOrientation="sensor"
+            android:screenOrientation="unspecified"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:theme="@style/Theme.Airhand.Session"

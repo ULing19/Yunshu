@@ -194,11 +194,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         val wantLandscape = manual ?: orientation.landscape
+        val currentlyLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         landscape.value = wantLandscape
-        requestedOrientation = if (wantLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        // 关闭重力感应旋转（或手动锁定方向）时不再使用 SCREEN_ORIENTATION_SENSOR_*，
+        // 避免传感器继续触发 180° 翻转或无视方向锁定：方向已一致时直接 LOCKED，切换时锁死为纯横/竖屏。
+        requestedOrientation = when {
+            wantLandscape == currentlyLandscape -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            wantLandscape -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
 
