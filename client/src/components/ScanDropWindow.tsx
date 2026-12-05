@@ -84,10 +84,383 @@ function QrSvg({ text, size = 180 }: { text: string; size?: number }) {
   );
 }
 
+/**
+ * 内嵌在主窗口「文件快传」页中的完整文件传输面板：
+ * 支持直接拖拽/选择文件、发送文字与剪贴板、扫码房间二维码和查看/打开历史记录，无需打开独立悬浮窗。
+ */
+export function EmbeddedDropPanel() {
+  const t = useT();
+  const [snap, setSnap] = useState<ScanDropSnapshot | null>(null);
+  const [pairQrKind, setPairQrKind] = useState<"room" | "server">("room");
+  const [textDraft, setTextDraft] = useState("");
+  const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | undefined>(undefined);
+
+  const showToast = (msg: string, ms = 2400) => {
+    window.clearTimeout(toastTimerRef.current);
+    setBusyMsg(msg);
+    toastTimerRef.current = window.setTimeout(() => setBusyMsg(null), ms);
+  };
+
+  useEffect(() => {
+    const rtc = new ScanDropRtcBridge();
+    void rtc.start();
+    void invoke("scandrop_ensure_room").catch(() => {});
+    void invoke<ScanDropSnapshot>("scandrop_state").then((s) => {
+      setSnap(s);
+      rtc.reconcile(s);
+    });
+    const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
+      setSnap(ev.payload);
+      rtc.reconcile(ev.payload);
+    });
+    return () => {
+      window.clearTimeout(toastTimerRef.current);
+      rtc.dispose();
+      void unlistenState.then((fn) => fn());
+    };
+  }, []);
+
+  if (!snap) {
+    return <div className="muted small">{t("sd.loading")}</div>;
+  }
+
+  const hasScanDrop = snap.peerCount > 0;
+  const hasRemote = (snap.remotePeerCount ?? 0) > 0;
+  const paired = hasScanDrop || hasRemote;
+
+  const sendFilesList = async (files: File[]) => {
+    if (files.length === 0) return;
+    if (!paired) {
+      showToast(t("sd.toastNoPeer"), 3000);
+      return;
+    }
+    showToast(t("sd.toastSending", { count: files.length }), 4000);
+    let ok = 0;
+    for (const f of files) {
+      try {
+        const buf = await f.arrayBuffer();
+        await invoke("scandrop_send_blob", buf, {
+          headers: {
+            "x-file-name": encodeURIComponent(f.name),
+            "x-file-mime": f.type || "application/octet-stream",
+          },
+        });
+        ok += 1;
+      } catch (e) {
+        showToast(t("sd.toastSendFail", { err: String(e) }), 3000);
+        break;
+      }
+    }
+    if (ok > 0) showToast(t("sd.toastSentFiles", { count: ok }));
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const sendText = async () => {
+    const trimmed = textDraft.trim();
+    if (!trimmed) return;
+    try {
+      await invoke("scandrop_send_text", { text: trimmed });
+      setTextDraft("");
+      showToast(t("sd.toastSentText"));
+    } catch (e) {
+      showToast(t("sd.toastSendFail", { err: String(e) }), 2800);
+    }
+  };
+
+  const sendClipboard = async () => {
+    try {
+      await invoke("scandrop_send_clipboard");
+      showToast(t("sd.toastSentClip"));
+    } catch (e) {
+      showToast(t("sd.toastSendFail", { err: String(e) }), 2800);
+    }
+  };
+
+  const copyRecord = async (id: number) => {
+    try {
+      await invoke("scandrop_copy_record", { id });
+      showToast(t("sd.toastCopied"), 1500);
+    } catch (e) {
+      showToast(String(e), 2400);
+    }
+  };
+
+  let serverShareUri = "";
+  if (snap.scandropUrl) {
+    try {
+      serverShareUri = formatScanDropServerInvite(snap.scandropUrl);
+    } catch {
+      serverShareUri = "";
+    }
+  }
+  const activeQrUri = pairQrKind === "server" && serverShareUri ? serverShareUri : snap.qrUrl;
+
+  return (
+    <div className="dp-grid">
+      {/* 左侧主传输区：支持直接 HTML5 拖拽或点击选择文件、发文字、发剪贴板 */}
+      <div className="dp-main">
+        {hasRemote && !hasScanDrop && (
+          <div className="sd-banner ok">
+            <span>{t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })}</span>
+          </div>
+        )}
+        {!paired && (
+          <div className="sd-banner info">
+            <span>{t("sd.noPeerBanner")}</span>
+          </div>
+        )}
+
+        <div
+          className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
+          role="button"
+          tabIndex={0}
+          onClick={() => fileInputRef.current?.click()}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && fileInputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            if (!dragActive) setDragActive(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDragActive(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const list = Array.from(e.dataTransfer.files || []);
+            void sendFilesList(list);
+          }}
+        >
+          <div className="sd-dropzone-icon">
+            <IconDrop size={22} />
+          </div>
+          <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
+          <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
+          />
+        </div>
+
+        <div className="sd-text-row">
+          <input
+            className="sp-input"
+            value={textDraft}
+            onChange={(e) => setTextDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && paired) void sendText();
+            }}
+            placeholder={t("sd.textPlaceholder")}
+            disabled={!paired}
+          />
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={!paired || !textDraft.trim()}
+            onClick={() => void sendText()}
+          >
+            {t("sd.send")}
+          </button>
+        </div>
+
+        <div className="sd-card sd-clip">
+          <div className="sd-clip-top">
+            <div className="sd-clip-preview ellipsis" title={snap.clipPreview.summary}>
+              <span className="muted">{t("sd.clipboard")}：</span>
+              <span>{snap.clipPreview.summary}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 24, height: 24 }}
+              onClick={() => void invoke("scandrop_refresh_clipboard")}
+              title={t("sd.clipRefresh")}
+            >
+              <IconRefresh size={13} />
+            </button>
+          </div>
+          <div className="sd-clip-bottom">
+            <label className="wd-check small">
+              <input
+                type="checkbox"
+                checked={snap.autoSendOnJoin}
+                onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
+              />
+              <span className="muted">{t("sd.autoSendClip")}</span>
+            </label>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={snap.clipPreview.kind === "none" || !paired}
+              onClick={() => void sendClipboard()}
+            >
+              {t("sd.sendClip")}
+            </button>
+          </div>
+        </div>
+
+        {busyMsg && <div className="sd-toast">{busyMsg}</div>}
+
+        {snap.records.length > 0 && (
+          <div className="sd-records">
+            <div className="sd-records-head">
+              <span className="muted small">{t("sd.recent", { count: snap.records.length })}</span>
+              <button
+                type="button"
+                className="text-btn sd-clear-btn"
+                onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
+              >
+                {t("sd.clearRecords")}
+              </button>
+            </div>
+            {snap.records.map((rec) => (
+              <div key={rec.id} className={`sd-rec ${rec.dangerous ? "danger" : ""}`}>
+                <div className="sd-rec-top">
+                  <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
+                    {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
+                  </span>
+                  <span className="sd-rec-title ellipsis">{rec.title}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 20, height: 20 }}
+                    title={t("sd.removeRecord")}
+                    onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
+                  >
+                    <IconClose size={11} />
+                  </button>
+                </div>
+                <div className="sd-rec-preview">{rec.preview}</div>
+                <div className="sd-rec-actions">
+                  {rec.url && (
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => void invoke("scandrop_open_url", { url: rec.url })}
+                    >
+                      <IconExternal size={11} />
+                      <span>{t("sd.openUrl")}</span>
+                    </button>
+                  )}
+                  {rec.path && !rec.dangerous && (
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => void invoke("scandrop_open_file", { path: rec.path })}
+                    >
+                      <span>{t("sd.openFile")}</span>
+                    </button>
+                  )}
+                  {rec.path && (
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
+                    >
+                      <span>{t("sd.openFolder")}</span>
+                    </button>
+                  )}
+                  {!rec.dangerous && (
+                    <button type="button" className="chip-btn" onClick={() => void copyRecord(rec.id)}>
+                      <IconCopy size={11} />
+                      <span>{t("sd.copy")}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 右侧扫码配对区 */}
+      <div className="dp-qr-col">
+        {snap.configured ? (
+          <div className="sd-pair">
+            <div className="muted small center">{t("sd.pairHint")}</div>
+            {serverShareUri && (
+              <div className="segmented sd-qr-switch">
+                <button
+                  type="button"
+                  className={pairQrKind === "room" ? "active" : ""}
+                  onClick={() => setPairQrKind("room")}
+                >
+                  {t("sd.qrRoom")}
+                </button>
+                <button
+                  type="button"
+                  className={pairQrKind === "server" ? "active" : ""}
+                  onClick={() => setPairQrKind("server")}
+                >
+                  {t("sd.qrServer")}
+                </button>
+              </div>
+            )}
+            <div className="sd-qr-wrap">
+              <QrSvg text={activeQrUri} size={170} />
+            </div>
+            <div className="sd-room-meta small muted">
+              {pairQrKind === "room" ? (
+                <>
+                  <span>{t("sd.roomId")}</span>
+                  <code className="am-code">{snap.roomId}</code>
+                </>
+              ) : (
+                <span>{t("sd.serverQrHint")}</span>
+              )}
+            </div>
+            <div className="sd-pair-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  if (!activeQrUri) return;
+                  void navigator.clipboard.writeText(activeQrUri).then(() => {
+                    setCopiedLink(true);
+                    window.setTimeout(() => setCopiedLink(false), 1600);
+                  });
+                }}
+              >
+                {copiedLink ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                <span>{copiedLink ? t("sd.copiedLink") : t("sd.copyLink")}</span>
+              </button>
+              {pairQrKind === "room" && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => void invoke("scandrop_refresh")}
+                >
+                  <IconRefresh size={13} />
+                  <span>{t("sd.newRoom")}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="sd-empty-pair">
+            <IconQr size={28} className="muted" />
+            <p className="muted small">{t("sd.pairUnconfigured")}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ScanDropWindow() {
   const t = useT();
   const [snap, setSnap] = useState<ScanDropSnapshot | null>(null);
   const [tab, setTab] = useState<ViewTab>("transfer");
+  const [compactBall, setCompactBall] = useState(false);
   const tabRef = useRef<ViewTab>("transfer");
   tabRef.current = tab;
   const prevPeersRef = useRef(0);
@@ -198,6 +571,15 @@ export function ScanDropWindow() {
   if (!snap) {
     return <div className="sd-shell sd-loading">{t("sd.loading")}</div>;
   }
+
+  const toggleBallMode = async (nextCompact: boolean) => {
+    setCompactBall(nextCompact);
+    try {
+      await invoke("scandrop_set_compact", { compact: nextCompact });
+    } catch {
+      // ignore
+    }
+  };
 
   const closeWindow = () => {
     void getCurrentWebviewWindow().close();
@@ -328,6 +710,27 @@ export function ScanDropWindow() {
   }
   const activeQrUri = pairQrKind === "server" && serverShareUri ? serverShareUri : snap.qrUrl;
 
+  if (compactBall) {
+    return (
+      <div
+        className={`sd-ball-shell ${dragActive ? "dragging" : ""}`}
+        data-tauri-drag-region="deep"
+        title={headerStatus}
+        onDoubleClick={() => void toggleBallMode(false)}
+      >
+        <button
+          type="button"
+          className="sd-ball-btn"
+          title={headerStatus}
+          onClick={() => void toggleBallMode(false)}
+        >
+          <span className={`sd-dot sd-ball-dot ${dotKind}`} />
+          <IconDrop size={22} />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className={`sd-shell ${dragActive ? "dragging" : ""}`}>
       {/* 顶部拖拽标题栏 */}
@@ -337,6 +740,15 @@ export function ScanDropWindow() {
           <span className="sd-status-text">{headerStatus}</span>
         </div>
         <div className="sd-header-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => void toggleBallMode(true)}
+            title={t("sd.collapseBall")}
+            aria-label={t("sd.collapseBall")}
+          >
+            <IconDrop size={14} />
+          </button>
           <button
             type="button"
             className={`icon-btn ${tab === "settings" ? "on" : ""}`}

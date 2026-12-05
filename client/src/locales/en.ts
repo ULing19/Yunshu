@@ -722,6 +722,10 @@ const en: Record<MsgKey, Msg> = {
   "nav.viewAllDevices": "All devices ({count})",
   "nav.openDropFloat": "Launch floating window",
   "nav.dropFloatDesc": "Always-on-top drop window for dragging files, images, and clipboard across devices",
+  "sd.collapseBall": "Collapse to floating ball (auto-hides in fullscreen/games)",
+  "drop.inlineTitle": "Drop files, images, or send text right here",
+  "drop.inlineSettings": "Quick Drop & floating window settings",
+  "drop.floatWindowMode": "Desktop floating ball / window (auto-hides in fullscreen & games)",
 };
 
 export default en;

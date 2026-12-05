@@ -1433,41 +1433,45 @@ kbd {
   margin-top: 22px;
 }
 
-/* ───────── 新建连接标签 ───────── */
+/* ───────── 新建连接标签（整页自然工作台，无厚重嵌套卡片，高空间利用率） ───────── */
 .newtab {
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   display: flex;
-  padding: 36px 28px;
+  padding: 26px 34px 36px;
 }
 .nt-wrap {
   position: relative;
-  width: min(520px, 100%);
-  margin: auto;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 28px;
 }
-/* 宽屏桌面工作台：左连接卡片 + 右设备矩阵，充分利用桌面视口 */
+/* 宽屏桌面工作台：左连接区 + 右本机状态与设备矩阵，整页通透排布 */
 @media (min-width: 920px) {
   .nt-wrap.split {
-    width: min(1040px, 100%);
+    width: 100%;
+    max-width: 1280px;
     display: grid;
-    grid-template-columns: minmax(410px, 450px) minmax(0, 1fr);
-    gap: 28px;
+    grid-template-columns: minmax(380px, 440px) minmax(0, 1fr);
+    gap: 36px;
     align-items: start;
   }
   .nt-wrap.split .nt-card {
     position: sticky;
     top: 0;
+    padding-right: 32px;
+    border-right: 1px solid var(--line);
   }
   .nt-wrap.split .nt-devices-panel.is-empty {
-    min-height: 360px;
+    min-height: 280px;
   }
 }
-/* 卡片后面的两团光：透过毛玻璃隐约看得到 */
+/* 极淡的环境光，不抢内容主体 */
 .nt-wrap::before,
 .nt-wrap::after {
   content: "";
@@ -1478,16 +1482,16 @@ kbd {
 .nt-wrap::before {
   width: 420px;
   height: 420px;
-  left: -130px;
-  top: -90px;
-  background: radial-gradient(circle, rgba(123, 92, 255, 0.36), transparent 66%);
+  left: -140px;
+  top: -120px;
+  background: radial-gradient(circle, rgba(123, 92, 255, 0.2), transparent 68%);
 }
 .nt-wrap::after {
-  width: 400px;
-  height: 400px;
+  width: 380px;
+  height: 380px;
   right: -120px;
-  bottom: -60px;
-  background: radial-gradient(circle, rgba(18, 211, 238, 0.22), transparent 66%);
+  bottom: -80px;
+  background: radial-gradient(circle, rgba(18, 211, 238, 0.14), transparent 68%);
 }
 .nt-wrap > * {
   position: relative;
@@ -1496,17 +1500,12 @@ kbd {
 .nt-card {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 28px 30px 26px;
-  border-radius: 24px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.088), rgba(255, 255, 255, 0.032) 48%, rgba(255, 255, 255, 0.018));
-  border: 1px solid var(--edge-2);
-  -webkit-backdrop-filter: blur(32px) saturate(155%);
-  backdrop-filter: blur(32px) saturate(155%);
-  box-shadow:
-    0 32px 72px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.13);
-  animation: nt-rise 0.42s var(--ease-out) both;
+  gap: 18px;
+  padding: 4px 0 12px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  animation: nt-rise 0.34s var(--ease-out) both;
 }
 .nt-head {
   display: flex;
@@ -1672,23 +1671,18 @@ kbd {
   margin-top: 2px;
 }
 
-/* 我的设备 */
+/* 我的设备（整页通透排布，不加多余外层大卡片） */
 .nt-devices {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 .nt-devices-panel {
-  padding: 24px 24px 22px;
-  border-radius: 24px;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.018));
-  border: 1px solid var(--edge);
-  -webkit-backdrop-filter: blur(26px) saturate(145%);
-  backdrop-filter: blur(26px) saturate(145%);
-  box-shadow:
-    0 24px 56px rgba(0, 0, 0, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  animation: nt-rise 0.46s var(--ease-out) 0.05s both;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  animation: nt-rise 0.36s var(--ease-out) 0.04s both;
 }
 .nt-devices-panel.is-empty {
   justify-content: flex-start;
@@ -3099,11 +3093,11 @@ input[type="range"]::-webkit-slider-thumb {
   animation: page-enter 0.22s var(--ease-out);
 }
 .ws-page-inner {
-  width: min(860px, 100%);
+  width: min(1140px, 100%);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 .ws-page-head {
   display: flex;
@@ -3562,27 +3556,23 @@ input[type="range"]::-webkit-slider-thumb {
   padding: 4px 10px;
 }
 
-/* ───────── 主页右侧：本机被控状态卡 + 我的设备 ───────── */
+/* ───────── 主页右侧：本机被控状态条 + 我的设备（去卡片化，整页自然衔接） ───────── */
 .nt-side {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
   min-width: 0;
 }
 .nt-host-card {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 18px 20px;
-  border-radius: 22px;
-  background: linear-gradient(155deg, rgba(123, 92, 255, 0.11), rgba(76, 125, 255, 0.045) 55%, rgba(255, 255, 255, 0.02));
-  border: 1px solid rgba(124, 149, 255, 0.22);
-  -webkit-backdrop-filter: blur(26px) saturate(150%);
-  backdrop-filter: blur(26px) saturate(150%);
-  box-shadow:
-    0 20px 48px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.11);
-  animation: nt-rise 0.42s var(--ease-out) 0.02s both;
+  padding: 4px 0 22px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  box-shadow: none;
+  animation: nt-rise 0.34s var(--ease-out) 0.02s both;
 }
 .nt-host-head {
   display: flex;
@@ -3670,6 +3660,73 @@ input[type="range"]::-webkit-slider-thumb {
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
+}
+
+/* 内嵌文件快传页双栏布局（左拖放+发送+记录，右扫码房间） */
+.dp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 24px;
+  align-items: start;
+}
+@media (max-width: 840px) {
+  .dp-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.dp-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.dp-dropzone {
+  padding: 28px 16px;
+}
+.dp-qr-col {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--glass-1);
+  border: 1px solid var(--line-2);
+}
+
+/* 独立文件传输悬浮球（紧凑态，全屏/游戏自动隐藏，点击展开完整浮窗） */
+.sd-ball-shell {
+  width: 100vw;
+  height: 100vh;
+  display: grid;
+  place-items: center;
+  background: #090b12;
+  user-select: none;
+}
+.sd-ball-shell.dragging .sd-ball-btn {
+  border-color: var(--brand-3);
+  box-shadow: 0 0 0 3px rgba(18, 211, 238, 0.35);
+}
+.sd-ball-btn {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: var(--brand);
+  border: 1.5px solid rgba(255, 255, 255, 0.32);
+  box-shadow: 0 8px 22px rgba(76, 125, 255, 0.42);
+  transition: transform 0.15s, filter 0.15s;
+}
+.sd-ball-btn:hover {
+  filter: brightness(1.1);
+  transform: scale(1.04);
+}
+.sd-ball-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #090b12;
 }
 
 /* ───────── 独立文件快传（ScanDrop）悬浮窗 ───────── */

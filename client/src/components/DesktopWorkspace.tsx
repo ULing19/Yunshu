@@ -2,7 +2,7 @@
 // - 常用功能：远程控制（直连+本机卡片+最近设备）、我的设备（全量矩阵+搜索管理）、文件快传（独立快传配置与浮窗唤起）、本机被控（控制码/配对/安全）
 // - 配置与进阶：常规设置（语言/启动/更新/运行控制）、专业设置（多节点服务器/WebDAV 云同步/配置分享）
 // 新手默认停留在「远程控制」即可一键开用；高手点击「专业设置」即可精细掌控所有底层项。
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { openSession } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
@@ -21,6 +21,7 @@ import {
   UpdateSettingsTab,
 } from "./AppMenu";
 import { ConnectView, MyDevices } from "./ConnectView";
+import { EmbeddedDropPanel } from "./ScanDropWindow";
 import {
   IconBolt,
   IconDrop,
@@ -250,24 +251,41 @@ function DevicesPage() {
 
 function DropPage() {
   const t = useT();
+  const [showSettings, setShowSettings] = useState(false);
   return (
     <PageShell
       title={t("nav.drop")}
       subtitle={t("nav.dropSub")}
       actions={
-        api.scandrop ? (
+        <>
           <button
             type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+            className={`btn btn-sm ${showSettings ? "btn-primary" : ""}`}
+            onClick={() => setShowSettings((v) => !v)}
           >
-            <IconDrop size={14} />
-            <span>{t("nav.openDropFloat")}</span>
+            <IconSettings size={14} />
+            <span>{t("drop.inlineSettings")}</span>
           </button>
-        ) : undefined
+          {api.scandrop && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+            >
+              <IconDrop size={14} />
+              <span>{t("nav.openDropFloat")}</span>
+            </button>
+          )}
+        </>
       }
     >
-      <DropSettingsTab />
+      <EmbeddedDropPanel />
+      {showSettings && (
+        <section className="st-section" style={{ marginTop: 6 }}>
+          <div className="st-section-title">{t("drop.inlineSettings")}</div>
+          <DropSettingsTab />
+        </section>
+      )}
     </PageShell>
   );
 }

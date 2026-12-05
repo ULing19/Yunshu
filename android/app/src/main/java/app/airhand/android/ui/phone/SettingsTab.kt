@@ -141,6 +141,7 @@ import app.airhand.android.core.TransferHistory
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
 import app.airhand.android.data.ShareConfig
 import app.airhand.android.data.TouchMode
@@ -331,13 +332,42 @@ fun SettingsTab(
                     ) { v ->
                         app.updateSettings { it.copy(floatingHandleAutoHide = v) }
                     }
+                    SliderSetting(
+                        icon = Icons.Outlined.Tune,
+                        title = stringResource(R.string.floating_handle_opacity),
+                        desc = stringResource(R.string.floating_handle_opacity_desc),
+                        value = s.floatingHandleOpacity,
+                        min = Settings.FLOAT_OPACITY_MIN,
+                        max = Settings.FLOAT_OPACITY_MAX,
+                        step = Settings.FLOAT_OPACITY_STEP,
+                    ) { v ->
+                        app.updateSettings { it.copy(floatingHandleOpacity = v) }
+                    }
+                    Item(
+                        Icons.Outlined.Smartphone,
+                        stringResource(R.string.session_menu_style),
+                        stringResource(
+                            if (s.sessionMenuStyle == SessionMenuStyle.FLOATING) R.string.session_menu_style_floating
+                            else R.string.session_menu_style_sheet,
+                        ),
+                    ) { dialog = "menuStyle" }
                     Toggle(
                         Icons.Outlined.PictureInPictureAlt,
-                        stringResource(R.string.tablet_auto_pip),
-                        stringResource(R.string.tablet_auto_pip_desc),
+                        stringResource(R.string.auto_pip_all),
+                        stringResource(R.string.auto_pip_all_desc),
                         s.tabletAutoPip,
                     ) { v ->
                         app.updateSettings { it.copy(tabletAutoPip = v) }
+                    }
+                    if (s.tabletAutoPip) {
+                        Toggle(
+                            Icons.Outlined.ScreenRotation,
+                            stringResource(R.string.pip_force_landscape),
+                            stringResource(R.string.pip_force_landscape_desc),
+                            s.pipForceLandscape,
+                        ) { v ->
+                            app.updateSettings { it.copy(pipForceLandscape = v) }
+                        }
                     }
                     SectionTitle(stringResource(R.string.cat_audio))
                     Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
@@ -1130,6 +1160,24 @@ fun SettingsTab(
             onConfirm = {
                 dialog = null
                 app.forgetPaired()
+            },
+        )
+        "menuStyle" -> ChoiceDialog(
+            title = stringResource(R.string.session_menu_style),
+            options = SessionMenuStyle.entries,
+            selected = s.sessionMenuStyle,
+            label = { m ->
+                Text(
+                    stringResource(
+                        if (m == SessionMenuStyle.FLOATING) R.string.session_menu_style_floating
+                        else R.string.session_menu_style_sheet,
+                    ),
+                )
+            },
+            onDismiss = { dialog = null },
+            onSelect = { m ->
+                dialog = null
+                app.updateSettings { it.copy(sessionMenuStyle = m) }
             },
         )
         "preset" -> ChoiceDialog(

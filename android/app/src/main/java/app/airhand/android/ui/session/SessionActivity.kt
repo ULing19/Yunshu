@@ -218,15 +218,11 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
     }
 
-    /** 是否为平板形态（smallestScreenWidthDp >= 600dp 且非 TV） */
-    private fun isTabletDevice(): Boolean =
-        !AirhandApp.isTv(this) && resources.configuration.smallestScreenWidthDp >= 600
-
-    /** 当前是否允许自动进入系统 PiP 小窗 */
+    /** 当前是否允许自动进入系统 PiP 小窗（手机和平板均支持，按设置开关决定） */
     private fun canAutoEnterPip(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         if (exitingExplicitly || isFinishing || isDestroyed) return false
-        if (!isTabletDevice()) return false
+        if (AirhandApp.isTv(this)) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode && !isInPictureInPictureMode) {
             return false
         }
@@ -236,7 +232,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         return s.phase.value == RemoteSession.Phase.Live && s.frameReady.value
     }
 
-    /** 计算合法的 PiP 宽高比（Android 强制要求在 1:2.39 ~ 2.39:1 之间，超出将抛出 IllegalArgumentException） */
+    /** 计算合法的 PiP 宽高比（若开启强制横屏小窗则确保宽 > 高，同时满足 Android 1:2.39 ~ 2.39:1 要求） */
     private fun clampedPipAspectRatio(): Rational {
         val s = session
         val (rawW, rawH) = if (s != null) {
@@ -244,8 +240,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         } else {
             16 to 9
         }
-        val w = rawW.coerceAtLeast(1)
-        val h = rawH.coerceAtLeast(1)
+        var w = rawW.coerceAtLeast(1)
+        var h = rawH.coerceAtLeast(1)
+        if (app.settings.value.pipForceLandscape && w < h) {
+            // 强制横屏小窗（至少 16:9 宽屏比例）
+            w = 16
+            h = 9
+        }
         val ratio = w.toFloat() / h.toFloat()
         val clamped = ratio.coerceIn(100f / 239f, 239f / 100f)
         val scaledW = (clamped * 1000f).roundToInt().coerceIn(419, 2389)

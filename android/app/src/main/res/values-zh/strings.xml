@@ -917,5 +917,14 @@
     <string name="drop_sending_failed">发送失败，请确认连接状态</string>
     <string name="drop_scandrop_not_connected">尚未接入 ScanDrop 房间，可直接扫码加入或一键唤起电脑浮窗</string>
     <string name="drop_scandrop_open_pc">唤起电脑快传浮窗</string>
+    <string name="floating_handle_opacity">悬浮球透明度</string>
+    <string name="floating_handle_opacity_desc">调节远控悬浮球与贴边耳标的不透明度</string>
+    <string name="session_menu_style">远控菜单展开风格</string>
+    <string name="session_menu_style_sheet">底部抽屉（经典）</string>
+    <string name="session_menu_style_floating">悬浮卡片（可上下滚动）</string>
+    <string name="pip_force_landscape">小窗强制横屏比例</string>
+    <string name="pip_force_landscape_desc">切回桌面自动变小窗时始终保持 16:9 横屏比例</string>
+    <string name="auto_pip_all">切回桌面自动小窗（画中画）</string>
+    <string name="auto_pip_all_desc">远程控制期间返回桌面或切换应用时，自动缩小为悬浮小窗继续看画面</string>
 </resources>
 

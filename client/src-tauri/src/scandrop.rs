@@ -397,7 +397,9 @@ fn emit_snapshot() {
         return;
     };
     let snap = current_snapshot();
+    // 同时推送给主控制台（内嵌文件传输页）与独立悬浮窗
     let _ = app.emit_to(WINDOW_LABEL, "scandrop://state", &snap);
+    let _ = app.emit_to("main", "scandrop://state", &snap);
 }
 
 pub fn notify_records_changed() {
@@ -666,6 +668,141 @@ pub fn current_snapshot() -> ScanDropSnapshot {
     }
 }
 
+/// 确保后端已启动 ScanDrop 房间（供主窗口内嵌的「文件快传」页使用，无需打开独立悬浮窗）
+pub fn ensure_room_active() {
+    let needs_start = {
+        let mut guard = active_room().lock().unwrap();
+        if let Some(r) = guard.as_mut() {
+            r.last_activity = Instant::now();
+            false
+        } else {
+            true
+        }
+    };
+    if needs_start {
+        start_or_refresh_room();
+    } else {
+        emit_snapshot();
+        spawn_clipboard_preview_refresh();
+    }
+}
+
+/// 在全屏/游戏窗口前台运行时智能隐藏悬浮球/悬浮窗，退出全屏后自动恢复
+#[cfg(windows)]
+fn is_foreground_fullscreen() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
+        GetWindowThreadProcessId,
+    };
+
+    unsafe {
+        if let Ok(state) = SHQueryUserNotificationState() {
+            if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY {
+                return true;
+            }
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg == GetDesktopWindow() || fg == GetShellWindow() {
+            return false;
+        }
+        // 不把本程序自身窗口当成全屏游戏
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == std::process::id() {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(fg, &mut cls) as usize;
+        if len > 0 {
+            let name = String::from_utf16_lossy(&cls[..len]);
+            if matches!(name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                return false;
+            }
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(fg, &mut rect).is_err() {
+            return false;
+        }
+        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return false;
+        }
+        let m = info.rcMonitor;
+        rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
+    }
+}
+
+#[cfg(not(windows))]
+fn is_foreground_fullscreen() -> bool {
+    false
+}
+
+static FULLSCREEN_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct FullscreenWatcherGuard;
+impl Drop for FullscreenWatcherGuard {
+    fn drop(&mut self) {
+        FULLSCREEN_WATCHER_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+/// 轮询前台全屏/游戏状态：检测到其他应用全屏时自动隐藏独立快传浮窗，退出全屏后恢复显示
+fn spawn_fullscreen_watcher(app: AppHandle) {
+    if FULLSCREEN_WATCHER_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _guard = FullscreenWatcherGuard;
+        let mut hidden_for_fs = false;
+        loop {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let Some(win) = app.get_webview_window(WINDOW_LABEL) else {
+                return;
+            };
+            let fs = tokio::task::spawn_blocking(is_foreground_fullscreen)
+                .await
+                .unwrap_or(false);
+            if fs && !hidden_for_fs {
+                if win.is_visible().unwrap_or(false) {
+                    let _ = win.hide();
+                    hidden_for_fs = true;
+                }
+            } else if !fs && hidden_for_fs {
+                let _ = win.show();
+                hidden_for_fs = false;
+            }
+        }
+    });
+}
+
+/// 切换独立浮窗为「文件传输球」紧凑模式 / 完整展开模式
+pub fn set_window_compact(app: &AppHandle, compact: bool) -> Result<()> {
+    let Some(win) = app.get_webview_window(WINDOW_LABEL) else {
+        return Ok(());
+    };
+    if compact {
+        let _ = win.set_resizable(false);
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(56.0, 56.0)));
+        let _ = win.set_size(tauri::LogicalSize::new(62.0, 62.0));
+    } else {
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(320.0, 420.0)));
+        let _ = win.set_size(tauri::LogicalSize::new(376.0, 540.0));
+        let _ = win.set_resizable(true);
+    }
+    Ok(())
+}
+
 pub fn start_or_refresh_room() {
     let cfg = crate::config::drop_settings();
     let preview = ClipboardPreview {
@@ -837,7 +974,13 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
                 win.on_window_event(|ev| {
                     // 仅在窗口真正销毁时清理房间与临时数据目录，绝不在事件回调里递归调用 destroy()
                     if matches!(ev, tauri::WindowEvent::Destroyed) {
-                        cleanup_room_state();
+                        // 主控制台还开着时保留房间供内嵌「文件快传」页继续使用；仅清理浮窗临时目录
+                        let main_open = app_handle()
+                            .and_then(|a| a.get_webview_window("main"))
+                            .is_some();
+                        if !main_open {
+                            cleanup_room_state();
+                        }
                         let dirs = std::mem::take(&mut *webview_dirs().lock().unwrap());
                         for d in dirs {
                             crate::ephemeral::remove_in_background(d);
@@ -845,6 +988,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
                     }
                 });
                 spawn_idle_watcher(app.clone());
+                spawn_fullscreen_watcher(app.clone());
             }
             Err(e) => {
                 warn!("can't open ScanDrop window: {e:#}");
@@ -1626,7 +1770,11 @@ fn handle_ws_text(
         }
         "rtc-offer" | "rtc-answer" | "rtc-ice" | "rtc-bye" | "rtc-reprobe" => {
             if let Some(app) = app_handle() {
-                let _ = app.emit_to(WINDOW_LABEL, "scandrop://rtc-signal", &val);
+                if app.get_webview_window(WINDOW_LABEL).is_some() {
+                    let _ = app.emit_to(WINDOW_LABEL, "scandrop://rtc-signal", &val);
+                } else {
+                    let _ = app.emit_to("main", "scandrop://rtc-signal", &val);
+                }
             }
         }
         _ => {

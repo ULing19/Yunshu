@@ -160,6 +160,7 @@ import app.airhand.android.core.SystemAction
 import app.airhand.android.core.TransferHistory
 import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
+import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.UnlockMethod
@@ -529,6 +530,7 @@ private fun PhoneSessionControls(
             MenuHandle(
                 bottomInset = imeBottom + keysBar + navBar,
                 autoHide = settings.floatingHandleAutoHide,
+                opacityPct = settings.floatingHandleOpacity,
                 menuOpen = menu,
                 audioOn = audioOn,
                 showTransferQuick = settings.transferFloatMenu,
@@ -571,143 +573,183 @@ private fun PhoneSessionControls(
         }
     }
 
-    if (menu) {
-        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { menu = false },
-            sheetState = sheet,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            scrimColor = Color.Black.copy(alpha = 0.56f),
-            dragHandle = {
-                BottomSheetDefaults.DragHandle(
-                    width = 38.dp,
-                    height = 4.dp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                )
+    @Composable
+    fun SessionMenuBody() {
+        val menuScroll = rememberScrollState()
+        BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
+        LaunchedEffect(page) { menuScroll.scrollTo(0) }
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                val forward = targetState != Page.MAIN
+                val enterSlide = slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) {
+                    if (forward) it / 8 else -it / 8
+                }
+                val exitSlide = slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) {
+                    if (forward) -it / 10 else it / 10
+                }
+                (enterSlide + fadeIn(tween(200))).togetherWith(exitSlide + fadeOut(tween(140)))
             },
-        ) {
-            val menuScroll = rememberScrollState()
-            BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
-            LaunchedEffect(page) { menuScroll.scrollTo(0) }
-            AnimatedContent(
-                targetState = page,
-                transitionSpec = {
-                    val forward = targetState != Page.MAIN
-                    val enterSlide = slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) {
-                        if (forward) it / 8 else -it / 8
-                    }
-                    val exitSlide = slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) {
-                        if (forward) -it / 10 else it / 10
-                    }
-                    (enterSlide + fadeIn(tween(200))).togetherWith(exitSlide + fadeOut(tween(140)))
-                },
-                label = "sessionSheetPage",
-            ) { activePage ->
-                Column(
-                    Modifier
-                        .verticalScroll(menuScroll)
-                        .padding(bottom = 20.dp),
-                ) {
-                    when (activePage) {
-                        Page.MAIN -> MainMenu(
-                            session, name, landscape, gameOn,
-                            onRotate = {
-                                menu = false
-                                onRotate()
-                            },
-                            onKeyboard = {
-                                menu = false
-                                keyboardAutoOpened = false
-                                keyboardOpen.value = true
-                            },
-                            onPage = { page = it },
+            label = "sessionSheetPage",
+        ) { activePage ->
+            Column(
+                Modifier
+                    .verticalScroll(menuScroll)
+                    .padding(bottom = 20.dp),
+            ) {
+                when (activePage) {
+                    Page.MAIN -> MainMenu(
+                        session, name, landscape, gameOn,
+                        onRotate = {
+                            menu = false
+                            onRotate()
+                        },
+                        onKeyboard = {
+                            menu = false
+                            keyboardAutoOpened = false
+                            keyboardOpen.value = true
+                        },
+                        onPage = { page = it },
+                        onClose = { menu = false },
+                        onDisconnect = {
+                            menu = false
+                            confirmExit = true
+                        },
+                    )
+                    Page.DISPLAY_AUDIO -> SubPage(stringResource(R.string.cat_display_audio), { page = Page.MAIN }) {
+                        VideoCategoryPage(
+                            session = session,
+                            view = view,
+                            os = os,
+                            settings = settings,
+                            onUpdate = { update -> app.updateSettings(update) },
                             onClose = { menu = false },
-                            onDisconnect = {
+                        )
+                        MenuSection(stringResource(R.string.cat_audio))
+                        AudioCategoryPage(session)
+                    }
+                    Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
+                        MouseTouchCategoryPage(
+                            session = session,
+                            os = os,
+                            mode = mode,
+                            settings = settings,
+                            onMode = { mode = it },
+                            onUpdate = { update -> app.updateSettings(update) },
+                            onPinScreen = {
                                 menu = false
-                                confirmExit = true
+                                onPinScreen()
                             },
                         )
-                        Page.DISPLAY_AUDIO -> SubPage(stringResource(R.string.cat_display_audio), { page = Page.MAIN }) {
-                            VideoCategoryPage(
-                                session = session,
-                                view = view,
-                                os = os,
-                                settings = settings,
-                                onUpdate = { update -> app.updateSettings(update) },
-                                onClose = { menu = false },
-                            )
-                            MenuSection(stringResource(R.string.cat_audio))
-                            AudioCategoryPage(session)
-                        }
-                        Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
-                            MouseTouchCategoryPage(
-                                session = session,
-                                os = os,
-                                mode = mode,
-                                settings = settings,
-                                onMode = { mode = it },
-                                onUpdate = { update -> app.updateSettings(update) },
-                                onPinScreen = {
+                    }
+                    Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
+                        KeyboardCategoryPage(
+                            session = session,
+                            os = os,
+                            actions = actions,
+                            settings = settings,
+                            hasUnlockCred = hasUnlockCred,
+                            autoUnlock = savedDevice?.autoUnlock == true,
+                            onConfigureUnlock = {
+                                menu = false
+                                unlockDialog = true
+                            },
+                            onUpdate = { update -> app.updateSettings(update) },
+                            onSendCombo = { codes ->
+                                kb.chord(codes)
+                                menu = false
+                            },
+                            onSendAction = { a ->
+                                session.system(a)
+                                menu = false
+                            },
+                            onClose = { menu = false },
+                        )
+                    }
+                    Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
+                        if (os != OsKind.ANDROID && os != OsKind.IOS) {
+                            GamePage(
+                                session.code,
+                                onEdit = { l ->
                                     menu = false
-                                    onPinScreen()
-                                },
-                            )
-                        }
-                        Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
-                            KeyboardCategoryPage(
-                                session = session,
-                                os = os,
-                                actions = actions,
-                                settings = settings,
-                                hasUnlockCred = hasUnlockCred,
-                                autoUnlock = savedDevice?.autoUnlock == true,
-                                onConfigureUnlock = {
-                                    menu = false
-                                    unlockDialog = true
-                                },
-                                onUpdate = { update -> app.updateSettings(update) },
-                                onSendCombo = { codes ->
-                                    kb.chord(codes)
-                                    menu = false
-                                },
-                                onSendAction = { a ->
-                                    session.system(a)
-                                    menu = false
+                                    keyboardOpen.value = false
+                                    app.games.setDevice(session.code, on = true, layout = l.id)
+                                    editor = view.newEditor(l)
                                 },
                                 onClose = { menu = false },
                             )
-                        }
-                        Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
-                            if (os != OsKind.ANDROID && os != OsKind.IOS) {
-                                GamePage(
-                                    session.code,
-                                    onEdit = { l ->
-                                        menu = false
-                                        keyboardOpen.value = false
-                                        app.games.setDevice(session.code, on = true, layout = l.id)
-                                        editor = view.newEditor(l)
-                                    },
-                                    onClose = { menu = false },
-                                )
-                            } else {
-                                ToggleRow(
-                                    title = stringResource(R.string.nav_keys),
-                                    desc = stringResource(R.string.nav_keys_desc),
-                                    checked = settings.navKeys,
-                                ) { v -> app.updateSettings { it.copy(navKeys = v) } }
-                            }
-                        }
-                        Page.DROP -> SubPage(stringResource(R.string.cat_drop), { page = Page.MAIN }) {
-                            DropCategoryPage(session)
-                        }
-                        Page.HELP -> SubPage(stringResource(R.string.cat_help_info), { page = Page.MAIN }) {
-                            SessionInfoSection(session)
-                            MenuSection(stringResource(R.string.menu_help))
-                            GestureHelp(gm)
+                        } else {
+                            ToggleRow(
+                                title = stringResource(R.string.nav_keys),
+                                desc = stringResource(R.string.nav_keys_desc),
+                                checked = settings.navKeys,
+                            ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
                     }
+                    Page.DROP -> SubPage(stringResource(R.string.cat_drop), { page = Page.MAIN }) {
+                        DropCategoryPage(session)
+                    }
+                    Page.HELP -> SubPage(stringResource(R.string.cat_help_info), { page = Page.MAIN }) {
+                        SessionInfoSection(session)
+                        MenuSection(stringResource(R.string.menu_help))
+                        GestureHelp(gm)
+                    }
                 }
+            }
+        }
+    }
+
+    if (menu) {
+        if (settings.sessionMenuStyle == SessionMenuStyle.FLOATING) {
+            BackHandler {
+                if (page != Page.MAIN) page = Page.MAIN else menu = false
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                    ) { menu = false }
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.95f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    shadowElevation = 18.dp,
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .fillMaxWidth()
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                        ) {}
+                        .padding(top = 12.dp),
+                ) {
+                    SessionMenuBody()
+                }
+            }
+        } else {
+            val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { menu = false },
+                sheetState = sheet,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                scrimColor = Color.Black.copy(alpha = 0.56f),
+                dragHandle = {
+                    BottomSheetDefaults.DragHandle(
+                        width = 38.dp,
+                        height = 4.dp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    )
+                },
+            ) {
+                SessionMenuBody()
             }
         }
     }
@@ -907,6 +949,7 @@ private const val EXTEND_NOTICE = "extend"
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
     autoHide: Boolean,
+    opacityPct: Int,
     menuOpen: Boolean,
     audioOn: Boolean,
     showTransferQuick: Boolean,
@@ -970,11 +1013,12 @@ private fun MenuHandle(
         ),
         label = "menuHandleHeight",
     )
+    val baseOpacity = (opacityPct.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f)
     val handleAlpha by animateFloatAsState(
         targetValue = when {
             drag != null || quickBarOpen -> 1f
-            isDocked -> 0.58f
-            else -> 0.88f
+            isDocked -> (baseOpacity * 0.65f).coerceAtLeast(0.22f)
+            else -> baseOpacity
         },
         animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "menuHandleAlpha",
@@ -1849,6 +1893,46 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.auto_rotate_desc),
         checked = settings.autoRotate,
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
+    ToggleRow(
+        title = stringResource(R.string.auto_pip_all),
+        desc = stringResource(R.string.auto_pip_all_desc),
+        checked = settings.tabletAutoPip,
+    ) { v -> onUpdate { it.copy(tabletAutoPip = v) } }
+    if (settings.tabletAutoPip) {
+        ToggleRow(
+            title = stringResource(R.string.pip_force_landscape),
+            desc = stringResource(R.string.pip_force_landscape_desc),
+            checked = settings.pipForceLandscape,
+        ) { v -> onUpdate { it.copy(pipForceLandscape = v) } }
+    }
+    PercentSliderRow(
+        label = stringResource(R.string.floating_handle_opacity),
+        value = settings.floatingHandleOpacity,
+        min = Settings.FLOAT_OPACITY_MIN,
+        max = Settings.FLOAT_OPACITY_MAX,
+        step = Settings.FLOAT_OPACITY_STEP,
+    ) { v -> onUpdate { it.copy(floatingHandleOpacity = v) } }
+    Text(
+        stringResource(R.string.session_menu_style),
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 4.dp),
+    )
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SessionMenuStyle.entries.forEach { st ->
+            FilterChip(
+                selected = settings.sessionMenuStyle == st,
+                onClick = { onUpdate { it.copy(sessionMenuStyle = st) } },
+                label = {
+                    Text(
+                        stringResource(
+                            if (st == SessionMenuStyle.FLOATING) R.string.session_menu_style_floating
+                            else R.string.session_menu_style_sheet,
+                        ),
+                    )
+                },
+            )
+        }
+    }
     if (os == OsKind.WINDOWS) {
         ToggleRow(
             title = stringResource(R.string.adaptive_resolution),

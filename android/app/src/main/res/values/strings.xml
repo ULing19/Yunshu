@@ -924,5 +924,14 @@
     <string name="drop_sending_failed">Transfer failed, check connection</string>
     <string name="drop_scandrop_not_connected">Not in a ScanDrop room yet — scan a QR code or open Quick Drop on PC</string>
     <string name="drop_scandrop_open_pc">Open PC Quick Drop</string>
+    <string name="floating_handle_opacity">Floating ball opacity</string>
+    <string name="floating_handle_opacity_desc">Adjust opacity of the remote floating control ball and edge tab</string>
+    <string name="session_menu_style">Remote menu style</string>
+    <string name="session_menu_style_sheet">Bottom drawer (classic)</string>
+    <string name="session_menu_style_floating">Floating card (scrollable)</string>
+    <string name="pip_force_landscape">Force landscape PiP ratio</string>
+    <string name="pip_force_landscape_desc">Always use a 16:9 landscape aspect ratio when entering Picture-in-Picture</string>
+    <string name="auto_pip_all">Auto Picture-in-Picture on home</string>
+    <string name="auto_pip_all_desc">Automatically shrink remote screen into a floating PiP window when returning to home screen</string>
 </resources>
 

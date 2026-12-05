@@ -67,6 +67,15 @@ enum class WheelMode(val id: String) {
     }
 }
 
+/** 远控悬浮菜单展开风格：底部抽屉（默认）/ 可上下滚动的悬浮面板 */
+enum class SessionMenuStyle(val id: String) {
+    SHEET("sheet"), FLOATING("floating");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SHEET
+    }
+}
+
 /** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
 enum class UnlockMethod(val wire: String) {
     AUTO("auto"), PIN("pin"), PASSWORD("password");
@@ -176,8 +185,14 @@ data class Settings(
     val autoShowKeyboard: Boolean = true,
     /** 会话内右侧/左侧浮动菜单圆钮静止后自动贴边收起为半透明小条，避免遮挡画面和误触 */
     val floatingHandleAutoHide: Boolean = true,
-    /** 平板设备（最小宽度 >= 600dp）在远程画面切到后台时自动进入系统小窗（PiP） */
+    /** 远控悬浮球/悬浮条不透明度（百分比 25..100，默认 85） */
+    val floatingHandleOpacity: Int = 85,
+    /** 远控菜单展开风格：底部抽屉（SHEET）或可上下滚动的磨砂悬浮面板（FLOATING） */
+    val sessionMenuStyle: SessionMenuStyle = SessionMenuStyle.SHEET,
+    /** 远控时切回桌面自动进入小窗（PiP）模式（手机与平板均支持） */
     val tabletAutoPip: Boolean = true,
+    /** 远控切回桌面自动变小窗时强制保持横屏 16:9 比例 */
+    val pipForceLandscape: Boolean = true,
     /** WebDAV 云同步配置（本地保存，密码绝不上传） */
     val webdavUrl: String = "",
     val webdavUser: String = "",
@@ -249,7 +264,10 @@ data class Settings(
         .put("muteHostAudio", muteHostAudio)
         .put("autoShowKeyboard", autoShowKeyboard)
         .put("floatingHandleAutoHide", floatingHandleAutoHide)
+        .put("floatingHandleOpacity", floatingHandleOpacity)
+        .put("sessionMenuStyle", sessionMenuStyle.id)
         .put("tabletAutoPip", tabletAutoPip)
+        .put("pipForceLandscape", pipForceLandscape)
         .put("webdavUrl", webdavUrl)
         .put("webdavUser", webdavUser)
         .put("webdavPassword", webdavPassword)
@@ -273,6 +291,9 @@ data class Settings(
         const val TRACKPAD_SENS_MIN = 50
         const val TRACKPAD_SENS_MAX = 200
         const val TRACKPAD_SENS_STEP = 10
+        const val FLOAT_OPACITY_MIN = 25
+        const val FLOAT_OPACITY_MAX = 100
+        const val FLOAT_OPACITY_STEP = 5
 
         /** 存着的双指滑动速度认到多少（屏幕密度 5 的上限）；这台能设到多少见 Gestures.maxScrollPercent */
         const val TOUCH_SCROLL_MAX = 1000
@@ -337,7 +358,11 @@ data class Settings(
                 muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
                 floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
+                floatingHandleOpacity = o.optInt("floatingHandleOpacity", d.floatingHandleOpacity)
+                    .coerceIn(FLOAT_OPACITY_MIN, FLOAT_OPACITY_MAX),
+                sessionMenuStyle = SessionMenuStyle.of(o.optStringOrNull("sessionMenuStyle")),
                 tabletAutoPip = o.optBoolean("tabletAutoPip", d.tabletAutoPip),
+                pipForceLandscape = o.optBoolean("pipForceLandscape", d.pipForceLandscape),
                 webdavUrl = o.optString("webdavUrl", d.webdavUrl),
                 webdavUser = o.optString("webdavUser", d.webdavUser),
                 webdavPassword = o.optString("webdavPassword", d.webdavPassword),
@@ -435,7 +460,16 @@ data class SavedDevice(
     val autoUnlock: Boolean = false,
     /** 注入 PIN / 登录密码后若仍未解锁则自动按一次 Enter 提交（Windows Hello 数字 PIN 自动提交时会自动跳过） */
     val unlockAutoSubmit: Boolean = true,
-    /** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
+    /** 远控悬浮菜单展开风格：底部抽屉（默认）/ 可上下滚动的悬浮面板 */
+enum class SessionMenuStyle(val id: String) {
+    SHEET("sheet"), FLOATING("floating");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SHEET
+    }
+}
+
+/** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
     val unlockMethod: UnlockMethod = UnlockMethod.AUTO,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""

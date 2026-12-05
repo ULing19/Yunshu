@@ -733,4 +733,8 @@ export default {
   "nav.viewAllDevices": "全部设备（{count}）",
   "nav.openDropFloat": "唤起桌面独立浮窗",
   "nav.dropFloatDesc": "可在任意桌面窗口上置顶悬浮，支持直接拖入文件与图片，不遮挡工作区",
+  "sd.collapseBall": "收起为悬浮球（全屏/游戏自动隐藏）",
+  "drop.inlineTitle": "直接拖入文件、图片或发送文字",
+  "drop.inlineSettings": "快传与浮窗设置",
+  "drop.floatWindowMode": "桌面悬浮球 / 独立浮窗（全屏与游戏时自动隐藏）",
 } satisfies Record<string, Msg>;

@@ -1665,6 +1665,8 @@ pub fn run() {
             update_set_channel,
             update_set_auto_check,
             scandrop_state,
+            scandrop_ensure_room,
+            scandrop_set_compact,
             scandrop_open_window,
             scandrop_set_float_enabled,
             scandrop_save_settings,
@@ -2292,6 +2294,20 @@ async fn apply_drop_settings(
 #[tauri::command]
 fn scandrop_state() -> scandrop::ScanDropSnapshot {
     scandrop::current_snapshot()
+}
+
+#[tauri::command]
+fn scandrop_ensure_room() {
+    scandrop::ensure_room_active();
+}
+
+#[tauri::command]
+async fn scandrop_set_compact(app: AppHandle, compact: bool) -> Result<(), String> {
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = scandrop::set_window_compact(&app_c, compact);
+    });
+    Ok(())
 }
 
 #[tauri::command]
