@@ -105,6 +105,8 @@ interface State {
   themeMode: ThemeMode;
   /** 播放远程声音时是否默认静音被控端本机扬声器（所有会话通用） */
   muteHostAudio: boolean;
+  /** 用户跳过中转服务器引导，仅使用局域网 / Tailscale 零中转直连 */
+  skipRelayOnboarding: boolean;
 }
 
 const MAX_RECENT = 8;
@@ -112,6 +114,7 @@ const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const MUTE_HOST_AUDIO_KEY = "airhand.muteHostAudio";
+const SKIP_RELAY_ONBOARDING_KEY = "airhand.skipRelayOnboarding";
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -146,6 +149,14 @@ export function loadScrollStyle(): ScrollStyle {
 export function loadMuteHostAudio(): boolean {
   try {
     return globalThis.localStorage?.getItem(MUTE_HOST_AUDIO_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function loadSkipRelayOnboarding(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(SKIP_RELAY_ONBOARDING_KEY) === "1";
   } catch {
     return false;
   }
@@ -192,6 +203,7 @@ let state: State = {
   scrollStyle: loadScrollStyle(),
   themeMode: loadThemeMode(),
   muteHostAudio: loadMuteHostAudio(),
+  skipRelayOnboarding: loadSkipRelayOnboarding(),
 };
 
 const listeners = new Set<() => void>();
@@ -308,6 +320,11 @@ export const store = {
     if (muteHostAudio === state.muteHostAudio) return;
     saveLocal(MUTE_HOST_AUDIO_KEY, muteHostAudio ? "1" : "0");
     set({ muteHostAudio });
+  },
+  /** 跳过中转服务器配置引导，直接进入局域网 / Tailscale 直连工作台 */
+  setSkipRelayOnboarding: (skipRelayOnboarding: boolean) => {
+    saveLocal(SKIP_RELAY_ONBOARDING_KEY, skipRelayOnboarding ? "1" : "0");
+    if (skipRelayOnboarding !== state.skipRelayOnboarding) set({ skipRelayOnboarding });
   },
 
   // ── 标签 ──

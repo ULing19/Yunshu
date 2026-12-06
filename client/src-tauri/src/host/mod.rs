@@ -30,8 +30,9 @@ pub(crate) mod x11;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use airhand_link::ServerState;
+use airhand_link::direct_listen::{DEFAULT_DIRECT_PORT, DirectListener};
 use airhand_link::files::LocalFs;
-use airhand_link::host::HostEvents;
+use airhand_link::host::{Gate, HostEvents};
 use airhand_proto::signal::Reclaim;
 
 use gate::DesktopGate;
@@ -292,6 +293,43 @@ async fn run(
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover_on_start).await;
+    let (host_name, host_os) = crate::sysinfo::host_identity();
+    let identity_hex = airhand_link::secure::hex(gate.identity().public());
+    let direct_listener = match DirectListener::start(
+        DEFAULT_DIRECT_PORT,
+        identity_hex,
+        host_name,
+        host_os,
+        true,
+        {
+            let gate = gate.clone();
+            let hub = hub.clone();
+            move |inc| {
+                let gate = gate.clone();
+                let hub = hub.clone();
+                let session_id = inc.session_id;
+                async move {
+                    let _ = session::run(inc, gate).await;
+                    hub.send_modify(|s| s.host.controllers.retain(|c| c.session_id != session_id));
+                }
+            }
+        },
+    ) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            warn!("couldn't start direct LAN listener: {e:#}");
+            None
+        }
+    };
+    let direct_port = direct_listener.as_ref().map(|l| l.port());
+    let direct_addrs = direct_listener
+        .as_ref()
+        .map(|l| l.addrs())
+        .unwrap_or_default();
+    hub.send_modify(|s| {
+        s.host.direct_port = direct_port;
+        s.host.direct_addrs = direct_addrs.clone();
+    });
     loop {
         let Some(link) = config::try_link() else {
             hub.send_modify(|s| {
@@ -305,10 +343,18 @@ async fn run(
                     continue;
                 }
                 cmd = cmds.recv() => {
-                    if cmd.is_none() {
-                        return;
+                    match cmd {
+                        Some(c) => {
+                            if let Some(ref dl) = direct_listener {
+                                dl.kick_all(c.reason());
+                            }
+                            if c == HostCmd::NewCode {
+                                gate.reset();
+                            }
+                            continue;
+                        }
+                        None => return,
                     }
-                    continue;
                 }
             }
         };
@@ -350,7 +396,12 @@ async fn run(
                 }
                 cmd = cmds.recv() => {
                     match cmd {
-                        Some(c) => { let _ = inner_tx.send(c); }
+                        Some(c) => {
+                            if let Some(ref dl) = direct_listener {
+                                dl.kick_all(c.reason());
+                            }
+                            let _ = inner_tx.send(c);
+                        }
                         None => return,
                     }
                 }

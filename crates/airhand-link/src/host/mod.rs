@@ -112,6 +112,10 @@ pub struct Incoming {
     pub kick: watch::Receiver<ByeReason>,
     /// 直连（见 [`crate::direct`]）：这条服务器连接上的 [`DirectHub`] 和服务器看到的本机地址；`None`：不建直连
     pub direct: Option<HostLink>,
+    /// 零中转 LAN/Tailscale 直连入站连接（无中转路径）
+    pub direct_only: bool,
+    /// 零中转外层 TLS 证书指纹绑定 `(host_cert_fp, peer_cert_fp)`（Noise 握手后做 round-0 互验才放开单层明文 FEC）
+    pub direct_cert_binding: Option<([u8; 32], [u8; 32])>,
     /// 一次粘贴经中转最多传多少（剪贴板里的文件，服务器在版本握手里说的，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
     /// 本机当前用于信令/传输的网卡名称（用于 Stats HUD 展示）
@@ -259,6 +263,8 @@ where
                             hub: hub.clone(),
                             observed,
                         }),
+                        direct_only: false,
+                        direct_cert_binding: None,
                         file_limit: sig.file_limit,
                         nic: sig.nic.clone(),
                     });

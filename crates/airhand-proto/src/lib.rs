@@ -54,10 +54,14 @@ pub const SESSION_VERSION: u16 = 1;
 pub const ALPN: &[u8] = b"airhand/1";
 /// 会话内协商的直连 QUIC ALPN。
 pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
+/// 无中转直连监听 QUIC ALPN（局域网 / Tailscale 直连，不经过中转信令）。
+pub const LAN_ALPN: &[u8] = b"airhand-lan/1";
 
 /// 控制码范围：6 位数字，首位不为 0。
 pub const CODE_MIN: u32 = 100_000;
 pub const CODE_MAX: u32 = 999_999;
+/// 无中转直连（无 6 位中转控制码）配对 SPAKE2 口令派生用的确定性码值。
+pub const DIRECT_PAIRING_CODE: u32 = 0;
 /// 配对码位数，由被控端本机生成（见 [`handshake`]）。
 pub const PAIRING_DIGITS: usize = 6;
 /// 信令流单条消息上限。

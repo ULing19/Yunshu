@@ -223,7 +223,7 @@ pub struct Signal {
 /// 数据报的发送缓冲（见 [`transport_config`]），直连也一样。
 /// 留足空间容纳单帧 `VIDEO_FEC` 突发，同时由发送端预留 [`crate::paths::VIDEO_FEC_HEADROOM`] 给高优控制/心跳/音频数据报，
 /// 避免 16 KB 小缓冲被视频分片顶满后静默驱逐 `Probe`/`Ping`/`Ack`。
-pub(crate) const DATAGRAM_SEND_BUFFER: usize = 512 * 1024;
+pub(crate) const DATAGRAM_SEND_BUFFER: usize = 1024 * 1024;
 
 pub fn transport_config() -> TransportConfig {
     let mut t = TransportConfig::default();

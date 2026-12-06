@@ -134,15 +134,35 @@ fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color? = null) {
 }
 
 fun serverColor(s: ServerState): Color = when (s) {
+    ServerState.Unconfigured -> Brand.accent
     ServerState.Connected -> Brand.good
     ServerState.Connecting -> Brand.warn
     is ServerState.Disconnected -> Brand.bad
+}
+
+@androidx.annotation.StringRes
+fun pathLabelRes(st: app.airhand.android.core.Stats): Int = when (st.pathKind) {
+    app.airhand.android.core.PathKind.LAN -> app.airhand.android.R.string.path_lan
+    app.airhand.android.core.PathKind.TAILSCALE -> app.airhand.android.R.string.path_tailscale
+    app.airhand.android.core.PathKind.P2P -> app.airhand.android.R.string.path_p2p
+    app.airhand.android.core.PathKind.RELAY -> app.airhand.android.R.string.path_relayed
+    null -> if (st.direct) app.airhand.android.R.string.path_direct else app.airhand.android.R.string.path_relayed
+}
+
+@androidx.annotation.StringRes
+fun hudPathLabelRes(st: app.airhand.android.core.Stats): Int = when (st.pathKind) {
+    app.airhand.android.core.PathKind.LAN -> app.airhand.android.R.string.hud_path_lan
+    app.airhand.android.core.PathKind.TAILSCALE -> app.airhand.android.R.string.hud_path_tailscale
+    app.airhand.android.core.PathKind.P2P -> app.airhand.android.R.string.hud_path_p2p
+    app.airhand.android.core.PathKind.RELAY -> app.airhand.android.R.string.hud_path_relayed
+    null -> if (st.direct) app.airhand.android.R.string.hud_path_direct else app.airhand.android.R.string.hud_path_relayed
 }
 
 /** 与服务器的连接状态：小圆点 + 语义色胶囊 */
 @Composable
 fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     val text = when (state) {
+        ServerState.Unconfigured -> stringResource(R.string.server_direct_only)
         ServerState.Connected -> stringResource(R.string.server_online)
         ServerState.Connecting -> stringResource(R.string.server_connecting)
         is ServerState.Disconnected -> stringResource(R.string.server_offline)

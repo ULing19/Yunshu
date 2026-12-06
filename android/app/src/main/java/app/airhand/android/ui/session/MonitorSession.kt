@@ -1,5 +1,6 @@
 package app.airhand.android.ui.session
 
+import app.airhand.android.ui.pathLabelRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -197,7 +198,7 @@ fun MonitorSession(
                 stats?.let { st ->
                     add("${st.fps.roundToInt()} fps")
                     st.rttMs?.let { add("${it.roundToInt()} ms") }
-                    add(stringResource(if (st.direct) R.string.path_direct else R.string.path_relayed))
+                    add(stringResource(pathLabelRes(st)))
                 }
                 decoder?.decodeMs?.let { add("${it.roundToInt()} ms dec") }
             }

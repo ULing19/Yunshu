@@ -33,12 +33,24 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use quinn::{Connection, Endpoint};
+use serde::{Deserialize, Serialize};
 
 pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
 pub(crate) use socket::bind_relay;
+
+/// 媒体传输实际走的路径类型（按对端 IP 语义分类，不改变线上协议）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathKind {
+    #[default]
+    Relay,
+    Lan,
+    Tailscale,
+    P2p,
+}
 
 /// 问路由用的国内公网地址（阿里 DNS，避免海外代理/TUN 分流污染；UDP connect 不发包）
 const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 53);
@@ -47,11 +59,91 @@ const PUBLIC_V6: SocketAddr = SocketAddr::new(
     53,
 );
 /// Tailscale MagicDNS（UDP connect 仅查内核路由表不发包；Android 11+ getifaddrs 受 SELinux 限制时仍能自动发现本机 100.x / fd7a:: 地址）
-const TAILSCALE_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 100, 100, 100)), 53);
+pub(crate) const TAILSCALE_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 100, 100, 100)), 53);
 const TAILSCALE_V6: SocketAddr = SocketAddr::new(
     IpAddr::V6(Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0x0053)),
     53,
 );
+
+/// 判断 IP 是否属于 Tailscale 网段（CGNAT `100.64.0.0/10` 或 ULA `fd7a:115c:a1e0::/48`）。
+pub fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 100 && (64..=127).contains(&o[1])
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0
+        }
+    }
+}
+
+/// 判断 IP 是否属于物理局域网或本机内网地址（排除 Tailscale）。
+pub fn is_lan_ip(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if is_tailscale_ip(ip) {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+/// 按对端 SocketAddr 识别物理链路类别。
+pub fn classify_peer(addr: SocketAddr) -> PathKind {
+    let ip = addr.ip().to_canonical();
+    if is_tailscale_ip(ip) {
+        PathKind::Tailscale
+    } else if is_lan_ip(ip) {
+        PathKind::Lan
+    } else {
+        PathKind::P2p
+    }
+}
+
+/// 查询系统路由表判断本机当前是否存在 Tailscale 隧道路由（无实际 UDP 发包）。
+pub(crate) fn has_tailscale_route() -> bool {
+    route_ip(TAILSCALE_V4).is_some_and(is_tailscale_ip)
+        || route_ip(TAILSCALE_V6).is_some_and(is_tailscale_ip)
+}
+
+/// 枚举本机可用于直接连接的局域网与 Tailscale 地址（`ip:port` 字符串，按局域网 IPv4 → Tailscale 排序并去重）。
+pub fn local_direct_addrs(port: u16) -> Vec<String> {
+    if port == 0 {
+        return Vec::new();
+    }
+    let mut addrs = Vec::new();
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for a in interfaces::private_lan_v4s(&ifaces, port, 8) {
+            if !addrs.contains(&a) {
+                addrs.push(a);
+            }
+        }
+    }
+    if let Some(IpAddr::V4(v4)) = route_ip(TAILSCALE_V4)
+        && is_tailscale_ip(IpAddr::V4(v4))
+    {
+        let a = SocketAddr::new(IpAddr::V4(v4), port);
+        if !addrs.contains(&a) {
+            addrs.push(a);
+        }
+    }
+    if let Some(IpAddr::V6(v6)) = route_ip(TAILSCALE_V6)
+        && is_tailscale_ip(IpAddr::V6(v6))
+    {
+        let a = SocketAddr::new(IpAddr::V6(v6), port);
+        if !addrs.contains(&a) {
+            addrs.push(a);
+        }
+    }
+    addrs.into_iter().map(|a| a.to_string()).collect()
+}
 
 /// 候选地址收集结果（附带 NAT 诊断信号以加速阶段 2 生日悖论触发）
 #[derive(Debug, Clone)]
@@ -93,8 +185,8 @@ pub(crate) fn count_public_families(addrs: &[SocketAddr]) -> (u8, u8) {
 
 /// 每轮交换的候选地址按穿透成功率从高到低排布（最多 [`MAX_DIRECT_ADDRS`] 个）：
 /// 1. 公网 IPv6（STUN 双栈反射 + 路由出口）：绕开 CGNAT / NAT4，直连首选；
-/// 2. 经 UPnP IGD 映射的 Full Cone 公网 IPv4、中转服务器观测地址、多线国内 STUN 反射 IPv4；
-/// 3. Tailscale Mesh 路由出口（兼容 Android 11+ SELinux）、默认路由出口与物理局域网网卡；
+/// 2. 经 UPnP IGD 映射的 Full Cone 公网 IPv4、中转服务器观测地址、物理局域网私网 IPv4、多线国内 STUN 反射 IPv4；
+/// 3. Tailscale Mesh 路由出口（兼容 Android 11+ SELinux 与代理 TUN 绑定时的独立 mesh 端口）、默认路由出口与物理局域网网卡；
 /// 4. 顺序对称型 NAT 端口步长预测与多出口 IP 池邻近地址预测（仅在检测到对应 NAT 规律时附加）。
 pub(crate) async fn candidates(
     endpoint: &Endpoint,
@@ -102,6 +194,7 @@ pub(crate) async fn candidates(
     relay: &Connection,
     observed: SocketAddr,
     round: u32,
+    mesh_port: Option<u16>,
 ) -> Gathered {
     let observed = canonical(observed);
     let Ok(local) = endpoint.local_addr() else {
@@ -182,21 +275,22 @@ pub(crate) async fn candidates(
         push_unique(*a);
     }
 
-    // 3. Tailscale Mesh 隧道地址（Android 11+ 无 getifaddrs 权限也能通过路由表零发包发现）
-    if !bound && !is_loopback {
-        if let Some(IpAddr::V4(v4)) = route_ip(TAILSCALE_V4) {
-            let o = v4.octets();
-            if o[0] == 100 && (64..=127).contains(&o[1]) {
-                push_unique(SocketAddr::new(IpAddr::V4(v4), local.port()));
-            }
-        }
-        if local.is_ipv6()
-            && let Some(IpAddr::V6(v6)) = route_ip(TAILSCALE_V6)
+    // 3. Tailscale Mesh 隧道地址（Android 11+ 无 getifaddrs 权限及代理 TUN 绑定时通过独立 mesh_port 发现）
+    let ts_port = if bound { mesh_port } else { Some(local.port()) };
+    if let Some(ts_port) = ts_port
+        && ts_port != 0
+        && !is_loopback
+    {
+        if let Some(IpAddr::V4(v4)) = route_ip(TAILSCALE_V4)
+            && is_tailscale_ip(IpAddr::V4(v4))
         {
-            let seg = v6.segments();
-            if seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0 {
-                push_unique(SocketAddr::new(IpAddr::V6(v6), local.port()));
-            }
+            push_unique(SocketAddr::new(IpAddr::V4(v4), ts_port));
+        }
+        if (local.is_ipv6() || mesh_port.is_some())
+            && let Some(IpAddr::V6(v6)) = route_ip(TAILSCALE_V6)
+            && is_tailscale_ip(IpAddr::V6(v6))
+        {
+            push_unique(SocketAddr::new(IpAddr::V6(v6), ts_port));
         }
     }
 
@@ -272,15 +366,29 @@ pub(crate) fn canonical(a: SocketAddr) -> SocketAddr {
 /// 对方的候选地址里本端用得上的：本端的 socket 说得了的地址族（双栈的两种都行，只有 IPv4 的只要 IPv4），
 /// 不是 0.0.0.0、组播、广播、代理 Fake-IP，保留发送方优先级去重，最多 [`MAX_DIRECT_ADDRS`] 个
 pub(crate) fn usable(theirs: &[SocketAddr], endpoint: &Endpoint) -> Vec<SocketAddr> {
+    usable_with_mesh(theirs, endpoint, None)
+}
+
+pub(crate) fn usable_with_mesh(
+    theirs: &[SocketAddr],
+    endpoint: &Endpoint,
+    mesh: Option<&Endpoint>,
+) -> Vec<SocketAddr> {
     let Ok(local) = endpoint.local_addr() else {
         return Vec::new();
     };
+    let mesh_v6 = mesh
+        .and_then(|ep| ep.local_addr().ok())
+        .is_some_and(|a| a.is_ipv6());
     let mut seen = BTreeSet::new();
     theirs
         .iter()
         .take(MAX_DIRECT_ADDRS)
         .map(|a| canonical(*a))
-        .filter(|a| (a.is_ipv4() || local.is_ipv6()) && a.port() != 0)
+        .filter(|a| {
+            a.port() != 0
+                && (a.is_ipv4() || local.is_ipv6() || (mesh_v6 && is_tailscale_ip(a.ip())))
+        })
         .filter(|a| usable_ip(a.ip()))
         .filter(|a| seen.insert(*a))
         .collect()
@@ -314,5 +422,31 @@ mod tests {
         assert_eq!(canonical(mapped), "203.0.113.9:5000".parse().unwrap());
         let v6: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
         assert_eq!(canonical(v6), v6);
+    }
+
+    #[test]
+    fn topology_classification_handles_lan_tailscale_and_p2p() {
+        assert_eq!(
+            classify_peer("192.168.1.25:4434".parse().unwrap()),
+            PathKind::Lan
+        );
+        assert_eq!(
+            classify_peer("10.0.0.5:4434".parse().unwrap()),
+            PathKind::Lan
+        );
+        assert_eq!(
+            classify_peer("100.88.12.34:4434".parse().unwrap()),
+            PathKind::Tailscale
+        );
+        assert_eq!(
+            classify_peer("[fd7a:115c:a1e0::12]:4434".parse().unwrap()),
+            PathKind::Tailscale
+        );
+        assert_eq!(
+            classify_peer("203.0.113.5:5000".parse().unwrap()),
+            PathKind::P2p
+        );
+        assert!(!is_lan_ip("100.88.12.34".parse().unwrap()));
+        assert!(!is_tailscale_ip("192.168.1.2".parse().unwrap()));
     }
 }

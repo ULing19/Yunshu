@@ -26,6 +26,7 @@ object Native {
     @JvmStatic external fun ctlPollEvent(handle: Long, timeoutMs: Int): String?
     @JvmStatic external fun ctlCall(handle: Long, json: String): String
     @JvmStatic external fun ctlPollSession(handle: Long, sid: Int, timeoutMs: Int): ByteArray?
+    @JvmStatic external fun ctlPollSessionBuf(handle: Long, sid: Int, buf: ByteBuffer, timeoutMs: Int): Int
     @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
     @JvmStatic external fun ctlKey(handle: Long, sid: Int, code: String, down: Boolean)
     @JvmStatic external fun ctlSendMouseMove(handle: Long, sid: Int, x: Float, y: Float)

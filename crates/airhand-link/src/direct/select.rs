@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::Via;
+use super::{PathKind, Via};
 
 /// 多久探测一次
 pub const PROBE_EVERY: Duration = Duration::from_millis(250);
@@ -25,6 +25,8 @@ pub const PROBE_EVERY: Duration = Duration::from_millis(250);
 pub const SAMPLES: usize = 40;
 /// 至少这么多次才算量出来了
 const MIN_SAMPLES: usize = 3;
+/// 局域网首轮探针直接秒切的安全 RTT 上限（毫秒）
+const LAN_FAST_SWITCH_MS: f64 = 8.0;
 /// 直连比中转慢不超过这么多（毫秒）也走直连（跨运营商直连虽可能比同城 BGP 中转多 30–70ms，但带宽远大于小水管自建中转）
 pub const PREFER_DIRECT_MS: f64 = 80.0;
 /// 直连一直不比中转慢这么久才换过去（第一次除外）
@@ -52,6 +54,15 @@ pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
 /// 中转要比直连快这么多（毫秒）才换回去：至少 120 ms，或者中转往返时延的 50%
 pub fn back_margin(relay_ms: f64) -> f64 {
     (relay_ms * 0.5).max(120.0)
+}
+
+/// Tailscale 疑退回 DERP 中继（直连基线 RTT > 80ms）时收紧回退门槛，避免死守慢 DERP
+fn back_margin_for(kind: PathKind, relay_ms: f64, direct_ms: f64) -> f64 {
+    if kind == PathKind::Tailscale && direct_ms > 80.0 {
+        (relay_ms * 0.3).max(35.0)
+    } else {
+        back_margin(relay_ms)
+    }
 }
 
 /// 换路
@@ -102,6 +113,7 @@ pub struct Selector {
     relay: Path,
     direct: Path,
     media: Via,
+    direct_kind: PathKind,
     /// 另一条路从这时起一直比现在走的好
     better_since: Option<Instant>,
     /// 这之前不换到直连（它刚出过问题）
@@ -116,10 +128,17 @@ pub struct Selector {
 
 impl Default for Selector {
     fn default() -> Self {
+        Self::with_direct_kind(PathKind::P2p)
+    }
+}
+
+impl Selector {
+    pub fn with_direct_kind(direct_kind: PathKind) -> Self {
         Self {
             relay: Path::default(),
             direct: Path::default(),
             media: Via::Relay,
+            direct_kind,
             better_since: None,
             hold_until: None,
             used_direct: false,
@@ -127,9 +146,18 @@ impl Default for Selector {
             loss_streak: 0,
         }
     }
-}
 
-impl Selector {
+    /// 局域网首轮探测 <= 8ms 时，第 1 个 Echo 即可触发快速切换
+    pub fn can_fast_switch_lan(&self) -> bool {
+        self.direct_kind == PathKind::Lan
+            && !self.used_direct
+            && self.hold_until.is_none()
+            && self
+                .direct
+                .latest_rtt()
+                .is_some_and(|r| r <= LAN_FAST_SWITCH_MS)
+    }
+
     /// 现在走哪条路
     pub fn media(&self) -> Via {
         self.media
@@ -202,7 +230,7 @@ impl Selector {
                     self.better_since = None;
                     return None;
                 };
-                if !(self.relay.alive(now) && r + back_margin(r) < d) {
+                if !(self.relay.alive(now) && r + back_margin_for(self.direct_kind, r, d) < d) {
                     self.better_since = None;
                     return None;
                 }
@@ -214,13 +242,27 @@ impl Selector {
             }
             Via::Relay => {
                 let held = self.hold_until.is_some_and(|t| now < t);
-                let Some(d) = self.direct.rtt().filter(|_| direct_alive && !held) else {
+                let direct_rtt = if held || !direct_alive {
+                    None
+                } else {
+                    self.direct.rtt().or_else(|| {
+                        (self.direct_kind == PathKind::Lan && !self.used_direct)
+                            .then(|| self.direct.latest_rtt().filter(|&r| r <= LAN_FAST_SWITCH_MS))
+                            .flatten()
+                    })
+                };
+                let Some(d) = direct_rtt else {
                     self.better_since = None;
                     return None;
                 };
+                let prefer_ms = if self.direct_kind == PathKind::Tailscale && d > 80.0 {
+                    15.0
+                } else {
+                    PREFER_DIRECT_MS
+                };
                 // 中转上的探测没有回声（量不出来）：直连通着就走直连
                 let better = match self.relay.rtt() {
-                    Some(r) if self.relay.alive(now) => d <= r + PREFER_DIRECT_MS,
+                    Some(r) if self.relay.alive(now) => d <= r + prefer_ms,
                     _ => true,
                 };
                 if !better {
@@ -407,5 +449,40 @@ mod tests {
         assert_eq!(dead_after(Some(2000.0)), Duration::from_secs(6));
         assert_eq!(back_margin(20.0), 120.0);
         assert_eq!(back_margin(300.0), 150.0);
+    }
+
+    #[test]
+    fn lan_fast_switches_on_first_low_rtt_echo() {
+        let mut s = Selector::with_direct_kind(PathKind::Lan);
+        let mut now = Instant::now() + PROBE_EVERY;
+        s.sample(Via::Relay, 25.0, now);
+        s.sample(Via::Direct, 1.5, now);
+        assert!(s.can_fast_switch_lan());
+        assert_eq!(s.decide(now), Some(to(Via::Direct, false)));
+        assert_eq!(s.media(), Via::Direct);
+
+        // High RTT (>8ms) waits for normal 3-sample calibration
+        let mut slow_lan = Selector::with_direct_kind(PathKind::Lan);
+        now += PROBE_EVERY;
+        slow_lan.sample(Via::Direct, 15.0, now);
+        assert!(!slow_lan.can_fast_switch_lan());
+        assert_eq!(slow_lan.decide(now), None);
+    }
+
+    #[test]
+    fn tailscale_derp_uses_tighter_prefer_and_back_margin() {
+        let mut s = Selector::with_direct_kind(PathKind::Tailscale);
+        let mut now = Instant::now();
+        // Direct Tailscale DERP at 110ms vs Relay at 40ms -> delta 70ms (>15ms DERP threshold) stays on Relay
+        assert!(run(&mut s, &mut now, 5, Some(40.0), Some(110.0)).is_empty());
+        assert_eq!(s.media(), Via::Relay);
+
+        // Once on Tailscale, if direct degrades to 120ms vs Relay 40ms (40 + max(35, 12) = 75 < 120), switches back
+        let mut s2 = Selector::with_direct_kind(PathKind::Tailscale);
+        run(&mut s2, &mut now, 3, Some(40.0), Some(20.0));
+        assert_eq!(s2.media(), Via::Direct);
+        let ticks = SAMPLES + (SWITCH_BACK_AFTER.as_millis() / PROBE_EVERY.as_millis()) as usize;
+        let back = run(&mut s2, &mut now, ticks, Some(40.0), Some(120.0));
+        assert_eq!(back, [to(Via::Relay, false)]);
     }
 }

@@ -337,11 +337,26 @@
     <string name="disconnect_text">Disconnect from “%1$s”.</string>
     <string name="latency_ms">%1$d ms</string>
     <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
+    <string name="server_direct_only">LAN Direct Only</string>
     <string name="path_direct">Direct</string>
+    <string name="path_lan">LAN Direct</string>
+    <string name="path_tailscale">Tailscale Direct</string>
+    <string name="path_p2p">P2P Direct</string>
     <string name="path_relayed">Relayed</string>
     <string name="hud_connection">Link</string>
     <string name="hud_path_direct">Direct UDP</string>
+    <string name="hud_path_lan">LAN UDP</string>
+    <string name="hud_path_tailscale">Tailscale UDP</string>
+    <string name="hud_path_p2p">P2P UDP</string>
     <string name="hud_path_relayed">Relayed UDP</string>
+    <string name="connect_mode_relay">Code</string>
+    <string name="connect_mode_direct">LAN / Tailscale</string>
+    <string name="connect_direct_addr">Host address (ip[:port] or *.ts.net)</string>
+    <string name="connect_direct_hint">Skip relay server and connect directly over LAN or Tailscale mesh</string>
+    <string name="connect_direct_go">Direct connect</string>
+    <string name="connect_scan_lan">Scan LAN</string>
+    <string name="connect_scanning_lan">Scanning…</string>
+    <string name="connect_no_lan_hosts">No online hosts found on LAN</string>
     <string name="hud_codec">Codec</string>
     <string name="hud_fps">FPS</string>
     <string name="hud_resolution">Resolution</string>

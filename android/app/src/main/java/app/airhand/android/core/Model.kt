@@ -125,12 +125,14 @@ data class Problem(
 
 /** 与中转服务器的连接状态 */
 sealed interface ServerState {
+    data object Unconfigured : ServerState
     data object Connecting : ServerState
     data object Connected : ServerState
     data class Disconnected(val reason: Problem) : ServerState
 
     companion object {
         fun parse(o: JSONObject): ServerState = when (o.optString("state")) {
+            "unconfigured" -> Unconfigured
             "connected" -> Connected
             "disconnected" -> Disconnected(Problem.parse(o.optJSONObject("reason")))
             else -> Connecting
@@ -209,6 +211,32 @@ data class PipelineStages(
     val netMs: StageMetric? = null,
 )
 
+enum class PathKind {
+    RELAY,
+    LAN,
+    TAILSCALE,
+    P2P;
+
+    companion object {
+        fun fromWire(s: String?): PathKind? = when (s) {
+            "relay" -> RELAY
+            "lan" -> LAN
+            "tailscale" -> TAILSCALE
+            "p2p" -> P2P
+            else -> null
+        }
+    }
+}
+
+data class DiscoveredHost(
+    val hostName: String,
+    val os: String,
+    val hostKey: String,
+    val directPort: Int,
+    val addrs: List<String>,
+    val pathKind: PathKind,
+)
+
 /**
  * `direct`：画面是从直连来的（两台设备之间打通的路，不经过服务器），否则经过中转。
  * `jitterMs`：往返时延前后两次相差多少（平滑过），还没量过两次时为 null；
@@ -235,6 +263,7 @@ data class Stats(
     val dropNet: Int = 0,
     val nic: String? = null,
     val hostNic: String? = null,
+    val pathKind: PathKind? = null,
 )
 
 /** 本机的视频解码器（画面上方的状态信息用）：`hardware` 是不是硬件解码；`decodeMs` 一帧解码要多久（平滑过），还没解出来时为 null */

@@ -25,6 +25,7 @@ use tracing::debug;
 use super::queue::LaneReceiver;
 use super::session::Acks;
 use crate::audio::Bundler;
+use crate::direct::PathKind;
 use crate::fec;
 use crate::lanes::open_lane;
 use crate::paths::{
@@ -37,6 +38,7 @@ use crate::transport::{WRITE_TIMEOUT, seal, write_lane};
 /// `VIDEO_FEC` 直连发送共享状态（所有路共用同一把 `video_fec` 加密器，各路有独立平滑丢包率）
 pub(super) struct FecSender {
     pub enabled: bool,
+    pub single_crypto: Arc<AtomicBool>,
     pub sealer: Arc<Mutex<Sealer>>,
     /// 每路原始分片丢包率（`f32::to_bits()`）
     pub raw_loss: Vec<Arc<AtomicU32>>,
@@ -76,6 +78,7 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
                 stream: stream as u8,
                 paths: paths.clone(),
                 fec_enabled: fec.enabled,
+                single_crypto: fec.single_crypto.clone(),
                 fec_sealer: fec.sealer.clone(),
                 raw_loss: fec
                     .raw_loss
@@ -188,15 +191,30 @@ struct Target {
     stream: u8,
     paths: Paths,
     fec_enabled: bool,
+    single_crypto: Arc<AtomicBool>,
     fec_sealer: Arc<Mutex<Sealer>>,
     raw_loss: Arc<AtomicU32>,
     acks: Arc<OnceLock<Arc<dyn Acks>>>,
 }
 
-/// 直连 `VIDEO_FEC` 安全单帧上限：关键帧或超过此阈值的大帧直接走可靠 QUIC 帧流，防止顶爆数据报发送缓冲引起局部丢片死循环
-const FEC_MAX_FRAME_BYTES: usize = 64 * 1024;
+/// 按物理路径特性动态决定直连 `VIDEO_FEC` 安全单帧上限：
+/// - LAN：允许 256 KiB P 帧走 zero-retransmit FEC（配合 Micro-Pacing 吞吐直达百兆级）；
+/// - Tailscale：128 KiB；
+/// - 普通公网 P2P / 中转：保守 64 KiB，大帧走可靠 QUIC 帧流防顶爆小缓冲区。
+fn fec_max_frame_bytes(kind: PathKind) -> usize {
+    match kind {
+        PathKind::Lan => 256 * 1024,
+        PathKind::Tailscale => 128 * 1024,
+        PathKind::P2p | PathKind::Relay => 64 * 1024,
+    }
+}
 
-/// 尝试在直连 P2P 路径上以 `datagram::VIDEO_FEC`（依赖 Quinn BBR 原生步调）发送中小 P 帧。
+/// 分片数超过此阈值时启用微步 Pacing，避免单个大 P 帧上百个 UDP 包瞬时顶爆网卡/Wi-Fi 队列
+const FEC_MICRO_PACING_THRESHOLD: usize = 40;
+const FEC_MICRO_PACING_CHUNK: usize = 32;
+const FEC_MICRO_PACING_GAP: Duration = Duration::from_micros(250);
+
+/// 尝试在直连 P2P 路径上以 `datagram::VIDEO_FEC` / `VIDEO_FEC_DIRECT`（依赖 Quinn BBR 原生步调）发送中小 P 帧。
 /// 返回 `Ok(true)` 表示已发完；`Ok(false)` 表示不适用 FEC（关键帧、大帧、缓冲空间不足或直连不支持数据报），应回退可靠帧流；
 /// `Err` 表示直连已断。
 #[allow(clippy::too_many_arguments)]
@@ -208,12 +226,14 @@ async fn try_write_fec(
     seq: u32,
     is_key: bool,
     plain_frame: &[u8],
+    single_crypto: &AtomicBool,
     sealer: &Mutex<Sealer>,
     raw_loss: f64,
     standing_queue_ms: f64,
     srtt_ms: f64,
 ) -> Result<bool> {
-    if is_key || plain_frame.len() > FEC_MAX_FRAME_BYTES {
+    let kind = paths.direct_path_kind();
+    if is_key || plain_frame.len() > fec_max_frame_bytes(kind) {
         return Ok(false);
     }
     let relay = paths.relay();
@@ -224,7 +244,12 @@ async fn try_write_fec(
         && raw_loss >= 0.015
         && raw_loss < 0.08
         && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
-    // 跨路径 RS 协同时强制按中转保守 MTU (1000B) 对齐所有数据片与校验片；单直连态保持 DIRECT_MAX (1200B)
+    // 跨路径 RS 协同时强制按中转保守 MTU (1000B) 对齐；单直连态按链路类型动态放宽（LAN 1360B / Tailscale 1120B / P2P 1200B）
+    let target_max = match kind {
+        PathKind::Lan => datagram::LAN_DIRECT_MAX,
+        PathKind::Tailscale => datagram::TAILSCALE_DIRECT_MAX,
+        PathKind::P2p | PathKind::Relay => datagram::DIRECT_MAX,
+    };
     let max_dgram = if cross_path {
         conn.max_datagram_size()
             .unwrap_or(datagram::MAX)
@@ -233,9 +258,11 @@ async fn try_write_fec(
     } else {
         conn.max_datagram_size()
             .unwrap_or(datagram::MAX)
-            .min(datagram::DIRECT_MAX)
+            .min(target_max)
     };
-    let overhead = datagram::HEADER + SEAL_OVERHEAD + fec_dgram::HEADER_LEN;
+    let use_single_crypto = !cross_path && single_crypto.load(Ordering::Acquire);
+    let crypto_overhead = if use_single_crypto { 0 } else { SEAL_OVERHEAD };
+    let overhead = datagram::HEADER + crypto_overhead + fec_dgram::HEADER_LEN;
     if max_dgram <= overhead + 64 {
         return Ok(false);
     }
@@ -258,7 +285,13 @@ async fn try_write_fec(
     for shard_plain in &shards {
         let is_parity = fec_dgram::FecShardHeader::decode(shard_plain)
             .is_some_and(|(hdr, _)| hdr.shard_idx >= hdr.data_shards);
-        let sealed_len = datagram::HEADER + shard_plain.len() + SEAL_OVERHEAD;
+        let shard_crypto = if cross_path && is_parity {
+            // If cross_path falls back to sealed VIDEO_FEC later, leave room for worst case
+            SEAL_OVERHEAD
+        } else {
+            crypto_overhead
+        };
+        let sealed_len = datagram::HEADER + shard_plain.len() + shard_crypto;
         if sealed_len > max_dgram {
             return Ok(false);
         }
@@ -279,12 +312,26 @@ async fn try_write_fec(
         return Ok(false);
     }
 
-    for (shard_plain, is_parity) in shards.into_iter().zip(shard_is_parity) {
-        let sealed = {
+    let total_shards = shards.len();
+    for (idx, (shard_plain, is_parity)) in shards.into_iter().zip(shard_is_parity).enumerate() {
+        if total_shards > FEC_MICRO_PACING_THRESHOLD
+            && idx > 0
+            && idx % FEC_MICRO_PACING_CHUNK == 0
+        {
+            tokio::time::sleep(FEC_MICRO_PACING_GAP).await;
+        }
+        let payload = if use_single_crypto && !(cross_path && is_parity) {
+            let mut raw = Vec::with_capacity(datagram::HEADER + shard_plain.len());
+            raw.extend_from_slice(&datagram::header(session_id, datagram::VIDEO_FEC_DIRECT));
+            raw.extend_from_slice(&shard_plain);
+            anyhow::ensure!(raw.len() <= max_dgram, "datagram payload too large");
+            Bytes::from(raw)
+        } else {
             let mut s = sealer.lock().unwrap();
-            s.seal_datagram_max(session_id, datagram::VIDEO_FEC, &shard_plain, max_dgram)?
+            let sealed =
+                s.seal_datagram_max(session_id, datagram::VIDEO_FEC, &shard_plain, max_dgram)?;
+            Bytes::from(sealed)
         };
-        let payload = Bytes::from(sealed);
         if cross_path && is_parity {
             match send_datagram_with_headroom(
                 relay,
@@ -344,6 +391,7 @@ async fn write_frames(
         stream,
         paths,
         fec_enabled,
+        single_crypto,
         fec_sealer,
         raw_loss,
         acks,
@@ -389,6 +437,7 @@ async fn write_frames(
                     seq,
                     h.key,
                     &frame[4..],
+                    &single_crypto,
                     &fec_sealer,
                     loss,
                     standing_ms,
@@ -565,6 +614,7 @@ mod tests {
             stream,
             paths,
             fec_enabled: false,
+            single_crypto: Arc::new(AtomicBool::new(false)),
             fec_sealer: Arc::new(Mutex::new(crate::secure::test_lane(false).0)),
             raw_loss: Arc::new(AtomicU32::new(0)),
             acks: Arc::default(),
@@ -900,5 +950,13 @@ mod tests {
         assert!(streams.is_unreliable_missing(2));
         // decoded == 4 时第 5 帧尚未发出，不误判
         assert!(!streams.is_unreliable_missing(4));
+    }
+
+    #[test]
+    fn fec_frame_limit_scales_by_path_kind() {
+        assert_eq!(fec_max_frame_bytes(PathKind::Lan), 256 * 1024);
+        assert_eq!(fec_max_frame_bytes(PathKind::Tailscale), 128 * 1024);
+        assert_eq!(fec_max_frame_bytes(PathKind::P2p), 64 * 1024);
+        assert_eq!(fec_max_frame_bytes(PathKind::Relay), 64 * 1024);
     }
 }

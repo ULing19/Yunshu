@@ -37,6 +37,7 @@ import {
   type Platform,
   type PrivacyState,
   type ExtendState,
+  type PathKind,
   type VirtualDisplaySpec,
   type StreamView,
   type SystemAction,
@@ -97,6 +98,7 @@ export interface Stats {
   decodeMs: number;
   /** 画面是从直连来的（不经过服务器） */
   direct: boolean;
+  pathKind?: PathKind;
   stages?: PipelineStages;
   targetKbps?: number;
   encoderKbps?: number;
@@ -173,7 +175,7 @@ export class RemoteSession {
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
-  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false, dropCapture: 0, dropNet: 0 };
+  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false, pathKind: "relay", dropCapture: 0, dropNet: 0 };
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
@@ -328,6 +330,9 @@ export class RemoteSession {
   /** 每个画面（主窗口的、弹出窗口的）现在的 CSS cursor */
   private cursorCss = new WeakMap<object, string>();
 
+  /** Zero-relay LAN / Tailscale direct target address (when set) */
+  readonly directAddr?: string;
+
   /**
    * `saved`：我的设备里记着的这台电脑。带着上次的重连凭证连，对方不在线时等它上线（见 [`open`]），
    * 连上之前标签上就显示它的名字
@@ -337,8 +342,10 @@ export class RemoteSession {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
     pairing?: string | null,
+    directAddr?: string,
   ) {
     this.code = code;
+    this.directAddr = directAddr;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
     if (saved) {
@@ -475,23 +482,32 @@ export class RemoteSession {
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
     try {
-      info = await api.connect(
-        this.code,
-        {
-          resume: this.resume,
-          hostKey: this.hostKey,
-          pairing: this.pairing,
-          settings: sent,
-          audio,
-          view,
-          privacy: this.privacyWanted,
-          muteHostAudio: this.muteHostAudio,
-          ...(this.extendWanted ? { extend: this.extendWanted } : {}),
-        },
-        this.view,
-        onEvent,
-        this.clipboardSync,
-      );
+      const connectOpts = {
+        resume: this.resume,
+        hostKey: this.hostKey,
+        pairing: this.pairing,
+        settings: sent,
+        audio,
+        view,
+        privacy: this.privacyWanted,
+        muteHostAudio: this.muteHostAudio,
+        ...(this.extendWanted ? { extend: this.extendWanted } : {}),
+      };
+      info = this.directAddr
+        ? await api.connectDirect(
+            this.directAddr,
+            connectOpts,
+            this.view,
+            onEvent,
+            this.clipboardSync,
+          )
+        : await api.connect(
+            this.code,
+            connectOpts,
+            this.view,
+            onEvent,
+            this.clipboardSync,
+          );
     } catch (e) {
       // A Closed event already decided whether to retry. An old failure must
       // not overwrite that decision, or restart a deliberately declined call.
@@ -709,6 +725,7 @@ export class RemoteSession {
           height: ev.height,
           decodeMs: this.decodeMs,
           direct: ev.direct,
+          pathKind: ev.pathKind ?? this.stats.pathKind ?? (ev.direct ? "p2p" : "relay"),
           stages: ev.stages,
           targetKbps: ev.targetKbps,
           encoderKbps: ev.encoderKbps,
@@ -721,6 +738,13 @@ export class RemoteSession {
           tunProxy: ev.tunProxy,
         };
         this.syncStats = this.videoSync;
+        break;
+      case "path":
+        this.stats = {
+          ...this.stats,
+          direct: ev.direct,
+          pathKind: ev.pathKind ?? (ev.direct ? "p2p" : "relay"),
+        };
         break;
       case "encoder":
         // 工具栏、画质面板显示的是第 0 路画面的编码器（各路的画质设置一样）

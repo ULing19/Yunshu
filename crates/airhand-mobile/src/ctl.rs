@@ -103,6 +103,16 @@ impl LinkSettings {
             Some((server, fp)) => MemoryTrust::with(server, Some(fp)),
             None => MemoryTrust::default(),
         };
+        if self.server.trim().is_empty() {
+            return Ok(LinkConfig {
+                server: String::new(),
+                trust: airhand_link::net::Trust::FirstUse(Arc::new(EventTrust { mem, events })),
+                name: self.name.clone(),
+                os: self.os.clone(),
+                #[cfg(windows)]
+                network_interface: None,
+            });
+        }
         Ok(LinkConfig::new(
             self.server.trim(),
             &self.fingerprint,
@@ -111,6 +121,10 @@ impl LinkSettings {
         )?
         .with_store(Arc::new(EventTrust { mem, events })))
     }
+}
+
+fn default_discover_ms() -> u64 {
+    800
 }
 
 /// Kotlin 发来的命令
@@ -123,6 +137,17 @@ pub enum Cmd {
         code: String,
         #[serde(flatten)]
         opts: ConnectOptions,
+    },
+    /// 零中转直连被控端（局域网 / Tailscale `ip:port` 或主机名）
+    ConnectDirect {
+        addr: String,
+        #[serde(flatten)]
+        opts: ConnectOptions,
+    },
+    /// 主动扫描同一局域网在线被控端
+    DiscoverLan {
+        #[serde(default = "default_discover_ms")]
+        timeout_ms: u64,
     },
     /// 被控端复制的文件（会话事件 `clipboardFiles` 的 `clip`）：回复给 Kotlin 用的 `key`（见 crate::files）
     RemoteFiles { sid: u32, clip: u32 },
@@ -180,6 +205,18 @@ impl Ctl {
         q.pop(timeout)
     }
 
+    pub fn poll_session_into(
+        &self,
+        sid: u32,
+        dst: &mut [u8],
+        timeout: Duration,
+    ) -> crate::session_queue::PopIntoResult {
+        let Some(q) = self.sessions.lock().unwrap().get(&sid).cloned() else {
+            return crate::session_queue::PopIntoResult::Empty;
+        };
+        q.pop_into(dst, timeout)
+    }
+
     /// 界面收到了这一帧。Android 只看一个显示器：都是第 0 路画面
     pub fn ack(&self, sid: u32, seq: u32) {
         let _ = self.svc.ack(sid, 0, seq);
@@ -232,6 +269,11 @@ impl Ctl {
         };
         let r = match cmd {
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
+            Cmd::ConnectDirect { addr, opts } => return self.connect_direct(&addr, opts),
+            Cmd::DiscoverLan { timeout_ms } => {
+                let hosts = rt().block_on(self.svc.discover_lan(timeout_ms));
+                return json!({ "ok": hosts }).to_string();
+            }
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -272,6 +314,21 @@ impl Ctl {
         let result = rt().block_on(
             self.svc
                 .connect(code, opts, queue.clone(), Frontend::Browser),
+        );
+        match result {
+            Ok(info) => {
+                self.sessions.lock().unwrap().insert(info.sid, queue);
+                json!({ "ok": info }).to_string()
+            }
+            Err(p) => err(p),
+        }
+    }
+
+    fn connect_direct(&self, addr: &str, opts: ConnectOptions) -> String {
+        let queue = Arc::new(SessionQueue::default());
+        let result = rt().block_on(
+            self.svc
+                .connect_direct(addr, opts, queue.clone(), Frontend::Browser),
         );
         match result {
             Ok(info) => {
@@ -398,5 +455,33 @@ mod tests {
             e,
             json!({ "type": "server", "state": { "state": "connecting" } })
         );
+    }
+
+    #[test]
+    fn direct_commands_and_blank_server_config_work() {
+        let cfg = LinkSettings {
+            server: "   ".into(),
+            fingerprint: String::new(),
+            trust: None,
+            name: "phone".into(),
+            os: "Android".into(),
+            identity: Some("22".repeat(32)),
+        };
+        let events = Arc::new(Queue::new(4));
+        let link = cfg.link(events).unwrap();
+        assert!(link.server.is_empty());
+
+        let c1: Cmd =
+            serde_json::from_str(r#"{"cmd":"connectDirect","addr":"192.168.1.10"}"#).unwrap();
+        assert!(
+            matches!(c1, Cmd::ConnectDirect { addr, opts } if addr == "192.168.1.10" && opts == ConnectOptions::default())
+        );
+
+        let c2: Cmd = serde_json::from_str(r#"{"cmd":"discoverLan"}"#).unwrap();
+        assert!(matches!(c2, Cmd::DiscoverLan { timeout_ms: 800 }));
+
+        let c3: Cmd =
+            serde_json::from_str(r#"{"cmd":"discoverLan","timeoutMs":450}"#).unwrap();
+        assert!(matches!(c3, Cmd::DiscoverLan { timeout_ms: 450 }));
     }
 }

@@ -753,6 +753,19 @@ pub fn try_link() -> Option<Arc<LinkConfig>> {
         .clone()
 }
 
+/// 未配置中转服务器时的零中转占位配置（允许跳过引导并直接使用 LAN / Tailscale 直连）
+pub fn direct_only_link() -> Arc<LinkConfig> {
+    let (name, os) = crate::sysinfo::host_identity();
+    Arc::new(LinkConfig {
+        #[cfg(windows)]
+        network_interface: settings().network_interface.clone(),
+        server: String::new(),
+        trust: Trust::FirstUse(Arc::new(airhand_link::net::MemoryTrust::default())),
+        name,
+        os,
+    })
+}
+
 /// 连接中转服务器用的配置（保留给确定已配置的调用方）
 #[allow(dead_code)]
 pub fn link() -> Arc<LinkConfig> {

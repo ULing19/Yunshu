@@ -20,6 +20,7 @@ use quinn::{Connection, SendDatagramError, SendStream};
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
 
+use crate::direct::{PathKind, classify_peer};
 use crate::lanes::Via;
 use crate::secure::Sealer;
 
@@ -169,6 +170,7 @@ impl SbdFuse {
 
 struct Shared {
     relay: Connection,
+    direct_only: bool,
     state: Mutex<State>,
     sbd: Mutex<SbdFuse>,
     /// 往现在这条直连上写画面失败了几次（[`Paths::report_broken`]）
@@ -205,10 +207,40 @@ impl Paths {
     pub fn new(relay: Connection) -> Self {
         Self(Arc::new(Shared {
             relay,
+            direct_only: false,
             state: Mutex::default(),
             sbd: Mutex::default(),
             broken: watch::Sender::new(0),
         }))
+    }
+
+    /// 无中转直连模式（LAN / Tailscale 零中转，仅有一条直连连接）
+    pub fn new_direct_only(conn: Connection) -> Self {
+        let direct_conn = conn.clone();
+        Self(Arc::new(Shared {
+            relay: conn,
+            direct_only: true,
+            state: Mutex::new(State {
+                direct: Some(Direct {
+                    conn: direct_conn,
+                    control: None,
+                }),
+                plan: MediaPlan::Direct,
+            }),
+            sbd: Mutex::default(),
+            broken: watch::Sender::new(0),
+        }))
+    }
+
+    /// 是否处于零中转直连模式
+    pub fn is_direct_only(&self) -> bool {
+        self.0.direct_only
+    }
+
+    /// 当前直连路径类型（无直连时返回 [`PathKind::Relay`]）
+    pub fn direct_path_kind(&self) -> PathKind {
+        self.direct()
+            .map_or(PathKind::Relay, |d| classify_peer(d.remote_address()))
     }
 
     pub fn relay(&self) -> &Connection {
@@ -236,6 +268,10 @@ impl Paths {
             st.plan = MediaPlan::RelayOnly;
             return (None, true);
         };
+        if self.0.direct_only {
+            st.plan = MediaPlan::Direct;
+            return (Some(direct), false);
+        }
         match st.plan {
             MediaPlan::RelayOnly => (None, true),
             MediaPlan::Direct => (Some(direct), false),
@@ -283,14 +319,21 @@ impl Paths {
         }
     }
 
-    /// 直连断了：只剩中转，画面、声音也回到中转
+    /// 直连断了：只剩中转，画面、声音也回到中转（零中转模式忽略）
     pub(crate) fn detach(&self) {
+        if self.0.direct_only {
+            return;
+        }
         *self.0.state.lock().unwrap() = State::default();
     }
 
-    /// 画面、声音立即换到 `via` 上（直连没通时只能是中转）
+    /// 画面、声音立即换到 `via` 上（直连没通时只能是中转；零中转模式固定直连）
     pub(crate) fn set_media(&self, via: Via) {
         let mut st = self.0.state.lock().unwrap();
+        if self.0.direct_only && st.direct.is_some() {
+            st.plan = MediaPlan::Direct;
+            return;
+        }
         st.plan = if via == Via::Direct && st.direct.is_some() {
             MediaPlan::Direct
         } else {
@@ -319,6 +362,9 @@ impl Paths {
     /// 控制通道的写任务每加密一帧就调用一次（`sealed`：带长度前缀的密文）：直连通着的话也从直连发一份。
     /// 直连上排不下就不发了（中转上还有一份）
     pub(crate) fn mirror(&self, sealed: &Bytes) {
+        if self.0.direct_only {
+            return;
+        }
         let mut st = self.0.state.lock().unwrap();
         let Some(d) = &mut st.direct else { return };
         if let Some(c) = &d.control
@@ -365,6 +411,9 @@ impl Paths {
 
     /// 当前是否允许通过中转发送跨路径 RS 校验分片（仅直连常态且未触发共享瓶颈熔断时开启）
     pub(crate) fn cross_path_parity_enabled(&self) -> bool {
+        if self.0.direct_only {
+            return false;
+        }
         let st = self.0.state.lock().unwrap();
         matches!(st.plan, MediaPlan::Direct) && st.direct.is_some() && !self.sbd_tripped()
     }
@@ -398,6 +447,14 @@ impl DatagramSender {
     /// 两条路都发**同一份**（同一个计数，对方的重放窗口挡掉后到的那份）：总是走更快的那条。Ping、Pong、画面确认用它
     pub fn send<T: Encode<()>>(&self, msg: &T) {
         let Some(d) = self.seal(msg) else { return };
+        if self.0.paths.is_direct_only() {
+            if let Some(direct) = self.0.paths.direct()
+                && let Err(e) = direct.send_datagram(d)
+            {
+                debug!("dropped a control datagram: {e}");
+            }
+            return;
+        }
         if let Some(direct) = self.0.paths.direct() {
             let _ = direct.send_datagram(d.clone());
         }
@@ -410,7 +467,12 @@ impl DatagramSender {
     pub fn send_on<T: Encode<()>>(&self, via: Via, msg: &T) {
         let paths = &self.0.paths;
         let direct = match via {
-            Via::Relay => None,
+            Via::Relay => {
+                if paths.is_direct_only() {
+                    return;
+                }
+                None
+            }
             Via::Direct => match paths.direct() {
                 Some(conn) => Some(conn),
                 None => return,

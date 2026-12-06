@@ -62,6 +62,7 @@ export default {
   "server.onboardingSubtitle": "粘贴部署者发来的配置码，即可立即开始远程控制",
   "server.onboardingManual": "我有自建服务器地址（手动填写）",
   "server.tofuWarn": "未固定证书指纹：首次连接时自动信任",
+  "server.skipDirectOnly": "跳过，仅使用局域网 / Tailscale 直连",
 
 
   // 设置（标签栏右侧的齿轮）
@@ -190,6 +191,16 @@ export default {
   "connect.pairing": "配对码",
   "connect.pairingHint": "对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住本机，下次不用再输",
   "connect.customQuality": "自定义画质",
+  "connect.modeRelay": "连接码（中转 / P2P）",
+  "connect.modeDirect": "局域网 / Tailscale 直连",
+  "connect.directAddr": "目标地址",
+  "connect.directPlaceholder": "192.168.1.10 或 host.ts.net（默认端口 4434）",
+  "connect.directHint": "无需中转服务器，直接走局域网或 Tailscale Mesh 加密通道",
+  "connect.directGo": "发起直连",
+  "connect.scanLan": "扫描局域网",
+  "connect.scanningLan": "正在扫描局域网…",
+  "connect.noLanHosts": "未发现同一局域网内的在线被控端",
+  "hostCard.directAddrs": "直连地址",
 
   // 我的设备（新建连接页）
   "devices.title": "我的设备",
@@ -263,6 +274,9 @@ export default {
   "session.syncTitle": "音画同步：画面为了与声音对齐而推迟的时间",
   "session.sync": "同步 +{ms} ms",
   "session.direct": "直连",
+  "session.pathLan": "局域网直连",
+  "session.pathTailscale": "Tailscale 直连",
+  "session.pathP2p": "P2P 直连",
   "session.relayed": "中转",
   "session.pathTitle": "画面走的路：直连是两台设备之间打通的路，不经过服务器；中转经过服务器。两条路都通时自动选延迟低的那条",
   "session.switchSession": "切换到其它连接",

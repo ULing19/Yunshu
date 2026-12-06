@@ -22,16 +22,17 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    CAP_CONTENT_ADAPTIVE, CAP_HDR10, CAP_HIGH_RES_WHEEL, CAP_INPUT_DATAGRAM, CAP_VIDEO_FEC,
-    DisplayInfo, ExtendState, HostHello, HostMsg, MicState, Notice, PrivacyState, QualitySettings,
-    StreamView, VirtualDisplaySpec, stricter_short,
+    CAP_CONTENT_ADAPTIVE, CAP_DIRECT_SINGLE_CRYPTO, CAP_HDR10, CAP_HIGH_RES_WHEEL,
+    CAP_INPUT_DATAGRAM, CAP_VIDEO_FEC, DisplayInfo, ExtendState, HostHello, HostMsg, MicState,
+    Notice, PrivacyState, QualitySettings, StreamView, VirtualDisplaySpec, stricter_short,
 };
 
 const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
     | CAP_VIDEO_FEC
     | CAP_HDR10
     | CAP_CONTENT_ADAPTIVE
-    | CAP_HIGH_RES_WHEEL;
+    | CAP_HIGH_RES_WHEEL
+    | CAP_DIRECT_SINGLE_CRYPTO;
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};

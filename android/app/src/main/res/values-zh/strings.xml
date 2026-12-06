@@ -330,11 +330,26 @@
     <string name="disconnect_text">断开与“%1$s”的连接。</string>
     <string name="latency_ms">延迟 %1$d ms</string>
     <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
+    <string name="server_direct_only">仅局域网直连</string>
     <string name="path_direct">直连</string>
+    <string name="path_lan">局域网直连</string>
+    <string name="path_tailscale">Tailscale 直连</string>
+    <string name="path_p2p">P2P 直连</string>
     <string name="path_relayed">中转</string>
     <string name="hud_connection">连接</string>
     <string name="hud_path_direct">直连 UDP</string>
+    <string name="hud_path_lan">局域网 UDP</string>
+    <string name="hud_path_tailscale">Tailscale UDP</string>
+    <string name="hud_path_p2p">P2P UDP</string>
     <string name="hud_path_relayed">中转 UDP</string>
+    <string name="connect_mode_relay">控制码连接</string>
+    <string name="connect_mode_direct">局域网 / Tailscale 直连</string>
+    <string name="connect_direct_addr">目标地址（ip[:port] 或 *.ts.net）</string>
+    <string name="connect_direct_hint">无需中转服务器，直接走局域网或 Tailscale Mesh 加密通道</string>
+    <string name="connect_direct_go">发起直连</string>
+    <string name="connect_scan_lan">扫描局域网</string>
+    <string name="connect_scanning_lan">正在扫描…</string>
+    <string name="connect_no_lan_hosts">局域网内未发现可直连的在线设备</string>
     <string name="hud_codec">编码格式</string>
     <string name="hud_fps">帧率</string>
     <string name="hud_resolution">分辨率</string>

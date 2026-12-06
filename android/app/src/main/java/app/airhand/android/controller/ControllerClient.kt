@@ -3,11 +3,14 @@ package app.airhand.android.controller
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import app.airhand.android.core.DiscoveredHost
 import app.airhand.android.core.Native
+import app.airhand.android.core.PathKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.SettingsStore
@@ -17,6 +20,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
@@ -26,6 +30,7 @@ import kotlin.concurrent.thread
  * 监听系统默认网络切换：处于未连接/退避等待状态时立即重连，已连接状态不打断（由 QUIC 连接迁移接管）。
  */
 class ControllerClient(context: Context, private val settings: SettingsStore) {
+    private val appCtx = context.applicationContext
     private val lock = Any()
 
     @Volatile
@@ -118,7 +123,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
             return
         }
         handle = h
-        _server.value = ServerState.Connecting
+        _server.value = if (s.server.isBlank()) ServerState.Unconfigured else ServerState.Connecting
         thread(name = "airhand-ctl-events", isDaemon = true) { pump(h) }
     }
 
@@ -127,7 +132,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
         if (h == 0L) return
         handle = 0L
         Native.ctlStop(h)
-        _server.value = ServerState.Connecting
+        _server.value = if (settings.value.server.isBlank()) ServerState.Unconfigured else ServerState.Connecting
     }
 
     private fun pump(h: Long) {
@@ -141,6 +146,48 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
                 "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
                 "identity" -> settings.learnIdentity(e.optString("key"))
             }
+        }
+    }
+
+    /** 主动扫描同一局域网在线被控端（应在后台 IO 线程调用） */
+    fun discoverLan(timeoutMs: Int = 800): List<DiscoveredHost> {
+        val h = synchronized(lock) {
+            if (handle == 0L) startLocked()
+            handle
+        }
+        if (h == 0L) return emptyList()
+        val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val mlock = runCatching { wm?.createMulticastLock("airhand-lan-discovery")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
+        try {
+            val raw = Native.ctlCall(h, Commands.discoverLan(timeoutMs).toString())
+            val ok = JSONObject(raw).optJSONArray("ok") ?: return emptyList()
+            val out = ArrayList<DiscoveredHost>(ok.length())
+            for (i in 0 until ok.length()) {
+                val item = ok.optJSONObject(i) ?: continue
+                val addrsJson = item.optJSONArray("addrs") ?: JSONArray()
+                val addrs = ArrayList<String>(addrsJson.length())
+                for (j in 0 until addrsJson.length()) {
+                    val a = addrsJson.optString(j)
+                    if (a.isNotBlank()) addrs.add(a)
+                }
+                if (addrs.isEmpty()) continue
+                out.add(
+                    DiscoveredHost(
+                        hostName = item.optString("hostName").ifBlank { addrs[0] },
+                        os = item.optString("os"),
+                        hostKey = item.optString("hostKey"),
+                        directPort = item.optInt("directPort", 4434),
+                        addrs = addrs,
+                        pathKind = PathKind.fromWire(item.optString("pathKind")) ?: PathKind.LAN,
+                    ),
+                )
+            }
+            return out
+        } catch (e: Exception) {
+            Log.w(TAG, "discoverLan failed: ${e.message}")
+            return emptyList()
+        } finally {
+            runCatching { if (mlock?.isHeld == true) mlock.release() }
         }
     }
 

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use airhand_proto::DIRECT_ALPN;
+use airhand_proto::{DIRECT_ALPN, LAN_ALPN};
 use anyhow::{Context, Result, anyhow};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{ClientConfig, Connection, ServerConfig, TransportConfig, VarInt};
@@ -19,13 +19,18 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use sha2::{Digest, Sha256};
 
+use super::PathKind;
+
 /// 控制端连直连时用的服务器名（和证书里的一样，不过谁也不看它：只认指纹）
 pub(crate) const SERVER_NAME: &str = "airhand";
 
-/// 直连的传输参数：和连中转的差不多（BBR、大窗口、2 秒内发现掉线），另外打洞时第一个包常常被对方的 NAT 丢掉
-/// （对方还没往这边发过包）：起始 RTT 按 100 ms 算，重发得快一点。每条通道是一条单向流，没有双向流；
-/// 画面用帧流时每帧一条（见 `airhand_proto::session` 的"帧流"），同时开着的不超过在途的帧数
+/// 直连的传输参数（默认 P2P）。
 pub(crate) fn transport() -> TransportConfig {
+    transport_for(PathKind::P2p)
+}
+
+/// 按路径类别定制传输参数：Tailscale 网段强制锁定 1200B MTU 并关闭 PMTUD 向上探测，避免 1280 MTU 黑洞。
+pub(crate) fn transport_for(kind: PathKind) -> TransportConfig {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(256));
@@ -40,11 +45,23 @@ pub(crate) fn transport() -> TransportConfig {
     ack_freq.max_ack_delay(Some(Duration::from_millis(2)));
     ack_freq.reordering_threshold(VarInt::from_u32(1));
     t.ack_frequency_config(Some(ack_freq));
+    if kind == PathKind::Tailscale {
+        t.initial_mtu(1200);
+        t.min_mtu(1200);
+        t.mtu_discovery_config(None);
+    }
     // 默认 10*MTU (~12 KiB) 会让首帧 IDR 与切入直连后的前几帧被迫经历 4-6 个 RTT 慢启动；
     // 提升至 128 KiB 配合应用层 FlowState Warm-Start (8 Mbps 起步) 既不撑爆路由又消除首帧 CWND 饥饿
     let mut bbr = quinn::congestion::BbrConfig::default();
     bbr.initial_window(128 * 1024);
     t.congestion_controller_factory(Arc::new(bbr));
+    t
+}
+
+/// 无中转直连监听传输参数（需放行首条双向预热流做 DirectConnectReq/Resp）。
+pub(crate) fn transport_lan_alpn(kind: PathKind) -> TransportConfig {
+    let mut t = transport_for(kind);
+    t.max_concurrent_bidi_streams(VarInt::from_u32(4));
     t
 }
 
@@ -87,6 +104,10 @@ impl Cert {
 
 /// 被控端：接受控制端连过来的直连（放在连中转的那个 endpoint 上）。控制端必须出示证书，是谁握手之后按指纹认
 pub(crate) fn server_config(cert: &Cert) -> Result<ServerConfig> {
+    server_config_for(cert, PathKind::P2p)
+}
+
+pub(crate) fn server_config_for(cert: &Cert, kind: PathKind) -> Result<ServerConfig> {
     let provider = provider();
     let mut tls = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -96,12 +117,35 @@ pub(crate) fn server_config(cert: &Cert) -> Result<ServerConfig> {
     tls.alpn_protocols = vec![DIRECT_ALPN.to_vec()];
     tls.max_early_data_size = 0;
     let mut cfg = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-    cfg.transport_config(Arc::new(transport()));
+    cfg.transport_config(Arc::new(transport_for(kind)));
+    Ok(cfg)
+}
+
+/// 被控端无中转监听服务端 TLS 配置（`LAN_ALPN` + mTLS 双向签名校验，应用层 Noise/SPAKE2 与 round-0 指纹绑定防 MITM）。
+pub(crate) fn lan_server_config(cert: &Cert) -> Result<ServerConfig> {
+    let provider = provider();
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(Arc::new(AnyClient(provider)))
+        .with_single_cert(vec![cert.der.clone()], cert.key.clone_key().into())
+        .context("bad direct listener certificate")?;
+    tls.alpn_protocols = vec![LAN_ALPN.to_vec()];
+    tls.max_early_data_size = 0;
+    let mut cfg = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+    cfg.transport_config(Arc::new(transport_lan_alpn(PathKind::Lan)));
     Ok(cfg)
 }
 
 /// 控制端：用证书 `cert` 连被控端的直连，只认指纹是 `host` 的被控端
 pub(crate) fn client_config(cert: &Cert, host: [u8; 32]) -> Result<ClientConfig> {
+    client_config_for(cert, host, PathKind::P2p)
+}
+
+pub(crate) fn client_config_for(
+    cert: &Cert,
+    host: [u8; 32],
+    kind: PathKind,
+) -> Result<ClientConfig> {
     let provider = provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -114,7 +158,22 @@ pub(crate) fn client_config(cert: &Cert, host: [u8; 32]) -> Result<ClientConfig>
         .context("bad direct path certificate")?;
     tls.alpn_protocols = vec![DIRECT_ALPN.to_vec()];
     let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    cfg.transport_config(Arc::new(transport()));
+    cfg.transport_config(Arc::new(transport_for(kind)));
+    Ok(cfg)
+}
+
+/// 控制端无中转直连 TLS 配置（`LAN_ALPN` + 校验 TLS 1.3 握手签名；实际主机公钥及绑定由 Noise + round-0 校验）。
+pub(crate) fn lan_client_config(cert: &Cert, kind: PathKind) -> Result<ClientConfig> {
+    let provider = provider();
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyServer(provider)))
+        .with_client_auth_cert(vec![cert.der.clone()], cert.key.clone_key().into())
+        .context("bad direct client certificate")?;
+    tls.alpn_protocols = vec![LAN_ALPN.to_vec()];
+    let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    cfg.transport_config(Arc::new(transport_lan_alpn(kind)));
     Ok(cfg)
 }
 
@@ -188,6 +247,45 @@ impl ServerCertVerifier for Pinned {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+/// 无中转直连外层 TLS 验证器（校验 TLS 1.3 握手签名，内层 Noise + round-0 绑定真实身份）。
+#[derive(Debug)]
+struct AnyServer(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for AnyServer {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.2 isn't used".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        tls13_signature(&self.0, message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
 

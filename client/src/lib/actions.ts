@@ -65,6 +65,50 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
 }
 
+/** 通过局域网 IP / Tailscale / MagicDNS 直接发起零中转远程会话 */
+export async function openDirectSession(
+  addr: string,
+  settings: QualitySettings,
+  opts: OpenOptions = {},
+): Promise<void> {
+  const cleanAddr = addr.trim();
+  if (!cleanAddr) return;
+  const st = store.get();
+  const dup = st.sessions.find((s) => s.directAddr === cleanAddr || s.code === cleanAddr);
+  if (dup) {
+    if (st.view === "new") store.closeDraft();
+    store.setView(dup.id);
+    if (dup.state === "closed") {
+      if (opts.pairing) dup.pairWith(opts.pairing);
+      else dup.reconnect();
+    }
+    return;
+  }
+  if (!st.draft) store.newTab();
+  if (store.get().draft?.busy) return;
+  store.patchDraft({ busy: true, error: null });
+  const saved = st.devices.find((d) => d.code === cleanAddr);
+  const s = new RemoteSession(cleanAddr, settings, saved, opts.pairing, cleanAddr);
+  pending = s;
+  try {
+    await s.open();
+    if (pending !== s) {
+      s.dispose();
+      return;
+    }
+    store.add(s);
+    if (s.sid !== null) rememberSession(s);
+    s.onConnected = rememberSession;
+    s.onSettingsChange = rememberQuality;
+    s.onInputSettingsChange = rememberInputSettings;
+  } catch (e) {
+    s.dispose();
+    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
+  } finally {
+    if (pending === s) pending = null;
+  }
+}
+
 /** 关闭新建连接标签（正在连接就放弃） */
 export function closeDraft() {
   const st = store.get();

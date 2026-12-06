@@ -193,6 +193,43 @@ class AirhandApp : Application() {
         return s
     }
 
+    /**
+     * 零中转直连一台设备（局域网 IP / Tailscale IP 或 *.ts.net 域名）。
+     */
+    fun startDirectSession(
+        addr: String,
+        viewOnly: Boolean = false,
+        hostKey: String? = null,
+        pairing: String? = null,
+        monitorMode: Boolean = false,
+        initialExtend: app.airhand.android.core.VirtualDisplaySpec? = null,
+    ): RemoteSession {
+        android.util.Log.i(
+            "airhand",
+            "direct connecting to $addr${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
+        )
+        _session.value?.close()
+        val s = RemoteSession(
+            this,
+            code = addr,
+            resume = null,
+            viewOnly = viewOnly || monitorMode,
+            hostKey = hostKey,
+            pairing = pairing,
+            monitorMode = monitorMode,
+            initialExtend = initialExtend,
+            directAddr = addr,
+        )
+        _session.value = s
+        appScope.launch {
+            s.phase.collect {
+                app.airhand.android.core.TransferNotification.refresh(this@AirhandApp)
+            }
+        }
+        s.start()
+        return s
+    }
+
     fun endSession(s: RemoteSession? = _session.value) {
         s?.close()
         if (s != null && _session.value === s) {

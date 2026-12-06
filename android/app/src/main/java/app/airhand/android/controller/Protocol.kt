@@ -89,17 +89,30 @@ object Media {
         return if (n >= HEADER && n <= b.size) n else 0
     }
 
+    fun headerLen(b: ByteBuffer, len: Int): Int {
+        if (len < HEADER || b.capacity() < len) return 0
+        val n = b.get(3).toInt() and 0xff
+        return if (n >= HEADER && n <= len) n else 0
+    }
+
     /** 包的类型；头不完整时为 0 */
     fun kind(b: ByteArray): Int = if (headerLen(b) == 0) 0 else b[0].toInt() and 0xff
+
+    fun kind(b: ByteBuffer, len: Int): Int = if (headerLen(b, len) == 0) 0 else b.get(0).toInt() and 0xff
 
     /** 负载从哪里开始（头的长度）；不是合法的包时是包的末尾（没有负载） */
     fun payload(b: ByteArray): Int = headerLen(b).takeIf { it > 0 } ?: b.size
 
+    fun payload(b: ByteBuffer, len: Int): Int = headerLen(b, len).takeIf { it > 0 } ?: len
+
     private fun le(b: ByteArray): ByteBuffer = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+    private fun leDup(b: ByteBuffer): ByteBuffer = b.duplicate().order(ByteOrder.LITTLE_ENDIAN)
     private fun ByteBuffer.u16(i: Int) = getShort(i).toInt() and 0xffff
 
     /** 画面包的序号（编码格式不认识时也要确认） */
     fun seq(b: ByteArray): Int = le(b).getInt(4)
+
+    fun seq(b: ByteBuffer): Int = leDup(b).getInt(4)
 
     /** 画面包的头；编码格式不认识时为 null（和 Rust、桌面控制台一样丢掉这一帧，不猜成 H.264） */
     fun video(b: ByteArray): Video? {
@@ -139,6 +152,52 @@ object Media {
         return Video(
             seq = bb.getInt(4),
             key = b[1].toInt() and 1 != 0,
+            codec = codec,
+            width = bb.u16(8),
+            height = bb.u16(10),
+            captureUs = bb.getLong(16),
+            colorHdr = colorHdr,
+            timing = timing,
+        )
+    }
+
+    fun video(b: ByteBuffer, len: Int): Video? {
+        val hdrLen = headerLen(b, len)
+        if (hdrLen == 0) return null
+        val bb = leDup(b)
+        val codec = Codec.fromId(bb.get(2).toInt() and 0xff) ?: return null
+        var colorHdr: ColorHdr? = null
+        var timing: FrameTiming? = null
+        var pos = HEADER
+        while (pos + 2 <= hdrLen) {
+            val extType = bb.get(pos).toInt() and 0xff
+            val extLen = bb.get(pos + 1).toInt() and 0xff
+            val valStart = pos + 2
+            if (valStart + extLen > hdrLen) break
+            if (extType == EXT_COLOR_HDR && extLen >= 12) {
+                colorHdr = ColorHdr(
+                    bitDepth = bb.get(valStart).toInt() and 0xff,
+                    primaries = bb.get(valStart + 1).toInt() and 0xff,
+                    transfer = bb.get(valStart + 2).toInt() and 0xff,
+                    matrixAndRange = bb.get(valStart + 3).toInt() and 0xff,
+                    maxCll = bb.u16(valStart + 4),
+                    maxFall = bb.u16(valStart + 6),
+                    maxMasteringNits = bb.u16(valStart + 8),
+                    sdrWhiteNits = bb.u16(valStart + 10),
+                )
+            } else if (extType == EXT_TIMING && extLen == 16 && timing == null) {
+                timing = FrameTiming(
+                    frameId = bb.getInt(valStart),
+                    encodeStartUs = bb.getInt(valStart + 4).toLong() and 0xffffffffL,
+                    encodeEndUs = bb.getInt(valStart + 8).toLong() and 0xffffffffL,
+                    sendUs = bb.getInt(valStart + 12).toLong() and 0xffffffffL,
+                )
+            }
+            pos = valStart + extLen
+        }
+        return Video(
+            seq = bb.getInt(4),
+            key = bb.get(1).toInt() and 1 != 0,
             codec = codec,
             width = bb.u16(8),
             height = bb.u16(10),
@@ -193,6 +252,22 @@ object Commands {
         muteHostAudio: Boolean = false,
         extend: VirtualDisplaySpec? = null,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend).put("cmd", "connect").put("code", code)
+
+    fun connectDirect(
+        addr: String,
+        resume: String?,
+        settings: Quality,
+        hostKey: String? = null,
+        pairing: String? = null,
+        audio: Boolean = false,
+        privacy: Boolean = false,
+        display: JSONObject? = null,
+        muteHostAudio: Boolean = false,
+        extend: VirtualDisplaySpec? = null,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend).put("cmd", "connectDirect").put("addr", addr)
+
+    fun discoverLan(timeoutMs: Int = 800): JSONObject =
+        JSONObject().put("cmd", "discoverLan").put("timeoutMs", timeoutMs)
 
     /** 连接选项（`ConnectOptions`） */
     fun options(

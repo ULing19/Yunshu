@@ -203,14 +203,22 @@ async fn run_video_fec(
     fec_out: Vec<mpsc::Sender<(Via, Vec<u8>, u64)>>,
 ) {
     while let Some((via, d)) = rx.recv().await {
-        let Some(sealed) = d.get(datagram::HEADER..) else {
+        let kind = datagram::kind(&d);
+        let Some(body) = d.get(datagram::HEADER..) else {
             continue;
         };
-        let mut plain = sealed.to_vec();
-        if let Err(e) = opener.open(&mut plain) {
-            debug!("dropped a video FEC datagram: {e:#}");
-            continue;
-        }
+        let plain = match kind {
+            Some(datagram::VIDEO_FEC) => {
+                let mut plain = body.to_vec();
+                if let Err(e) = opener.open(&mut plain) {
+                    debug!("dropped a video FEC datagram: {e:#}");
+                    continue;
+                }
+                plain
+            }
+            Some(datagram::VIDEO_FEC_DIRECT) if matches!(via, Via::Direct) => body.to_vec(),
+            _ => continue,
+        };
         let Some(&stream) = plain.first() else {
             continue;
         };
@@ -287,5 +295,47 @@ async fn pump(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use airhand_proto::fec_dgram::{FecShardHeader, HEADER_LEN};
+
+    #[tokio::test]
+    async fn video_fec_direct_requires_direct_via_and_skips_inner_aead() {
+        let (_sealer, opener) = crate::secure::test_lane(true);
+        let (tx, rx) = mpsc::channel(8);
+        let (out_tx, mut out_rx) = mpsc::channel(8);
+        let task = tokio::spawn(run_video_fec(rx, opener, vec![out_tx]));
+
+        let hdr = FecShardHeader {
+            stream: 0,
+            seq: 12,
+            block: 0,
+            total_blocks: 1,
+            shard_idx: 0,
+            data_shards: 1,
+            parity_shards: 1,
+            orig_block_len: 4,
+        };
+        let mut dgram = Vec::with_capacity(datagram::HEADER + HEADER_LEN + 4);
+        dgram.extend_from_slice(&datagram::header(9, datagram::VIDEO_FEC_DIRECT));
+        dgram.extend_from_slice(&hdr.encode());
+        dgram.extend_from_slice(b"test");
+        let b = Bytes::from(dgram);
+
+        // Via::Relay must be rejected cleanly
+        tx.send((Via::Relay, b.clone())).await.unwrap();
+        // Via::Direct must be accepted without inner AES-GCM decryption
+        tx.send((Via::Direct, b.clone())).await.unwrap();
+        drop(tx);
+
+        let (via, plain, _) = out_rx.recv().await.expect("direct shard should pass");
+        assert_eq!(via, Via::Direct);
+        assert_eq!(plain, &b[datagram::HEADER..]);
+        assert!(out_rx.recv().await.is_none(), "relay shard must be dropped");
+        task.await.unwrap();
     }
 }

@@ -62,6 +62,7 @@ object Messages {
     }
 
     fun server(ctx: Context, s: ServerState): String = when (s) {
+        ServerState.Unconfigured -> ctx.getString(R.string.server_direct_only)
         ServerState.Connecting -> ctx.getString(R.string.server_connecting)
         ServerState.Connected -> ctx.getString(R.string.server_connected)
         is ServerState.Disconnected -> problem(ctx, s.reason)

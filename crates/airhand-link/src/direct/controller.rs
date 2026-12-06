@@ -22,8 +22,11 @@ use tracing::{debug, info, warn};
 
 use super::birthday;
 use super::disco::DiscoEvent;
-use super::tls::{Cert, SERVER_NAME, client_config};
-use super::{DirectDiag, Paths, Punch, candidates, count_public_families, usable};
+use super::tls::{Cert, SERVER_NAME, client_config_for};
+use super::{
+    DirectDiag, PathKind, Paths, Punch, candidates, classify_peer, count_public_families,
+    usable_with_mesh,
+};
 use crate::lanes::{Feed, accept_direct, open_lane};
 
 /// 最多花这么久连被控端的直连（覆盖阶段 1 Disco + 阶段 2 Birthday Paradox + QUIC 握手）
@@ -110,6 +113,9 @@ pub(crate) async fn run(s: Session) {
             }
         },
     };
+    let bound = endpoint
+        .local_addr()
+        .is_ok_and(|a| !a.ip().is_unspecified());
     let mut next: Option<DirectOffer> = None;
     loop {
         let offer = match next.take() {
@@ -120,10 +126,46 @@ pub(crate) async fn run(s: Session) {
             },
         };
         let started = Instant::now();
-        let ours = candidates(&endpoint, &punch, paths.relay(), observed, offer.round).await;
+        let peer_has_ts = offer
+            .addrs
+            .iter()
+            .any(|a| classify_peer(super::canonical(*a)) == PathKind::Tailscale);
+        let mesh = if bound
+            && !observed.ip().is_loopback()
+            && (peer_has_ts || super::has_tailscale_route())
+        {
+            super::bind_relay(super::TAILSCALE_V4, false, None)
+                .and_then(|(sock, mpunch, runtime)| {
+                    Endpoint::new_with_abstract_socket(
+                        quinn::EndpointConfig::default(),
+                        None,
+                        sock,
+                        runtime,
+                    )
+                    .map(|ep| (ep, mpunch))
+                })
+                .ok()
+        } else {
+            None
+        };
+        let mesh_port = mesh
+            .as_ref()
+            .and_then(|(ep, _)| ep.local_addr().ok().map(|a| a.port()));
+        let ours = candidates(&endpoint, &punch, paths.relay(), observed, offer.round, mesh_port).await;
         // 先注册 Disco 会话再发 answer：被控端一收到就会发 Disco Ping，确保首包即秒回 Pong
         let (disco_rx, disco_guard) = punch.register_disco(offer.cert, offer.round, false);
-        let addrs = usable(&offer.addrs, &endpoint);
+        let mesh_disco = mesh
+            .as_ref()
+            .map(|(_, mp)| mp.register_disco(offer.cert, offer.round, false));
+        let (mesh_ep, mesh_punch) = match mesh {
+            Some((ep, mp)) => (Some(ep), Some(mp)),
+            None => (None, None),
+        };
+        let (mesh_disco_rx, _mesh_disco_guard) = match mesh_disco {
+            Some((rx, g)) => (Some(rx), Some(g)),
+            None => (None, None),
+        };
+        let addrs = usable_with_mesh(&offer.addrs, &endpoint, mesh_ep.as_ref());
         let (ours_v6, ours_v4) = count_public_families(&ours.addrs);
         let (theirs_v6, theirs_v4) = count_public_families(&addrs);
         let relay_masked = punch.relay_is_masked();
@@ -175,15 +217,20 @@ pub(crate) async fn run(s: Session) {
                 disco_rx,
                 birthday::Config::default(),
                 diag.as_ref(),
+                mesh_ep,
+                mesh_punch,
+                mesh_disco_rx,
             ) => c,
             // 被控端已经开始下一轮了
             o = offers.recv() => {
+                drop(_mesh_disco_guard);
                 drop(disco_guard);
                 next = o;
                 if next.is_none() { return; }
                 continue;
             }
         };
+        drop(_mesh_disco_guard);
         drop(disco_guard);
         let (conn, aux_endpoint) = match conn {
             Ok(c) => c,
@@ -295,6 +342,9 @@ pub(super) async fn connect(
         disco_rx,
         birthday_cfg,
         None,
+        None,
+        None,
+        None,
     )
     .await
 }
@@ -311,11 +361,16 @@ async fn connect_with_diag(
     mut disco_rx: mpsc::UnboundedReceiver<DiscoEvent>,
     birthday_cfg: birthday::Config,
     diag: Option<&DiagTracker<'_>>,
+    mut mesh_endpoint: Option<Endpoint>,
+    mesh_punch: Option<Punch>,
+    mut mesh_disco_rx: Option<mpsc::UnboundedReceiver<DiscoEvent>>,
 ) -> Result<(Connection, Option<Endpoint>)> {
     if addrs.is_empty() {
         anyhow::bail!("the host has no usable address");
     }
-    let config = client_config(cert, host)?;
+    let cfg_p2p = client_config_for(cert, host, PathKind::P2p)?;
+    let cfg_lan = client_config_for(cert, host, PathKind::Lan)?;
+    let cfg_ts = client_config_for(cert, host, PathKind::Tailscale)?;
     let relay_masked = punch.relay_is_masked();
     let peer_pubs = birthday::target_public_v4s(addrs, birthday_cfg.allow_non_public);
     let peer_hard_sym = super::stun::looks_hard_symmetric(addrs);
@@ -326,16 +381,26 @@ async fn connect_with_diag(
     };
     let has_lan_candidate = addrs.iter().any(|a| is_rfc1918_v4(a.ip()));
     let started_at = Instant::now();
+    let send_punch = |addr: SocketAddr| -> &Punch {
+        if classify_peer(addr) == PathKind::Tailscale
+            && let Some(mp) = mesh_punch.as_ref()
+        {
+            mp
+        } else {
+            punch
+        }
+    };
 
     let last_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     let res = tokio::time::timeout(CONNECT_TIMEOUT, async {
         // 立即发首轮双格式 Disco Ping（0ms，原生高熵 + RFC 5389 STUN 伪装），让两端洞口第一时间建立
         for &addr in addrs {
-            punch.send_disco_ping(addr, &host, round, false, false);
-            punch.send_disco_ping_stun(addr, &host, round, false, false);
+            let p = send_punch(addr);
+            p.send_disco_ping(addr, &host, round, false, false);
+            p.send_disco_ping_stun(addr, &host, round, false, false);
         }
 
-        let mut attempts: JoinSet<Result<Connection, quinn::ConnectionError>> = JoinSet::new();
+        let mut attempts: JoinSet<(Result<Connection, quinn::ConnectionError>, bool)> = JoinSet::new();
         let mut birthday_task: JoinSet<Result<(Connection, Endpoint)>> = JoinSet::new();
         let mut dialed_at: HashMap<SocketAddr, Instant> = HashMap::new();
         let mut punch_targets: Vec<SocketAddr> = addrs.to_vec();
@@ -348,8 +413,9 @@ async fn connect_with_diag(
         let mut deferred_wan: Vec<SocketAddr> = Vec::new();
         let mut lan_grace_done = !has_lan_candidate;
 
-        let dial = |attempts: &mut JoinSet<Result<Connection, quinn::ConnectionError>>,
+        let dial = |attempts: &mut JoinSet<(Result<Connection, quinn::ConnectionError>, bool)>,
                     dialed_at: &mut HashMap<SocketAddr, Instant>,
+                    mep: Option<&Endpoint>,
                     addr: SocketAddr,
                     force: bool| {
             let now = Instant::now();
@@ -361,8 +427,18 @@ async fn connect_with_diag(
                 return;
             }
             dialed_at.insert(addr, now);
-            if let Ok(connecting) = endpoint.connect_with(config.clone(), addr, SERVER_NAME) {
-                attempts.spawn(connecting);
+            let kind = classify_peer(addr);
+            let cfg = match kind {
+                PathKind::Tailscale => &cfg_ts,
+                PathKind::Lan => &cfg_lan,
+                _ => &cfg_p2p,
+            };
+            let (target_ep, via_mesh) = match (kind == PathKind::Tailscale, mep) {
+                (true, Some(mep)) => (mep, true),
+                _ => (endpoint, false),
+            };
+            if let Ok(connecting) = target_ep.connect_with(cfg.clone(), addr, SERVER_NAME) {
+                attempts.spawn(async move { (connecting.await, via_mesh) });
             }
         };
 
@@ -379,7 +455,15 @@ async fn connect_with_diag(
 
         loop {
             tokio::select! {
-                Some(ev) = disco_rx.recv() => {
+                Some(ev) = async {
+                    match mesh_disco_rx.as_mut() {
+                        Some(m) => tokio::select! {
+                            v = disco_rx.recv() => v,
+                            v = m.recv() => v,
+                        },
+                        None => disco_rx.recv().await,
+                    }
+                } => {
                     let (peer, observed_self, supports_mask, from_aux, kind_label) = match ev {
                         DiscoEvent::Pong { from, observed, supports_mask, from_aux } => {
                             (from, observed, supports_mask, from_aux, "pong")
@@ -418,14 +502,14 @@ async fn connect_with_diag(
                     }
                     disco_seen = true;
                     if supports_mask {
-                        punch.enable_mask_for(peer);
+                        send_punch(peer).enable_mask_for(peer);
                     }
                     // 若是私网 IPv4 或宽限窗口已满，立即发起 QUIC；否则暂缓公网拨号 45ms 让私网优先抢跑
                     if is_rfc1918_v4(peer.ip())
                         || lan_grace_done
                         || started_at.elapsed() >= LAN_PREFER_GRACE
                     {
-                        dial(&mut attempts, &mut dialed_at, peer, false);
+                        dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), peer, false);
                     } else if !deferred_wan.contains(&peer) {
                         deferred_wan.push(peer);
                     }
@@ -434,14 +518,17 @@ async fn connect_with_diag(
                 _ = &mut lan_grace, if !lan_grace_done => {
                     lan_grace_done = true;
                     for addr in std::mem::take(&mut deferred_wan) {
-                        dial(&mut attempts, &mut dialed_at, addr, false);
+                        dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, false);
                     }
                 }
 
                 Some(done) = attempts.join_next(), if !attempts.is_empty() => {
                     match done {
-                        Ok(Ok(conn)) => return Ok((conn, None)),
-                        Ok(Err(e)) => {
+                        Ok((Ok(conn), via_mesh)) => {
+                            let aux = if via_mesh { mesh_endpoint.take() } else { None };
+                            return Ok((conn, aux));
+                        }
+                        Ok((Err(e), _)) => {
                             debug!(round, "direct QUIC attempt failed: {e}");
                             *last_err.lock().unwrap() = Some(e.to_string());
                         }
@@ -467,13 +554,14 @@ async fn connect_with_diag(
                 _ = &mut punch_sleep, if punch_count < PUNCHES => {
                     punch_count += 1;
                     for &addr in &punch_targets {
+                        let p = send_punch(addr);
                         if punch_count <= 3 {
-                            punch.send_disco_ping(addr, &host, round, false, false);
-                            punch.send_disco_ping_stun(addr, &host, round, false, false);
+                            p.send_disco_ping(addr, &host, round, false, false);
+                            p.send_disco_ping_stun(addr, &host, round, false, false);
                         } else if punch_count.is_multiple_of(2) {
-                            punch.send_disco_ping_stun(addr, &host, round, false, false);
+                            p.send_disco_ping_stun(addr, &host, round, false, false);
                         } else {
-                            punch.send_disco_ping(addr, &host, round, false, false);
+                            p.send_disco_ping(addr, &host, round, false, false);
                         }
                     }
                     punch_sleep
@@ -493,9 +581,9 @@ async fn connect_with_diag(
                             // 若本端连中转已命中校园网 DPI，则对公网 WAN 候选直接启用 Long Header 掩码；
                             // 局域网/Tailscale 保留明文以兼容旧版 v0.4.1
                             if relay_masked && !is_local_or_mesh(addr.ip()) {
-                                punch.enable_mask_for(addr);
+                                send_punch(addr).enable_mask_for(addr);
                             }
-                            dial(&mut attempts, &mut dialed_at, addr, true);
+                            dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, true);
                         }
                     }
                 }
@@ -506,9 +594,9 @@ async fn connect_with_diag(
                         debug!(round, "no Disco reply yet, starting masked QUIC wave 2");
                         for &addr in addrs {
                             if !is_local_or_mesh(addr.ip()) {
-                                punch.enable_mask_for(addr);
+                                send_punch(addr).enable_mask_for(addr);
                             }
-                            dial(&mut attempts, &mut dialed_at, addr, true);
+                            dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, true);
                         }
                     }
                 }

@@ -1,6 +1,8 @@
 package app.airhand.android.ui.session
 
 import android.content.res.Configuration
+import app.airhand.android.ui.hudPathLabelRes
+import app.airhand.android.ui.pathLabelRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1303,7 +1305,7 @@ private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
     fun fmtStage(p50: Float?, p95: Float?): String =
         if (p50 != null && p95 != null) "%.1f/%.1fms".format(Locale.US, p50, p95) else none
     // 走的路 + 网卡：收到画面之后才知道
-    val pathBase = st?.takeIf { w > 0 }?.let { stringResource(if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed) } ?: none
+    val pathBase = st?.takeIf { w > 0 }?.let { stringResource(hudPathLabelRes(it)) } ?: none
     val nicInfo = listOfNotNull(st?.nic, st?.hostNic).distinct().joinToString("→")
     val link = if (nicInfo.isNotEmpty() && pathBase != none) "$pathBase ($nicInfo)" else pathBase
     val codec = (dec?.codec ?: encoder?.codec)?.label ?: none
@@ -1440,7 +1442,7 @@ private fun MainMenu(
                     (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
                     stats?.let { "${it.fps.roundToInt()} fps" },
                     stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
-                    stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+                    stats?.takeIf { it.width > 0 }?.let { stringResource(pathLabelRes(it)) },
                 )
                 Text(
                     parts.joinToString(" · ").ifEmpty { Code.format(session.code) },

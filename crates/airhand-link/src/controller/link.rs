@@ -52,17 +52,44 @@ pub async fn establish(
     session_id: u64,
     initiator: Initiator,
 ) -> Result<Established> {
+    establish_inner(router, conn, session_id, initiator, false).await
+}
+
+/// 零中转局域网 / Tailscale 直连握手建立控制端会话通道（[`Paths::new_direct_only`]）
+pub async fn establish_direct(
+    router: &Arc<Router>,
+    conn: &Connection,
+    session_id: u64,
+    initiator: Initiator,
+) -> Result<Established> {
+    establish_inner(router, conn, session_id, initiator, true).await
+}
+
+async fn establish_inner(
+    router: &Arc<Router>,
+    conn: &Connection,
+    session_id: u64,
+    initiator: Initiator,
+    direct_only: bool,
+) -> Result<Established> {
     let (mut inbox, registration) = router.register(session_id);
     let mut control_in = first_stream(&mut inbox.control, STEP_TIMEOUT).await?;
     let mut control = open_lane(conn, session_id, SessionLane::Control).await?;
     let done = initiator.finish(&mut control_in, &mut control).await?;
     let bulk = open_lane(conn, session_id, SessionLane::Bulk).await?;
     let mut secured = done.secured;
-    let paths = Paths::new(conn.clone());
+    let paths = if direct_only {
+        Paths::new_direct_only(conn.clone())
+    } else {
+        Paths::new(conn.clone())
+    };
     let datagrams = DatagramSender::new(session_id, paths.clone(), secured.datagrams.sealer);
     let input_dgram = InputDatagramSender::new(session_id, paths.clone(), secured.input.sealer);
     let mut control_merge = Merge::new(SessionLane::Control, done.opener, inbox.control);
-    control_merge.add(control_in, Via::Relay)?;
+    control_merge.add(
+        control_in,
+        if direct_only { Via::Direct } else { Via::Relay },
+    )?;
     // 画面的每一路（见 airhand_proto::session 的"多屏"）：各自的帧流、FEC 分片队列和密钥
     let mut fec_txs = Vec::with_capacity(secured.video.len());
     let video = std::mem::take(&mut secured.video)
@@ -70,7 +97,7 @@ pub async fn establish(
         .zip(inbox.video.drain(..))
         .enumerate()
         .map(|(stream, (keys, streams))| {
-            let (fec_tx, fec_rx) = mpsc::channel(1024);
+            let (fec_tx, fec_rx) = mpsc::channel(2048);
             fec_txs.push(fec_tx);
             Merge::new(SessionLane::Video(stream as u8), keys.opener, streams).with_fec(fec_rx)
         })

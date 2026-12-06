@@ -14,7 +14,7 @@
 //! 画面、声音走哪条路由它按两条路上的探测决定（控制端的回声在读任务里转给它）。
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,8 @@ use airhand_proto::datagram;
 use airhand_proto::framing;
 use airhand_proto::handshake::{Confirm, PublicKey};
 use airhand_proto::session::{
-    CAP_VIDEO_FEC, ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent,
-    MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    CAP_DIRECT_SINGLE_CRYPTO, CAP_VIDEO_FEC, ControllerDatagram, ControllerMsg, DirectOffer,
+    HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane};
 use anyhow::{Context, Result, anyhow};
@@ -75,8 +75,16 @@ pub struct HostStreams {
     pub files: Option<Files>,
     _files_task: Option<OwnedTask<()>>,
     started: Arc<Notify>,
+    single_crypto: Arc<AtomicBool>,
     /// 在中转连接上的登记：会话结束时注销
     _registration: crate::lanes::Registration,
+}
+
+impl HostStreams {
+    /// 当前是否已启用直连单层加密（`VIDEO_FEC_DIRECT`）
+    pub fn single_crypto_enabled(&self) -> bool {
+        self.single_crypto.load(Ordering::Acquire)
+    }
 }
 
 /// 控制端的请求，交给会话的主循环（Ping、确认已经在读任务里处理掉了，见模块说明）。
@@ -476,8 +484,12 @@ impl HostStreams {
             })
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
-        // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转）
-        let paths = Paths::new(conn.clone());
+        // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转；零中转直连仅走直连）
+        let paths = if inc.direct_only {
+            Paths::new_direct_only(conn.clone())
+        } else {
+            Paths::new(conn.clone())
+        };
         let datagrams = DatagramSender::new(session_id, paths.clone(), secured.datagrams.sealer);
         let pong = datagrams.clone();
         let input_ack = datagrams.clone();
@@ -490,8 +502,12 @@ impl HostStreams {
             .with_input_ack(move |ack_seq| input_ack.send(&HostDatagram::InputAck { ack_seq }))
             .with_frames(frames)
             .with_raw_loss(raw_loss.clone());
+        let single_crypto = Arc::new(AtomicBool::new(
+            !inc.direct_only && admitted.caps & CAP_DIRECT_SINGLE_CRYPTO != 0,
+        ));
         let fec = FecSender {
             enabled: admitted.caps & CAP_VIDEO_FEC != 0,
+            single_crypto: single_crypto.clone(),
             sealer: Arc::new(Mutex::new(secured.video_fec.sealer)),
             raw_loss,
             acks: express.acks.clone(),
@@ -509,7 +525,14 @@ impl HostStreams {
         // 控制端的控制通道握手时已经等到了的（Noise_XX）先放进去，没等到的（Noise_IK）之后从信箱来
         let mut control = Merge::new(SessionLane::Control, r.opener, inbox.control);
         if let Some(s) = control_in {
-            control.add(s, Via::Relay)?;
+            control.add(
+                s,
+                if inc.direct_only {
+                    Via::Direct
+                } else {
+                    Via::Relay
+                },
+            )?;
         }
         let bulk = Merge::new(SessionLane::Bulk, secured.bulk.opener, inbox.bulk);
         let capacity = 4 * 1024 * 1024 / SessionLane::Control.max_frame_size();
@@ -528,21 +551,82 @@ impl HostStreams {
             HostPeer(Mutex::new(Some(out.clone()))),
             inbox.files,
         );
-        let direct = inc.direct.as_ref().map(|link| {
-            OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
-                link: link.clone(),
-                session_id,
-                paths,
-                datagrams,
-                echoes,
-                feed: inbox.feed.clone(),
-                out: out.clone(),
-                answers,
-                acks: express.acks.clone(),
-                keyframe: control_tx.downgrade(),
-                started: started.clone(),
+        let direct = if inc.direct_only {
+            let cert_binding = inc.direct_cert_binding;
+            let allow_single = admitted.caps & CAP_DIRECT_SINGLE_CRYPTO != 0;
+            let out_bind = out.clone();
+            let started_bind = started.clone();
+            let single_flag = single_crypto.clone();
+            let conn_bind = conn.clone();
+            Some(OwnedTask(tokio::spawn(async move {
+                let Some((host_fp, peer_fp)) = cert_binding else {
+                    return;
+                };
+                started_bind.notified().await;
+                if out_bind
+                    .send(&HostMsg::Direct(DirectOffer {
+                        round: 0,
+                        addrs: Vec::new(),
+                        cert: host_fp,
+                    }))
+                    .is_err()
+                {
+                    return;
+                }
+                let mut answers: mpsc::Receiver<DirectOffer> = answers;
+                let matched = tokio::time::timeout(Duration::from_secs(5), async {
+                    while let Some(a) = answers.recv().await {
+                        if a.round == 0 {
+                            return Some(a.cert == peer_fp);
+                        }
+                    }
+                    None
+                })
+                .await
+                .ok()
+                .flatten();
+                match matched {
+                    Some(true) => {
+                        if allow_single {
+                            single_flag.store(true, Ordering::Release);
+                            info!(
+                                session_id,
+                                "verified zero-relay direct TLS cert binding; enabled single-layer VIDEO_FEC_DIRECT"
+                            );
+                        }
+                    }
+                    Some(false) => {
+                        warn!(
+                            session_id,
+                            "zero-relay direct TLS certificate binding mismatch; closing"
+                        );
+                        conn_bind.close(1u32.into(), b"cert mismatch");
+                    }
+                    None => {
+                        debug!(
+                            session_id,
+                            "round-0 direct cert binding timed out; keeping AEAD FEC"
+                        );
+                    }
+                }
             })))
-        });
+        } else {
+            inc.direct.as_ref().map(|link| {
+                OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
+                    link: link.clone(),
+                    session_id,
+                    paths,
+                    datagrams,
+                    echoes,
+                    feed: inbox.feed.clone(),
+                    out: out.clone(),
+                    answers,
+                    acks: express.acks.clone(),
+                    keyframe: control_tx.downgrade(),
+                    started: started.clone(),
+                })))
+            })
+        };
         let reader = OwnedTask(tokio::spawn(read_all(Readers {
             session_id,
             control,
@@ -570,6 +654,7 @@ impl HostStreams {
                 files: Some(files),
                 _files_task: Some(files_task),
                 started,
+                single_crypto,
                 _registration: registration,
             },
             admitted,
@@ -595,6 +680,7 @@ impl HostStreams {
             files,
             _files_task,
             started: _,
+            single_crypto: _,
             _registration,
         } = self;
         // 剪贴板里的文件手里也有一个 Outbox：停下给到一半的、取到一半的，放开它

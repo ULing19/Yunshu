@@ -38,6 +38,8 @@ pub mod controller;
 #[cfg(feature = "client")]
 pub mod direct;
 #[cfg(feature = "client")]
+pub mod direct_listen;
+#[cfg(feature = "client")]
 pub mod fec;
 #[cfg(feature = "client")]
 pub mod files;
@@ -47,6 +49,8 @@ pub mod flow;
 pub mod host;
 #[cfg(feature = "client")]
 pub mod input_fast;
+#[cfg(feature = "client")]
+pub mod lan_discovery;
 #[cfg(feature = "client")]
 pub mod lanes;
 #[cfg(feature = "client")]

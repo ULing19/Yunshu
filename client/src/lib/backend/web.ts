@@ -82,6 +82,30 @@ class WebConsole extends ConsoleLink implements Backend {
     }
   }
 
+  override async connectDirect(
+    addr: string,
+    opts: ConnectOptions,
+    view: MediaView,
+    onEvent: (ev: SessionEvent) => void,
+    clipboard: boolean,
+  ): Promise<SessionInfo> {
+    const clip: Clip = { sid: null, enabled: clipboard, synced: this.clipSeen };
+    this.clips.add(clip);
+    const events = (ev: SessionEvent) => {
+      if (ev.type === "clipboard") return this.remoteClipboard(clip, ev.text);
+      if (ev.type === "closed") this.clips.delete(clip);
+      onEvent(ev);
+    };
+    try {
+      const info = await super.connectDirect(addr, opts, view, events, clipboard);
+      clip.sid = info.sid;
+      return info;
+    } catch (e) {
+      this.clips.delete(clip);
+      throw e;
+    }
+  }
+
   /** 剪贴板同步的开关在浏览器里 */
   override command(c: Command): Promise<void> {
     if (c.cmd === "clipboardSync") return this.clipboardSync(c.sid, c.enabled);

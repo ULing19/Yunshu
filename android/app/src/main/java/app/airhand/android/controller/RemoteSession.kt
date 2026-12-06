@@ -20,6 +20,7 @@ import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.PathKind
 import app.airhand.android.core.PipelineStages
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
@@ -48,6 +49,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -86,6 +89,8 @@ class RemoteSession(
     /** 无线副屏模式：直接建立并显示对方的扩展虚拟显示器，不进远程控制界面、不显示虚拟鼠标、由对方把真实鼠标画进画面 */
     val monitorMode: Boolean = false,
     initialExtend: VirtualDisplaySpec? = null,
+    /** 零中转直连地址（ip[:port] 或 *.ts.net）：非空时走无中转直连握手 */
+    val directAddr: String? = null,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -135,6 +140,10 @@ class RemoteSession(
     val frameRendered: StateFlow<Boolean> get() = frameReady
 
     private val settleLock = Any()
+    private val videoBufPool = ArrayBlockingQueue<ByteBuffer>(8).apply {
+        repeat(8) { offer(ByteBuffer.allocateDirect(512 * 1024)) }
+    }
+    @Volatile private var lastPathKind: PathKind? = null
     @Volatile private var firstFrameDecoded = false
     @Volatile private var initialSettled = false
     @Volatile private var mediaOnDirect: Boolean? = null
@@ -241,7 +250,8 @@ class RemoteSession(
 
     /** 对方的端到端加密公钥：连上时确认过的（之后重连只认它） */
     @Volatile
-    private var hostKey: String? = hostKey
+    var hostKey: String? = hostKey
+        private set
 
     /** 配对码：连上之后就不要了 */
     @Volatile
@@ -387,7 +397,17 @@ class RemoteSession(
             var attempts = 0
             while (!closed) {
                 connectStartedAt = SystemClock.elapsedRealtime()
-                val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
+                val directTarget = directAddr
+                val serverProblem = if (directTarget != null) {
+                    var waited = 0L
+                    while (!closed && client.handle() == 0L && waited < FIRST_SERVER_WAIT_MS) {
+                        sleep(50)
+                        waited += 50
+                    }
+                    if (!closed && client.handle() == 0L) Problem("notConnected") else null
+                } else {
+                    waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
+                }
                 if (closed) break
                 if (serverProblem != null) {
                     _phase.value = Phase.Failed(serverProblem)
@@ -399,18 +419,33 @@ class RemoteSession(
                 _connectStage.value = ConnectStage.CONNECTING
                 // 按协商的画质与本机显示参数建编码器/虚拟屏，避免声音采集与首帧争用资源，并让第 1 帧直接按最终分辨率出帧。
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(
-                    code,
-                    resume,
-                    settings,
-                    hostKey,
-                    pairing,
-                    false,
-                    privacyWanted,
-                    if (monitorMode) null else currentDisplayPrefJson(),
-                    !viewOnly && muteHostAudioOn.value,
-                    extendWanted,
-                )
+                val cmd = if (directTarget != null) {
+                    Commands.connectDirect(
+                        directTarget,
+                        resume,
+                        settings,
+                        hostKey,
+                        pairing,
+                        false,
+                        privacyWanted,
+                        if (monitorMode) null else currentDisplayPrefJson(),
+                        !viewOnly && muteHostAudioOn.value,
+                        extendWanted,
+                    )
+                } else {
+                    Commands.connect(
+                        code,
+                        resume,
+                        settings,
+                        hostKey,
+                        pairing,
+                        false,
+                        privacyWanted,
+                        if (monitorMode) null else currentDisplayPrefJson(),
+                        !viewOnly && muteHostAudioOn.value,
+                        extendWanted,
+                    )
+                }
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -535,7 +570,9 @@ class RemoteSession(
 
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
-        app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
+        if (directAddr == null) {
+            app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
+        }
         connectedOnce = true
         if (!firstFrameDecoded) {
             _connectStage.value = if (privacyWanted || privacyState.value == PrivacyState.STARTING) {
@@ -696,7 +733,46 @@ class RemoteSession(
         while (!closed) {
             if (client.handle() != h) return Problem("serverLost", "connection restarted") to true
             val t0 = SystemClock.elapsedRealtime()
-            val b = Native.ctlPollSession(h, sid, 250)
+            val dbuf = videoBufPool.poll()
+            val b: ByteArray? = if (dbuf != null) {
+                val n = Native.ctlPollSessionBuf(h, sid, dbuf, 250)
+                when {
+                    n == 0 || n == -1 -> {
+                        videoBufPool.offer(dbuf)
+                        if (SystemClock.elapsedRealtime() - t0 < 50 && ++quickNulls > 20) return Problem("sessionEnded") to true
+                        continue
+                    }
+                    n < -1 -> {
+                        videoBufPool.offer(dbuf)
+                        Native.ctlPollSession(h, sid, 0)
+                    }
+                    else -> {
+                        quickNulls = 0
+                        if (dbuf.get(0) == '{'.code.toByte()) {
+                            val arr = ByteArray(n)
+                            val dup = dbuf.duplicate()
+                            dup.limit(n)
+                            dup.position(0)
+                            dup.get(arr)
+                            videoBufPool.offer(dbuf)
+                            arr
+                        } else if (Media.kind(dbuf, n) == Media.VIDEO) {
+                            handleDirectVideo(h, sid, dbuf, n)
+                            continue
+                        } else {
+                            val arr = ByteArray(n)
+                            val dup = dbuf.duplicate()
+                            dup.limit(n)
+                            dup.position(0)
+                            dup.get(arr)
+                            videoBufPool.offer(dbuf)
+                            arr
+                        }
+                    }
+                }
+            } else {
+                Native.ctlPollSession(h, sid, 250)
+            }
             if (b == null) {
                 // 队列不在了（不应该发生）：别空转
                 if (SystemClock.elapsedRealtime() - t0 < 50 && ++quickNulls > 20) return Problem("sessionEnded") to true
@@ -716,6 +792,33 @@ class RemoteSession(
             }
         }
         return null
+    }
+
+    private fun handleDirectVideo(h: Long, sid: Int, dbuf: ByteBuffer, len: Int) {
+        val v = Media.video(dbuf, len) ?: run {
+            val seq = Media.seq(dbuf)
+            videoBufPool.offer(dbuf)
+            Native.ctlAck(h, sid, seq)
+            return
+        }
+        if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
+        val off = Media.payload(dbuf, len)
+        decoder.submit(
+            VideoPacket(
+                seq = v.seq,
+                key = v.key,
+                codec = v.codec,
+                width = v.width,
+                height = v.height,
+                ptsUs = v.captureUs,
+                offset = off,
+                length = len - off,
+                ack = { Native.ctlAck(h, sid, v.seq) },
+                colorHdr = v.colorHdr,
+                directBuf = dbuf,
+                recycleCb = { videoBufPool.offer(dbuf) },
+            ),
+        )
     }
 
     /** 媒体包（格式见 [Media]） */
@@ -851,7 +954,12 @@ class RemoteSession(
                 frameLimit = null
                 refreshSettings()
             }
-            "path" -> onMediaPath(e.optBoolean("direct"))
+            "path" -> {
+                val direct = e.optBoolean("direct")
+                lastPathKind = PathKind.fromWire(e.optString("pathKind"))
+                    ?: if (direct) lastPathKind else PathKind.RELAY
+                onMediaPath(direct)
+            }
             "stats" -> {
                 fun parseMetric(o: JSONObject?): StageMetric? = o?.let {
                     StageMetric(it.optDouble("p50").toFloat(), it.optDouble("p95").toFloat())
@@ -867,6 +975,9 @@ class RemoteSession(
                     } else null
                 }
                 val isDirect = e.optBoolean("direct")
+                val pk = PathKind.fromWire(e.optString("pathKind"))
+                    ?: if (isDirect) lastPathKind ?: PathKind.P2P else PathKind.RELAY
+                lastPathKind = pk
                 stats.value = Stats(
                     fps = e.optDouble("fps").toFloat(),
                     kbps = e.optDouble("kbps").toFloat(),
@@ -887,6 +998,7 @@ class RemoteSession(
                     dropNet = e.optInt("dropNet", 0),
                     nic = e.optStringOrNull("nic"),
                     hostNic = e.optStringOrNull("hostNic"),
+                    pathKind = pk,
                 )
                 onMediaPath(isDirect)
             }

@@ -184,7 +184,8 @@ impl Platform for Phone {
                 shown: vec![0],
                 streams: 1,
                 caps: airhand_proto::session::CAP_INPUT_DATAGRAM
-                    | airhand_proto::session::CAP_VIDEO_FEC,
+                    | airhand_proto::session::CAP_VIDEO_FEC
+                    | airhand_proto::session::CAP_DIRECT_SINGLE_CRYPTO,
             }))?;
             // iOS 本来就只能看（系统不允许注入触摸），不是缺了什么权限
             if !info.input && info.platform != airhand_proto::session::Platform::Ios {

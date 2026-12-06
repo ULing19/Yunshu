@@ -1,6 +1,7 @@
 package app.airhand.android.ui.session
 
 import android.view.KeyEvent as AndroidKeyEvent
+import app.airhand.android.ui.pathLabelRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -263,7 +264,7 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
         stats?.let { "%.1f Mbps".format(it.kbps / 1000) },
         // 画面走的路：收到画面之后才知道
-        stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+        stats?.takeIf { it.width > 0 }?.let { stringResource(pathLabelRes(it)) },
         // 安全码：对方显示的是同一个，不一样就是中间有人
         safety?.let { stringResource(R.string.session_safety, it) },
     )

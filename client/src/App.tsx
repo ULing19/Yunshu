@@ -64,6 +64,7 @@ function Console() {
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
   const app = useStore((s) => s.app);
+  const skipRelay = useStore((s) => s.skipRelayOnboarding);
   const qrModal = useStore((s) => s.qrModal);
 
   useEffect(() => {
@@ -151,7 +152,7 @@ function Console() {
     <div className={`app ${immersive ? "immersive" : ""}`}>
       {!immersive && <TitleBar />}
       <main className="main">
-        {api.kind === "desktop" && app && app.configured === false ? (
+        {api.kind === "desktop" && app && app.configured === false && !skipRelay ? (
           <ServerOnboarding />
         ) : view === "grid" && sessions.length > 0 ? (
           <GridView />

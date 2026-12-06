@@ -13,10 +13,16 @@ pub const CONTROL: u8 = 1;
 pub const INPUT: u8 = 2;
 /// 视频分片 + Reed-Solomon 校验分片数据报（见 [`crate::fec_dgram`]）。
 pub const VIDEO_FEC: u8 = 3;
+/// 单层加密（仅外层直连 mTLS 1.3 保护）视频 FEC 分片数据报：仅允许在 `Via::Direct` 上收发，严禁经过中转。
+pub const VIDEO_FEC_DIRECT: u8 = 4;
 /// 两段路径的 MTU 可能不一样，中转转发按同一个保守上限。
 pub const MAX: usize = 1000;
-/// 直连路径允许的 QUIC 数据报上限（实际发送还会按 `Connection::max_datagram_size()` 钳位）。
+/// 通用直连路径允许的 QUIC 数据报上限（实际发送还会按 `Connection::max_datagram_size()` 钳位）。
 pub const DIRECT_MAX: usize = 1200;
+/// 物理局域网（1500 MTU）直连路径允许的 QUIC 数据报上限。
+pub const LAN_DIRECT_MAX: usize = 1360;
+/// Tailscale / WireGuard（1280 MTU）直连路径保守数据报上限，避免触发分片或 MTU 黑洞。
+pub const TAILSCALE_DIRECT_MAX: usize = 1120;
 
 pub fn header(session_id: u64, kind: u8) -> [u8; HEADER] {
     let mut h = [0; HEADER];
@@ -45,5 +51,9 @@ mod tests {
         assert_eq!(kind(&d), Some(CONTROL));
         assert_eq!(session(&d[..7]), None);
         assert_eq!(kind(&d[..8]), None);
+
+        let fec = header(0x1122_3344_5566_7788, VIDEO_FEC_DIRECT);
+        assert_eq!(session(&fec), Some(0x1122_3344_5566_7788));
+        assert_eq!(kind(&fec), Some(VIDEO_FEC_DIRECT));
     }
 }

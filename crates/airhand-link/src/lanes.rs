@@ -48,7 +48,7 @@ const CONTROL_QUEUE: usize = 256;
 /// 键鼠高优数据报信箱（120/240Hz 触控/外接鼠标高频采样 + 双路竞速）
 const INPUT_QUEUE: usize = 256;
 /// 视频 FEC 分片数据报信箱（120fps 高码率突发分片）
-const VIDEO_FEC_QUEUE: usize = 1024;
+const VIDEO_FEC_QUEUE: usize = 2048;
 /// 读会话头最多等这么久
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// 会话还没登记就先到了的流（中转转过来的时候，本端还没处理完服务器的回答）：最多留这么多条、这么久
@@ -156,6 +156,9 @@ impl Feed {
             Some(datagram::VIDEO_FEC) => {
                 let _ = self.video_fec.try_send((via, d));
             }
+            Some(datagram::VIDEO_FEC_DIRECT) if matches!(via, Via::Direct) => {
+                let _ = self.video_fec.try_send((via, d));
+            }
             _ => {}
         }
     }
@@ -215,9 +218,10 @@ async fn header(mut recv: RecvStream) -> Option<(SessionHeader, RecvStream)> {
     }
 }
 
-/// 一条中转连接上的会话：按会话 ID 把对方的流、数据报交给会话（见模块说明）
+/// 一条连接上的会话：按会话 ID 把对方的流、数据报交给会话（见模块说明）
 pub struct Router {
     state: Mutex<RouterState>,
+    via: Via,
 }
 
 #[derive(Default)]
@@ -244,10 +248,16 @@ impl Drop for Registration {
 }
 
 impl Router {
-    /// 开始分发 `conn` 上对方的流和数据报。返回的任务丢掉时停止
+    /// 开始分发中转连接 `conn` 上对方的流和数据报（标记为 `Via::Relay`）。返回的任务丢掉时停止
     pub fn start(conn: &Connection) -> (Arc<Self>, OwnedTask<()>) {
+        Self::start_via(conn, Via::Relay)
+    }
+
+    /// 开始分发连接 `conn` 上对方的流和数据报并指定路径标签 `via`（零中转直连用 `Via::Direct`）
+    pub fn start_via(conn: &Connection, via: Via) -> (Arc<Self>, OwnedTask<()>) {
         let router = Arc::new(Self {
             state: Mutex::default(),
+            via,
         });
         let task = OwnedTask(tokio::spawn(router.clone().run(conn.clone())));
         (router, task)
@@ -261,7 +271,7 @@ impl Router {
         let early = std::mem::take(&mut st.early);
         for (at, h, recv) in early {
             if h.session_id == session_id {
-                inbox.feed.stream(h.lane, recv, Via::Relay);
+                inbox.feed.stream(h.lane, recv, self.via);
             } else {
                 st.early.push_back((at, h, recv));
             }
@@ -277,7 +287,7 @@ impl Router {
     fn stream(&self, h: SessionHeader, recv: RecvStream) {
         let mut st = self.state.lock().unwrap();
         if let Some(feed) = st.sessions.get(&h.session_id) {
-            return feed.stream(h.lane, recv, Via::Relay);
+            return feed.stream(h.lane, recv, self.via);
         }
         let now = Instant::now();
         while st
@@ -299,7 +309,7 @@ impl Router {
         };
         // try_send 不等待；在同一把锁内分发，无需逐包克隆整个 Feed。
         if let Some(feed) = self.state.lock().unwrap().sessions.get(&session_id) {
-            feed.datagram(d, Via::Relay);
+            feed.datagram(d, self.via);
         }
     }
 
@@ -398,5 +408,36 @@ mod tests {
             ),
             "the lane was held up"
         );
+    }
+
+    #[tokio::test]
+    async fn video_fec_direct_only_accepted_on_direct_via_and_router_tags_via() {
+        let mut inbox = Inbox::new();
+        let mut direct_pkt = Vec::from(datagram::header(42, datagram::VIDEO_FEC_DIRECT));
+        direct_pkt.extend_from_slice(b"payload");
+        let b = Bytes::from(direct_pkt);
+
+        // Must be dropped on Via::Relay
+        inbox.feed.datagram(b.clone(), Via::Relay);
+        assert!(inbox.video_fec.try_recv().is_err());
+
+        // Must be delivered on Via::Direct
+        inbox.feed.datagram(b.clone(), Via::Direct);
+        let (via, got) = inbox.video_fec.try_recv().expect("direct packet accepted");
+        assert_eq!(via, Via::Direct);
+        assert_eq!(got, b);
+
+        // Router::start_via with Via::Direct tags incoming control stream as Via::Direct
+        let (client, server) = crate::tests::quic_pair().await;
+        let (router, _task) = Router::start_via(&server, Via::Direct);
+        let (mut rinbox, _reg) = router.register(8);
+        let header = SessionHeader::new(8, SessionLane::Control).encode();
+        let mut lane = client.open_uni().await.unwrap();
+        lane.write_all(&header).await.unwrap();
+        let s = tokio::time::timeout(Duration::from_secs(2), rinbox.control.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.via, Via::Direct);
     }
 }

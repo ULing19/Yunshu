@@ -212,6 +212,16 @@ export function ServerOnboarding() {
             </div>
           </form>
         )}
+        <div className="onboarding-divider">
+          <button
+            type="button"
+            className="link-btn"
+            disabled={saving}
+            onClick={() => store.setSkipRelayOnboarding(true)}
+          >
+            {t("server.skipDirectOnly")}
+          </button>
+        </div>
       </div>
     </div>
   );

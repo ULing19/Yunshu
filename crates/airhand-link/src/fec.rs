@@ -737,4 +737,30 @@ mod tests {
         // 极端高丢包 + 高排队：直接封顶到最低 5%
         assert!((adaptive_parity_ratio_attributed(0.15, 40.0, 40.0) - 0.05).abs() < 1e-6);
     }
+
+    #[test]
+    fn multi_block_200kb_lan_pframe_recovers_under_5pct_loss() {
+        // 200 KiB high-bitrate 2K/4K 120fps LAN P-frame across 1320B LAN shards
+        let frame: Vec<u8> = (0..204_800).map(|i| ((i * 17 + 3) & 0xff) as u8).collect();
+        let pkts = split_frame(0, 128, &frame, 1320, 0.12, false).unwrap();
+        assert!(pkts.len() > 160);
+
+        let mut rx = FecReassembler::default();
+        let now = Instant::now();
+        let mut got = None;
+        // Drop every 21st shard (~4.8% loss, distributed across the 4 interleaved blocks; k=39, m=5)
+        for (i, pkt) in pkts.iter().enumerate() {
+            if i % 21 == 0 {
+                continue;
+            }
+            if let Some(f) = rx.push(pkt, 2000 + i as u64, now, true) {
+                got = Some(f);
+                break;
+            }
+        }
+        let got = got.expect("200 KiB LAN P-frame should recover under 5% loss");
+        assert_eq!(got.seq, 128);
+        assert_eq!(got.data, frame);
+        assert!(got.recovered_by_fec);
+    }
 }

@@ -149,6 +149,17 @@ export interface ParsedInvite {
   uri: string;
 }
 
+export type PathKind = "relay" | "lan" | "tailscale" | "p2p";
+
+export interface DiscoveredHost {
+  hostName: string;
+  os: string;
+  hostKey: string;
+  directPort: number;
+  addrs: string[];
+  pathKind: PathKind;
+}
+
 export interface AppInfo {
   version: string;
   /** 中转服务器地址 */
@@ -167,6 +178,10 @@ export interface AppInfo {
   lang: Lang;
   /** 配置文件（也保存着"我的设备"）的路径；网页版没有 */
   configPath?: string | null;
+  /** 默认局域网直连端口 */
+  directPort?: number;
+  /** 本机可用于局域网 / Tailscale 直连的地址列表 */
+  directAddrs?: string[];
 }
 
 /** 更新通道（与 Rust 的 update::Channel 对应）：正式版（默认）/ 也升级到预发布版（-rc.N） */
@@ -386,6 +401,7 @@ export type SessionEvent =
       frames: number;
       /** 画面是从直连来的（两台设备之间打通的路，不经过服务器） */
       direct: boolean;
+      pathKind?: PathKind;
       fecRecovered?: number;
       rawLossPct?: number;
       stages?: {
@@ -409,6 +425,7 @@ export type SessionEvent =
         directRules: string[];
       };
     }
+  | { type: "path"; direct: boolean; pathKind?: PathKind }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }
   | { type: "notice"; notice: RemoteNotice }
@@ -616,6 +633,8 @@ export interface TraySnapshot {
   scandropFloatEnabled?: boolean;
   scandropConfigured?: boolean;
   scandropHotkey?: string;
+  directPort?: number | null;
+  directAddrs?: string[];
 }
 
 export interface TrayApi {
@@ -665,6 +684,16 @@ export interface Backend {
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo>;
+  /** 零中转局域网 / Tailscale 直连 */
+  connectDirect(
+    addr: string,
+    opts: ConnectOptions,
+    view: MediaView,
+    onEvent: (ev: SessionEvent) => void,
+    clipboard: boolean,
+  ): Promise<SessionInfo>;
+  /** 主动扫描局域网在线被控端 */
+  discoverLan(timeoutMs?: number): Promise<DiscoveredHost[]>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */

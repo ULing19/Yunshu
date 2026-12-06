@@ -15,9 +15,10 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.StageMetric
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
-/** 一帧画面（`airhand_link` 的视频包去掉头），确认回调至多执行一次。 */
+/** 一帧画面（`airhand_link` 的视频包去掉头），确认回调至多执行一次；直接缓冲区回收同样幂等至多一次。 */
 class VideoPacket(
     val seq: Int,
     val key: Boolean,
@@ -25,21 +26,41 @@ class VideoPacket(
     val width: Int,
     val height: Int,
     val ptsUs: Long,
-    val data: ByteArray,
+    val data: ByteArray = ByteArray(0),
     val offset: Int,
     val length: Int,
     ack: () -> Unit,
     val colorHdr: Media.ColorHdr? = null,
     val receivedAtNs: Long = System.nanoTime(),
+    val directBuf: ByteBuffer? = null,
+    private val recycleCb: (() -> Unit)? = null,
 ) {
     private val acknowledge = ack
     private var acknowledged = false
+    private val recycled = AtomicBoolean(false)
     var decodeDeadlineNs = 0L
 
     fun ack() {
         if (acknowledged) return
         acknowledged = true
         acknowledge()
+    }
+
+    fun recycle() {
+        if (recycled.compareAndSet(false, true)) {
+            recycleCb?.invoke()
+        }
+    }
+
+    /** 仅在关键帧解析 CSD / AV1 Sequence Header 时按需抽取字节数组 */
+    fun payloadBytes(): Triple<ByteArray, Int, Int> {
+        val dbuf = directBuf ?: return Triple(data, offset, length)
+        val out = ByteArray(length)
+        val dup = dbuf.duplicate()
+        dup.limit(offset + length)
+        dup.position(offset)
+        dup.get(out)
+        return Triple(out, 0, length)
     }
 }
 
@@ -175,7 +196,7 @@ class VideoDecoder(
         if (surface === s) return
         resetFrameReady()
         surface = s
-        pending.forEach { it.ack() }
+        pending.forEach { it.ack(); it.recycle() }
         pending.clear()
         releaseCodec()
         needKey = true
@@ -203,6 +224,7 @@ class VideoDecoder(
     fun resetStream() {
         handler.post {
             resetFrameReady()
+            pending.forEach { it.recycle() }
             pending.clear()
             releaseCodec()
             needKey = true
@@ -213,7 +235,7 @@ class VideoDecoder(
         handler.post {
             released = true
             resetFrameReady()
-            pending.forEach { it.ack() }
+            pending.forEach { it.ack(); it.recycle() }
             pending.clear()
             releaseCodec()
             thread.quitSafely()
@@ -237,6 +259,7 @@ class VideoDecoder(
     private fun onPacket(p: VideoPacket) {
         if (released || surface == null) {
             p.ack()
+            p.recycle()
             return
         }
         val now = System.nanoTime()
@@ -249,7 +272,7 @@ class VideoDecoder(
         ) {
             // 机会性新关键帧直跳：已有新 IDR 到达时直接确认并跳过陈旧未喂帧，无需 mc.flush() 也不会触发关键帧风暴
             dropDecodeCount += pending.size
-            pending.forEach { it.ack() }
+            pending.forEach { it.ack(); it.recycle() }
             pending.clear()
             pendingBytes = 0
         } else if (!changed && (backlogHardExpired(now) ||
@@ -259,13 +282,19 @@ class VideoDecoder(
             discardBacklog()
             if (!p.key) {
                 p.ack()
+                p.recycle()
                 askKeyframe(force = true)
                 return
             }
         }
         if (changed || codec == null) {
-            if (!p.key || (p.codec == Codec.AV1 && !Av1Obu.hasSequenceHeader(p.data, p.offset, p.length))) {
+            val av1MissingHdr = p.codec == Codec.AV1 && run {
+                val (bytes, off, len) = p.payloadBytes()
+                !Av1Obu.hasSequenceHeader(bytes, off, len)
+            }
+            if (!p.key || av1MissingHdr) {
                 p.ack()
+                p.recycle()
                 needKey = true
                 askKeyframe(force = p.key)
                 return
@@ -276,12 +305,14 @@ class VideoDecoder(
             }
             if (!configure(p)) {
                 p.ack()
+                p.recycle()
                 return
             }
         }
         if (needKey) {
             if (!p.key) {
                 p.ack()
+                p.recycle()
                 askKeyframe()
                 return
             }
@@ -311,7 +342,7 @@ class VideoDecoder(
     private fun discardBacklog() {
         Log.w(TAG, "flushing stale video backlog: ${pending.size} waiting, ${decoding.size} in codec")
         dropDecodeCount += pending.size + decoding.size
-        pending.forEach { it.ack() }
+        pending.forEach { it.ack(); it.recycle() }
         pending.clear()
         pendingBytes = 0
         decoding.clear()
@@ -377,23 +408,33 @@ class VideoDecoder(
                 if (buf.capacity() < p.length) {
                     throw IllegalStateException("frame of ${p.length} bytes doesn't fit the ${buf.capacity()} byte input buffer")
                 }
-                buf.put(p.data, p.offset, p.length)
+                val direct = p.directBuf
+                if (direct != null) {
+                    val dup = direct.duplicate()
+                    dup.limit(p.offset + p.length)
+                    dup.position(p.offset)
+                    buf.put(dup)
+                } else {
+                    buf.put(p.data, p.offset, p.length)
+                }
                 decoding[p.ptsUs] = FrameTiming(p.receivedAtNs, System.nanoTime())
                 awaitingPostFlushFrame = false
                 mc.queueInputBuffer(idx, 0, p.length, p.ptsUs, if (p.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: Exception) {
                 Log.w(TAG, "can't queue a frame: $e")
                 p.ack()
+                p.recycle()
                 fail("queue: $e")
                 return
             }
+            p.recycle()
             p.ack()
         }
     }
 
     private fun fail(why: String) {
         releaseCodec()
-        pending.forEach { it.ack() }
+        pending.forEach { it.ack(); it.recycle() }
         pending.clear()
         needKey = true
         onError(why)
@@ -426,7 +467,7 @@ class VideoDecoder(
     }
 
     private fun configure(p: VideoPacket): Boolean {
-        pending.forEach { it.ack() }
+        pending.forEach { it.ack(); it.recycle() }
         pending.clear()
         releaseCodec()
         val s = surface ?: return false
@@ -523,16 +564,17 @@ class VideoDecoder(
     }
 
     private fun csdHash(p: VideoPacket): Int {
+        val (bytes, off, len) = p.payloadBytes()
         var h = 1
-        for (r in AnnexB.split(p.data, p.offset, p.length)) {
-            val t = p.data[r.first].toInt()
+        for (r in AnnexB.split(bytes, off, len)) {
+            val t = bytes[r.first].toInt()
             val isParam = when (p.codec) {
                 Codec.H264 -> (t and 0x1F) == 7 || (t and 0x1F) == 8
                 Codec.H265 -> { val nt = (t ushr 1) and 0x3F; nt == 32 || nt == 33 || nt == 34 }
                 Codec.AV1 -> false
             }
             if (isParam) {
-                for (i in r) h = 31 * h + p.data[i].toInt()
+                for (i in r) h = 31 * h + bytes[i].toInt()
             }
         }
         return h
@@ -869,17 +911,18 @@ class VideoDecoder(
 
         /** 从关键帧里取出参数集，作为 csd-0 / csd-1（有的解码器只认这种方式） */
         fun csd(p: VideoPacket): List<ByteArray> {
-            val nals = AnnexB.split(p.data, p.offset, p.length)
+            val (bytes, off, len) = p.payloadBytes()
+            val nals = AnnexB.split(bytes, off, len)
             val start = byteArrayOf(0, 0, 0, 1)
-            fun nal(r: IntRange) = start + p.data.copyOfRange(r.first, r.last + 1)
+            fun nal(r: IntRange) = start + bytes.copyOfRange(r.first, r.last + 1)
             return when (p.codec) {
                 Codec.H264 -> {
-                    val sps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 7 }
-                    val pps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 8 }
+                    val sps = nals.firstOrNull { (bytes[it.first].toInt() and 0x1f) == 7 }
+                    val pps = nals.firstOrNull { (bytes[it.first].toInt() and 0x1f) == 8 }
                     if (sps != null && pps != null) listOf(nal(sps), nal(pps)) else emptyList()
                 }
                 Codec.H265 -> {
-                    val ps = nals.filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
+                    val ps = nals.filter { ((bytes[it.first].toInt() shr 1) and 0x3f) in 32..34 }
                     if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
                 }
                 Codec.AV1 -> emptyList()

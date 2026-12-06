@@ -725,6 +725,8 @@ struct TraySnapshot {
     scandrop_float_enabled: bool,
     scandrop_configured: bool,
     scandrop_hotkey: String,
+    direct_port: Option<u16>,
+    direct_addrs: Vec<String>,
 }
 
 fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
@@ -777,6 +779,8 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
         scandrop_float_enabled: drop_cfg.scandrop_float_enabled,
         scandrop_configured: !drop_cfg.scandrop_url.trim().is_empty(),
         scandrop_hotkey: drop_cfg.scandrop_hotkey,
+        direct_port: st.host.direct_port,
+        direct_addrs: st.host.direct_addrs.clone(),
     }
 }
 
@@ -957,11 +961,14 @@ struct AppInfo {
     lang: Lang,
     /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
     config_path: Option<String>,
+    direct_port: u16,
+    direct_addrs: Vec<String>,
 }
 
 fn app_info() -> AppInfo {
     let (server, server_fp) = config::server_config();
     let (servers, active_server) = config::server_profiles();
+    let direct_port = airhand_link::direct_listen::DEFAULT_DIRECT_PORT;
     AppInfo {
         version: config::VERSION,
         server,
@@ -973,6 +980,8 @@ fn app_info() -> AppInfo {
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
+        direct_port,
+        direct_addrs: airhand_link::direct::local_direct_addrs(direct_port),
     }
 }
 

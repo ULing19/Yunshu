@@ -278,7 +278,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
                   {st.width > 0 && (
                     <span className="muted" title={t("session.pathTitle")}>
-                      {st.direct ? t("session.direct") : t("session.relayed")}
+                      {st.pathKind === "lan"
+                        ? t("session.pathLan")
+                        : st.pathKind === "tailscale"
+                          ? t("session.pathTailscale")
+                          : st.pathKind === "p2p" || st.direct
+                            ? t("session.pathP2p")
+                            : t("session.relayed")}
                     </span>
                   )}
                   {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
@@ -301,7 +307,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <div className="dd-foot" style={{ fontFamily: "monospace", fontSize: 12, lineHeight: 1.6 }}>
                   <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("hud.title")}</div>
                   <div>
-                    {t("hud.link")}: {st.direct ? t("session.direct") : t("session.relayed")}
+                    {t("hud.link")}:{" "}
+                    {st.pathKind === "lan"
+                      ? t("session.pathLan")
+                      : st.pathKind === "tailscale"
+                        ? t("session.pathTailscale")
+                        : st.pathKind === "p2p" || st.direct
+                          ? t("session.pathP2p")
+                          : t("session.relayed")}
                     {st.nic ? ` · ${st.nic}` : ""}
                     {st.hostNic ? ` → ${st.hostNic}` : ""}
                   </div>

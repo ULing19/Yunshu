@@ -82,7 +82,9 @@ import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.AirhandInvite
 import app.airhand.android.core.Code
+import app.airhand.android.core.DiscoveredHost
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.PathKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.QrInvite
 import app.airhand.android.core.ServerState
@@ -106,7 +108,17 @@ import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class PairingPrompt(
+    val target: String,
+    val problem: Problem,
+    val monitorMode: Boolean,
+    val directAddr: String? = null,
+    val hostKey: String? = null,
+)
 
 /**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
@@ -131,14 +143,19 @@ fun ConnectTab(
     val phase = session?.phase?.collectAsState()?.value
 
     var code by rememberSaveable { mutableStateOf("") }
+    var directMode by rememberSaveable { mutableStateOf(app.settings.value.server.isBlank()) }
+    var directAddr by rememberSaveable { mutableStateOf("") }
+    var scanningLan by remember { mutableStateOf(false) }
+    var lanScanned by remember { mutableStateOf(false) }
+    var lanHosts by remember { mutableStateOf<List<DiscoveredHost>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
     var unlocking by remember { mutableStateOf<SavedDevice?>(null) }
     val vaultRev by app.unlockVault.revision.collectAsState()
-    // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题、是否无线副屏模式
-    var askUser by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
+    // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）
+    var askUser by remember { mutableStateOf<PairingPrompt?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     var importQrOpen by remember { mutableStateOf(false) }
     var sharingDevice by remember { mutableStateOf<SavedDevice?>(null) }
@@ -174,11 +191,13 @@ fun ConnectTab(
         if (phase is RemoteSession.Phase.Failed) {
             error = Messages.problem(ctx, phase.reason)
             errorCode = s.code
-            if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, s.monitorMode)
+            if (phase.reason.needsPairing) {
+                askUser = PairingPrompt(s.code, phase.reason, s.monitorMode, directAddr = s.directAddr, hostKey = s.hostKey)
+            }
             app.endSession(s)
         }
         // 连上了：这台已经在“我的设备”里，输入框清空
-        if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
+        if (phase is RemoteSession.Phase.Live && s.directAddr == null && Code.parse(code) == s.code) code = ""
     }
 
     fun connect(c: String, monitorMode: Boolean = false) {
@@ -190,7 +209,7 @@ fun ConnectTab(
         }
         // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.monitorMode == monitorMode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
+        if (cur != null && cur.directAddr == null && cur.code == parsed && cur.monitorMode == monitorMode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
         error = null
         errorCode = null
         val knownOs = devices.firstOrNull { it.code == parsed }?.hostOs?.let(OsKind::of)
@@ -201,6 +220,35 @@ fun ConnectTab(
             initialExtend = if (monitorMode) nativeMonitorSpec(knownOs) else null,
         )
         focus.clearFocus()
+    }
+
+    fun connectDirect(addr: String, hostKey: String? = null, monitorMode: Boolean = false, hostOs: OsKind? = null) {
+        val trimmed = addr.trim()
+        if (trimmed.isEmpty()) return
+        val cur = app.session.value
+        if (cur != null && cur.directAddr == trimmed && cur.monitorMode == monitorMode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
+        error = null
+        errorCode = null
+        app.startDirectSession(
+            addr = trimmed,
+            viewOnly = monitorMode,
+            hostKey = hostKey,
+            monitorMode = monitorMode,
+            initialExtend = if (monitorMode) nativeMonitorSpec(hostOs) else null,
+        )
+        focus.clearFocus()
+    }
+
+    fun scanLanHosts() {
+        if (scanningLan) return
+        scanningLan = true
+        lanScanned = false
+        scope.launch {
+            val found = withContext(Dispatchers.IO) { app.controller.discoverLan(900) }
+            lanHosts = found
+            lanScanned = true
+            scanningLan = false
+        }
     }
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
@@ -252,12 +300,12 @@ fun ConnectTab(
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
                             Text(
-                                stringResource(R.string.connect_hint),
+                                stringResource(if (directMode) R.string.connect_direct_hint else R.string.connect_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (busyCode == null && clipHasText) {
+                        if (!directMode && busyCode == null && clipHasText) {
                             TextButton(
                                 onClick = {
                                     val found = Code.find(app.clipboard.read())
@@ -284,53 +332,210 @@ fun ConnectTab(
                             }
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
-                    CodeInput(
-                        value = code,
-                        onValueChange = {
-                            code = it
-                            if (errorCode != null) {
-                                error = null
-                                errorCode = null
-                            }
-                        },
-                        onComplete = { connect(it) },
-                        enabled = busyCode == null,
-                        isError = error != null && errorCode == code,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
-                        Text(
-                            error ?: "",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { connect(code, monitorMode = true) },
-                            enabled = code.length == 6 && busyCode == null,
-                            shape = RoundedCornerShape(13.dp),
-                            modifier = Modifier.weight(1f).height(46.dp),
-                        ) {
-                            Icon(Icons.Outlined.Monitor, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.connect_second_monitor), maxLines = 1)
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!directMode) {
+                            Button(
+                                onClick = { directMode = false },
+                                enabled = busyCode == null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1) }
+                            OutlinedButton(
+                                onClick = { directMode = true },
+                                enabled = busyCode == null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { directMode = false },
+                                enabled = busyCode == null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1) }
+                            Button(
+                                onClick = { directMode = true },
+                                enabled = busyCode == null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1) }
                         }
-                        Button(
-                            onClick = { connect(code, monitorMode = false) },
-                            enabled = code.length == 6 && busyCode == null,
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (!directMode) {
+                        CodeInput(
+                            value = code,
+                            onValueChange = {
+                                code = it
+                                if (errorCode != null) {
+                                    error = null
+                                    errorCode = null
+                                }
+                            },
+                            onComplete = { connect(it) },
+                            enabled = busyCode == null,
+                            isError = error != null && errorCode == code,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
+                            Text(
+                                error ?: "",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 10.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = { connect(code, monitorMode = true) },
+                                enabled = code.length == 6 && busyCode == null,
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier.weight(1f).height(46.dp),
+                            ) {
+                                Icon(Icons.Outlined.Monitor, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.connect_second_monitor), maxLines = 1)
+                            }
+                            Button(
+                                onClick = { connect(code, monitorMode = false) },
+                                enabled = code.length == 6 && busyCode == null,
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier.weight(1f).height(46.dp),
+                            ) {
+                                if (busyCode != null && busyCode == Code.parse(code)) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.connecting), maxLines = 1)
+                                } else {
+                                    Text(stringResource(R.string.connect), maxLines = 1)
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = directAddr,
+                            onValueChange = {
+                                directAddr = it
+                                if (errorCode != null) {
+                                    error = null
+                                    errorCode = null
+                                }
+                            },
+                            singleLine = true,
+                            enabled = busyCode == null,
+                            isError = error != null && errorCode == directAddr.trim(),
+                            label = { Text(stringResource(R.string.connect_direct_addr)) },
+                            placeholder = { Text("192.168.1.10 / pc.ts.net") },
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = { scanLanHosts() },
+                                    enabled = !scanningLan && busyCode == null,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    if (scanningLan) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.connect_scanning_lan), style = MaterialTheme.typography.labelMedium)
+                                    } else {
+                                        Text(stringResource(R.string.connect_scan_lan), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            },
                             shape = RoundedCornerShape(13.dp),
-                            modifier = Modifier.weight(1f).height(46.dp),
-                        ) {
-                            if (busyCode != null && busyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.connecting), maxLines = 1)
-                            } else {
-                                Text(stringResource(R.string.connect), maxLines = 1)
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (lanHosts.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                lanHosts.forEach { h ->
+                                    val primary = h.addrs.firstOrNull()
+                                    val endpoint = primary?.let {
+                                        if (it.contains(":") && !it.startsWith("[")) "[$it]:${h.directPort}" else "$it:${h.directPort}"
+                                    }.orEmpty()
+                                    val kindRes = when (h.pathKind) {
+                                        PathKind.TAILSCALE -> R.string.path_tailscale
+                                        PathKind.LAN -> R.string.path_lan
+                                        PathKind.P2P -> R.string.path_p2p
+                                        PathKind.RELAY -> R.string.path_relayed
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = endpoint.isNotEmpty() && busyCode == null) {
+                                                directAddr = endpoint
+                                                connectDirect(endpoint, hostKey = h.hostKey, hostOs = OsKind.of(h.os))
+                                            },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            OsAvatar(h.os, 30.dp)
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(h.hostName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    "$endpoint · ${stringResource(kindRes)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (lanScanned) {
+                            Text(
+                                stringResource(R.string.connect_no_lan_hosts),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                        AnimatedVisibility(error != null && (errorCode == null || errorCode == directAddr.trim() || directAddr.isBlank())) {
+                            Text(
+                                error ?: "",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 10.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        val canDirect = directAddr.trim().isNotEmpty() && busyCode == null
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = { connectDirect(directAddr, monitorMode = true) },
+                                enabled = canDirect,
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier.weight(1f).height(46.dp),
+                            ) {
+                                Icon(Icons.Outlined.Monitor, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.connect_second_monitor), maxLines = 1)
+                            }
+                            Button(
+                                onClick = { connectDirect(directAddr, monitorMode = false) },
+                                enabled = canDirect,
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier.weight(1f).height(46.dp),
+                            ) {
+                                if (busyCode != null && busyCode == directAddr.trim()) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.connecting), maxLines = 1)
+                                } else {
+                                    Text(stringResource(R.string.connect_direct_go), maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -343,7 +548,7 @@ fun ConnectTab(
         if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
             item {
                 ActiveSessionCard(
-                    name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
+                    name = s.hostName.collectAsState().value.ifBlank { s.directAddr ?: Code.format(s.code) },
                     os = s.hostOs.collectAsState().value,
                     monitorMode = s.monitorMode,
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
@@ -433,13 +638,13 @@ fun ConnectTab(
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
-    askUser?.let { (c, p, mon) ->
+    askUser?.let { prompt ->
         val hint = stringResource(R.string.pairing_hint)
         EditTextDialog(
             title = stringResource(R.string.pairing_title),
             initial = "",
             label = stringResource(R.string.pairing_label),
-            supporting = Messages.problem(ctx, p),
+            supporting = Messages.problem(ctx, prompt.problem),
             placeholder = "000000",
             keyboardType = KeyboardType.Number,
             validate = { if (it.count(Char::isDigit) == 6) null else hint },
@@ -448,14 +653,26 @@ fun ConnectTab(
                 askUser = null
                 error = null
                 errorCode = null
-                val knownOs = devices.firstOrNull { it.code == c }?.hostOs?.let(OsKind::of)
-                app.startSession(
-                    c,
-                    viewOnly = mon,
-                    pairing = it.filter(Char::isDigit),
-                    monitorMode = mon,
-                    initialExtend = if (mon) nativeMonitorSpec(knownOs) else null,
-                )
+                val pin = it.filter(Char::isDigit)
+                if (prompt.directAddr != null) {
+                    app.startDirectSession(
+                        addr = prompt.directAddr,
+                        viewOnly = prompt.monitorMode,
+                        hostKey = prompt.hostKey,
+                        pairing = pin,
+                        monitorMode = prompt.monitorMode,
+                        initialExtend = if (prompt.monitorMode) nativeMonitorSpec(null) else null,
+                    )
+                } else {
+                    val knownOs = devices.firstOrNull { d -> d.code == prompt.target }?.hostOs?.let(OsKind::of)
+                    app.startSession(
+                        prompt.target,
+                        viewOnly = prompt.monitorMode,
+                        pairing = pin,
+                        monitorMode = prompt.monitorMode,
+                        initialExtend = if (prompt.monitorMode) nativeMonitorSpec(knownOs) else null,
+                    )
+                }
             },
         )
     }

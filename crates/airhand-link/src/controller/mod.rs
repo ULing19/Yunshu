@@ -72,7 +72,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::direct;
+use crate::direct_listen;
 use crate::files::{Files, Provider, RemoteOffer};
+use crate::lan_discovery::DiscoveredHost;
 use crate::lanes::Router;
 use crate::secure::{self, Identity, InitiatorParams};
 use crate::tasks::OwnedTask;
@@ -97,7 +99,7 @@ use tracing::{debug, info, warn};
 
 use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::{Problem, ServerState};
-pub use link::{Established, establish};
+pub use link::{Established, establish, establish_direct};
 pub use receiver::{FromHost, HostReceiver};
 pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
 pub use stats::{PipelineTimingStats, StageMetric};
@@ -686,6 +688,182 @@ impl ControllerService {
         })
     }
 
+    /// 零中转局域网 / Tailscale 直连：`addr` 为 `ip[:port]` 或 MagicDNS 域名（省略端口默认 `4434`）。
+    /// 不依赖中转服务器即可建连，配对/身份公钥校验及端到端 Noise 密钥派生规则完全一致。
+    pub async fn connect_direct(
+        &self,
+        addr: &str,
+        opts: ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: Frontend,
+    ) -> Result<SessionInfo, Problem> {
+        let pairing = match opts.pairing.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(p) => Some(airhand_proto::parse_pairing(p).ok_or(Problem::PairingFailed)?),
+        };
+        let host_key = match opts.host_key.as_deref() {
+            None | Some("") => None,
+            Some(k) => {
+                Some(secure::unhex32(k).ok_or_else(|| Problem::failed("invalid saved host key"))?)
+            }
+        };
+        let intro = secure::controller_intro_full(
+            &self.inner.cfg.name,
+            &self.inner.cfg.os,
+            opts.settings,
+            opts.audio,
+            opts.view,
+            opts.privacy,
+            opts.display,
+            opts.mute_host_audio,
+            opts.extend,
+        );
+        let (initiator, init) = secure::initiate(InitiatorParams {
+            code: airhand_proto::DIRECT_PAIRING_CODE,
+            me: &self.inner.identity,
+            host_key,
+            pairing: pairing.as_deref(),
+            intro: &intro,
+        })
+        .map_err(Problem::failed)?;
+
+        let dialed = direct_listen::dial_direct(addr, init)
+            .await
+            .map_err(|e| Problem::from_error(e, Problem::failed))?;
+        let link = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
+            .await
+            .map_err(|e| Problem::from_error(e, Problem::failed))?;
+
+        let (peer, safety) = (link.peer, link.safety.clone());
+        let arrivals = Arc::new(Mutex::new(session::arrivals()));
+        let sid = self.inner.next_sid.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = queue::channel();
+        let (bulk_tx, bulk_rx) = mpsc::channel(BULK_QUEUE);
+        let (mic_tx, mic_rx) = mpsc::channel(MIC_QUEUE);
+        let mic = Mic {
+            tx: mic_tx,
+            on: AtomicBool::new(false),
+        };
+        let (file_keys, file_streams) = link.files;
+        let (files, files_task) = Files::start(
+            dialed.session_id,
+            link.paths.clone(),
+            file_keys,
+            None,
+            ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
+            file_streams,
+        );
+        let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
+        let feedback = Arc::new(session::Feedback::new(link.datagrams));
+        let (offers_tx, mut offers) = mpsc::channel::<airhand_proto::session::DirectOffer>(4);
+
+        let answer = tx.clone();
+        let dial_endpoint = dialed.endpoint;
+        let dial_router_task = dialed._router_task;
+        let bind_conn = dialed.conn.clone();
+        let local_cert_fp = dialed.local_cert_fp;
+        let remote_cert_fp = dialed.remote_cert_fp;
+        let direct = async move {
+            let _ep = dial_endpoint;
+            let _rt = dial_router_task;
+            while let Some(offer) = offers.recv().await {
+                if offer.round == 0 {
+                    if offer.cert != remote_cert_fp {
+                        warn!(sid, "zero-relay direct cert binding mismatch; closing");
+                        bind_conn.close(1u32.into(), b"cert mismatch");
+                        return;
+                    }
+                    let _ = answer.send(ControllerMsg::Direct(
+                        airhand_proto::session::DirectOffer {
+                            round: 0,
+                            addrs: Vec::new(),
+                            cert: local_cert_fp,
+                        },
+                    ));
+                    break;
+                }
+            }
+            std::future::pending::<()>().await
+        };
+
+        let (mode, clipboard) = match frontend {
+            Frontend::Desktop { clipboard, sync } => {
+                let enabled = Arc::new(AtomicBool::new(sync));
+                let mode = session::Mode::Desktop {
+                    clip: Arc::new(Mutex::new(clipboard)),
+                    enabled: enabled.clone(),
+                };
+                (mode, Some(enabled))
+            }
+            Frontend::Browser => (session::Mode::Browser, None),
+        };
+        let input_dgram = link.input_dgram.clone();
+        let nic = None;
+        let io = session::SessionIo {
+            control: link.control,
+            bulk: (link.bulk.0, bulk_rx, link.bulk.1),
+            bulk_tx: bulk_tx.clone(),
+            recv: link.receiver,
+            ui,
+            mode,
+            arrivals: arrivals.clone(),
+            feedback: feedback.clone(),
+            input_dgram: link.input_dgram,
+            paths: link.paths,
+            direct: session::Direct {
+                offers: offers_tx,
+                task: Box::pin(direct),
+            },
+            mic: (dialed.session_id, mic_rx, link.mic),
+            files: (files.clone(), files_task),
+            remote: remote.clone(),
+            nic,
+            tun_proxy: None,
+        };
+        let registration = link.registration;
+        let inner = self.inner.clone();
+        let tx2 = tx.clone();
+        let mut sessions = self.inner.sessions.lock().unwrap();
+        let handle = self.inner.rt.spawn(async move {
+            let _registration = registration;
+            session::run(sid, io, tx2, rx).await;
+            inner.sessions.lock().unwrap().remove(&sid);
+        });
+        sessions.insert(
+            sid,
+            SessionHandle {
+                tx,
+                bulk: bulk_tx,
+                input_dgram,
+                task: handle.abort_handle(),
+                clipboard,
+                arrivals,
+                feedback,
+                mic,
+                files,
+                held: Arc::default(),
+                remote,
+            },
+        );
+        let peer_addr = dialed.conn.remote_address().to_string();
+        info!(sid, addr = %peer_addr, host = %dialed.host_name, %safety, "direct zero-relay session established");
+        Ok(SessionInfo {
+            sid,
+            code: peer_addr,
+            host_name: dialed.host_name,
+            host_os: dialed.host_os,
+            resume: [0; 16],
+            host_key: secure::hex(&peer),
+            safety,
+        })
+    }
+
+    /// 扫描局域网 / 同网格直连可达的被控端节点
+    pub async fn discover_lan(&self, timeout_ms: u64) -> Vec<DiscoveredHost> {
+        crate::lan_discovery::discover_lan(Duration::from_millis(timeout_ms.clamp(100, 5000)))
+            .await
+    }
+
     /// 执行界面的命令
     pub fn command(&self, cmd: Command) -> Result<(), Problem> {
         let msg = match cmd {
@@ -996,6 +1174,11 @@ impl Drop for ControllerService {
 }
 
 async fn run(inner: Arc<Inner>, report: Report) {
+    if inner.cfg.server.trim().is_empty() {
+        report(ServerState::Unconfigured);
+        std::future::pending::<()>().await;
+        return;
+    }
     let mut reconnect = Reconnect::new(report.clone());
     loop {
         reconnect.begin();

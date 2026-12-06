@@ -202,6 +202,40 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollSession(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollSessionBuf(
+    env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    sid: jint,
+    buf: jni::objects::JByteBuffer,
+    timeout_ms: jint,
+) -> jint {
+    let Some(c) = ctl(h) else {
+        return -1;
+    };
+    let Ok(ptr) = env.get_direct_buffer_address(&buf) else {
+        return -1;
+    };
+    let Ok(cap) = env.get_direct_buffer_capacity(&buf) else {
+        return -1;
+    };
+    if ptr.is_null() || cap == 0 {
+        return -1;
+    }
+    // SAFETY: Caller passes a pinned Java DirectByteBuffer with at least `cap` writable bytes for the call duration.
+    let dst = unsafe { std::slice::from_raw_parts_mut(ptr, cap) };
+    match guard(airhand_mobile::PopIntoResult::Empty, || {
+        c.poll_session_into(sid as u32, dst, timeout(timeout_ms))
+    }) {
+        airhand_mobile::PopIntoResult::Written(n) => n as jint,
+        airhand_mobile::PopIntoResult::Empty => 0,
+        airhand_mobile::PopIntoResult::TooSmall(needed) => {
+            -(needed.min((i32::MAX - 1) as usize) as jint) - 1
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlAck(
     _: JNIEnv,
     _: JClass,

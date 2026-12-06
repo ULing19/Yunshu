@@ -196,6 +196,20 @@ pub enum Call {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
+    /// 零中转局域网 / Tailscale 直连：`addr`（`ip[:port]` 或 MagicDNS）、`ch`、`clipboard` 与连接选项
+    ConnectDirect {
+        addr: String,
+        ch: u32,
+        #[serde(default)]
+        clipboard: bool,
+        #[serde(flatten)]
+        opts: ConnectOptions,
+    },
+    /// 主动扫描局域网（UDP 4435 广播 + 组播）在线被控端
+    DiscoverLan {
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
     /// 测量控制台到这里的往返时间
     Ping,
     /// 控制台这边复制了文件（用户选中的那几项）：公告给被控端（见模块说明的"剪贴板里的文件"）
@@ -320,13 +334,19 @@ where
         }
     };
 
+    let unconfigured = setup.link.server.trim().is_empty();
+    let initial_state = if unconfigured {
+        ServerState::Unconfigured
+    } else {
+        ServerState::Connecting
+    };
     let _ = out.json(&Out::Server {
-        state: &ServerState::Connecting,
+        state: &initial_state,
     });
     let report: Report = {
         let out = out.clone();
         let host = setup.report;
-        let last = Mutex::new(ServerState::Connecting);
+        let last = Mutex::new(initial_state);
         Arc::new(move |s: ServerState| {
             if let Some(r) = &host {
                 r(s.clone());
@@ -736,6 +756,53 @@ impl Console {
                     out.reply(
                         req.id,
                         r.and_then(|info| serde_json::to_value(info).map_err(Problem::failed)),
+                    );
+                });
+                return;
+            }
+            Call::ConnectDirect {
+                addr,
+                ch,
+                clipboard,
+                opts,
+            } => {
+                while self.tasks.try_join_next().is_some() {}
+                if self.tasks.len() >= MAX_CONNECTING {
+                    self.out
+                        .reply(req.id, Err(Problem::failed("too many pending connections")));
+                    return;
+                }
+                let frontend = match self.clipboard {
+                    Some(new) => Frontend::Desktop {
+                        clipboard: new(),
+                        sync: clipboard,
+                    },
+                    None => Frontend::Browser,
+                };
+                let (svc, out) = (self.svc.clone(), self.out.clone());
+                let guard = self.session.map(|new| new());
+                self.tasks.spawn(async move {
+                    let ui = Arc::new(ConsoleUi {
+                        ch,
+                        out: out.clone(),
+                        _guard: guard,
+                    });
+                    let r = svc.connect_direct(&addr, opts, ui, frontend).await;
+                    out.reply(
+                        req.id,
+                        r.and_then(|info| serde_json::to_value(info).map_err(Problem::failed)),
+                    );
+                });
+                return;
+            }
+            Call::DiscoverLan { timeout_ms } => {
+                while self.tasks.try_join_next().is_some() {}
+                let (svc, out) = (self.svc.clone(), self.out.clone());
+                self.tasks.spawn(async move {
+                    let list = svc.discover_lan(timeout_ms.unwrap_or(1200)).await;
+                    out.reply(
+                        req.id,
+                        serde_json::to_value(list).map_err(Problem::failed),
                     );
                 });
                 return;

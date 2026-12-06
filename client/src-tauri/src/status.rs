@@ -91,6 +91,12 @@ pub struct HostStatus {
     /// 被控端还没启动，菜单里不显示这一项
     #[serde(default)]
     pub prevent_sleep: Option<bool>,
+    /// 局域网 / Tailscale 零中转直连监听端口
+    #[serde(default)]
+    pub direct_port: Option<u16>,
+    /// 本机可用于直连的地址（`ip:port`）
+    #[serde(default)]
+    pub direct_addrs: Vec<String>,
 }
 
 impl Default for HostStatus {
@@ -104,6 +110,8 @@ impl Default for HostStatus {
             paired: 0,
             lock_on_end: None,
             prevent_sleep: None,
+            direct_port: None,
+            direct_addrs: Vec::new(),
         }
     }
 }

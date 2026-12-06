@@ -284,6 +284,9 @@ pub enum SessionEvent {
         frames: u64,
         /// 画面是从直连来的（不经过中转，见 [`crate::direct`]）
         direct: bool,
+        /// 当前物理路径语义分类（Relay / Lan / Tailscale / P2p）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path_kind: Option<crate::direct::PathKind>,
         /// 这一秒通过 RS-FEC 无感纠错恢复的帧数
         fec_recovered: u32,
         /// 最近一秒原始网络分片丢包率（0..100，平滑过）
@@ -374,7 +377,11 @@ pub enum SessionEvent {
         detail: Option<String>,
     },
     /// 媒体传输路径已切换（直连 / 中转）：首帧到达及路径切换时立即上报，不必等 1 秒的 Stats 周期
-    Path { direct: bool },
+    Path {
+        direct: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path_kind: Option<crate::direct::PathKind>,
+    },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
 }
@@ -668,6 +675,8 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
+    let paths_reader = paths.clone();
+    let paths_ticker = paths.clone();
     // 画面最近是从直连来的：麦克风的声音也走直连（被控端按两条路的时延选的，见 crate::direct）
     let video_direct = Arc::new(AtomicBool::new(false));
     info!(sid, "session started");
@@ -770,7 +779,12 @@ pub(super) async fn run(
                         path_event
                     };
                     if let Some(direct) = path_event {
-                        let _ = out.event(SessionEvent::Path { direct });
+                        let path_kind = Some(if direct {
+                            paths_reader.direct_path_kind()
+                        } else {
+                            crate::direct::PathKind::Relay
+                        });
+                        let _ = out.event(SessionEvent::Path { direct, path_kind });
                     }
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
                     out.packet(p).map_err(|_| ui_closed())?;
@@ -1031,6 +1045,11 @@ pub(super) async fn run(
                 s.stall_pct = stall_share(s.stall_pct, s.reported, s.stalled + s.skipped);
                 let raw_total = s.raw_shards_recv.saturating_add(s.raw_shards_lost);
                 s.raw_loss_pct = stall_share(s.raw_loss_pct, raw_total, s.raw_shards_lost);
+                let path_kind = Some(if s.direct {
+                    paths_ticker.direct_path_kind()
+                } else {
+                    crate::direct::PathKind::Relay
+                });
                 let e = SessionEvent::Stats {
                     fps: s.frames.iter().copied().max().unwrap_or(0) as f32 / dt,
                     kbps: s.bytes as f32 * 8.0 / 1000.0 / dt,
@@ -1041,6 +1060,7 @@ pub(super) async fn run(
                     height: s.h,
                     frames: s.total,
                     direct: s.direct,
+                    path_kind,
                     fec_recovered: s.fec_recovered,
                     raw_loss_pct: s.raw_loss_pct,
                     stages: s.pipeline.snapshot(),
@@ -1438,6 +1458,7 @@ mod tests {
             height: 1,
             frames: 2,
             direct: true,
+            path_kind: Some(crate::direct::PathKind::Lan),
             fec_recovered: 0,
             raw_loss_pct: 0.0,
             stages: None,
@@ -1456,6 +1477,7 @@ mod tests {
         assert_eq!(sv["jitterMs"], json!(1.5));
         assert_eq!(sv["stallPct"], json!(0.0));
         assert_eq!(sv["direct"], json!(true));
+        assert_eq!(sv["pathKind"], json!("lan"));
         let c = SessionEvent::Closed {
             reason: Problem::from(airhand_proto::session::ByeReason::CodeChanged),
             retry: false,

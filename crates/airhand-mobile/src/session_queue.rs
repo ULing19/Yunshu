@@ -43,6 +43,13 @@ impl State {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PopIntoResult {
+    Written(usize),
+    TooSmall(usize),
+    Empty,
+}
+
 #[derive(Default)]
 pub(crate) struct SessionQueue {
     state: Mutex<State>,
@@ -93,6 +100,44 @@ impl SessionQueue {
             .take()
             .or_else(|| s.diag.take())
             .or_else(|| s.audio.pop_front())
+    }
+
+    pub fn pop_into(&self, dst: &mut [u8], timeout: Duration) -> PopIntoResult {
+        let s = self.state.lock().unwrap();
+        let (mut s, _) = self
+            .ready
+            .wait_timeout_while(s, timeout, |s| !s.ready())
+            .unwrap();
+        let next_len = if let Some(ref end) = s.terminal {
+            end.len()
+        } else if let Some(front) = s.reliable.front() {
+            front.len()
+        } else if let Some(ref st) = s.stats {
+            st.len()
+        } else if let Some(ref dg) = s.diag {
+            dg.len()
+        } else if let Some(front) = s.audio.front() {
+            front.len()
+        } else {
+            return PopIntoResult::Empty;
+        };
+        if next_len > dst.len() {
+            return PopIntoResult::TooSmall(next_len);
+        }
+        let bytes = if let Some(end) = s.terminal.take() {
+            end
+        } else if let Some(b) = s.reliable.pop_front() {
+            s.bytes -= b.len();
+            b
+        } else if let Some(st) = s.stats.take() {
+            st
+        } else if let Some(dg) = s.diag.take() {
+            dg
+        } else {
+            s.audio.pop_front().unwrap()
+        };
+        dst[..bytes.len()].copy_from_slice(&bytes);
+        PopIntoResult::Written(bytes.len())
     }
 
     pub fn close(&self) {
@@ -249,5 +294,21 @@ mod tests {
         let task = std::thread::spawn(move || reader.pop(Duration::from_secs(10)));
         q.close();
         assert!(task.join().unwrap().is_none());
+    }
+
+    #[test]
+    fn pop_into_copies_or_reports_too_small_without_dropping() {
+        let q = SessionQueue::default();
+        assert_eq!(q.pop_into(&mut [0u8; 8], Duration::ZERO), PopIntoResult::Empty);
+
+        q.packet(vec![1, 2, 3, 4, 5, 6]).unwrap();
+        let mut small = [0u8; 4];
+        assert_eq!(q.pop_into(&mut small, Duration::ZERO), PopIntoResult::TooSmall(6));
+
+        // Packet must remain in queue and pop cleanly next time.
+        let mut exact = [0u8; 8];
+        assert_eq!(q.pop_into(&mut exact, Duration::ZERO), PopIntoResult::Written(6));
+        assert_eq!(&exact[..6], &[1, 2, 3, 4, 5, 6]);
+        assert!(q.pop(Duration::ZERO).is_none());
     }
 }

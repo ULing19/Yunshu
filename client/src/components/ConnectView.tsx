@@ -2,8 +2,8 @@
 // - ConnectView（远程控制页）：不显示最近连接，左右两张等高大卡片（「允许控制本机」+「控制远程设备」）完整占满当前页，紧凑无多余留白；
 // - MyDevices（设备列表页）：采用和设置中心一致的一行一行圆角分组列表（st-card + 细分割线），右侧配清晰操作按钮。
 import { useEffect, useId, useRef, useState } from "react";
-import { api, toProblem, type SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openHostQrModal, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
+import { api, toProblem, type DiscoveredHost, type SavedDevice } from "../lib/api";
+import { fmtCode, forgetDevice, openDirectSession, openHostQrModal, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
@@ -56,6 +56,13 @@ export function ConnectView() {
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importNotice, setImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [connectMode, setConnectMode] = useState<"relay" | "direct">(() =>
+    store.get().skipRelayOnboarding ? "direct" : "relay",
+  );
+  const [directAddr, setDirectAddr] = useState("");
+  const [scanningLan, setScanningLan] = useState(false);
+  const [lanHosts, setLanHosts] = useState<DiscoveredHost[]>([]);
+  const [lanScanned, setLanScanned] = useState(false);
 
   const openHostQr = async () => {
     setImportNotice(null);
@@ -86,6 +93,7 @@ export function ConnectView() {
   const codec = bestCodec(decoders);
   const code = digits.join("");
   const ready = /^\d{6}$/.test(code) && code[0] !== "0";
+  const directReady = directAddr.trim().length > 0;
   const online = server.state === "connected";
   const known = ready ? devices.find((d) => d.code === code) : undefined;
 
@@ -120,8 +128,38 @@ export function ConnectView() {
     }
   };
 
+  const scanLan = async () => {
+    if (scanningLan) return;
+    setScanningLan(true);
+    setLanScanned(false);
+    try {
+      const hosts = await api.discoverLan(900);
+      setLanHosts(hosts);
+      setLanScanned(true);
+    } catch (ex) {
+      setImportNotice({ ok: false, text: problemText(toProblem(ex)) });
+    } finally {
+      setScanningLan(false);
+    }
+  };
+
+  const connectDirectHost = (targetAddr: string, hostKey?: string) => {
+    const addr = targetAddr.trim();
+    if (!addr || busy) return;
+    void openDirectSession(addr, presetSettings(preset, codec), {
+      pairing: pairingReady ? pairing : null,
+      ...(hostKey ? { hostKey } : {}),
+    });
+  };
+
   const connect = () => {
-    if (!ready || busy || !online) return;
+    if (busy) return;
+    if (connectMode === "direct") {
+      if (!directReady) return;
+      connectDirectHost(directAddr);
+      return;
+    }
+    if (!ready || !online) return;
     void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
   };
 
@@ -266,76 +304,171 @@ export function ConnectView() {
         </div>
 
         <div className="uu-panel-body">
-          <div className="nt-field">
-            <div className="nt-label">
-              <span>
-                {t("connect.code")}
-                {known && <span className="nt-known">{t("devices.known", { name: deviceTitle(known) })}</span>}
-              </span>
-              <div className="uu-code-tools">
-                {code.length === 0 && !busy && (
-                  <button type="button" className="text-btn uu-inline-link" onClick={() => void pasteCode()}>
-                    <IconClipboard size={12} />
-                    <span>{t("qr.paste")}</span>
-                  </button>
-                )}
-                {code.length > 0 && !busy && (
-                  <button type="button" className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>
-                    {t("connect.clear")}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div
-              className={`code-inputs ${error ? "invalid" : ""}`}
-              onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}
+          <div className="segmented" style={{ marginBottom: 10 }}>
+            <button
+              type="button"
+              className={connectMode === "relay" ? "active" : ""}
+              disabled={busy}
+              onClick={() => setConnectMode("relay")}
             >
-              {digits.map((d, i) => (
-                <input
-                  key={i}
-                  ref={(el) => {
-                    inputs.current[i] = el;
-                  }}
-                  className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`}
-                  value={d}
-                  inputMode="numeric"
-                  autoComplete="off"
-                  maxLength={1}
-                  disabled={busy}
-                  aria-label={`${t("connect.code")} ${i + 1}`}
-                  onFocus={(e) => e.target.select()}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v.length > 1) return setFrom(i, v);
-                    if (/^\d$/.test(v)) setFrom(i, v);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Backspace") {
-                      e.preventDefault();
-                      const next = [...digits];
-                      if (next[i]) next[i] = "";
-                      else if (i > 0) {
-                        next[i - 1] = "";
-                        inputs.current[i - 1]?.focus();
-                      }
-                      store.patchDraft({ digits: next, error: null });
-                    } else if (e.key === "Delete") {
-                      e.preventDefault();
-                      const next = [...digits];
-                      next[i] = "";
-                      store.patchDraft({ digits: next, error: null });
-                    } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
-                    else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
-                    else if (e.key === "Home") inputs.current[0]?.focus();
-                    else if (e.key === "End") inputs.current[5]?.focus();
-                    else if (e.key === "Enter") connect();
-                  }}
-                />
-              ))}
-            </div>
+              {t("connect.modeRelay")}
+            </button>
+            <button
+              type="button"
+              className={connectMode === "direct" ? "active" : ""}
+              disabled={busy}
+              onClick={() => setConnectMode("direct")}
+            >
+              {t("connect.modeDirect")}
+            </button>
           </div>
 
-          {showPairing && (
+          {connectMode === "relay" ? (
+            <div className="nt-field">
+              <div className="nt-label">
+                <span>
+                  {t("connect.code")}
+                  {known && <span className="nt-known">{t("devices.known", { name: deviceTitle(known) })}</span>}
+                </span>
+                <div className="uu-code-tools">
+                  {code.length === 0 && !busy && (
+                    <button type="button" className="text-btn uu-inline-link" onClick={() => void pasteCode()}>
+                      <IconClipboard size={12} />
+                      <span>{t("qr.paste")}</span>
+                    </button>
+                  )}
+                  {code.length > 0 && !busy && (
+                    <button type="button" className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>
+                      {t("connect.clear")}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div
+                className={`code-inputs ${error ? "invalid" : ""}`}
+                onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}
+              >
+                {digits.map((d, i) => (
+                  <input
+                    key={i}
+                    ref={(el) => {
+                      inputs.current[i] = el;
+                    }}
+                    className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`}
+                    value={d}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={1}
+                    disabled={busy}
+                    aria-label={`${t("connect.code")} ${i + 1}`}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v.length > 1) return setFrom(i, v);
+                      if (/^\d$/.test(v)) setFrom(i, v);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Backspace") {
+                        e.preventDefault();
+                        const next = [...digits];
+                        if (next[i]) next[i] = "";
+                        else if (i > 0) {
+                          next[i - 1] = "";
+                          inputs.current[i - 1]?.focus();
+                        }
+                        store.patchDraft({ digits: next, error: null });
+                      } else if (e.key === "Delete") {
+                        e.preventDefault();
+                        const next = [...digits];
+                        next[i] = "";
+                        store.patchDraft({ digits: next, error: null });
+                      } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
+                      else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
+                      else if (e.key === "Home") inputs.current[0]?.focus();
+                      else if (e.key === "End") inputs.current[5]?.focus();
+                      else if (e.key === "Enter") connect();
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="nt-field">
+              <div className="nt-label">
+                <span>{t("connect.directAddr")}</span>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  disabled={scanningLan || busy}
+                  onClick={() => void scanLan()}
+                >
+                  <IconSearch size={12} />
+                  <span>{t(scanningLan ? "connect.scanningLan" : "connect.scanLan")}</span>
+                </button>
+              </div>
+              <input
+                className={`pairing-input ${error ? "invalid" : ""}`}
+                style={{ letterSpacing: "normal", textAlign: "left" }}
+                value={directAddr}
+                autoComplete="off"
+                placeholder={t("connect.directPlaceholder")}
+                disabled={busy}
+                aria-label={t("connect.directAddr")}
+                onChange={(e) => {
+                  setDirectAddr(e.target.value);
+                  if (error) store.patchDraft({ error: null });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") connect();
+                }}
+              />
+              <div className="preset-desc muted small">{t("connect.directHint")}</div>
+              {lanHosts.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                  {lanHosts.map((h) => {
+                    const primary = h.addrs[0];
+                    const target = primary
+                      ? primary.includes(":") && !primary.startsWith("[")
+                        ? `[${primary}]:${h.directPort}`
+                        : `${primary}:${h.directPort}`
+                      : "";
+                    const kindLabel =
+                      h.pathKind === "tailscale"
+                        ? t("session.pathTailscale")
+                        : h.pathKind === "lan"
+                          ? t("session.pathLan")
+                          : t("session.pathP2p");
+                    return (
+                      <button
+                        key={h.hostKey}
+                        type="button"
+                        className="chip-btn"
+                        style={{ justifyContent: "space-between", width: "100%", padding: "8px 10px" }}
+                        disabled={busy || !target}
+                        onClick={() => {
+                          if (!target) return;
+                          setDirectAddr(target);
+                          connectDirectHost(target, h.hostKey);
+                        }}
+                      >
+                        <span style={{ fontWeight: 600 }}>{h.hostName}</span>
+                        <span className="muted small">
+                          {target} · {kindLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {lanScanned && lanHosts.length === 0 && (
+                <div className="muted small" style={{ marginTop: 6 }}>
+                  {t("connect.noLanHosts")}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(showPairing || connectMode === "direct") && (
             <div className="nt-field">
               <div className="nt-label">
                 <span>{t("connect.pairing")}</span>
@@ -455,9 +588,22 @@ export function ConnectView() {
         </div>
 
         <div className="uu-panel-foot">
-          <button type="button" className="primary-btn uu-connect-btn" disabled={!ready || busy || !online} onClick={connect}>
+          <button
+            type="button"
+            className="primary-btn uu-connect-btn"
+            disabled={connectMode === "direct" ? !directReady || busy : !ready || busy || !online}
+            onClick={connect}
+          >
             {busy ? <span className="spinner" /> : <IconBolt size={17} />}
-            <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
+            <span>
+              {busy
+                ? t("connect.busy")
+                : connectMode === "direct"
+                  ? t("connect.directGo")
+                  : !online
+                    ? t("connect.waitServer")
+                    : t("connect.go")}
+            </span>
           </button>
         </div>
       </section>
@@ -541,6 +687,22 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
               {tray.hostCode !== null && <CopyButton text={String(tray.hostCode).padStart(6, "0")} />}
             </div>
           </div>
+
+          {((tray.directAddrs?.length ?? 0) > 0 || (app?.directAddrs?.length ?? 0) > 0) && (
+            <div className="uu-pairing-box">
+              <div className="uu-pairing-meta" style={{ gap: 6, flexWrap: "wrap" }}>
+                <span className="uu-code-label">{t("hostCard.directAddrs")}</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {(tray.directAddrs && tray.directAddrs.length > 0 ? tray.directAddrs : (app?.directAddrs ?? [])).map((addr) => (
+                    <span key={addr} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <code className="uu-sub-code">{addr}</code>
+                      <CopyButton text={addr} compact />
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           {tray.showsHost && (
             <div className="uu-pairing-box">
