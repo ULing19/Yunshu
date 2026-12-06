@@ -296,9 +296,7 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Unified Single-Row Draggable Quality Slider (Windows & Android)**: Replaces the multi-row preset cards on both Windows and Android with a sleek single-row press-and-drag 7-tier quality slider (`省流`/`均衡`/`流畅`/`2K`/`原画`/`90Hz`/`120Hz`) featuring a live full-spectrum gradient track, precisely aligned clickable ticks, live spec pill, haptic feedback on Android, and crisp Light/Dark theme adaptation.
-          - **Preserve Host Control Code & Pairing Across Updates**: Fixes `config::code_for_server` failing to read top-level `[code]` when `config.toml` uses the default built-in server (causing a brand new 6-digit control code on every restart/update). Also records `[code].server` and preserves `[[servers]]`/`active_server` on config regeneration so saved devices reconnect seamlessly after updates.
-          - **Guaranteed Windows Host Auto-Online After Update**: Adds SCM retry loops in `--install` for `ERROR_SERVICE_MARKED_FOR_DELETE`/`ERROR_SERVICE_DATABASE_LOCKED` after the old uninstaller deletes the service, confirms `SERVICE_RUNNING` before finishing, forces `$AirhandRelaunch = 1` on `/P` passive updates, releases the single-instance mutex at the very start of `RunEvent::Exit`, and launches post-update tray with `--wait-prev` so it never exits early on a dying old instance.
+          - **Liquid 液态滑块 (Windows & Android)**: Upgrades the single-row 7-tier quality selector on both Windows and Android to a physics-driven Liquid Glass slider where the spectrum fill track, refractive glass droplet thumb, and live interpolated FPS/Mbps readout are driven in lockstep by a single spring. Features zero-latency drag tracking, velocity-coupled liquid stretch/squish deformation, damped spring snap/glide on click or release, haptic tick feedback on Android, and crisp Light/Dark legibility.
 
           ### Downloads
           | Platform | File |

@@ -10,8 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -69,7 +69,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,10 +78,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -93,6 +95,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1146,10 +1150,27 @@ private fun presetAccentColor(p: Preset, dark: Boolean): Color = when (p) {
     Preset.EXTREME -> if (dark) Color(0xFFF43F5E) else Color(0xFFE11D48)
 }
 
-private fun presetSpecText(p: Preset): String {
-    val res = if (p.maxShort > 0) "${p.maxShort}p" else "1:1"
-    val mbps = if (p.kbps % 1000 == 0) "${p.kbps / 1000}M" else "${"%.1f".format(p.kbps / 1000f)}M"
-    return "$res · ${p.fps}fps · $mbps"
+/** 从连续弹簧进度 pos ∈ [0, Preset.entries.lastIndex] 实时插值规格读数，确保轨道、液态滑钮、顶部数值同弹簧同步变化 */
+private fun presetInterpolatedSpecText(pos: Float): String {
+    val entries = Preset.entries
+    val maxIdx = (entries.size - 1).coerceAtLeast(1)
+    val clamped = pos.coerceIn(0f, maxIdx.toFloat())
+    val lo = floor(clamped.toDouble()).toInt().coerceIn(0, maxIdx)
+    val hi = (lo + 1).coerceAtMost(maxIdx)
+    val frac = clamped - lo
+    val a = entries[lo]
+    val b = entries[hi]
+    val nearest = entries[clamped.roundToInt().coerceIn(0, maxIdx)]
+    val res = if (nearest.maxShort > 0) "${nearest.maxShort}p" else "1:1"
+    val fps = (a.fps + (b.fps - a.fps) * frac).roundToInt()
+    val kbps = a.kbps + (b.kbps - a.kbps) * frac
+    val mbpsVal = kbps / 1000f
+    val mbps = when {
+        mbpsVal >= 10f -> "${mbpsVal.roundToInt()}M"
+        abs(mbpsVal - mbpsVal.roundToInt()) < 0.05f -> "${mbpsVal.roundToInt()}M"
+        else -> "${"%.1f".format(mbpsVal)}M"
+    }
+    return "$res · ${fps}fps · $mbps"
 }
 
 private val SLIDER_GRADIENT_COLORS = listOf(
@@ -1161,9 +1182,10 @@ private val SLIDER_GRADIENT_COLORS = listOf(
 )
 
 /**
- * 发起连接前的单行按住拖动画质滑块（与 Windows 端视觉交互保持一致）：
- * - 全宽单行渐变轨道 + 7 档刻度节点，按住任意位置即可平滑左右拖动，档位切换触发轻微触觉反馈；
- * - 底部一行可点击的短刻度标签与上方节点精确居中对齐，自适应深/浅色模式。
+ * Liquid 液态画质滑块（与 Windows 端同架构）：
+ * - 同一弹簧（springPos）统一驱动光谱液态填充轨道、液态玻璃水滴滑钮与顶部实时插值规格读数；
+ * - 按住拖动零延迟跟手（snapTo）+ 速度耦合液态拉伸形变，松手/点选由阻尼弹簧顺滑吸附并伴随触觉刻度反馈；
+ * - 单行通透胶囊容纳全部 7 档（省流 ~ 120Hz），深/浅色双主题下文字始终清晰锐利。
  */
 @Composable
 private fun PreConnectQualityDeck(
@@ -1174,47 +1196,61 @@ private fun PreConnectQualityDeck(
     val isDark = LocalAirhandDark.current
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isZh = remember(context) {
         val locales = context.resources.configuration.locales
         locales.size() > 0 && locales[0].language.equals("zh", ignoreCase = true)
     }
     val presets = Preset.entries
-    val maxIdx = (presets.size - 1).coerceAtLeast(1)
+    val count = presets.size
+    val maxIdx = (count - 1).coerceAtLeast(1)
     val activeIdx = presets.indexOf(selected).coerceAtLeast(0)
 
+    // 唯一物理弹簧状态：轨道、液态水滴、数值读数全部从此同步派生
+    val springPos = remember { Animatable(activeIdx.toFloat()) }
+    val pressAnim = remember { Animatable(0f) }
+    val stretchAnim = remember { Animatable(0f) }
     var dragging by remember { mutableStateOf(false) }
-    var dragFrac by remember { mutableFloatStateOf(activeIdx.toFloat() / maxIdx) }
-    val targetFrac = if (dragging) dragFrac else activeIdx.toFloat() / maxIdx
-    val animatedFrac by animateFloatAsState(
-        targetValue = targetFrac,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
-        label = "qSliderFrac",
-    )
-    val displayFrac = if (dragging) dragFrac else animatedFrac
-    val displayIdx = (displayFrac * maxIdx).roundToInt().coerceIn(0, maxIdx)
+
+    LaunchedEffect(activeIdx) {
+        if (!dragging) {
+            springPos.animateTo(
+                targetValue = activeIdx.toFloat(),
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f),
+            )
+        }
+    }
+
+    val pos = springPos.value
+    val press = pressAnim.value
+    val stretch = stretchAnim.value
+    val displayIdx = pos.roundToInt().coerceIn(0, maxIdx)
     val displayPreset = presets[displayIdx]
 
     val accent by animateColorAsState(presetAccentColor(displayPreset, isDark), label = "qAccent")
-    val railColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF0F172A).copy(alpha = 0.12f)
-    val dotInactiveColor = if (isDark) Color.White.copy(alpha = 0.26f) else Color(0xFF0F172A).copy(alpha = 0.24f)
-    val cardBg = MaterialTheme.colorScheme.surfaceContainerLow
-    val borderColor = if (dragging) {
-        accent.copy(alpha = 0.55f)
+    val wellBg = if (isDark) Color(0xFF0B111E).copy(alpha = 0.64f) else Color(0xFFE0E8F8).copy(alpha = 0.78f)
+    val wellBorder = if (dragging) {
+        accent.copy(alpha = 0.52f)
+    } else if (isDark) {
+        Color.White.copy(alpha = 0.12f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)
+        Color(0xFF0F172A).copy(alpha = 0.10f)
     }
 
     val currentSelected by rememberUpdatedState(selected)
     val currentEnabled by rememberUpdatedState(enabled)
     val currentOnSelect by rememberUpdatedState(onSelect)
 
-    fun updateFromX(x: Float, width: Float) {
-        if (!currentEnabled || width <= 0f) return
-        val startX = width / (presets.size * 2f)
-        val span = (width - startX * 2f).coerceAtLeast(1f)
-        val frac = ((x - startX) / span).coerceIn(0f, 1f)
-        dragFrac = frac
-        val nextIdx = (frac * maxIdx).roundToInt().coerceIn(0, maxIdx)
+    fun rawPosFromX(x: Float, width: Float): Float {
+        if (width <= 0f) return activeIdx.toFloat()
+        val slotW = width / count
+        val startX = slotW / 2f
+        val span = (width - slotW).coerceAtLeast(1f)
+        return (((x - startX) / span) * maxIdx).coerceIn(0f, maxIdx.toFloat())
+    }
+
+    fun commitSnap(nextPos: Float) {
+        val nextIdx = nextPos.roundToInt().coerceIn(0, maxIdx)
         val next = presets[nextIdx]
         if (next != currentSelected) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1222,185 +1258,291 @@ private fun PreConnectQualityDeck(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cardBg,
-        border = BorderStroke(1.dp, borderColor),
+    Column(
         modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        // 顶部标题 + 同一弹簧同步联动的档位胶囊 & 实时插值规格读数
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.menu_quality),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
-                        border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.26f)),
-                    ) {
-                        Text(
-                            stringResource(presetLabelRes(displayPreset)),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                        )
-                    }
-                }
+                Text(
+                    stringResource(R.string.menu_quality),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.09f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.18f)),
+                    color = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.26f)),
+                    modifier = Modifier.graphicsLayer {
+                        val s = 1f + press * 0.045f
+                        scaleX = s
+                        scaleY = s
+                    },
                 ) {
                     Text(
-                        presetSpecText(displayPreset),
-                        fontFamily = Mono,
+                        stringResource(presetLabelRes(displayPreset)),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
                     )
                 }
             }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = accent.copy(alpha = if (isDark) 0.14f else 0.09f),
+                border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.28f else 0.20f)),
+                modifier = Modifier.graphicsLayer {
+                    val s = 1f + press * 0.035f
+                    scaleX = s
+                    scaleY = s
+                },
+            ) {
+                Text(
+                    presetInterpolatedSpecText(pos),
+                    fontFamily = Mono,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
 
-            // 单行按住拖动轨道
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures { offset ->
-                            updateFromX(offset.x, size.width.toFloat())
+        // 单行 Liquid 液态玻璃胶囊滑块
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(wellBg)
+                .border(1.dp, wellBorder, RoundedCornerShape(999.dp))
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        if (!currentEnabled) return@detectTapGestures
+                        val nextPos = rawPosFromX(offset.x, size.width.toFloat())
+                        commitSnap(nextPos)
+                        val target = nextPos.roundToInt().coerceIn(0, maxIdx).toFloat()
+                        scope.launch {
+                            springPos.animateTo(
+                                targetValue = target,
+                                animationSpec = spring(dampingRatio = 0.60f, stiffness = 360f),
+                            )
                         }
                     }
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                if (currentEnabled) {
-                                    dragging = true
-                                    updateFromX(offset.x, size.width.toFloat())
-                                }
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                if (currentEnabled) {
-                                    change.consume()
-                                    updateFromX(change.position.x, size.width.toFloat())
-                                }
-                            },
-                            onDragEnd = { dragging = false },
-                            onDragCancel = { dragging = false },
-                        )
-                    },
-            ) {
-                val startX = size.width / (presets.size * 2f)
-                val endX = size.width - startX
-                val span = (endX - startX).coerceAtLeast(1f)
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (!currentEnabled) return@detectHorizontalDragGestures
+                            dragging = true
+                            val nextPos = rawPosFromX(offset.x, size.width.toFloat())
+                            commitSnap(nextPos)
+                            scope.launch { springPos.snapTo(nextPos) }
+                            scope.launch {
+                                pressAnim.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 500f))
+                            }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (!currentEnabled) return@detectHorizontalDragGestures
+                            change.consume()
+                            val nextPos = rawPosFromX(change.position.x, size.width.toFloat())
+                            commitSnap(nextPos)
+                            val targetStretch = (dragAmount / 32f).coerceIn(-0.18f, 0.18f)
+                            scope.launch {
+                                springPos.snapTo(nextPos)
+                                stretchAnim.snapTo(stretchAnim.value * 0.45f + targetStretch * 0.55f)
+                            }
+                        },
+                        onDragEnd = {
+                            dragging = false
+                            val target = springPos.value.roundToInt().coerceIn(0, maxIdx).toFloat()
+                            commitSnap(target)
+                            scope.launch {
+                                springPos.animateTo(
+                                    targetValue = target,
+                                    animationSpec = spring(dampingRatio = 0.58f, stiffness = 380f),
+                                )
+                            }
+                            scope.launch {
+                                pressAnim.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
+                            }
+                            scope.launch {
+                                stretchAnim.animateTo(0f, spring(dampingRatio = 0.50f, stiffness = 340f))
+                            }
+                        },
+                        onDragCancel = {
+                            dragging = false
+                            val target = springPos.value.roundToInt().coerceIn(0, maxIdx).toFloat()
+                            scope.launch {
+                                springPos.animateTo(
+                                    targetValue = target,
+                                    animationSpec = spring(dampingRatio = 0.58f, stiffness = 380f),
+                                )
+                            }
+                            scope.launch { pressAnim.animateTo(0f) }
+                            scope.launch { stretchAnim.animateTo(0f) }
+                        },
+                    )
+                },
+        ) {
+            // 底层 Canvas：液态光谱填充 + 液态玻璃水滴底座（由同一 springPos 驱动）
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val pad = 3.dp.toPx()
+                val innerW = (size.width - pad * 2f).coerceAtLeast(1f)
+                val innerH = (size.height - pad * 2f).coerceAtLeast(1f)
+                val slotW = innerW / count
+                val radius = innerH / 2f
+
+                // 1) 光谱液态能量填充
+                val fillW = (slotW * (pos + 0.88f)).coerceIn(innerH, innerW)
+                val fillAlpha = if (isDark) 0.34f else 0.24f
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colors = SLIDER_GRADIENT_COLORS.map { it.copy(alpha = fillAlpha) },
+                        startX = pad,
+                        endX = pad + innerW,
+                    ),
+                    topLeft = Offset(pad, pad),
+                    size = Size(fillW, innerH),
+                    cornerRadius = CornerRadius(radius, radius),
+                )
+
+                // 2) 液态玻璃水滴本体（按压膨起 + 拖动速度体积守恒拉伸）
+                val absStretch = abs(stretch)
+                val scaleX = 1f + press * 0.06f + absStretch
+                val scaleY = (1f + press * 0.10f - absStretch * 0.35f).coerceIn(0.84f, 1.12f)
+                val dropW = (slotW * scaleX).coerceAtMost(innerW)
+                val dropH = (innerH * scaleY).coerceAtMost(size.height - 2f)
+                val centerX = (pad + slotW * (pos + 0.5f)).coerceIn(pad + dropW / 2f, size.width - pad - dropW / 2f)
                 val centerY = size.height / 2f
-                val trackStroke = 6.dp.toPx()
+                val left = centerX - dropW / 2f
+                val top = centerY - dropH / 2f
+                val dropR = dropH / 2f
 
-                // 背景轨道
-                drawLine(
-                    color = railColor,
-                    start = Offset(startX, centerY),
-                    end = Offset(endX, centerY),
-                    strokeWidth = trackStroke,
-                    cap = StrokeCap.Round,
-                )
-
-                val thumbX = startX + span * displayFrac.coerceIn(0f, 1f)
-                if (thumbX > startX) {
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colors = SLIDER_GRADIENT_COLORS,
-                            startX = startX,
-                            endX = endX,
+                // 水滴底色 + 焦散光晕
+                val bodyBrush = if (isDark) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            accent.copy(alpha = 0.52f),
+                            Color(0xFF141C2E).copy(alpha = 0.72f),
+                            accent.copy(alpha = 0.58f),
                         ),
-                        start = Offset(startX, centerY),
-                        end = Offset(thumbX, centerY),
-                        strokeWidth = trackStroke,
-                        cap = StrokeCap.Round,
+                        startY = top,
+                        endY = top + dropH,
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (dragging) 0.88f else 0.96f),
+                            Color(0xFFF6F9FF).copy(alpha = if (dragging) 0.76f else 0.92f),
+                            accent.copy(alpha = if (dragging) 0.24f else 0.16f),
+                        ),
+                        startY = top,
+                        endY = top + dropH,
                     )
                 }
-
-                // 7 个刻度点
-                val dotOuterR = 3.5.dp.toPx()
-                val dotInnerR = 2.2.dp.toPx()
-                presets.forEachIndexed { idx, _ ->
-                    if (idx == displayIdx) return@forEachIndexed
-                    val x = startX + span * (idx.toFloat() / maxIdx)
-                    val passed = idx < displayIdx
-                    drawCircle(color = cardBg, radius = dotOuterR, center = Offset(x, centerY))
-                    drawCircle(
-                        color = if (passed) Color.White.copy(alpha = 0.9f) else dotInactiveColor,
-                        radius = dotInnerR,
-                        center = Offset(x, centerY),
-                    )
-                }
-
-                // 可拖动滑块圆柄
-                val haloR = (if (dragging) 15.dp else 13.dp).toPx()
-                val outerR = (if (dragging) 11.dp else 9.5.dp).toPx()
-                val innerR = (if (dragging) 7.dp else 6.dp).toPx()
-                drawCircle(
-                    color = accent.copy(alpha = if (dragging) 0.28f else 0.18f),
-                    radius = haloR,
-                    center = Offset(thumbX, centerY),
-                )
-                drawCircle(
-                    color = accent,
-                    radius = outerR,
-                    center = Offset(thumbX, centerY),
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = innerR,
-                    center = Offset(thumbX, centerY),
+                drawRoundRect(
+                    brush = bodyBrush,
+                    topLeft = Offset(left, top),
+                    size = Size(dropW, dropH),
+                    cornerRadius = CornerRadius(dropR, dropR),
                 )
             }
 
-            // 底部单行 7 档短标签（与轨道刻度点精确居中对齐）
-            Row(modifier = Modifier.fillMaxWidth()) {
+            // 中层单行 7 档刻度文字（始终锐利无模糊）
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 presets.forEachIndexed { idx, p ->
                     val active = idx == displayIdx
                     Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = enabled) {
-                                if (p != selected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(p)
-                                }
-                            }
-                            .padding(vertical = 2.dp),
+                        modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = presetShortTick(p, isZh),
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = when {
+                                active && isDark -> Color.White
+                                active -> accent
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             softWrap = false,
+                            modifier = Modifier.graphicsLayer {
+                                val s = if (active) 1.06f else 1f
+                                scaleX = s
+                                scaleY = s
+                            },
                         )
                     }
                 }
+            }
+
+            // 顶层前表面液态玻璃高光环与镜面反射弧（不拦截触控，强化 Liquid 折射层次）
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val pad = 3.dp.toPx()
+                val innerW = (size.width - pad * 2f).coerceAtLeast(1f)
+                val innerH = (size.height - pad * 2f).coerceAtLeast(1f)
+                val slotW = innerW / count
+                val absStretch = abs(stretch)
+                val scaleX = 1f + press * 0.06f + absStretch
+                val scaleY = (1f + press * 0.10f - absStretch * 0.35f).coerceIn(0.84f, 1.12f)
+                val dropW = (slotW * scaleX).coerceAtMost(innerW)
+                val dropH = (innerH * scaleY).coerceAtMost(size.height - 2f)
+                val centerX = (pad + slotW * (pos + 0.5f)).coerceIn(pad + dropW / 2f, size.width - pad - dropW / 2f)
+                val centerY = size.height / 2f
+                val left = centerX - dropW / 2f
+                val top = centerY - dropH / 2f
+                val dropR = dropH / 2f
+
+                // 顶部随速度微偏移的液态镜面高光
+                val specCenterX = centerX - stretch * dropW * 0.45f
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (isDark) 0.34f else 0.58f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(specCenterX, top + dropH * 0.12f),
+                        radius = dropW * 0.68f,
+                    ),
+                    topLeft = Offset(left, top),
+                    size = Size(dropW, dropH),
+                    cornerRadius = CornerRadius(dropR, dropR),
+                )
+
+                // 玻璃边缘折射描边（上白下色）
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (isDark) 0.52f else 0.92f),
+                            accent.copy(alpha = if (isDark) 0.45f else 0.38f),
+                        ),
+                        startY = top,
+                        endY = top + dropH,
+                    ),
+                    topLeft = Offset(left, top),
+                    size = Size(dropW, dropH),
+                    cornerRadius = CornerRadius(dropR, dropR),
+                    style = Stroke(width = 1.dp.toPx()),
+                )
             }
         }
     }

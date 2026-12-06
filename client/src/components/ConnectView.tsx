@@ -72,6 +72,24 @@ const PRESET_ACCENT: Record<PresetId, string> = {
   extreme: "#f43f5e",
 };
 
+/** 从连续弹簧进度 pos ∈ [0, PRESETS.length - 1] 同步插值出规格读数，保证轨道、滑钮、数值由同一弹簧驱动 */
+function formatInterpolatedSpec(pos: number, codecLabel: string): string {
+  const maxIdx = PRESETS.length - 1;
+  const clamped = Math.min(maxIdx, Math.max(0, pos));
+  const lo = Math.floor(clamped);
+  const hi = Math.min(maxIdx, lo + 1);
+  const frac = clamped - lo;
+  const a = PRESETS[lo].settings;
+  const b = PRESETS[hi].settings;
+  const nearest = PRESETS[Math.round(clamped)].settings;
+  const res = nearest.maxShort > 0 ? `${nearest.maxShort}p` : "1:1";
+  const fps = Math.round(a.fps + (b.fps - a.fps) * frac);
+  const kbps = a.bitrateKbps + (b.bitrateKbps - a.bitrateKbps) * frac;
+  const mbpsVal = kbps / 1000;
+  const mbps = mbpsVal >= 10 ? `${Math.round(mbpsVal)}` : mbpsVal % 1 === 0 ? `${mbpsVal.toFixed(0)}` : mbpsVal.toFixed(1);
+  return `${res} · ${fps}fps · ${mbps} Mbps · ${codecLabel}`;
+}
+
 function QualitySlider({
   preset,
   codec,
@@ -84,46 +102,231 @@ function QualitySlider({
   onChange: (id: PresetId) => void;
 }) {
   const t = useT();
-  const trackRef = useRef<HTMLDivElement>(null);
-  const [dragFrac, setDragFrac] = useState<number | null>(null);
-  const activeIdx = Math.max(0, PRESETS.findIndex((p) => p.id === preset));
-  const maxIdx = PRESETS.length - 1;
-  const displayFrac = dragFrac ?? activeIdx / maxIdx;
-  const displayIdx = Math.round(displayFrac * maxIdx);
-  const displayPreset = PRESETS[displayIdx]?.id ?? preset;
-  const accent = PRESET_ACCENT[displayPreset];
-  const shortMap = getLang() === "zh" ? PRESET_SHORT_ZH : PRESET_SHORT_EN;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const specRef = useRef<HTMLSpanElement>(null);
 
-  const updateFromClientX = (clientX: number) => {
-    const el = trackRef.current;
-    if (!el) return;
+  const count = PRESETS.length;
+  const maxIdx = count - 1;
+  const activeIdx = Math.max(0, PRESETS.findIndex((p) => p.id === preset));
+  const [dragging, setDragging] = useState(false);
+  const [visualIdx, setVisualIdx] = useState(activeIdx);
+
+  // 单一物理弹簧状态：轨道、液态滑钮、顶部数值读数全部由此唯一状态同步驱动（仅在拖动/回弹期间运行 RAF，静止 0 开销）
+  const physRef = useRef({
+    pos: activeIdx,
+    vel: 0,
+    target: activeIdx,
+    press: 0,
+    targetPress: 0,
+    stretch: 0,
+    tilt: 0,
+    dragging: false,
+    pointerDown: false,
+    downClientX: 0,
+    lastX: 0,
+    lastTime: 0,
+    raf: 0,
+    lastFrame: 0,
+  });
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const presetRef = useRef(preset);
+  presetRef.current = preset;
+  const codecLabel = CODEC_LABEL[codec];
+  const codecLabelRef = useRef(codecLabel);
+  codecLabelRef.current = codecLabel;
+
+  const paint = () => {
+    const ph = physRef.current;
+    const root = rootRef.current;
+    const frac = Math.min(1, Math.max(0, ph.pos / maxIdx));
+    const idx = Math.min(maxIdx, Math.max(0, Math.round(ph.pos)));
+    const pId = PRESETS[idx]?.id ?? presetRef.current;
+    const accent = PRESET_ACCENT[pId];
+    if (root) {
+      root.style.setProperty("--liq-pos", ph.pos.toFixed(4));
+      root.style.setProperty("--liq-frac", frac.toFixed(4));
+      root.style.setProperty("--liq-press", ph.press.toFixed(4));
+      root.style.setProperty("--liq-stretch", Math.abs(ph.stretch).toFixed(4));
+      root.style.setProperty("--liq-tilt", ph.tilt.toFixed(4));
+      root.style.setProperty("--q-accent", accent);
+    }
+    if (specRef.current) {
+      specRef.current.textContent = formatInterpolatedSpec(ph.pos, codecLabelRef.current);
+    }
+    setVisualIdx((prev) => (prev === idx ? prev : idx));
+  };
+
+  const stopRaf = () => {
+    const ph = physRef.current;
+    if (ph.raf) {
+      cancelAnimationFrame(ph.raf);
+      ph.raf = 0;
+    }
+  };
+
+  const ensureSpring = () => {
+    const ph = physRef.current;
+    if (ph.raf) return;
+    ph.lastFrame = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(0.032, Math.max(0.001, (now - ph.lastFrame) / 1000));
+      ph.lastFrame = now;
+
+      if (!ph.dragging) {
+        // 统一阻尼弹簧：轨道、滑钮与数值同相回弹至目标档位
+        const stiffness = 360;
+        const damping = 25;
+        const accel = (ph.target - ph.pos) * stiffness - ph.vel * damping;
+        ph.vel += accel * dt;
+        ph.pos += ph.vel * dt;
+        ph.pos = Math.min(maxIdx + 0.14, Math.max(-0.14, ph.pos));
+        // 速度耦合液态拉伸形变
+        const targetStretch = Math.max(-0.16, Math.min(0.16, ph.vel * 0.016));
+        ph.stretch += (targetStretch - ph.stretch) * Math.min(1, dt * 18);
+        ph.tilt += (targetStretch * 1.4 - ph.tilt) * Math.min(1, dt * 16);
+      } else {
+        // 拖动静止瞬间平滑回正拉伸
+        ph.stretch *= Math.pow(0.001, dt);
+        ph.tilt *= Math.pow(0.001, dt);
+      }
+
+      // 按压膨起系数平滑过渡
+      ph.press += (ph.targetPress - ph.press) * Math.min(1, dt * 22);
+      paint();
+
+      const settled =
+        !ph.dragging &&
+        Math.abs(ph.target - ph.pos) < 0.0008 &&
+        Math.abs(ph.vel) < 0.002 &&
+        Math.abs(ph.stretch) < 0.001 &&
+        Math.abs(ph.targetPress - ph.press) < 0.002;
+
+      if (settled) {
+        ph.pos = ph.target;
+        ph.vel = 0;
+        ph.stretch = 0;
+        ph.tilt = 0;
+        ph.press = ph.targetPress;
+        paint();
+        ph.raf = 0;
+      } else {
+        ph.raf = requestAnimationFrame(step);
+      }
+    };
+    ph.raf = requestAnimationFrame(step);
+  };
+
+  // 外部 preset 变化（点击刻度/键盘/代码重置）→ 由同一弹簧驱动平滑滑向新档位
+  useEffect(() => {
+    const ph = physRef.current;
+    ph.target = activeIdx;
+    if (!ph.dragging) {
+      if (Math.abs(ph.pos - activeIdx) < 0.0008) {
+        ph.pos = activeIdx;
+        paint();
+      } else {
+        ensureSpring();
+      }
+    }
+  }, [activeIdx]);
+
+  // 编解码器文字变化时同步刷新读数
+  useEffect(() => {
+    paint();
+  }, [codecLabel]);
+
+  useEffect(() => () => stopRaf(), []);
+
+  const rawPosFromClientX = (clientX: number) => {
+    const el = barRef.current;
+    if (!el) return activeIdx;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const frac = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    setDragFrac(frac);
-    const nextIdx = Math.round(frac * maxIdx);
-    const nextId = PRESETS[nextIdx]?.id;
-    if (nextId && nextId !== preset) onChange(nextId);
+    if (rect.width <= 0) return activeIdx;
+    const slotW = rect.width / count;
+    const startX = rect.left + slotW / 2;
+    const span = Math.max(1, rect.width - slotW);
+    return Math.min(maxIdx, Math.max(0, ((clientX - startX) / span) * maxIdx));
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled || (e.pointerType === "mouse" && e.button !== 0)) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    updateFromClientX(e.clientX);
+    const ph = physRef.current;
+    const nextPos = rawPosFromClientX(e.clientX);
+    const snapped = Math.min(maxIdx, Math.max(0, Math.round(nextPos)));
+    const nearThumb = Math.abs(nextPos - ph.pos) < 0.68;
+    ph.pointerDown = true;
+    ph.downClientX = e.clientX;
+    ph.targetPress = 1;
+    ph.target = snapped;
+    ph.lastX = nextPos;
+    ph.lastTime = performance.now();
+    if (nearThumb) {
+      // 按在滑钮附近：立刻进入零延迟跟手模式
+      ph.dragging = true;
+      ph.pos = nextPos;
+      ph.vel = 0;
+    } else {
+      // 点选远处档位：交给同一弹簧丝滑飞跃，若接着拖动 >3px 则无缝切入零延迟跟手
+      ph.dragging = false;
+    }
+    setDragging(true);
+    paint();
+    ensureSpring();
+    const nextId = PRESETS[snapped]?.id;
+    if (nextId && nextId !== presetRef.current) onChangeRef.current(nextId);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragFrac === null || disabled) return;
-    updateFromClientX(e.clientX);
+    const ph = physRef.current;
+    if (!ph.pointerDown || disabled) return;
+    if (!ph.dragging) {
+      if (Math.abs(e.clientX - ph.downClientX) < 3) return;
+      ph.dragging = true;
+      ph.lastX = rawPosFromClientX(e.clientX);
+      ph.lastTime = performance.now();
+    }
+    const now = performance.now();
+    const nextPos = rawPosFromClientX(e.clientX);
+    const dt = Math.max(0.004, (now - ph.lastTime) / 1000);
+    const instVel = (nextPos - ph.lastX) / dt;
+    ph.lastX = nextPos;
+    ph.lastTime = now;
+    ph.pos = nextPos; // 零延迟跟手
+    ph.vel = Math.max(-22, Math.min(22, instVel));
+    const targetStretch = Math.max(-0.18, Math.min(0.18, ph.vel * 0.015));
+    ph.stretch = ph.stretch * 0.45 + targetStretch * 0.55;
+    ph.tilt = ph.tilt * 0.45 + targetStretch * 1.4 * 0.55;
+    const snapped = Math.min(maxIdx, Math.max(0, Math.round(nextPos)));
+    ph.target = snapped;
+    paint();
+    const nextId = PRESETS[snapped]?.id;
+    if (nextId && nextId !== presetRef.current) onChangeRef.current(nextId);
   };
 
   const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragFrac === null) return;
+    const ph = physRef.current;
+    if (!ph.pointerDown) return;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    setDragFrac(null);
+    const wasDragging = ph.dragging;
+    ph.pointerDown = false;
+    ph.dragging = false;
+    ph.targetPress = 0;
+    const snapped = wasDragging ? Math.min(maxIdx, Math.max(0, Math.round(ph.pos))) : ph.target;
+    ph.target = snapped;
+    if (wasDragging) {
+      // 给一点阻尼保留的动量，松手呈现顺滑液态吸附
+      ph.vel = Math.max(-10, Math.min(10, ph.vel * 0.35));
+    }
+    setDragging(false);
+    ensureSpring();
+    const nextId = PRESETS[snapped]?.id;
+    if (nextId && nextId !== presetRef.current) onChangeRef.current(nextId);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -139,83 +342,73 @@ function QualitySlider({
     if (nextId && nextId !== preset) onChange(nextId);
   };
 
+  const displayPreset = PRESETS[visualIdx]?.id ?? preset;
+  const accent = PRESET_ACCENT[displayPreset];
+  const shortMap = getLang() === "zh" ? PRESET_SHORT_ZH : PRESET_SHORT_EN;
+
   return (
-    <div className="nt-field">
+    <div
+      className={`nt-field uu-liq-root ${dragging ? "dragging" : ""} ${disabled ? "disabled" : ""}`}
+      ref={rootRef}
+      style={
+        {
+          "--liq-pos": String(activeIdx),
+          "--liq-frac": String(activeIdx / maxIdx),
+          "--liq-press": "0",
+          "--liq-stretch": "0",
+          "--liq-tilt": "0",
+          "--q-accent": accent,
+        } as React.CSSProperties
+      }
+    >
       <div className="nt-label">
         <span className="uu-qslider-title">
           <span>{t("connect.quality")}</span>
-          <span
-            className="uu-qslider-tier-badge"
-            style={{ color: accent, borderColor: `${accent}3d`, background: `${accent}18` }}
-          >
-            {presetName(displayPreset)}
-          </span>
+          <span className="uu-qslider-tier-badge">{presetName(displayPreset)}</span>
         </span>
-        <span className="uu-quality-spec-pill">
-          {presetDesc(displayPreset).split("，")[0].split(",")[0]} · {CODEC_LABEL[codec]}
+        <span className="uu-quality-spec-pill uu-liq-spec-pill" ref={specRef}>
+          {formatInterpolatedSpec(activeIdx, codecLabel)}
         </span>
       </div>
+
       <div
-        className={`uu-qslider-card ${dragFrac !== null ? "dragging" : ""} ${disabled ? "disabled" : ""}`}
-        style={{ "--q-accent": accent } as React.CSSProperties}
+        ref={barRef}
+        className="uu-liq-bar"
+        role="slider"
+        tabIndex={disabled ? -1 : 0}
+        aria-label={t("connect.quality")}
+        aria-valuemin={0}
+        aria-valuemax={maxIdx}
+        aria-valuenow={activeIdx}
+        aria-valuetext={`${presetName(displayPreset)} (${presetDesc(displayPreset)})`}
+        aria-disabled={disabled}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onKeyDown={handleKeyDown}
       >
-        <div
-          className="uu-qslider-hit"
-          role="slider"
-          tabIndex={disabled ? -1 : 0}
-          aria-label={t("connect.quality")}
-          aria-valuemin={0}
-          aria-valuemax={maxIdx}
-          aria-valuenow={activeIdx}
-          aria-valuetext={`${presetName(displayPreset)} (${presetDesc(displayPreset)})`}
-          aria-disabled={disabled}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerEnd}
-          onPointerCancel={handlePointerEnd}
-          onKeyDown={handleKeyDown}
-        >
-          <div className="uu-qslider-track" ref={trackRef}>
-            <div className="uu-qslider-rail" />
-            <div
-              className="uu-qslider-fill"
-              style={{ clipPath: `inset(0 ${(1 - displayFrac) * 100}% 0 0 round 999px)` }}
-            />
-            {PRESETS.map((p, idx) => {
-              const pct = (idx / maxIdx) * 100;
-              const passed = idx <= displayIdx;
-              const current = idx === displayIdx;
-              return (
-                <span
-                  key={p.id}
-                  className={`uu-qslider-dot ${passed ? "passed" : ""} ${current ? "current" : ""}`}
-                  style={{ left: `${pct}%` }}
-                />
-              );
-            })}
+        {/* 液态光谱填充轨道（与滑钮、顶部数值共享同一 --liq-pos / --liq-frac 弹簧变量） */}
+        <div className="uu-liq-fill" aria-hidden="true" />
+
+        {/* 液态玻璃水滴底座（居中在当前槽位，按压膨起 + 拖动速度拉伸） */}
+        <div className="uu-liq-droplet" aria-hidden="true" />
+
+        {/* 单行 7 档刻度标签 */}
+        <div className="uu-liq-labels">
+          {PRESETS.map((p, idx) => (
             <span
-              className="uu-qslider-thumb"
-              style={{ left: `${displayFrac * 100}%` }}
-            />
-          </div>
+              key={p.id}
+              className={`uu-liq-label ${idx === visualIdx ? "active" : ""}`}
+              title={presetDesc(p.id)}
+            >
+              {shortMap[p.id]}
+            </span>
+          ))}
         </div>
-        <div className="uu-qslider-ticks">
-          {PRESETS.map((p, idx) => {
-            const active = idx === displayIdx;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className={`uu-qslider-tick ${active ? "active" : ""}`}
-                title={presetDesc(p.id)}
-                disabled={disabled}
-                onClick={() => onChange(p.id)}
-              >
-                {shortMap[p.id]}
-              </button>
-            );
-          })}
-        </div>
+
+        {/* 液态玻璃前表面折射高光环（叠加于标签之上，保证文字清晰同时呈现通透玻璃反射） */}
+        <div className="uu-liq-lens-rim" aria-hidden="true" />
       </div>
     </div>
   );

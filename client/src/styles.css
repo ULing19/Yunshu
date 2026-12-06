@@ -1896,164 +1896,227 @@ select.sp-input option {
 .uu-qslider-tier-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 650;
   line-height: 1.45;
-  border: 1px solid transparent;
-  transition: color 0.16s, background 0.16s, border-color 0.16s;
+  color: var(--q-accent, var(--accent));
+  background: color-mix(in srgb, var(--q-accent, var(--accent)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--q-accent, var(--accent)) 30%, transparent);
+  transform: scale(calc(1 + var(--liq-press, 0) * 0.04));
+  transform-origin: left center;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
 }
-.uu-qslider-card {
-  --q-accent: #4f7cff;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 8px 8px;
-  border-radius: 12px;
-  border: 1px solid var(--line-2);
-  background: var(--surface-code);
-  user-select: none;
-  -webkit-user-select: none;
-  transition: border-color 0.16s, box-shadow 0.16s;
+.uu-liq-spec-pill {
+  color: var(--q-accent, var(--accent));
+  background: color-mix(in srgb, var(--q-accent, var(--accent)) 12%, transparent);
+  border-color: color-mix(in srgb, var(--q-accent, var(--accent)) 26%, transparent);
+  transform: scale(calc(1 + var(--liq-press, 0) * 0.035));
+  transform-origin: right center;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
 }
-.uu-qslider-card.dragging {
-  border-color: color-mix(in srgb, var(--q-accent) 48%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--q-accent) 14%, transparent);
-}
-.uu-qslider-card.disabled {
+.uu-liq-root.disabled {
   opacity: 0.55;
   pointer-events: none;
 }
-.uu-qslider-hit {
+.uu-liq-bar {
   position: relative;
-  height: 28px;
-  display: flex;
-  align-items: center;
+  height: 40px;
+  border-radius: 999px;
+  padding: 3px;
+  background: rgba(11, 17, 30, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1.5px 4px rgba(0, 0, 0, 0.44),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
   cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
   touch-action: none;
   outline: none;
+  overflow: visible;
+  transition: border-color 0.16s, box-shadow 0.16s;
 }
-.uu-qslider-card.dragging .uu-qslider-hit {
+:root[data-theme="light"] .uu-liq-bar {
+  background: rgba(224, 232, 248, 0.72);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow:
+    inset 0 1.5px 4px rgba(15, 23, 42, 0.10),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.88);
+}
+.uu-liq-root.dragging .uu-liq-bar {
   cursor: grabbing;
-}
-.uu-qslider-hit:focus-visible .uu-qslider-thumb {
+  border-color: color-mix(in srgb, var(--q-accent) 44%, transparent);
   box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--q-accent) 28%, transparent),
-    0 3px 10px rgba(0, 0, 0, 0.28);
+    inset 0 1.5px 4px rgba(0, 0, 0, 0.36),
+    0 0 0 3px color-mix(in srgb, var(--q-accent) 14%, transparent);
 }
-.uu-qslider-track {
+:root[data-theme="light"] .uu-liq-root.dragging .uu-liq-bar {
+  box-shadow:
+    inset 0 1.5px 4px rgba(15, 23, 42, 0.08),
+    0 0 0 3px color-mix(in srgb, var(--q-accent) 16%, transparent);
+}
+.uu-liq-bar:focus-visible {
+  box-shadow:
+    inset 0 1.5px 4px rgba(0, 0, 0, 0.32),
+    0 0 0 3px color-mix(in srgb, var(--q-accent) 32%, transparent);
+}
+/* 液态光谱能量轨迹：左端到滑钮中心连续铺展，由同一 --liq-pos 弹簧实时裁切 */
+.uu-liq-fill {
+  position: absolute;
+  inset: 3px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    rgba(16, 185, 129, 0.34) 0%,
+    rgba(59, 130, 246, 0.34) 32%,
+    rgba(99, 102, 241, 0.36) 56%,
+    rgba(168, 85, 247, 0.38) 78%,
+    rgba(244, 63, 94, 0.42) 100%
+  );
+  clip-path: inset(
+    0
+    calc(100% - ((var(--liq-pos, 1) + 0.85) / 7) * 100%)
+    0
+    0
+    round 999px
+  );
+}
+:root[data-theme="light"] .uu-liq-fill {
+  background: linear-gradient(
+    90deg,
+    rgba(16, 185, 129, 0.24) 0%,
+    rgba(59, 130, 246, 0.24) 32%,
+    rgba(99, 102, 241, 0.26) 56%,
+    rgba(168, 85, 247, 0.28) 78%,
+    rgba(244, 63, 94, 0.30) 100%
+  );
+}
+/* 液态玻璃水滴底座 + 速度拉伸/按压膨起物理形变 */
+.uu-liq-droplet,
+.uu-liq-lens-rim {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: calc(3px + ((100% - 6px) / 7) * var(--liq-pos, 1));
+  width: calc((100% - 6px) / 7);
+  border-radius: 999px;
+  pointer-events: none;
+  transform: scale(
+    calc(1 + var(--liq-press, 0) * 0.07 + var(--liq-stretch, 0)),
+    calc(1 + var(--liq-press, 0) * 0.14 - var(--liq-stretch, 0) * 0.42)
+  );
+  will-change: left, transform;
+}
+.uu-liq-droplet {
+  z-index: 2;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--q-accent) 42%, rgba(255, 255, 255, 0.24)) 0%,
+    color-mix(in srgb, var(--q-accent) 26%, rgba(20, 28, 46, 0.62)) 58%,
+    color-mix(in srgb, var(--q-accent) 48%, rgba(16, 22, 38, 0.72)) 100%
+  );
+  box-shadow:
+    0 4px 14px color-mix(in srgb, var(--q-accent) 34%, rgba(0, 0, 0, 0.42)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    inset 0 -2px 6px color-mix(in srgb, var(--q-accent) 45%, transparent);
+}
+:root[data-theme="light"] .uu-liq-droplet {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    color-mix(in srgb, var(--q-accent) 7%, rgba(248, 251, 255, 0.90)) 68%,
+    color-mix(in srgb, var(--q-accent) 18%, rgba(255, 255, 255, 0.94)) 100%
+  );
+  box-shadow:
+    0 3px 12px color-mix(in srgb, var(--q-accent) 24%, rgba(15, 23, 42, 0.18)),
+    0 1px 2px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -2px 5px color-mix(in srgb, var(--q-accent) 22%, transparent);
+}
+/* 拖动时液态水滴变得更通透、折射反光增强 */
+.uu-liq-root.dragging .uu-liq-droplet {
+  backdrop-filter: blur(3px) saturate(185%);
+  -webkit-backdrop-filter: blur(3px) saturate(185%);
+  box-shadow:
+    0 8px 22px color-mix(in srgb, var(--q-accent) 42%, rgba(0, 0, 0, 0.46)),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -3px 8px color-mix(in srgb, var(--q-accent) 55%, transparent);
+}
+:root[data-theme="light"] .uu-liq-root.dragging .uu-liq-droplet {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    color-mix(in srgb, var(--q-accent) 10%, rgba(255, 255, 255, 0.68)) 64%,
+    color-mix(in srgb, var(--q-accent) 24%, rgba(255, 255, 255, 0.84)) 100%
+  );
+  box-shadow:
+    0 7px 18px color-mix(in srgb, var(--q-accent) 28%, rgba(15, 23, 42, 0.22)),
+    inset 0 1.5px 0 rgba(255, 255, 255, 1),
+    inset 0 -3px 7px color-mix(in srgb, var(--q-accent) 30%, transparent);
+}
+/* 液态玻璃前表面高光环（叠加在文字之上，呈现玻璃液滴折射边缘与随速度偏移的镜面弧光） */
+.uu-liq-lens-rim {
+  z-index: 4;
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  background:
+    radial-gradient(
+      90% 55% at calc(50% - var(--liq-tilt, 0) * 65%) 6%,
+      rgba(255, 255, 255, 0.48) 0%,
+      rgba(255, 255, 255, 0.08) 52%,
+      transparent 78%
+    ),
+    radial-gradient(
+      85% 42% at calc(50% + var(--liq-tilt, 0) * 45%) 100%,
+      color-mix(in srgb, var(--q-accent) 32%, transparent) 0%,
+      transparent 74%
+    );
+}
+:root[data-theme="light"] .uu-liq-lens-rim {
+  border-color: color-mix(in srgb, var(--q-accent) 30%, rgba(255, 255, 255, 0.92));
+  background:
+    radial-gradient(
+      90% 52% at calc(50% - var(--liq-tilt, 0) * 65%) 4%,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.08) 55%,
+      transparent 80%
+    ),
+    radial-gradient(
+      85% 42% at calc(50% + var(--liq-tilt, 0) * 45%) 100%,
+      color-mix(in srgb, var(--q-accent) 20%, transparent) 0%,
+      transparent 76%
+    );
+}
+.uu-liq-labels {
   position: relative;
-  width: calc(100% - (100% / 7));
-  margin: 0 auto;
-  height: 6px;
-}
-.uu-qslider-rail {
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.11);
-}
-:root[data-theme="light"] .uu-qslider-rail {
-  background: rgba(15, 23, 42, 0.11);
-}
-.uu-qslider-fill {
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #10b981 0%, #3b82f6 34%, #6366f1 56%, #a855f7 80%, #f43f5e 100%);
-  transition: clip-path 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.uu-qslider-card.dragging .uu-qslider-fill {
-  transition: none;
-}
-.uu-qslider-dot {
-  position: absolute;
-  top: 50%;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  background: rgba(255, 255, 255, 0.24);
-  border: 1.5px solid var(--surface-code);
-  pointer-events: none;
-  transition: background 0.14s, transform 0.14s;
-}
-:root[data-theme="light"] .uu-qslider-dot {
-  background: rgba(15, 23, 42, 0.22);
-}
-.uu-qslider-dot.passed {
-  background: rgba(255, 255, 255, 0.85);
-}
-:root[data-theme="light"] .uu-qslider-dot.passed {
-  background: #fff;
-}
-.uu-qslider-dot.current {
-  opacity: 0;
-}
-.uu-qslider-thumb {
-  position: absolute;
-  top: 50%;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  background: #fff;
-  border: 3px solid var(--q-accent);
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.32),
-    0 0 0 3px color-mix(in srgb, var(--q-accent) 20%, transparent);
-  pointer-events: none;
-  transition:
-    left 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.12s ease,
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
-}
-:root[data-theme="light"] .uu-qslider-thumb {
-  box-shadow:
-    0 2px 7px rgba(15, 23, 42, 0.22),
-    0 0 0 3px color-mix(in srgb, var(--q-accent) 18%, transparent);
-}
-.uu-qslider-hit:hover .uu-qslider-thumb {
-  transform: translate(-50%, -50%) scale(1.08);
-}
-.uu-qslider-card.dragging .uu-qslider-thumb {
-  transition:
-    transform 0.1s ease,
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
-  transform: translate(-50%, -50%) scale(1.16);
-  box-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.36),
-    0 0 0 5px color-mix(in srgb, var(--q-accent) 26%, transparent);
-}
-.uu-qslider-ticks {
+  z-index: 3;
+  height: 100%;
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   align-items: center;
+  pointer-events: none;
 }
-.uu-qslider-tick {
-  border: none;
-  background: transparent;
-  padding: 3px 0 1px;
-  margin: 0;
+.uu-liq-label {
   text-align: center;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.25;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1;
   color: var(--text-3);
-  cursor: pointer;
   white-space: nowrap;
-  border-radius: 6px;
-  transition: color 0.14s, font-weight 0.14s;
+  transition: color 0.14s, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.uu-qslider-tick:hover:not(:disabled) {
-  color: var(--text);
-}
-.uu-qslider-tick.active {
-  color: var(--q-accent);
+.uu-liq-label.active {
+  color: #ffffff;
   font-weight: 700;
+  transform: scale(1.05);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.36);
+}
+:root[data-theme="light"] .uu-liq-label.active {
+  color: var(--q-accent);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 .uu-quality-bar {
   display: flex;
