@@ -343,7 +343,6 @@ export function ConnectView() {
 
   const showHostPanel = api.kind === "desktop" && !!tray && (tray.showsHost || tray.serviceMode);
   const extraPresets = PRESETS.filter((p) => !QUICK_PRESETS.includes(p.id));
-  const isExtraPreset = !QUICK_PRESETS.includes(preset);
 
   return (
     <div className={`uu-workbench uu-workbench-fill ${showHostPanel ? "two-col" : "single-col"}`}>
@@ -570,42 +569,50 @@ export function ConnectView() {
           <div className="nt-field">
             <div className="nt-label">
               <span>{t("connect.quality")}</span>
-              <span className="muted small">
+              <span className="uu-quality-spec-pill">
                 {presetDesc(preset).split("，")[0].split(",")[0]} · {CODEC_LABEL[codec]}
               </span>
             </div>
-            <div className="uu-quality-bar">
-              <div className="segmented uu-quality-seg">
-                {QUICK_PRESETS.map((id) => (
+            <div className="uu-quality-grid" role="radiogroup" aria-label={t("connect.quality")}>
+              {QUICK_PRESETS.map((id) => {
+                const p = PRESETS.find((x) => x.id === id);
+                const resTag = p ? (p.settings.maxShort > 0 ? `${p.settings.maxShort}p` : "1:1") : "";
+                const sub = p ? `${resTag}·${p.settings.fps}fps` : "";
+                return (
                   <button
                     key={id}
                     type="button"
-                    className={preset === id ? "active" : ""}
+                    role="radio"
+                    aria-checked={preset === id}
+                    className={`uu-q-card ${preset === id ? "active" : ""}`}
                     title={presetDesc(id)}
                     onClick={() => store.patchDraft({ preset: id })}
                     disabled={busy}
                   >
-                    {presetName(id)}
+                    <span className="uu-q-card-name">{presetName(id)}</span>
+                    <span className="uu-q-card-sub">{sub}</span>
                   </button>
-                ))}
-              </div>
-              <select
-                className={`sp-input wd-select uu-quality-more ${isExtraPreset ? "active" : ""}`}
-                value={isExtraPreset ? preset : ""}
-                disabled={busy}
-                aria-label={t("connect.moreQuality")}
-                onChange={(e) => {
-                  const val = e.target.value as PresetId;
-                  if (val) store.patchDraft({ preset: val });
-                }}
-              >
-                <option value="">{t("connect.moreQuality")}</option>
-                {extraPresets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {presetName(p.id)}
-                  </option>
-                ))}
-              </select>
+                );
+              })}
+            </div>
+            <div className="uu-quality-pro-row">
+              {extraPresets.map((p) => {
+                const resTag = p.settings.maxShort > 0 ? `${p.settings.maxShort}p` : `${p.settings.fps}fps`;
+                const meta = p.settings.maxShort > 0 ? `${resTag}·${p.settings.fps}` : `${p.settings.fps}Hz`;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`uu-q-pro-pill ${preset === p.id ? "active" : ""}`}
+                    title={presetDesc(p.id)}
+                    onClick={() => store.patchDraft({ preset: p.id })}
+                    disabled={busy}
+                  >
+                    <span>{presetName(p.id)}</span>
+                    <span className="uu-q-pro-meta">{meta}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

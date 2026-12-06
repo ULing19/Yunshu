@@ -296,9 +296,8 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Cross-Platform Signed-In Devices & Remote Kick-Offline**: Both Windows and Android now display all devices signed into your account (with platform badge, IP, and last active time) and allow kicking any other device or all other devices offline immediately; kicked devices are automatically signed out and stopped.
-          - **Automatic Cross-Route Device Deduplication (Relay / LAN / Tailscale)**: Connecting to the same host via 6-digit pairing code, LAN direct, or Tailscale direct now automatically merges by cryptographic hostKey across saved devices and active tabs on both Windows and Android, preserving your 6-digit code, alias, resume token, and preferences without creating duplicates.
-          - **Windows Home Screen UI Polish**: Places Host Pairing QR and Copy side-by-side on the same horizontal row, upgrades direct addresses to sleek LAN / Tailscale / IPv6 copy pills, replaces heavy recessed gray direct/pairing inputs with crisp theme-aware inputs, refines scanned host cards, and adds a 1-click Signed-In Devices entry.
+          - **Light/Dark Theme Contrast Sweep**: Fixes dark-card / dark-text clash on session reconnecting/waiting overlays (.overlay-card), popout bars (.popout-bar), settings modals (.settings-modal), WebDAV QR boxes (.wd-qr-box), offline status badges, and loading spinner rings (.spinner.large / .spinner.tiny) so animations and text stay crisp in both Light and Dark modes.
+          - **Windows Quality Selector Redesign**: Replaces the mismatched segmented bar + native dropdown with a unified 4-card quick preset grid (showing resolution & FPS) plus a sleek 3-pill high-tier strip (2K 60fps / 90Hz / 120Hz) and an active spec badge pill.
 
           ### Downloads
           | Platform | File |
