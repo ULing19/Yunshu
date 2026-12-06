@@ -1,5 +1,6 @@
 package app.airhand.android.data
 
+import app.airhand.android.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +38,9 @@ class ShareConfigTest {
         assertFalse(rawJson.contains("admin_secret"))
         assertFalse(rawJson.contains("dav.private.internal"))
         assertFalse(rawJson.contains("MySecretPhone"))
+        if (BuildConfig.LOCK_SERVERS) {
+            assertFalse(rawJson.contains("relay.example.com:4433"))
+        }
 
         // Import onto a friend's device preserves friend's own identity & WebDAV
         val friend = Settings(
@@ -47,8 +51,13 @@ class ShareConfigTest {
         val decoded = ShareConfig.decode("  ${token.take(24)}\n${token.drop(24)}  ")
         assertTrue(decoded is ShareConfig.Result.Ok)
         val merged = ShareConfig.applyTo(friend, (decoded as ShareConfig.Result.Ok).payload)
-        assertEquals("relay.example.com:4433", merged.server)
-        assertEquals(fp, merged.fingerprint)
+        if (BuildConfig.LOCK_SERVERS) {
+            assertEquals(friend.server, merged.server)
+            assertEquals(friend.fingerprint, merged.fingerprint)
+        } else {
+            assertEquals("relay.example.com:4433", merged.server)
+            assertEquals(fp, merged.fingerprint)
+        }
         assertEquals("hd", merged.preset)
         assertEquals(false, merged.audio)
         assertEquals(135, merged.trackpadSensitivity)

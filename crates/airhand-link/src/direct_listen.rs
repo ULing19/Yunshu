@@ -263,16 +263,23 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| anyhow!("no async runtime available"))?;
 
+    let phys = crate::nic::discover(addr).await.physical;
     let mut last_err = None;
     for target in addrs {
         let kind = classify_peer(target);
         let cfg = lan_client_config(&cert, kind)?;
-        let sock = if kind == PathKind::Tailscale {
+        let sock = if kind == PathKind::Tailscale || target.ip().is_loopback() {
             udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
                 .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))?
         } else {
-            udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-                .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false))?
+            let route = phys
+                .as_ref()
+                .and_then(|p| if target.is_ipv6() { p.v6 } else { p.v4 });
+            match route.map(udp::bind_interface) {
+                Some(Ok(s)) => s,
+                _ => udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+                    .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false))?,
+            }
         };
         let endpoint = Endpoint::new(EndpointConfig::default(), None, sock, runtime.clone())?;
         let connect_target = if endpoint.local_addr().is_ok_and(|l| l.is_ipv6()) {

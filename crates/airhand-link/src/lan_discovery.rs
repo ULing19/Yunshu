@@ -69,6 +69,8 @@ impl LanResponder {
                 return None;
             }
         };
+        #[cfg(target_os = "android")]
+        crate::udp::bind_socket_to_android_physical(&sock);
         let _ = sock.set_reuse_address(true);
         let _ = sock.set_broadcast(true);
         if let Err(e) = sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, bind_port)).into()) {
@@ -132,6 +134,8 @@ pub(crate) async fn discover_lan_on(
             return Vec::new();
         }
     };
+    #[cfg(target_os = "android")]
+    crate::udp::bind_socket_to_android_physical(&sock);
     let _ = sock.set_broadcast(true);
     if let Err(e) = sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into()) {
         warn!("couldn't bind LAN scan UDP socket: {e}");
