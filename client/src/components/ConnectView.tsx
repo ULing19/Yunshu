@@ -41,7 +41,185 @@ function osKey(os?: string): "win" | "mac" | "linux" | "android" | "ios" | "othe
 }
 
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
-const QUICK_PRESETS: PresetId[] = ["saver", "balanced", "smooth", "native"];
+
+const PRESET_SHORT_ZH: Record<PresetId, string> = {
+  saver: "省流",
+  balanced: "均衡",
+  smooth: "流畅",
+  hd: "2K",
+  native: "原画",
+  ultra: "90Hz",
+  extreme: "120Hz",
+};
+
+const PRESET_SHORT_EN: Record<PresetId, string> = {
+  saver: "Save",
+  balanced: "Bal",
+  smooth: "60p",
+  hd: "2K",
+  native: "Raw",
+  ultra: "90Hz",
+  extreme: "120Hz",
+};
+
+const PRESET_ACCENT: Record<PresetId, string> = {
+  saver: "#10b981",
+  balanced: "#3b82f6",
+  smooth: "#4f7cff",
+  hd: "#6366f1",
+  native: "#8b5cf6",
+  ultra: "#c026d3",
+  extreme: "#f43f5e",
+};
+
+function QualitySlider({
+  preset,
+  codec,
+  disabled,
+  onChange,
+}: {
+  preset: PresetId;
+  codec: keyof typeof CODEC_LABEL;
+  disabled: boolean;
+  onChange: (id: PresetId) => void;
+}) {
+  const t = useT();
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [dragFrac, setDragFrac] = useState<number | null>(null);
+  const activeIdx = Math.max(0, PRESETS.findIndex((p) => p.id === preset));
+  const maxIdx = PRESETS.length - 1;
+  const displayFrac = dragFrac ?? activeIdx / maxIdx;
+  const displayIdx = Math.round(displayFrac * maxIdx);
+  const displayPreset = PRESETS[displayIdx]?.id ?? preset;
+  const accent = PRESET_ACCENT[displayPreset];
+  const shortMap = getLang() === "zh" ? PRESET_SHORT_ZH : PRESET_SHORT_EN;
+
+  const updateFromClientX = (clientX: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const frac = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    setDragFrac(frac);
+    const nextIdx = Math.round(frac * maxIdx);
+    const nextId = PRESETS[nextIdx]?.id;
+    if (nextId && nextId !== preset) onChange(nextId);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || (e.pointerType === "mouse" && e.button !== 0)) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    updateFromClientX(e.clientX);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragFrac === null || disabled) return;
+    updateFromClientX(e.clientX);
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragFrac === null) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setDragFrac(null);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    let next = activeIdx;
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = Math.max(0, activeIdx - 1);
+    else if (e.key === "ArrowRight" || e.key === "ArrowUp") next = Math.min(maxIdx, activeIdx + 1);
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = maxIdx;
+    else return;
+    e.preventDefault();
+    const nextId = PRESETS[next]?.id;
+    if (nextId && nextId !== preset) onChange(nextId);
+  };
+
+  return (
+    <div className="nt-field">
+      <div className="nt-label">
+        <span className="uu-qslider-title">
+          <span>{t("connect.quality")}</span>
+          <span
+            className="uu-qslider-tier-badge"
+            style={{ color: accent, borderColor: `${accent}3d`, background: `${accent}18` }}
+          >
+            {presetName(displayPreset)}
+          </span>
+        </span>
+        <span className="uu-quality-spec-pill">
+          {presetDesc(displayPreset).split("，")[0].split(",")[0]} · {CODEC_LABEL[codec]}
+        </span>
+      </div>
+      <div
+        className={`uu-qslider-card ${dragFrac !== null ? "dragging" : ""} ${disabled ? "disabled" : ""}`}
+        style={{ "--q-accent": accent } as React.CSSProperties}
+      >
+        <div
+          className="uu-qslider-hit"
+          role="slider"
+          tabIndex={disabled ? -1 : 0}
+          aria-label={t("connect.quality")}
+          aria-valuemin={0}
+          aria-valuemax={maxIdx}
+          aria-valuenow={activeIdx}
+          aria-valuetext={`${presetName(displayPreset)} (${presetDesc(displayPreset)})`}
+          aria-disabled={disabled}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          onKeyDown={handleKeyDown}
+        >
+          <div className="uu-qslider-track" ref={trackRef}>
+            <div className="uu-qslider-rail" />
+            <div
+              className="uu-qslider-fill"
+              style={{ clipPath: `inset(0 ${(1 - displayFrac) * 100}% 0 0 round 999px)` }}
+            />
+            {PRESETS.map((p, idx) => {
+              const pct = (idx / maxIdx) * 100;
+              const passed = idx <= displayIdx;
+              const current = idx === displayIdx;
+              return (
+                <span
+                  key={p.id}
+                  className={`uu-qslider-dot ${passed ? "passed" : ""} ${current ? "current" : ""}`}
+                  style={{ left: `${pct}%` }}
+                />
+              );
+            })}
+            <span
+              className="uu-qslider-thumb"
+              style={{ left: `${displayFrac * 100}%` }}
+            />
+          </div>
+        </div>
+        <div className="uu-qslider-ticks">
+          {PRESETS.map((p, idx) => {
+            const active = idx === displayIdx;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`uu-qslider-tick ${active ? "active" : ""}`}
+                title={presetDesc(p.id)}
+                disabled={disabled}
+                onClick={() => onChange(p.id)}
+              >
+                {shortMap[p.id]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** 规范化局域网 / Tailscale 直连地址（兼容已带端口的 `ip:port`、裸 IP、IPv6 及自愈重复端口） */
 export function formatDirectEndpoint(rawAddr: string, defaultPort = 4434): string {
@@ -342,7 +520,6 @@ export function ConnectView() {
   };
 
   const showHostPanel = api.kind === "desktop" && !!tray && (tray.showsHost || tray.serviceMode);
-  const extraPresets = PRESETS.filter((p) => !QUICK_PRESETS.includes(p.id));
 
   return (
     <div className={`uu-workbench uu-workbench-fill ${showHostPanel ? "two-col" : "single-col"}`}>
@@ -566,55 +743,12 @@ export function ConnectView() {
             </div>
           )}
 
-          <div className="nt-field">
-            <div className="nt-label">
-              <span>{t("connect.quality")}</span>
-              <span className="uu-quality-spec-pill">
-                {presetDesc(preset).split("，")[0].split(",")[0]} · {CODEC_LABEL[codec]}
-              </span>
-            </div>
-            <div className="uu-quality-grid" role="radiogroup" aria-label={t("connect.quality")}>
-              {QUICK_PRESETS.map((id) => {
-                const p = PRESETS.find((x) => x.id === id);
-                const resTag = p ? (p.settings.maxShort > 0 ? `${p.settings.maxShort}p` : "1:1") : "";
-                const sub = p ? `${resTag}·${p.settings.fps}fps` : "";
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    role="radio"
-                    aria-checked={preset === id}
-                    className={`uu-q-card ${preset === id ? "active" : ""}`}
-                    title={presetDesc(id)}
-                    onClick={() => store.patchDraft({ preset: id })}
-                    disabled={busy}
-                  >
-                    <span className="uu-q-card-name">{presetName(id)}</span>
-                    <span className="uu-q-card-sub">{sub}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="uu-quality-pro-row">
-              {extraPresets.map((p) => {
-                const resTag = p.settings.maxShort > 0 ? `${p.settings.maxShort}p` : `${p.settings.fps}fps`;
-                const meta = p.settings.maxShort > 0 ? `${resTag}·${p.settings.fps}` : `${p.settings.fps}Hz`;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`uu-q-pro-pill ${preset === p.id ? "active" : ""}`}
-                    title={presetDesc(p.id)}
-                    onClick={() => store.patchDraft({ preset: p.id })}
-                    disabled={busy}
-                  >
-                    <span>{presetName(p.id)}</span>
-                    <span className="uu-q-pro-meta">{meta}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <QualitySlider
+            preset={preset}
+            codec={codec}
+            disabled={busy}
+            onChange={(id) => store.patchDraft({ preset: id })}
+          />
 
           {error && (
             <div className="error-box left" role="alert">

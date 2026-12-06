@@ -131,7 +131,9 @@ Function AirhandGuiInit
     Call AirhandShareVersion
     Call AirhandChooseMode
   ${Else}
-    ; 被动安装（/P）：不问用户，需要管理员权限而没有时失败
+    ; 被动安装（/P）：由运行中的 Airhand 自动更新触发，不问用户，需要管理员权限而没有时失败；
+    ; 无论跨权限/会话能否打开 Local\Airhand.Quit，装完后都必须重新打开托盘以确保被控端自动上线
+    StrCpy $AirhandRelaunch 1
     Call AirhandBindInstall
     ${If} $AirhandExisting == "AllUsers"
     ${AndIf} $AirhandAdmin != 1
@@ -422,10 +424,10 @@ FunctionEnd
       MessageBox MB_ICONEXCLAMATION "$(AirhandServiceFailed)" /SD IDOK
     ${EndIf}
   ${EndIf}
-  ; 升级前本会话里开着托盘：以登录的用户的身份重新打开（不是提升了权限的安装程序的身份）。
+  ; 升级前本会话里开着托盘（或 /P 自动更新触发）：以登录用户的身份重新打开（带上 --wait-prev 等待旧进程释放单实例锁）。
   ; 完成页上勾着"运行 Airhand"的话还会再打开一次，单实例只留一个
   ${If} $AirhandRelaunch = 1
-    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--wait-prev"
   ${EndIf}
 !macroend
 

@@ -54,8 +54,9 @@ use anyhow::{Context, Result};
 use tracing::{info, warn};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
-    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
-    HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_DATABASE_LOCKED, ERROR_SERVICE_DOES_NOT_EXIST,
+    ERROR_SERVICE_EXISTS, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE, HANDLE,
+    HLOCAL, LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -492,44 +493,69 @@ fn install() -> Result<()> {
 
     let scm = open_scm(SC_MANAGER_ALL_ACCESS)?;
     let name = HSTRING::from(SERVICE_NAME);
-    let svc = unsafe {
-        match OpenServiceW(scm.0, &name, SERVICE_ALL_ACCESS) {
-            Ok(h) => {
-                let svc = Sc(h);
-                // 升级：服务已经存在，更新程序路径等配置
-                ChangeServiceConfigW(
-                    svc.0,
-                    SERVICE_WIN32_OWN_PROCESS,
-                    start_type,
-                    SERVICE_ERROR_NORMAL,
-                    &bin,
-                    PCWSTR::null(),
-                    None,
-                    PCWSTR::null(),
-                    w!("LocalSystem"),
-                    PCWSTR::null(),
-                    &display,
-                )
-                .context("ChangeServiceConfig")?;
-                svc
+    // 升级期间旧版卸载程序刚刚 DeleteService 时，SCM 可能在短时间内返回
+    // ERROR_SERVICE_MARKED_FOR_DELETE (1072) / ERROR_SERVICE_EXISTS (1073) /
+    // ERROR_SERVICE_DATABASE_LOCKED (1055)，轮询等待直到旧句柄释放再创建/更新，避免更新后服务注册失败无法自动上线。
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let svc = loop {
+        let attempt: std::result::Result<Sc, windows::core::Error> = unsafe {
+            match OpenServiceW(scm.0, &name, SERVICE_ALL_ACCESS) {
+                Ok(h) => {
+                    let svc = Sc(h);
+                    match ChangeServiceConfigW(
+                        svc.0,
+                        SERVICE_WIN32_OWN_PROCESS,
+                        start_type,
+                        SERVICE_ERROR_NORMAL,
+                        &bin,
+                        PCWSTR::null(),
+                        None,
+                        PCWSTR::null(),
+                        w!("LocalSystem"),
+                        PCWSTR::null(),
+                        &display,
+                    ) {
+                        Ok(()) => Ok(svc),
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e)
+                    if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult()
+                        || e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() =>
+                {
+                    CreateServiceW(
+                        scm.0,
+                        &name,
+                        &display,
+                        SERVICE_ALL_ACCESS,
+                        SERVICE_WIN32_OWN_PROCESS,
+                        start_type,
+                        SERVICE_ERROR_NORMAL,
+                        &bin,
+                        PCWSTR::null(),
+                        None,
+                        PCWSTR::null(),
+                        // 不指定账户 = LocalSystem
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                    )
+                    .map(Sc)
+                }
+                Err(e) => Err(e),
             }
-            Err(_) => Sc(CreateServiceW(
-                scm.0,
-                &name,
-                &display,
-                SERVICE_ALL_ACCESS,
-                SERVICE_WIN32_OWN_PROCESS,
-                start_type,
-                SERVICE_ERROR_NORMAL,
-                &bin,
-                PCWSTR::null(),
-                None,
-                PCWSTR::null(),
-                // 不指定账户 = LocalSystem
-                PCWSTR::null(),
-                PCWSTR::null(),
-            )
-            .context("CreateService")?),
+        };
+        match attempt {
+            Ok(svc) => break svc,
+            Err(e)
+                if (e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult()
+                    || e.code() == ERROR_SERVICE_EXISTS.to_hresult()
+                    || e.code() == ERROR_SERVICE_DATABASE_LOCKED.to_hresult())
+                    && Instant::now() < deadline =>
+            {
+                warn!("service SCM busy during upgrade ({e}), retrying...");
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(e) => return Err(e).context("CreateService/ChangeServiceConfig"),
         }
     };
 
@@ -578,16 +604,63 @@ fn install() -> Result<()> {
 
     set_run_key(autostart)?;
     ensure_p2p_firewall_rule();
-    match unsafe { StartServiceW(svc.0, None) } {
-        Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
-        r => r.context("StartService")?,
-    }
+    start_and_wait_running(&svc, Duration::from_secs(12))?;
     info!(
         "the Airhand service is installed and running ({}, autostart {})",
         exe.display(),
         if autostart { "on" } else { "off" }
     );
     Ok(())
+}
+
+/// 启动服务并确认进入 `SERVICE_RUNNING` 状态（处理升级后短暂 `STOP_PENDING` 或 SCM 锁竞争）
+fn start_and_wait_running(svc: &Sc, timeout: Duration) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    let mut started_once = false;
+    loop {
+        let mut st = SERVICE_STATUS::default();
+        if unsafe { QueryServiceStatus(svc.0, &mut st) }.is_ok() {
+            if st.dwCurrentState == SERVICE_RUNNING {
+                return Ok(());
+            }
+            if st.dwCurrentState == SERVICE_STOP_PENDING || st.dwCurrentState == SERVICE_START_PENDING
+            {
+                if Instant::now() >= deadline {
+                    anyhow::bail!(
+                        "the Airhand service stayed in pending state ({:?})",
+                        st.dwCurrentState
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+        }
+        match unsafe { StartServiceW(svc.0, None) } {
+            Ok(()) => {
+                started_once = true;
+            }
+            Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {
+                return Ok(());
+            }
+            Err(e)
+                if (e.code() == ERROR_SERVICE_DATABASE_LOCKED.to_hresult()
+                    || e.code() == ERROR_SERVICE_CANNOT_ACCEPT_CTRL.to_hresult()
+                    || e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult())
+                    && Instant::now() < deadline =>
+            {
+                warn!("StartService transient error ({e}), retrying...");
+            }
+            Err(e) => return Err(e).context("StartService"),
+        }
+        if Instant::now() >= deadline {
+            if started_once {
+                warn!("StartService succeeded; service is still starting in background");
+                return Ok(());
+            }
+            anyhow::bail!("timed out starting the Airhand service");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// 为系统服务下的 `airhand.exe` 自动确保 Windows Defender 防火墙入站 UDP 放行规则。

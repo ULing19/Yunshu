@@ -296,9 +296,9 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Android Pre-Connect Quality Cockpit**: Adds an interactive 7-tier Quality Deck right on the Android Connect tab (works for both 6-digit relay and LAN/Tailscale direct) featuring a live animated 7-segment clarity/bandwidth energy bar, 4 quick preset cards (720p·24 / 1080p·30 / 1080p·60 / 1:1·60), 3 pro high-refresh pills (1440p / 90Hz / 120Hz), haptic feedback, and full Light/Dark theme support.
-          - **Light/Dark Theme Contrast Sweep**: Fixes dark-card / dark-text clash on Windows session reconnecting/waiting overlays (.overlay-card), popout bars (.popout-bar), settings modals (.settings-modal), WebDAV QR boxes (.wd-qr-box), offline status badges, and loading spinner rings (.spinner.large / .spinner.tiny) so animations and text stay crisp in both Light and Dark modes.
-          - **Windows Quality Selector Redesign**: Replaces the mismatched segmented bar + native dropdown with a unified 4-card quick preset grid plus a sleek 3-pill high-tier strip and an active spec badge pill.
+          - **Unified Single-Row Draggable Quality Slider (Windows & Android)**: Replaces the multi-row preset cards on both Windows and Android with a sleek single-row press-and-drag 7-tier quality slider (`省流`/`均衡`/`流畅`/`2K`/`原画`/`90Hz`/`120Hz`) featuring a live full-spectrum gradient track, precisely aligned clickable ticks, live spec pill, haptic feedback on Android, and crisp Light/Dark theme adaptation.
+          - **Preserve Host Control Code & Pairing Across Updates**: Fixes `config::code_for_server` failing to read top-level `[code]` when `config.toml` uses the default built-in server (causing a brand new 6-digit control code on every restart/update). Also records `[code].server` and preserves `[[servers]]`/`active_server` on config regeneration so saved devices reconnect seamlessly after updates.
+          - **Guaranteed Windows Host Auto-Online After Update**: Adds SCM retry loops in `--install` for `ERROR_SERVICE_MARKED_FOR_DELETE`/`ERROR_SERVICE_DATABASE_LOCKED` after the old uninstaller deletes the service, confirms `SERVICE_RUNNING` before finishing, forces `$AirhandRelaunch = 1` on `/P` passive updates, releases the single-instance mutex at the very start of `RunEvent::Exit`, and launches post-update tray with `--wait-prev` so it never exits early on a dying old instance.
 
           ### Downloads
           | Platform | File |

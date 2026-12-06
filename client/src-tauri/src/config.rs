@@ -1159,6 +1159,12 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
     }
+    if let Some(item) = old.get("active_server").filter(|i| i.is_value()) {
+        doc["active_server"] = item.clone();
+    }
+    if let Some(item) = old.get("servers").filter(|i| i.is_array_of_tables()) {
+        doc["servers"] = item.clone();
+    }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
         doc.get_mut("code").and_then(Item::as_table_like_mut),
@@ -1349,9 +1355,10 @@ pub fn code_for_server(server_addr: &str) -> Option<Reclaim> {
                 .and_then(|s| airhand_link::invite::normalize_addr(s).ok())
                 .as_deref()
                 == Some(norm.as_str());
-            if matches {
-                let c = t.get("code").and_then(|v| v.as_integer())?;
-                let sec = t.get("code_secret").and_then(|v| v.as_str())?;
+            if matches
+                && let Some(c) = t.get("code").and_then(|v| v.as_integer())
+                && let Some(sec) = t.get("code_secret").and_then(|v| v.as_str())
+            {
                 return match (u32::try_from(c), secret::open(sec)) {
                     (Ok(code), Ok(secret)) => Some(Reclaim { code, secret }),
                     _ => None,
@@ -1359,19 +1366,37 @@ pub fn code_for_server(server_addr: &str) -> Option<Reclaim> {
             }
         }
     }
-    // 兼容旧版顶层 [code]：仅当顶层 server 与当前目标一致时才回退读取
-    let legacy_srv = doc
-        .get("server")
-        .and_then(|v| v.as_str())
-        .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
-    if legacy_srv.as_deref() == Some(norm.as_str()) {
-        let t = doc.get("code").and_then(|v| v.as_table_like())?;
-        let c = t.get("code").and_then(|v| v.as_integer())?;
-        let sec = t.get("secret").and_then(|v| v.as_str())?;
-        return match (u32::try_from(c), secret::open(sec)) {
-            (Ok(code), Ok(secret)) => Some(Reclaim { code, secret }),
-            _ => None,
+    // 兼容顶层 [code]：优先匹配 [code].server，其次匹配顶层 server；
+    // 若两者均未写（例如私有版 LOCK_SERVERS 或默认模板中 `# server = ...` 处于注释状态），
+    // 则当目标就是默认或当前激活服务器时允许取回，避免每次重启/更新都丢失固定控制码。
+    if let Some(t) = doc.get("code").and_then(|v| v.as_table_like()) {
+        let code_srv = t
+            .get("server")
+            .and_then(|v| v.as_str())
+            .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
+        let legacy_srv = doc
+            .get("server")
+            .and_then(|v| v.as_str())
+            .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
+        let default_srv = airhand_link::invite::normalize_addr(DEFAULT_SERVER).ok();
+        let active_srv = airhand_link::invite::normalize_addr(&server_config().0).ok();
+        let owner_matches = if let Some(srv) = code_srv {
+            srv == norm
+        } else if let Some(srv) = legacy_srv {
+            srv == norm
+        } else {
+            default_srv.as_deref() == Some(norm.as_str())
+                || active_srv.as_deref() == Some(norm.as_str())
         };
+        if owner_matches
+            && let Some(c) = t.get("code").and_then(|v| v.as_integer())
+            && let Some(sec) = t.get("secret").and_then(|v| v.as_str())
+        {
+            return match (u32::try_from(c), secret::open(sec)) {
+                (Ok(code), Ok(secret)) => Some(Reclaim { code, secret }),
+                _ => None,
+            };
+        }
     }
     None
 }
@@ -1404,11 +1429,20 @@ pub fn saved_host_code_digits() -> Option<String> {
         && let Ok(code) = u32::try_from(c)
         && code < 1_000_000
     {
+        let code_srv = t
+            .get("server")
+            .and_then(|v| v.as_str())
+            .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
         let legacy_srv = doc
             .get("server")
             .and_then(|v| v.as_str())
             .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
-        if legacy_srv.is_none() || legacy_srv.as_deref() == Some(norm.as_str()) {
+        let owner_matches = if let Some(srv) = code_srv {
+            srv == norm
+        } else {
+            legacy_srv.is_none() || legacy_srv.as_deref() == Some(norm.as_str())
+        };
+        if owner_matches {
             return Some(format!("{code:06}"));
         }
     }
@@ -1462,10 +1496,14 @@ pub fn save_code_for_server(server_addr: &str, code: Option<Reclaim>) -> Result<
                 Some((c, sec)) => {
                     table["code"] = toml_edit::value(*c);
                     table["secret"] = toml_edit::value(sec.as_str());
+                    if let Some(target) = norm.as_deref() {
+                        table["server"] = toml_edit::value(target);
+                    }
                 }
                 None => {
                     table.remove("code");
                     table.remove("secret");
+                    table.remove("server");
                 }
             }
         }
@@ -2824,6 +2862,45 @@ mod tests {
             assert_eq!(parsed2.server, "relay.example.com:4433");
             assert_eq!(parsed2.server_fp, "");
         }
+        TEST_PATH.with(|p| *p.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 默认模板（注释掉 `server`、没有 `[[servers]]`）下，重启/升级后必须仍能通过 `code_for_server` 取回固定控制码，绝不轮换
+    #[test]
+    fn code_for_server_reclaims_from_default_template() {
+        let root = std::env::temp_dir().join(format!("airhand-code-{}", rand::random::<u64>()));
+        let file = root.join(FILE_NAME);
+        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
+        ensure_file().unwrap();
+
+        let (active_srv, _) = server_config();
+        let target = if active_srv.is_empty() {
+            "relay.example.com:4433".to_string()
+        } else {
+            active_srv.clone()
+        };
+        let reclaim = Reclaim {
+            code: 632_971,
+            secret: [7; 16],
+        };
+        save_code_for_server(&target, Some(reclaim)).unwrap();
+        assert_eq!(code_for_server(&target), Some(reclaim));
+        // 换到另一个服务器地址时绝不串码
+        assert_eq!(code_for_server("other.example.com:4433"), None);
+
+        // 模拟旧版 config.toml（只有 [code] code/secret，没有 [code].server 也没有顶层 server）
+        let legacy_doc = format!(
+            "{}\ncode = {}\nsecret = {:?}\n",
+            template(),
+            reclaim.code,
+            secret::seal(&reclaim.secret).unwrap()
+        );
+        std::fs::write(&file, legacy_doc).unwrap();
+        if !active_srv.is_empty() {
+            assert_eq!(code_for_server(&active_srv), Some(reclaim));
+        }
+
         TEST_PATH.with(|p| *p.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -11,11 +11,15 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,23 +69,31 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -1092,9 +1104,6 @@ private fun rememberClipHasText(): Boolean {
     return has
 }
 
-private val QUICK_QUALITY_PRESETS = listOf(Preset.SAVER, Preset.BALANCED, Preset.SMOOTH, Preset.NATIVE)
-private val PRO_QUALITY_PRESETS = listOf(Preset.HD, Preset.ULTRA, Preset.EXTREME)
-
 private fun presetLabelRes(p: Preset): Int = when (p) {
     Preset.SAVER -> R.string.preset_saver
     Preset.BALANCED -> R.string.preset_balanced
@@ -1105,14 +1114,36 @@ private fun presetLabelRes(p: Preset): Int = when (p) {
     Preset.EXTREME -> R.string.preset_extreme
 }
 
+private fun presetShortTick(p: Preset, zh: Boolean): String = if (zh) {
+    when (p) {
+        Preset.SAVER -> "省流"
+        Preset.BALANCED -> "均衡"
+        Preset.SMOOTH -> "流畅"
+        Preset.HD -> "2K"
+        Preset.NATIVE -> "原画"
+        Preset.ULTRA -> "90Hz"
+        Preset.EXTREME -> "120Hz"
+    }
+} else {
+    when (p) {
+        Preset.SAVER -> "Save"
+        Preset.BALANCED -> "Bal"
+        Preset.SMOOTH -> "60p"
+        Preset.HD -> "2K"
+        Preset.NATIVE -> "Raw"
+        Preset.ULTRA -> "90Hz"
+        Preset.EXTREME -> "120Hz"
+    }
+}
+
 private fun presetAccentColor(p: Preset, dark: Boolean): Color = when (p) {
-    Preset.SAVER -> if (dark) Color(0xFF35D49A) else Color(0xFF057A55)
-    Preset.BALANCED -> if (dark) Color(0xFF6B85FF) else Color(0xFF3D52DE)
-    Preset.SMOOTH -> if (dark) Color(0xFF4C7DFF) else Color(0xFF2563EB)
-    Preset.HD -> if (dark) Color(0xFF9B7BFF) else Color(0xFF6D28D9)
-    Preset.NATIVE -> if (dark) Color(0xFF12D3EE) else Color(0xFF0284C7)
-    Preset.ULTRA -> if (dark) Color(0xFFF5B84A) else Color(0xFFB45309)
-    Preset.EXTREME -> if (dark) Color(0xFFFF5D6C) else Color(0xFFBE123C)
+    Preset.SAVER -> if (dark) Color(0xFF10B981) else Color(0xFF059669)
+    Preset.BALANCED -> if (dark) Color(0xFF3B82F6) else Color(0xFF2563EB)
+    Preset.SMOOTH -> if (dark) Color(0xFF4F7CFF) else Color(0xFF3D52DE)
+    Preset.HD -> if (dark) Color(0xFF6366F1) else Color(0xFF4F46E5)
+    Preset.NATIVE -> if (dark) Color(0xFF8B5CF6) else Color(0xFF7C3AED)
+    Preset.ULTRA -> if (dark) Color(0xFFC026D3) else Color(0xFFA21CAF)
+    Preset.EXTREME -> if (dark) Color(0xFFF43F5E) else Color(0xFFE11D48)
 }
 
 private fun presetSpecText(p: Preset): String {
@@ -1121,15 +1152,18 @@ private fun presetSpecText(p: Preset): String {
     return "$res · ${p.fps}fps · $mbps"
 }
 
-private fun presetMiniSpec(p: Preset): String = when {
-    p.maxShort > 0 -> "${p.maxShort}p·${p.fps}"
-    else -> "1:1·${p.fps}"
-}
+private val SLIDER_GRADIENT_COLORS = listOf(
+    Color(0xFF10B981),
+    Color(0xFF3B82F6),
+    Color(0xFF6366F1),
+    Color(0xFFA855F7),
+    Color(0xFFF43F5E),
+)
 
 /**
- * 发起连接前的创意画质驾驶舱：
- * - 顶部 7 段动态能量条随所选档位渐变点亮，直观呈现清晰度/帧率/码率等级；
- * - 4 格常用画质微卡片 + 3 格高阶高刷胶囊，支持触觉反馈与深/浅色双主题自适应。
+ * 发起连接前的单行按住拖动画质滑块（与 Windows 端视觉交互保持一致）：
+ * - 全宽单行渐变轨道 + 7 档刻度节点，按住任意位置即可平滑左右拖动，档位切换触发轻微触觉反馈；
+ * - 底部一行可点击的短刻度标签与上方节点精确居中对齐，自适应深/浅色模式。
  */
 @Composable
 private fun PreConnectQualityDeck(
@@ -1139,24 +1173,69 @@ private fun PreConnectQualityDeck(
 ) {
     val isDark = LocalAirhandDark.current
     val haptic = LocalHapticFeedback.current
-    val tierIdx = Preset.entries.indexOf(selected).coerceAtLeast(0)
-    val accent by animateColorAsState(presetAccentColor(selected, isDark), label = "qAccent")
-    val barBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (isDark) 0.72f else 0.9f)
-    val inactiveBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val inactiveBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)
+    val context = LocalContext.current
+    val isZh = remember(context) {
+        val locales = context.resources.configuration.locales
+        locales.size() > 0 && locales[0].language.equals("zh", ignoreCase = true)
+    }
+    val presets = Preset.entries
+    val maxIdx = (presets.size - 1).coerceAtLeast(1)
+    val activeIdx = presets.indexOf(selected).coerceAtLeast(0)
+
+    var dragging by remember { mutableStateOf(false) }
+    var dragFrac by remember { mutableFloatStateOf(activeIdx.toFloat() / maxIdx) }
+    val targetFrac = if (dragging) dragFrac else activeIdx.toFloat() / maxIdx
+    val animatedFrac by animateFloatAsState(
+        targetValue = targetFrac,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "qSliderFrac",
+    )
+    val displayFrac = if (dragging) dragFrac else animatedFrac
+    val displayIdx = (displayFrac * maxIdx).roundToInt().coerceIn(0, maxIdx)
+    val displayPreset = presets[displayIdx]
+
+    val accent by animateColorAsState(presetAccentColor(displayPreset, isDark), label = "qAccent")
+    val railColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF0F172A).copy(alpha = 0.12f)
+    val dotInactiveColor = if (isDark) Color.White.copy(alpha = 0.26f) else Color(0xFF0F172A).copy(alpha = 0.24f)
+    val cardBg = MaterialTheme.colorScheme.surfaceContainerLow
+    val borderColor = if (dragging) {
+        accent.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)
+    }
+
+    val currentSelected by rememberUpdatedState(selected)
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+
+    fun updateFromX(x: Float, width: Float) {
+        if (!currentEnabled || width <= 0f) return
+        val startX = width / (presets.size * 2f)
+        val span = (width - startX * 2f).coerceAtLeast(1f)
+        val frac = ((x - startX) / span).coerceIn(0f, 1f)
+        dragFrac = frac
+        val nextIdx = (frac * maxIdx).roundToInt().coerceIn(0, maxIdx)
+        val next = presets[nextIdx]
+        if (next != currentSelected) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            currentOnSelect(next)
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, inactiveBorder),
+        color = cardBg,
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1164,166 +1243,162 @@ private fun PreConnectQualityDeck(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(accent),
-                    )
                     Text(
                         stringResource(R.string.menu_quality),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.26f)),
+                    ) {
+                        Text(
+                            stringResource(presetLabelRes(displayPreset)),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = accent.copy(alpha = if (isDark) 0.16f else 0.11f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.34f else 0.24f)),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.09f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.18f)),
                 ) {
                     Text(
-                        presetSpecText(selected),
+                        presetSpecText(displayPreset),
                         fontFamily = Mono,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = accent,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }
 
-            // 7 段动态画质能量条（可点按任意档位）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            // 单行按住拖动轨道
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            updateFromX(offset.x, size.width.toFloat())
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                if (currentEnabled) {
+                                    dragging = true
+                                    updateFromX(offset.x, size.width.toFloat())
+                                }
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                if (currentEnabled) {
+                                    change.consume()
+                                    updateFromX(change.position.x, size.width.toFloat())
+                                }
+                            },
+                            onDragEnd = { dragging = false },
+                            onDragCancel = { dragging = false },
+                        )
+                    },
             ) {
-                Preset.entries.forEachIndexed { idx, p ->
-                    val lit = idx <= tierIdx
-                    val segColor by animateColorAsState(
-                        if (lit) presetAccentColor(p, isDark) else barBg,
-                        label = "qSeg$idx",
+                val startX = size.width / (presets.size * 2f)
+                val endX = size.width - startX
+                val span = (endX - startX).coerceAtLeast(1f)
+                val centerY = size.height / 2f
+                val trackStroke = 6.dp.toPx()
+
+                // 背景轨道
+                drawLine(
+                    color = railColor,
+                    start = Offset(startX, centerY),
+                    end = Offset(endX, centerY),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Round,
+                )
+
+                val thumbX = startX + span * displayFrac.coerceIn(0f, 1f)
+                if (thumbX > startX) {
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = SLIDER_GRADIENT_COLORS,
+                            startX = startX,
+                            endX = endX,
+                        ),
+                        start = Offset(startX, centerY),
+                        end = Offset(thumbX, centerY),
+                        strokeWidth = trackStroke,
+                        cap = StrokeCap.Round,
                     )
+                }
+
+                // 7 个刻度点
+                val dotOuterR = 3.5.dp.toPx()
+                val dotInnerR = 2.2.dp.toPx()
+                presets.forEachIndexed { idx, _ ->
+                    if (idx == displayIdx) return@forEachIndexed
+                    val x = startX + span * (idx.toFloat() / maxIdx)
+                    val passed = idx < displayIdx
+                    drawCircle(color = cardBg, radius = dotOuterR, center = Offset(x, centerY))
+                    drawCircle(
+                        color = if (passed) Color.White.copy(alpha = 0.9f) else dotInactiveColor,
+                        radius = dotInnerR,
+                        center = Offset(x, centerY),
+                    )
+                }
+
+                // 可拖动滑块圆柄
+                val haloR = (if (dragging) 15.dp else 13.dp).toPx()
+                val outerR = (if (dragging) 11.dp else 9.5.dp).toPx()
+                val innerR = (if (dragging) 7.dp else 6.dp).toPx()
+                drawCircle(
+                    color = accent.copy(alpha = if (dragging) 0.28f else 0.18f),
+                    radius = haloR,
+                    center = Offset(thumbX, centerY),
+                )
+                drawCircle(
+                    color = accent,
+                    radius = outerR,
+                    center = Offset(thumbX, centerY),
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = innerR,
+                    center = Offset(thumbX, centerY),
+                )
+            }
+
+            // 底部单行 7 档短标签（与轨道刻度点精确居中对齐）
+            Row(modifier = Modifier.fillMaxWidth()) {
+                presets.forEachIndexed { idx, p ->
+                    val active = idx == displayIdx
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(segColor)
+                            .clip(RoundedCornerShape(6.dp))
                             .clickable(enabled = enabled) {
                                 if (p != selected) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(p)
                                 }
-                            },
-                    )
-                }
-            }
-
-            // Row 1: 4 格常用画质微卡片
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                QUICK_QUALITY_PRESETS.forEach { p ->
-                    val active = selected == p
-                    val shape = RoundedCornerShape(11.dp)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(shape)
-                            .then(
-                                if (active) {
-                                    Modifier.background(Brand.gradient)
-                                } else {
-                                    Modifier
-                                        .background(inactiveBg)
-                                        .border(1.dp, inactiveBorder, shape)
-                                },
-                            )
-                            .clickable(enabled = enabled) {
-                                if (!active) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(p)
-                                }
                             }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                            .padding(vertical = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                stringResource(presetLabelRes(p)),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                presetMiniSpec(p),
-                                fontFamily = Mono,
-                                fontSize = 10.sp,
-                                color = if (active) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Row 2: 3 格高阶高刷胶囊（2K / 90Hz / 120Hz）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                PRO_QUALITY_PRESETS.forEach { p ->
-                    val active = selected == p
-                    val shape = RoundedCornerShape(9.dp)
-                    val meta = if (p.maxShort > 0) "${p.maxShort}p" else "${p.fps}Hz"
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(shape)
-                            .then(
-                                if (active) {
-                                    Modifier.background(Brand.gradient)
-                                } else {
-                                    Modifier
-                                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                                        .border(1.dp, inactiveBorder, shape)
-                                },
-                            )
-                            .clickable(enabled = enabled) {
-                                if (!active) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(p)
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                stringResource(presetLabelRes(p)),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                meta,
-                                fontFamily = Mono,
-                                fontSize = 10.sp,
-                                color = if (active) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = presetShortTick(p, isZh),
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }

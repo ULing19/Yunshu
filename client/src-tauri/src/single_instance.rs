@@ -17,13 +17,34 @@ pub struct Guard {
 
 #[cfg(windows)]
 pub fn acquire() -> Option<Guard> {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    acquire_once()
+}
+
+/// 等待旧进程释放单实例互斥量（升级后安装包重新打开托盘时使用，避免旧进程清理 WebView 临时目录尚未退出时新托盘立刻误判重复退出）
+#[cfg(windows)]
+pub fn acquire_with_wait(timeout: std::time::Duration) -> Option<Guard> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(g) = acquire_once() {
+            return Some(g);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+#[cfg(windows)]
+fn acquire_once() -> Option<Guard> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
 
     unsafe {
         let handle = CreateMutexW(None, true, w!("Local\\Airhand.SingleInstance")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
             return None;
         }
         Some(Guard {
@@ -34,11 +55,25 @@ pub fn acquire() -> Option<Guard> {
 
 #[cfg(windows)]
 impl Guard {
-    /// 提前放开（关掉互斥量的句柄），不等进程退出。仅为当前用户安装的那一份给为所有用户安装的那份让开时用：
-    /// 它还在问用户要不要卸载自己，这时为所有用户安装的那份托盘就得能打开了（见 `crate::watch_service_installed`）
-    pub fn release(self) {
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        let _ = unsafe { CloseHandle(HANDLE(self.handle as _)) };
+    /// 提前放开（关掉互斥量的句柄），不等进程退出。仅为当前用户安装的那一份给为所有用户安装的那份让开、
+    /// 以及托盘开始退出清理临时目录之前用：新启动的托盘（例如升级后重启）能立刻拿到单实例锁
+    pub fn release(mut self) {
+        self.close();
+    }
+
+    fn close(&mut self) {
+        if self.handle != 0 {
+            use windows::Win32::Foundation::{CloseHandle, HANDLE};
+            let _ = unsafe { CloseHandle(HANDLE(self.handle as _)) };
+            self.handle = 0;
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -105,6 +140,12 @@ pub fn acquire() -> Option<Guard> {
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn acquire() -> Option<Guard> {
     Some(Guard {})
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn acquire_with_wait(_timeout: std::time::Duration) -> Option<Guard> {
+    acquire()
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -88,6 +88,8 @@ pub struct AppState {
     open_server_panel: AtomicBool,
     /// 从托盘菜单点击"本机配对二维码…"打开控制台时自动弹出本机配对二维码
     open_host_qr: AtomicBool,
+    /// 单实例锁：退出开始时立即释放，避免清理临时目录期间阻塞升级后刚拉起的新实例
+    single_instance: Mutex<Option<single_instance::Guard>>,
 }
 
 #[derive(Default)]
@@ -2103,7 +2105,12 @@ pub fn run() {
     let update_target = update::Target::detect(service_mode, user_install);
     #[cfg(not(windows))]
     let update_target = update::Target::detect(service_mode, false);
-    let Some(instance) = single_instance::acquire() else {
+    let wait_prev = std::env::args().any(|a| a == "--wait-prev");
+    let Some(instance) = (if wait_prev {
+        single_instance::acquire_with_wait(Duration::from_secs(10))
+    } else {
+        single_instance::acquire()
+    }) else {
         // 已经有一个实例在运行（托盘里），直接退出
         return;
     };
@@ -2170,6 +2177,7 @@ pub fn run() {
             server_gen: tokio::sync::watch::Sender::new(0),
             open_server_panel: AtomicBool::new(false),
             open_host_qr: AtomicBool::new(false),
+            single_instance: Mutex::new(None),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -2391,16 +2399,13 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("can't initialize Tauri");
-    // 单实例一直占到进程退出。仅为当前用户安装时交给下面的检查：运行中别的用户为所有用户安装了 Airhand 的话，
-    // 这一份让开，那时提前放开
+    // 单实例一直占到进程退出（或 RunEvent::Exit 开头立即释放，避免清理临时目录阻塞升级重启）。
+    // 仅为当前用户安装时，如果运行中别的用户为所有用户安装了 Airhand，watch_service_installed 会提前从 AppState 取出释放
+    *app.state::<AppState>().single_instance.lock().unwrap() = Some(instance);
     #[cfg(windows)]
-    let instance = if user_install {
-        watch_service_installed(app.handle().clone(), instance);
-        None
-    } else {
-        Some(instance)
-    };
-    let _instance = instance;
+    if user_install {
+        watch_service_installed(app.handle().clone());
+    }
     // macOS：和其它平台一样启动后只有托盘（菜单栏）图标，程序坞里没有图标；打开控制台时才显示。
     // 打包的 .app 在 Info.plist 里声明了 LSUIElement，这里是给直接运行的可执行文件用的
     #[cfg(target_os = "macos")]
@@ -2418,6 +2423,8 @@ pub fn run() {
         RunEvent::Exit => {
             EXITING.store(true, Ordering::Release);
             let state = app.state::<AppState>();
+            // 先释放单实例互斥量，再清理 WebView2 临时目录（最多耗时数秒），防止升级后拉起的新实例误判重复退出
+            let _ = state.single_instance.lock().unwrap().take();
             {
                 let mut sv = state.services.lock().unwrap();
                 sv.host = None;
@@ -2486,7 +2493,7 @@ fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
 /// * 关掉控制台、弹出窗口，拿掉托盘图标：被控端停了，菜单里的控制码、连接状态都不对了；
 /// * 放开单实例（`instance`）：问的时候为所有用户安装的那份托盘就能打开了（例如那边安装程序的完成页上点"运行 Airhand"）
 #[cfg(windows)]
-fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
+fn watch_service_installed(app: AppHandle) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(15));
@@ -2517,7 +2524,9 @@ fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
             let _ = closed.send(());
         });
         let _ = wait.recv_timeout(Duration::from_secs(5));
-        instance.release();
+        if let Some(guard) = app.state::<AppState>().single_instance.lock().unwrap().take() {
+            guard.release();
+        }
         winsvc::user::step_aside();
         app.exit(0);
     });
