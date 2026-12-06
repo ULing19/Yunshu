@@ -70,7 +70,7 @@ pub async fn establish(
         .zip(inbox.video.drain(..))
         .enumerate()
         .map(|(stream, (keys, streams))| {
-            let (fec_tx, fec_rx) = mpsc::channel(256);
+            let (fec_tx, fec_rx) = mpsc::channel(1024);
             fec_txs.push(fec_tx);
             Merge::new(SessionLane::Video(stream as u8), keys.opener, streams).with_fec(fec_rx)
         })

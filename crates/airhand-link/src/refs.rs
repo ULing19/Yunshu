@@ -149,6 +149,18 @@ impl Refs {
     /// 在途的、`decoded` 之后的帧作废；`false`：控制端解得了的恢复帧已经在路上了，这是重复的请求；
     /// 或者只能编关键帧且这是同一处的第一次报告。
     pub fn lost(&mut self, decoded: u32, srtt_ms: f64, now: Instant) -> bool {
+        self.lost_with_hint(decoded, srtt_ms, false, now)
+    }
+
+    /// 带无重传提示的丢帧处理：当 `immediate` 为 `true`（确认缺失的是无重传 `VIDEO_FEC` 数据报）且无法使用 LTR 时，
+    /// 直接旁路 [`KeyframeGate`] 立即下发关键帧，避免白等 `loss_repeat`（100~1000ms）。
+    pub fn lost_with_hint(
+        &mut self,
+        decoded: u32,
+        srtt_ms: f64,
+        immediate: bool,
+        now: Instant,
+    ) -> bool {
         if let Some(r) = self.recovered
             && after(r.seq, decoded)
             && r.base.is_none_or(|b| !after(b, decoded))
@@ -156,8 +168,12 @@ impl Refs {
         {
             return false;
         }
-        if self.usable_slot(decoded).is_none() && !self.key_gate.confirm(decoded, now) {
-            return false;
+        if self.usable_slot(decoded).is_none() {
+            if immediate {
+                self.key_gate = KeyframeGate::default();
+            } else if !self.key_gate.confirm(decoded, now) {
+                return false;
+            }
         }
         self.pending = Some(decoded);
         true
@@ -535,5 +551,19 @@ mod tests {
         r.encoded(1, false, Plan::default(), Some(LtrReport::default()), now);
         assert!(r.lost(0, 50.0, now));
         assert_eq!(r.plan(2, now).recover, Some(1));
+    }
+
+    #[test]
+    fn immediate_loss_bypasses_keyframe_gate_for_unreliable_fec() {
+        let mut s = Sim::new(0);
+        assert_eq!(s.frame(true), (1, true, None));
+        assert_eq!(s.frame(false), (2, false, Some(1)));
+        assert_eq!(s.frame(false), (3, false, Some(2)));
+        // 常规可靠流丢包：受 KeyframeGate 保护，第一次报告先等重传
+        assert!(!s.refs.lost_with_hint(1, 50.0, false, s.now));
+        // 无重传 FEC 丢帧：旁路 KeyframeGate，首次报告立即触发关键帧恢复
+        assert!(s.refs.lost_with_hint(2, 50.0, true, s.now));
+        assert!(s.refs.recovering());
+        assert_eq!(s.frame(false), (4, true, None));
     }
 }

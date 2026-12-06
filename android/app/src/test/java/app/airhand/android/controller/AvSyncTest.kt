@@ -76,4 +76,20 @@ class AvSyncTest {
         sync.setEnabled(false)
         assertEquals(0, sync.extraMs)
     }
+
+    @Test
+    fun interactiveInputCapsVideoWaitWithoutDisablingSync() {
+        val sync = AvSync()
+        val token = sync.reset()
+        sync.setEnabled(true)
+        sync.onAudioClock(token, 0, 10_000 * ms, 0.0, 100 * ms)
+        sync.noteInput(100 * ms)
+        // 交互活跃窗口内收紧等待上限至 25ms / 16ms
+        assertEquals(125 * ms, sync.decodeTimeNs(0, 100 * ms, 0))
+        assertEquals(116 * ms, sync.renderTimeNs(0, 100 * ms))
+        // 超过 1.5s 静置交互窗口后自动恢复完整音画同步上限（需刷新 audioAtNs 确保未过期）
+        sync.onAudioClock(token, 0, 10_000 * ms, 0.0, 2_000 * ms)
+        assertEquals(2_500 * ms, sync.decodeTimeNs(0, 2_000 * ms, 0))
+        assertEquals(2_050 * ms, sync.renderTimeNs(0, 2_000 * ms))
+    }
 }

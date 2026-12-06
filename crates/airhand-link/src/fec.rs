@@ -263,6 +263,59 @@ pub fn adaptive_parity_ratio(raw_loss: f64) -> f64 {
     }
 }
 
+/// 结合 OWD 常驻排队时延与 RTT 的丢包归因动态 FEC 冗余比例：
+/// * 极低丢包（`< 0.1%`）：干净局域网（RTT `<= 12ms`）降至 `5%`，干净公网降至 `8%`；
+/// * 低排队丢包（`standing <= 15ms`）：属无线干扰或随机丢包，给予充足冗余实现 0-RTT 原地恢复；
+/// * 高排队丢包（`standing >= 25ms`）：属队列溢出拥塞丢包，平滑衰减校验比例（最少 `5%`）避免雪崩并交由 Flow 降码率；
+/// * `15ms ~ 25ms` 之间连续线性过渡，消除阈值临界振荡。
+pub fn adaptive_parity_ratio_attributed(
+    raw_loss: f64,
+    standing_queue_ms: f64,
+    rtt_ms: f64,
+) -> f64 {
+    let loss = if raw_loss.is_finite() && raw_loss > 0.0 {
+        raw_loss
+    } else {
+        0.0
+    };
+    let standing = if standing_queue_ms.is_finite() && standing_queue_ms > 0.0 {
+        standing_queue_ms
+    } else {
+        0.0
+    };
+    let rtt = if rtt_ms.is_finite() && rtt_ms > 0.0 {
+        rtt_ms
+    } else {
+        0.0
+    };
+    if loss < 0.001 {
+        return if rtt > 0.0 && rtt <= 12.0 { 0.05 } else { 0.08 };
+    }
+    let base = adaptive_parity_ratio(loss);
+    let low_queue_target = if loss > crate::flow::LOSS_HIGH {
+        base.min(0.25)
+    } else {
+        base
+    };
+    if standing <= 15.0 {
+        return low_queue_target;
+    }
+    if standing >= 25.0 {
+        let t = ((standing - 25.0) / 20.0).clamp(0.0, 1.0);
+        let mut scaled = (base * (1.0 - 0.70 * t)).max(0.05);
+        if standing >= 35.0 {
+            scaled = scaled.min(0.10);
+        }
+        if loss > crate::flow::LOSS_HIGH {
+            scaled = scaled.min(0.05);
+        }
+        return scaled.max(0.05);
+    }
+    let mix = ((standing - 15.0) / 10.0).clamp(0.0, 1.0);
+    let mid_target = base.min(0.20);
+    (low_queue_target * (1.0 - mix) + mid_target * mix).max(0.05)
+}
+
 /// 将完整一帧（明文：`VideoHeader + 码流`，不含 4 字节流长度前缀）切分为多个 `datagram::VIDEO_FEC` 明文包。
 /// 返回的分片按交错顺序（块间交错 + 数据/校验）排放，抗连续突发丢包。
 pub fn split_frame(
@@ -284,7 +337,7 @@ pub fn split_frame(
     let eff_ratio = if is_key {
         parity_ratio.max(0.25).min(0.40)
     } else {
-        parity_ratio.clamp(0.10, 0.35)
+        parity_ratio.clamp(0.04, 0.35)
     };
     let block_bytes = frame.len().div_ceil(total_blocks);
     let mut per_block: Vec<Vec<Vec<u8>>> = Vec::with_capacity(total_blocks);
@@ -670,5 +723,18 @@ mod tests {
         let got = got.expect("frame should reassemble");
         assert!(got.direct, "direct frame must not flip to relay when parity arrives first");
         assert_eq!(got.data, frame);
+    }
+
+    #[test]
+    fn attributed_parity_reduces_on_clean_lan_and_congested_wan() {
+        // 极低丢包下：干净局域网降到 5%，干净公网降到 8%
+        assert!((adaptive_parity_ratio_attributed(0.0, 1.0, 3.0) - 0.05).abs() < 1e-6);
+        assert!((adaptive_parity_ratio_attributed(0.0, 2.0, 35.0) - 0.08).abs() < 1e-6);
+        // 无线干扰低排队丢包（3% loss, 5ms standing queue）：给足约 19.5% 冗余 0-RTT 自愈
+        assert!(adaptive_parity_ratio_attributed(0.03, 5.0, 40.0) >= 0.19);
+        // 拥塞队列溢出丢包（3% loss, 38ms standing queue）：主动压低冗余防雪崩
+        assert!(adaptive_parity_ratio_attributed(0.03, 38.0, 40.0) <= 0.10);
+        // 极端高丢包 + 高排队：直接封顶到最低 5%
+        assert!((adaptive_parity_ratio_attributed(0.15, 40.0, 40.0) - 0.05).abs() < 1e-6);
     }
 }

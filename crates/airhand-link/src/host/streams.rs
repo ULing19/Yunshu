@@ -249,6 +249,9 @@ impl Express {
                 }
             }
             ControllerDatagram::Report { report, stream } => {
+                if let Some(acks) = self.acks.get() {
+                    acks.feedback(stream, report);
+                }
                 let raw_total = report.raw_shards_recv.saturating_add(report.raw_shards_lost);
                 if raw_total > 0
                     && let Some(slot) = self.raw_loss.get(stream as usize)
@@ -257,23 +260,30 @@ impl Express {
                     let prev = f32::from_bits(slot.load(Ordering::Relaxed));
                     let smoothed = if prev == 0.0 {
                         sample
+                    } else if sample > prev {
+                        prev * 0.35 + sample * 0.65
                     } else {
-                        prev * 0.5 + sample * 0.5
+                        prev * 0.75 + sample * 0.25
                     };
                     slot.store(smoothed.to_bits(), Ordering::Relaxed);
                 }
-                if let Some(acks) = self.acks.get() {
-                    acks.feedback(stream, report);
-                }
             }
-            // 平台开始恢复时，停止重传已作废的帧。
+            // 平台开始恢复时，停止重传已作废的帧；确认缺失的是无重传 FEC 帧时提示旁路 KeyframeGate。
             ControllerDatagram::Lost { decoded, stream } => {
-                let recover = self.acks.get().is_some_and(|a| a.lost(stream, decoded));
+                let unreliable = self
+                    .frames
+                    .get(stream as usize)
+                    .is_some_and(|f| f.is_unreliable_missing(decoded));
+                let recover = self
+                    .acks
+                    .get()
+                    .is_some_and(|a| a.lost_with_hint(stream, decoded, unreliable));
                 if recover && let Some(f) = self.frames.get(stream as usize) {
                     let n = f.abandon(decoded);
                     debug!(
                         stream,
                         decoded,
+                        unreliable,
                         abandoned = n,
                         "the controller lost a frame, recovering"
                     );
@@ -468,10 +478,23 @@ impl HostStreams {
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
         // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转）
         let paths = Paths::new(conn.clone());
+        let datagrams = DatagramSender::new(session_id, paths.clone(), secured.datagrams.sealer);
+        let pong = datagrams.clone();
+        let input_ack = datagrams.clone();
+        let express = Express::new(move |t| {
+            pong.send(&HostDatagram::Pong {
+                t,
+                host_us: crate::clock::now_us(),
+            })
+        })
+            .with_input_ack(move |ack_seq| input_ack.send(&HostDatagram::InputAck { ack_seq }))
+            .with_frames(frames)
+            .with_raw_loss(raw_loss.clone());
         let fec = FecSender {
             enabled: admitted.caps & CAP_VIDEO_FEC != 0,
             sealer: Arc::new(Mutex::new(secured.video_fec.sealer)),
-            raw_loss: raw_loss.clone(),
+            raw_loss,
+            acks: express.acks.clone(),
         };
         let writer = OwnedTask(tokio::spawn(write_all(Writers {
             session_id,
@@ -493,18 +516,6 @@ impl HostStreams {
         let (control_tx, control_rx) = mpsc::channel(capacity);
         let (bulk_tx, bulk_rx) = mpsc::channel(2);
         let (confirm_tx, confirm_rx) = oneshot::channel();
-        let datagrams = DatagramSender::new(session_id, paths.clone(), secured.datagrams.sealer);
-        let pong = datagrams.clone();
-        let input_ack = datagrams.clone();
-        let express = Express::new(move |t| {
-            pong.send(&HostDatagram::Pong {
-                t,
-                host_us: crate::clock::now_us(),
-            })
-        })
-            .with_input_ack(move |ack_seq| input_ack.send(&HostDatagram::InputAck { ack_seq }))
-            .with_frames(frames)
-            .with_raw_loss(raw_loss);
         let incoming = ControllerReceiver::new(control_rx, bulk_rx, confirm_rx, express.clone());
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);

@@ -587,16 +587,24 @@ impl VideoCore {
     }
 
     /// 缺着的帧到这个时候还是停着，就报告（再报）等不到了：从开始缺着（上次报告）、帧流上最后一次有数据的时刻
-    /// 里晚的那个算起。仅在等待 FEC 缺帧时采用更短的 [`fec_loss_wait`] 立刻触发 LTR 恢复。
+    /// 里晚的那个算起。仅在没有活跃读取中的可靠帧流、且确实在等 FEC 缺帧时才使用更短的 [`fec_loss_wait`] 立刻触发恢复，
+    /// 避免“大帧还在帧流上稳定到达 + 后续小 FEC 帧先到”被误判丢包而强行掐断大帧。
     fn lost_due(&self) -> Option<Instant> {
         let since = self.waiting?;
-        let fec_only = self.held.is_empty() && !self.fec_held.is_empty();
-        let (from, wait) = match self.lost_at {
-            None if fec_only => (since, fec_loss_wait(self.rtt_ms)),
-            None => (since, loss_wait(self.rtt_ms)),
-            Some(t) => (t, loss_repeat(self.rtt_ms)),
+        let from = match self.lost_at {
+            None => since,
+            Some(t) => t,
         };
-        let anchor = if fec_only {
+        let stream_active = self
+            .progress
+            .is_some_and(|p| from.saturating_duration_since(p) < loss_wait(self.rtt_ms));
+        let fec_only = self.held.is_empty() && !self.fec_held.is_empty() && !stream_active;
+        let wait = match self.lost_at {
+            None if fec_only => fec_loss_wait(self.rtt_ms),
+            None => loss_wait(self.rtt_ms),
+            Some(_) => loss_repeat(self.rtt_ms),
+        };
+        let anchor = if self.lost_at.is_none() && fec_only {
             from
         } else {
             self.progress.map_or(from, |p| p.max(from))
@@ -787,9 +795,11 @@ impl Merge {
     fn read(&mut self, mut recv: RecvStream, source: Source) {
         let tx = self.tx.clone();
         let max = self.lane.max_frame_size();
-        // 帧流读到一半时记下最后一次读到数据的时刻：大的帧还在一点一点地到，不是丢了
+        // 帧流读到一半时记下最后一次读到数据的时刻：大的帧还在一点一点地到，不是丢了；
+        // 从开流登记起即写入 partial，消除“刚开大帧流尚未读到首块数据时被 FEC 误判停顿”的竞态窗口。
         let progress = match source {
             Source::Frame { reader, .. } => {
+                self.partial.lock().unwrap().insert(reader, Instant::now());
                 Some((reader, self.partial.clone(), self.ticks.clone()))
             }
             _ => None,
@@ -1616,5 +1626,65 @@ mod tests {
         .encode();
         m.receive_fec(true, fec7.to_vec(), 9).unwrap();
         assert_eq!(drain(&mut m, now), [Got::F(7)]);
+    }
+
+    /// 双轨混跑场景：前面 > 64KB 的帧正在可靠流上稳定接收（有活跃 progress），后面的小帧先经 VIDEO_FEC 到达，
+    /// 即使等待超过 fec_loss_wait 也不得误判丢包并强行掐断大帧；唯有真正无活跃流时 FEC 才走 fec_loss_wait 快恢复。
+    #[test]
+    fn fec_frame_behind_active_large_stream_does_not_false_lost() {
+        let (mut s, o) = test_lane(false);
+        let mut m = VideoCore::new(o);
+        let t0 = Instant::now();
+        let big = frame(&mut s, 1, true, None);
+        m.push(true, big, 1).unwrap();
+        assert_eq!(drain(&mut m, t0), [Got::F(1)]);
+
+        // 第 2 帧正在可靠流上持续到达（t0 刚收到首片），此时第 3 帧先经 VIDEO_FEC 到达
+        m.progress = Some(t0);
+        let fec3 = VideoHeader {
+            seq: 3,
+            stream: 0,
+            key: false,
+            codec: airhand_proto::session::Codec::H264,
+            width: 1920,
+            height: 1080,
+            capture_us: 3,
+            reference: Some(2),
+            color: None,
+            timing: None,
+        }
+        .encode();
+        m.receive_fec(true, fec3.to_vec(), 3).unwrap();
+        assert!(drain(&mut m, t0).is_empty());
+
+        // 超过 fec_loss_wait (80ms) 但大帧流仍在推进（t0 + 40ms 又有新 chunk）：绝不误报 Lost！
+        let t1 = t0 + fec_loss_wait(DEFAULT_RTT_MS) + Duration::from_millis(20);
+        m.progress = Some(t0 + Duration::from_millis(40));
+        assert!(drain(&mut m, t1).is_empty());
+
+        // 第 2 帧可靠流收完抵达：按序交出 [2, 3]，零丢帧零卡顿
+        m.push(true, frame(&mut s, 2, false, Some(1)), 2).unwrap();
+        assert_eq!(drain(&mut m, t1), [Got::F(2), Got::F(3)]);
+
+        // 若随后出现纯粹的 FEC 丢帧（无任何活跃可靠流 progress），仍按 fec_loss_wait 快速触发 Lost
+        let t2 = t1 + Duration::from_millis(10);
+        m.progress = None;
+        let fec5 = VideoHeader {
+            seq: 5,
+            stream: 0,
+            key: false,
+            codec: airhand_proto::session::Codec::H264,
+            width: 1920,
+            height: 1080,
+            capture_us: 5,
+            reference: Some(4),
+            color: None,
+            timing: None,
+        }
+        .encode();
+        m.receive_fec(true, fec5.to_vec(), 5).unwrap();
+        assert!(drain(&mut m, t2).is_empty());
+        let fec_due = t2 + fec_loss_wait(DEFAULT_RTT_MS);
+        assert_eq!(drain(&mut m, fec_due), [Got::L(3)]);
     }
 }

@@ -102,6 +102,7 @@ class VideoDecoder(
     private var renderedFps: Float? = null
     private var dropDecodeCount = 0
     private var dropRenderExpiredCount = 0
+    private var lastRenderedOutputNs = 0L
     private var choreographer: Choreographer? = null
     private data class FrameTiming(val receivedNs: Long, val queuedNs: Long)
     private val decoding = HashMap<Long, FrameTiming>()
@@ -243,7 +244,16 @@ class VideoDecoder(
         val wantHdr = p.colorHdr?.isHdr10 == true
         val changed = c == null || codec == null || c.first != p.codec ||
             (p.key && (c.second != p.width || c.third != p.height || wantHdr != activeHdr || csdHash(p) != activeCsdHash))
-        if (!changed && (backlogExpired(now) || DecoderQueueBudget.isFull(pending.size, decoding.size, sync.enabled, targetFps) ||
+        if (!changed && p.key && !sync.enabled && frameReady && pending.isNotEmpty() &&
+            (backlogSoftExpired(now) || DecoderQueueBudget.isFull(pending.size, decoding.size, false, targetFps))
+        ) {
+            // 机会性新关键帧直跳：已有新 IDR 到达时直接确认并跳过陈旧未喂帧，无需 mc.flush() 也不会触发关键帧风暴
+            dropDecodeCount += pending.size
+            pending.forEach { it.ack() }
+            pending.clear()
+            pendingBytes = 0
+        } else if (!changed && (backlogHardExpired(now) ||
+                DecoderQueueBudget.isHardFull(pending.size, decoding.size, sync.enabled, targetFps) ||
                 pendingBytes + p.length > MAX_PENDING_BYTES)
         ) {
             discardBacklog()
@@ -288,9 +298,14 @@ class VideoDecoder(
         feed()
     }
 
-    private fun backlogExpired(now: Long): Boolean =
+    private fun backlogSoftExpired(now: Long): Boolean =
         frameReady && !sync.enabled && pending.firstOrNull()?.let {
             DecoderQueueBudget.isExpired(now - it.receivedAtNs, targetFps)
+        } == true
+
+    private fun backlogHardExpired(now: Long): Boolean =
+        frameReady && !sync.enabled && pending.firstOrNull()?.let {
+            DecoderQueueBudget.isHardExpired(now - it.receivedAtNs, targetFps)
         } == true
 
     private fun discardBacklog() {
@@ -320,12 +335,19 @@ class VideoDecoder(
     private fun feed() {
         handler.removeCallbacks(feedTask)
         val mc = codec ?: return
-        if (backlogExpired(System.nanoTime())) {
+        val nowNs = System.nanoTime()
+        if (backlogHardExpired(nowNs)) {
             discardBacklog()
             askKeyframe(force = true)
             return
         }
-        val maxInCodec = if (sync.enabled) DecoderQueueBudget.MAX_DECODING else DecoderQueueBudget.MAX_LOW_LATENCY_DECODING
+        val catchUp = !sync.enabled && frameReady &&
+            (backlogSoftExpired(nowNs) || DecoderQueueBudget.isFull(pending.size, decoding.size, false, targetFps))
+        val maxInCodec = when {
+            sync.enabled -> DecoderQueueBudget.MAX_DECODING
+            catchUp -> DecoderQueueBudget.MAX_CATCHUP_DECODING
+            else -> DecoderQueueBudget.MAX_LOW_LATENCY_DECODING
+        }
         while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < maxInCodec) {
             val first = pending.first()
             if (sync.enabled && frameReady) {
@@ -523,6 +545,7 @@ class VideoDecoder(
         activeCsdHash = 0
         activeLowLatency = false
         awaitingPostFlushFrame = false
+        lastRenderedOutputNs = 0L
         pendingBytes = 0
         decoding.clear()
         pendingPresent.clear()
@@ -684,6 +707,7 @@ class VideoDecoder(
                 } else {
                     mc.releaseOutputBuffer(index, syncPresentNs)
                 }
+                lastRenderedOutputNs = System.nanoTime()
             } catch (e: Exception) {
                 if (isStaleBufferAfterFlush(e)) {
                     Log.w(TAG, "ignoring stale output buffer after flush: $e")
@@ -723,7 +747,7 @@ class VideoDecoder(
                 val render = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
                     (info.size > 0 || info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0)
                 if (render) {
-                    decoding.remove(info.presentationTimeUs)?.let { timing ->
+                    val frameAgeNs = decoding.remove(info.presentationTimeUs)?.let { timing ->
                         val decNs = (now - timing.queuedNs).coerceAtLeast(0L)
                         val r2dNs = (now - timing.receivedNs).coerceAtLeast(0L)
                         decodeAvgNs = average(decodeAvgNs, decNs)
@@ -731,7 +755,8 @@ class VideoDecoder(
                         decodeWindow.push(decNs / 1_000_000f)
                         recvToDecodeWindow.push(r2dNs / 1_000_000f)
                         publishDecoderStats()
-                    }
+                        r2dNs
+                    } ?: 0L
                     // 无 B 帧实时流按 PTS 单调输出：回收因硬解内部丢帧或 PTS 微调滞留的旧槽位，防止 decoding 泄漏占满上限
                     if (decoding.isNotEmpty()) {
                         val it = decoding.entries.iterator()
@@ -741,6 +766,18 @@ class VideoDecoder(
                                 it.remove()
                             }
                         }
+                    }
+                    // 一级软追赶（快解跳渲）：积压期间保参考链全速解码并跳过旧帧上屏，零 flush / 零关键帧风暴追平实时画面
+                    val hasNewerInflight = pending.isNotEmpty() || decoding.isNotEmpty()
+                    val skipRenderForCatchUp = !sync.enabled && frameReady && hasNewerInflight &&
+                        (pending.size >= 2 || (pending.isNotEmpty() && frameAgeNs >= 45_000_000L)) &&
+                        (lastRenderedOutputNs != 0L && now - lastRenderedOutputNs < 100_000_000L)
+                    if (skipRenderForCatchUp) {
+                        dropRenderExpiredCount++
+                        codec.releaseOutputBuffer(index, false)
+                        onDecodedFrame()
+                        feed()
+                        return
                     }
                     pruneStalePresent(now)
                     val previous = nextOutput
@@ -754,6 +791,7 @@ class VideoDecoder(
                         // 首帧立刻上屏，零等待
                         recordPendingPresent(info.presentationTimeUs, now)
                         codec.releaseOutputBuffer(index, true)
+                        lastRenderedOutputNs = now
                     } else if (pendingPresent.size < limit) {
                         // BLASTBufferQueue 有余量：低延迟模式立刻直投当前最近一次 VSync（不再多等一帧 Choreographer）
                         recordPendingPresent(info.presentationTimeUs, now)
@@ -762,6 +800,7 @@ class VideoDecoder(
                         } else {
                             codec.releaseOutputBuffer(index, true)
                         }
+                        lastRenderedOutputNs = now
                     } else {
                         // BLASTBufferQueue 已接近上限：只保留最新一帧，绝不刷爆 6 帧队列导致 +100ms 堆积；
                         // 一旦 frameRendered 释放槽位或下一 VSync 到来立即呈像
@@ -942,13 +981,15 @@ internal class PercentileWindow(private val cap: Int = 120) {
 }
 
 /**
- * 低延迟模式压缩解码端排队深度（单次硬件解码在途 <= 4 帧以匹配天玑/高通 AV1/HEVC 硬件流水线，
- * 总在途预算 <= 120ms / 6~12 帧，过期时间收敛到 [90ms, 180ms]）：既避免轻微网络突发误触发 flush，
- * 也能在真实拥塞堆积时及时清队列回到最新画面。开启音画同步时保留同步等待窗口。
+ * 两级排队预算管控：
+ * * 一级软阈值（6~12 帧 / 90~180ms）：触发快解并发（<=8 帧）与旧帧跳过上屏（releaseOutputBuffer(..., false)），
+ *   零 `mc.flush()` / 零关键帧风暴在十几毫秒内无损追平；
+ * * 二级硬阈值（18~36 帧 / 320~500ms）：仅在严重断流或解码器阻塞时执行兜底 flush 并重请关键帧。
  */
 internal object DecoderQueueBudget {
     const val MAX_DECODING = 12
     const val MAX_LOW_LATENCY_DECODING = 4
+    const val MAX_CATCHUP_DECODING = 8
     private const val MAX_SYNC_PENDING = 120
 
     fun maxLowLatencyInflight(targetFps: Int): Int {
@@ -956,13 +997,28 @@ internal object DecoderQueueBudget {
         return ((fps * 120L + 999L) / 1000L).toInt().coerceIn(6, 12)
     }
 
+    fun maxHardLowLatencyInflight(targetFps: Int): Int {
+        val fps = targetFps.coerceAtLeast(30)
+        return ((fps * 350L + 999L) / 1000L).toInt().coerceIn(18, 36)
+    }
+
     fun isFull(pending: Int, decoding: Int, syncEnabled: Boolean, targetFps: Int): Boolean =
         if (syncEnabled) pending >= MAX_SYNC_PENDING
         else pending + decoding >= maxLowLatencyInflight(targetFps)
 
+    fun isHardFull(pending: Int, decoding: Int, syncEnabled: Boolean, targetFps: Int): Boolean =
+        if (syncEnabled) pending >= MAX_SYNC_PENDING
+        else pending + decoding >= maxHardLowLatencyInflight(targetFps)
+
     fun isExpired(ageNs: Long, targetFps: Int): Boolean {
         val fps = targetFps.coerceAtLeast(1)
         val budgetNs = (3_500_000_000L / fps).coerceIn(90_000_000L, 180_000_000L)
+        return ageNs >= budgetNs
+    }
+
+    fun isHardExpired(ageNs: Long, targetFps: Int): Boolean {
+        val fps = targetFps.coerceAtLeast(1)
+        val budgetNs = (10_000_000_000L / fps).coerceIn(320_000_000L, 500_000_000L)
         return ageNs >= budgetNs
     }
 }

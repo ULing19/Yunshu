@@ -48,7 +48,7 @@ const CONTROL_QUEUE: usize = 256;
 /// 键鼠高优数据报信箱（120/240Hz 触控/外接鼠标高频采样 + 双路竞速）
 const INPUT_QUEUE: usize = 256;
 /// 视频 FEC 分片数据报信箱（120fps 高码率突发分片）
-const VIDEO_FEC_QUEUE: usize = 512;
+const VIDEO_FEC_QUEUE: usize = 1024;
 /// 读会话头最多等这么久
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// 会话还没登记就先到了的流（中转转过来的时候，本端还没处理完服务器的回答）：最多留这么多条、这么久

@@ -113,11 +113,37 @@ impl Acks for VideoAcks {
         stream == 0 && self.shared.video.lost(self.id, decoded)
     }
 
+    fn lost_with_hint(&self, stream: u8, decoded: u32, unreliable: bool) -> bool {
+        stream == 0 && self.shared.video.lost_with_hint(self.id, decoded, unreliable)
+    }
+
     /// 该观看者的帧流停顿报告交给自己的码率控制。
     fn feedback(&self, stream: u8, fb: airhand_proto::session::VideoReport) {
         if stream == 0 {
             self.shared.video.feedback(self.id, fb);
         }
+    }
+
+    fn standing_queue_ms(&self, stream: u8) -> f64 {
+        if stream == 0 {
+            self.shared.video.standing_queue_ms(self.id)
+        } else {
+            0.0
+        }
+    }
+
+    fn srtt_ms(&self, stream: u8) -> f64 {
+        if stream == 0 {
+            self.shared.video.srtt_ms(self.id)
+        } else {
+            0.0
+        }
+    }
+
+    fn raw_loss_rate(&self, stream: u8) -> Option<f64> {
+        (stream == 0)
+            .then(|| self.shared.video.raw_loss_rate(self.id))
+            .flatten()
     }
 }
 

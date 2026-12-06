@@ -14,8 +14,6 @@ class AudioBufferTest {
         assertNull(buffer.pull(block))
         assertTrue(block.all { it == 0.toShort() })
         buffer.push(packet(), 1920, false, 1_020_000)
-        assertNull(buffer.pull(block))
-        buffer.push(packet(), 1920, false, 1_040_000)
         assertEquals(1_000_000L, buffer.pull(block)!!.hostUs)
         assertEquals(0, block[0].toInt()) // 渐入
         assertEquals(12_000, block[400].toInt())
@@ -42,9 +40,9 @@ class AudioBufferTest {
             buffer.push(packet(), 1920, start, 1_000_000)
             return buffer
         }
-        assertEquals(80.0, afterGap(false).targetMs, 0.001)
+        assertEquals(60.0, afterGap(false).targetMs, 0.001)
         assertEquals(1, afterGap(false).underruns)
-        assertEquals(60.0, afterGap(true).targetMs, 0.001)
+        assertEquals(40.0, afterGap(true).targetMs, 0.001)
         assertEquals(0, afterGap(true).underruns)
     }
 
@@ -54,8 +52,8 @@ class AudioBufferTest {
         repeat(25) { buffer.push(packet(), 1920, it == 0, 2_000_000L + it * 20_000) }
         val clock = buffer.pull(block)!!
         assertEquals(1, buffer.skips)
-        assertEquals(2_440_000L, clock.hostUs)
-        assertTrue(buffer.bufferedMs <= 60)
+        assertEquals(2_460_000L, clock.hostUs)
+        assertTrue(buffer.bufferedMs <= 40)
     }
 
     @Test
@@ -63,7 +61,7 @@ class AudioBufferTest {
         val buffer = AudioBuffer()
         repeat(200) { buffer.push(packet(), 1920, it == 0, 3_000_000L + it * 20_000) }
         assertTrue(buffer.bufferedMs < 2000)
-        assertEquals(6_940_000L, buffer.pull(block)!!.hostUs)
+        assertEquals(6_960_000L, buffer.pull(block)!!.hostUs)
         assertEquals(1, buffer.skips)
     }
 
@@ -166,7 +164,7 @@ class AudioBufferTest {
     @Test
     fun outageIsNotLearnedAsJitter() {
         val buffer = simulate(20, late = stalls(listOf(5), 1000))
-        assertTrue("target ${buffer.targetMs}", buffer.targetMs <= 80)
+        assertTrue("target ${buffer.targetMs}", buffer.targetMs <= 65)
     }
 
     @Test

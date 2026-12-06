@@ -216,10 +216,14 @@ impl VideoHub {
     /// 关键帧比等重传贵得多：同一处的报告第二次来了才编（第一次多半是重传还在路上，见 `airhand_link::refs`
     /// 的“只能编关键帧时”）。
     pub fn lost(&self, id: u64, decoded: u32) -> bool {
-        self.lost_at(id, decoded, Instant::now())
+        self.lost_at(id, decoded, false, Instant::now())
     }
 
-    fn lost_at(&self, id: u64, decoded: u32, now: Instant) -> bool {
+    pub fn lost_with_hint(&self, id: u64, decoded: u32, immediate: bool) -> bool {
+        self.lost_at(id, decoded, immediate, Instant::now())
+    }
+
+    fn lost_at(&self, id: u64, decoded: u32, immediate: bool, now: Instant) -> bool {
         let mut st = self.st.lock().unwrap();
         let Some(o) = st.sessions.get_mut(&id) else {
             return false;
@@ -229,7 +233,12 @@ impl VideoHub {
             && o.last_key.wrapping_sub(decoded) as i32 > 0
             && o.last_key_at
                 .is_some_and(|t| now.saturating_duration_since(t) < recover_wait(srtt));
-        if in_flight || !o.key_gate.confirm(decoded, now) {
+        if in_flight {
+            return false;
+        }
+        if immediate {
+            o.key_gate = KeyframeGate::default();
+        } else if !o.key_gate.confirm(decoded, now) {
             return false;
         }
         o.flow.abandon(decoded);
@@ -238,6 +247,33 @@ impl VideoHub {
         drop(st);
         self.cv.notify_all();
         true
+    }
+
+    pub fn standing_queue_ms(&self, id: u64) -> f64 {
+        self.st
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&id)
+            .map_or(0.0, |o| o.flow.standing_queue_ms())
+    }
+
+    pub fn srtt_ms(&self, id: u64) -> f64 {
+        self.st
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&id)
+            .map_or(0.0, |o| o.flow.rtt().0)
+    }
+
+    pub fn raw_loss_rate(&self, id: u64) -> Option<f64> {
+        self.st
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&id)
+            .map(|o| o.flow.raw_loss_rate())
     }
 
     /// 会话 `id` 的控制端报告了画面收得怎么样：
@@ -648,7 +684,7 @@ mod tests {
         assert!(hub.tick().is_none());
         // 控制端重报了：之后在途的帧作废，从关键帧重新加入
         let again = Instant::now() + airhand_link::refs::KEY_REPEAT_MIN;
-        assert!(hub.lost_at(1, frames[0].seq, again));
+        assert!(hub.lost_at(1, frames[0].seq, false, again));
         assert_eq!(inflight(), 1);
         assert!(hub.tick().unwrap().key);
         hub.push(&[4], false, false, 0, Codec::AV1, 8, 8);

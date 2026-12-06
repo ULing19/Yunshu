@@ -546,7 +546,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 }
                 while !ctrl
                     .flow
-                    .wait_room(size, &ctrl.stop, Duration::from_millis(10))
+                    .wait_room_for_fps(size, decision.fps, &ctrl.stop, Duration::from_millis(10))
                 {
                     if ctrl.stop.load(Ordering::Acquire) {
                         return;

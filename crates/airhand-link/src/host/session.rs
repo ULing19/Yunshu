@@ -62,9 +62,29 @@ pub trait Acks: Send + Sync + 'static {
         false
     }
 
+    /// 带无重传提示的丢帧处理（`unreliable == true` 表示缺失帧确认走的是无重传 `VIDEO_FEC`）。
+    fn lost_with_hint(&self, stream: u8, decoded: u32, _unreliable: bool) -> bool {
+        self.lost(stream, decoded)
+    }
+
     /// 控制端定时上报每路收完和停顿的帧数。
     fn feedback(&self, stream: u8, fb: airhand_proto::session::VideoReport) {
         let _ = (stream, fb);
+    }
+
+    /// 当前各路近期常驻单向排队时延（毫秒），供丢包归因 FEC 使用。
+    fn standing_queue_ms(&self, _stream: u8) -> f64 {
+        0.0
+    }
+
+    /// 当前平滑 RTT（毫秒），供自适应发送超时与轻冗余策略使用。
+    fn srtt_ms(&self, _stream: u8) -> f64 {
+        0.0
+    }
+
+    /// 由 Flow 单点维护的平滑 FEC 原始丢包率。
+    fn raw_loss_rate(&self, _stream: u8) -> Option<f64> {
+        None
     }
 }
 
@@ -117,10 +137,27 @@ impl Acks for Flows {
         self.get(stream).is_some_and(|f| f.lost(decoded))
     }
 
+    fn lost_with_hint(&self, stream: u8, decoded: u32, unreliable: bool) -> bool {
+        self.get(stream)
+            .is_some_and(|f| f.lost_with_hint(decoded, unreliable))
+    }
+
     fn feedback(&self, stream: u8, fb: airhand_proto::session::VideoReport) {
         if let Some(f) = self.get(stream) {
             f.feedback(fb);
         }
+    }
+
+    fn standing_queue_ms(&self, stream: u8) -> f64 {
+        self.get(stream).map_or(0.0, |f| f.standing_queue_ms())
+    }
+
+    fn srtt_ms(&self, stream: u8) -> f64 {
+        self.get(stream).map_or(0.0, |f| f.srtt_ms())
+    }
+
+    fn raw_loss_rate(&self, stream: u8) -> Option<f64> {
+        self.get(stream).map(|f| f.raw_loss_rate())
     }
 }
 

@@ -1247,32 +1247,50 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.send(events, now)
+        if (!viewOnly && _phase.value == Phase.Live) {
+            sync.noteInput()
+            sender.send(events, now)
+        }
     }
 
     /** 单个物理按键零分配直通发送（无 JSON 构造、无线程切换） */
     fun key(code: String, down: Boolean) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.sendKey(code, down)
+        if (!viewOnly && _phase.value == Phase.Live) {
+            sync.noteInput()
+            sender.sendKey(code, down)
+        }
     }
 
     /** 鼠标绝对坐标零分配直通发送 */
     fun mouseMove(x: Float, y: Float) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.sendMouseMove(x, y)
+        if (!viewOnly && _phase.value == Phase.Live) {
+            sync.noteInput()
+            sender.sendMouseMove(x, y)
+        }
     }
 
     /** 鼠标相对位移零分配直通发送 */
     fun mouseDelta(dx: Int, dy: Int) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.sendMouseDelta(dx, dy)
+        if (!viewOnly && _phase.value == Phase.Live) {
+            sync.noteInput()
+            sender.sendMouseDelta(dx, dy)
+        }
     }
 
     /** 鼠标按键零分配直通发送 */
     fun mouseButton(button: String, down: Boolean) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.sendMouseButton(button, down)
+        if (!viewOnly && _phase.value == Phase.Live) {
+            sync.noteInput()
+            sender.sendMouseButton(button, down)
+        }
     }
 
     /** 滚轮零分配直通发送 */
     fun wheel(dx: Int, dy: Int) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.sendWheel(dx, dy)
+        if (!viewOnly && _phase.value == Phase.Live) {
+            sync.noteInput()
+            sender.sendWheel(dx, dy)
+        }
     }
 
     fun setQuality(q: Quality) {

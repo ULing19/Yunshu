@@ -60,21 +60,18 @@ pub struct HostReceiver {
     video: VideoLanes,
     /// 声音数据报（整个数据报，还是密文）和它的解密端
     audio: (mpsc::Receiver<Bytes>, Opener),
-    /// 视频 FEC 数据报（整个数据报，密文）和它的解密端
-    video_fec: (mpsc::Receiver<(Via, Bytes)>, Opener),
-    /// 解密后的 FEC 明文分片按路送进对应的 `Merge`
-    fec_out: Vec<mpsc::Sender<(Via, Vec<u8>, u64)>>,
     /// 控制数据报：从哪条路来、整个数据报，和它的解密端
     datagrams: (mpsc::Receiver<(Via, Bytes)>, Opener),
     /// 弹回探测
     echo: DatagramSender,
     bulk_open: bool,
     audio_open: bool,
-    video_fec_open: bool,
     datagrams_open: bool,
     unbundler: Unbundler,
     /// 从声音数据报里拆出来、还没交出去的声音包
     audio_out: VecDeque<Vec<u8>>,
+    /// 独立的视频 FEC 解密与分发任务（与控制、音视频交付主循环解耦）
+    _fec_task: OwnedTask<()>,
 }
 
 impl HostReceiver {
@@ -92,21 +89,24 @@ impl HostReceiver {
         datagrams: (mpsc::Receiver<(Via, Bytes)>, Opener),
         echo: DatagramSender,
     ) -> Self {
+        let fec_task = OwnedTask(tokio::spawn(run_video_fec(
+            video_fec.0,
+            video_fec.1,
+            fec_out,
+        )));
         Self {
             control,
             bulk,
             video: VideoLanes::start(video),
             audio,
-            video_fec,
-            fec_out,
             datagrams,
             echo,
             bulk_open: true,
             audio_open: true,
-            video_fec_open: true,
             datagrams_open: true,
             unbundler: Unbundler::default(),
             audio_out: VecDeque::new(),
+            _fec_task: fec_task,
         }
     }
 
@@ -156,13 +156,6 @@ impl HostReceiver {
                     Some(d) => self.open_audio(&d),
                     None => self.audio_open = false,
                 },
-                d = self.video_fec.0.recv(), if self.video_fec_open => match d {
-                    Some((via, d)) => self.open_video_fec(via, &d),
-                    None => {
-                        self.video_fec_open = false;
-                        self.fec_out.clear();
-                    }
-                },
                 v = self.video.rx.recv(), if self.video.open > 0 => match v {
                     Some((stream, f)) => match f? {
                         Some(Video::Frame(f)) => {
@@ -201,21 +194,27 @@ impl HostReceiver {
             );
         }
     }
+}
 
-    /// 视频 FEC 数据报：解开并按 `FecShardHeader::stream`（首字节）转交给对应路的 `Merge`
-    fn open_video_fec(&mut self, via: Via, d: &[u8]) {
+/// 独立的 `VIDEO_FEC` 数据报解密与分发任务：按 `FecShardHeader::stream`（首字节）转交给对应路的 `Merge`
+async fn run_video_fec(
+    mut rx: mpsc::Receiver<(Via, Bytes)>,
+    mut opener: Opener,
+    fec_out: Vec<mpsc::Sender<(Via, Vec<u8>, u64)>>,
+) {
+    while let Some((via, d)) = rx.recv().await {
         let Some(sealed) = d.get(datagram::HEADER..) else {
-            return;
+            continue;
         };
         let mut plain = sealed.to_vec();
-        if let Err(e) = self.video_fec.1.open(&mut plain) {
+        if let Err(e) = opener.open(&mut plain) {
             debug!("dropped a video FEC datagram: {e:#}");
-            return;
+            continue;
         }
         let Some(&stream) = plain.first() else {
-            return;
+            continue;
         };
-        if let Some(tx) = self.fec_out.get(stream as usize) {
+        if let Some(tx) = fec_out.get(stream as usize) {
             let _ = tx.try_send((via, plain, crate::clock::now_us()));
         }
     }

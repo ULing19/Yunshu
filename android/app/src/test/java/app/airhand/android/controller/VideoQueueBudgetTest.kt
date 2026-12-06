@@ -39,4 +39,18 @@ class VideoQueueBudgetTest {
         assertFalse(DecoderQueueBudget.isExpired(179 * ms, 0))
         assertTrue(DecoderQueueBudget.isExpired(180 * ms, 0))
     }
+
+    @Test
+    fun hardBacklogThresholdsAllowSoftCatchupBeforeFlush() {
+        val ms = 1_000_000L
+        // 软阈值 (8帧/90ms) 先于硬阈值 (21帧/320ms) 触发，允许快解跳过渲染无损追赶
+        assertFalse(DecoderQueueBudget.isHardFull(pending = 12, decoding = 6, syncEnabled = false, targetFps = 60))
+        assertTrue(DecoderQueueBudget.isHardFull(pending = 15, decoding = 6, syncEnabled = false, targetFps = 60))
+        assertFalse(DecoderQueueBudget.isHardFull(pending = 28, decoding = 7, syncEnabled = false, targetFps = 120))
+        assertTrue(DecoderQueueBudget.isHardFull(pending = 30, decoding = 6, syncEnabled = false, targetFps = 120))
+        assertFalse(DecoderQueueBudget.isHardExpired(319 * ms, 60))
+        assertTrue(DecoderQueueBudget.isHardExpired(320 * ms, 60))
+        assertFalse(DecoderQueueBudget.isHardExpired(499 * ms, 0))
+        assertTrue(DecoderQueueBudget.isHardExpired(500 * ms, 0))
+    }
 }

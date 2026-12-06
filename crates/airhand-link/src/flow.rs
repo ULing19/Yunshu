@@ -187,6 +187,11 @@ pub struct FlowState {
     /// 建连 / 换路冷启动缓启动窗口 `(起始时刻, 爬升总时长)` 与已收到确认数
     warm_start: Option<(Instant, Duration)>,
     warm_acks: u8,
+    /// 上一次到达样本的原始单向时延与平滑抖动（毫秒），用于连续自适应排队阈值
+    last_owd_ms: Option<f64>,
+    owd_jitter_ms: f64,
+    /// 最近一次完整的常驻排队时延（毫秒），供丢包归因 FEC 查询
+    last_standing_ms: f64,
 }
 
 impl Default for FlowState {
@@ -214,6 +219,9 @@ impl Default for FlowState {
             stalled_since: None,
             warm_start: None,
             warm_acks: 0,
+            last_owd_ms: None,
+            owd_jitter_ms: 0.0,
+            last_standing_ms: 0.0,
         }
     }
 }
@@ -303,6 +311,12 @@ impl FlowState {
     fn on_arrival(&mut self, f: Sent, arrived: u64, now: Instant) {
         let sent = f.at.saturating_duration_since(self.epoch).as_secs_f64() * 1000.0;
         let owd = arrived as f64 / 1000.0 - sent;
+        if let Some(prev) = self.last_owd_ms {
+            // 仅将中小幅包间波动纳入环境抖动估计，避免丢包重传或拥塞尖峰反过来抬高拥塞阈值
+            let delta = (owd - prev).abs().min(20.0);
+            self.owd_jitter_ms = self.owd_jitter_ms * 0.875 + delta * 0.125;
+        }
+        self.last_owd_ms = Some(owd);
         self.min_owd.push(owd, now);
         let queue = owd - self.min_owd.get().unwrap_or(owd);
         // 中间空了很久（画面静止）：之前的样本和现在接不上
@@ -334,17 +348,23 @@ impl FlowState {
             .range(n - STANDING..)
             .map(|s| s.queue)
             .fold(f64::INFINITY, f64::min);
+        self.last_standing_ms = standing;
+        let (queue_low, queue_high, _) = self.queue_thresholds();
         let signals = Signals {
             standing,
             busy: self.busy_kbps(),
             used: self.used_kbps(),
             srtt: self.srtt_ms,
             blocked: std::mem::take(&mut self.blocked),
+            queue_low,
+            queue_high,
         };
         if self.rate.update(now, signals) == Verdict::Rebase {
             self.min_owd = WindowMin::default();
             self.min_owd.push(owd, now);
             self.samples.clear();
+            self.last_standing_ms = 0.0;
+            self.last_owd_ms = Some(owd);
         }
         if self.rate.estimate <= WARM_START_CAP_KBPS as f64 {
             self.warm_start = None;
@@ -427,10 +447,17 @@ impl FlowState {
 
     /// 两个相邻报告约覆盖一秒。样本过少时保留已有的码率估计。
     /// `VIDEO_FEC` 模式下 `stalled == 0`，由 `raw_loss_rate` 独立驱动降码率防止限速链路雪崩。
+    /// 使用快升慢降非对称指数平滑，突变丢包 1 个周期内迅速拉起冗余保护。
     pub fn feedback(&mut self, report: VideoReport, now: Instant) {
         let mut fec_loss: Option<f64> = None;
         if let Some(raw) = report.raw_loss_rate() {
-            self.raw_loss_rate = self.raw_loss_rate * 0.6 + raw * 0.4;
+            if self.raw_loss_rate == 0.0 {
+                self.raw_loss_rate = raw;
+            } else if raw > self.raw_loss_rate {
+                self.raw_loss_rate = self.raw_loss_rate * 0.35 + raw * 0.65;
+            } else {
+                self.raw_loss_rate = self.raw_loss_rate * 0.75 + raw * 0.25;
+            }
             if report.raw_shards_recv.saturating_add(report.raw_shards_lost) >= 20 {
                 fec_loss = Some(self.raw_loss_rate);
             }
@@ -462,6 +489,30 @@ impl FlowState {
         self.raw_loss_rate
     }
 
+    /// 近期持续单向排队时延（毫秒），供 FEC 丢包归因区分“无排队随机丢包”与“队列溢出拥塞丢包”。
+    pub fn standing_queue_ms(&self) -> f64 {
+        if self.samples.len() >= STANDING {
+            self.last_standing_ms
+        } else {
+            self.samples.back().map_or(0.0, |s| s.queue)
+        }
+    }
+
+    /// 根据实时 `min_rtt` 与 `owd_jitter_ms` 连续映射计算 `(queue_low, queue_high, allowance)`（毫秒）：
+    /// * 无 RTT 样本时保持稳健默认阈值 `(10, 30, 50)`；
+    /// * 低 RTT 干净链路自动收紧排队余量（最低 `12ms / 22ms`），压低无线局域网缓冲延迟；
+    /// * 高 RTT / 蜂窝高抖动公网平滑放宽（最高 `42ms / 60ms`），避免无线基站毛刺引发误砍码率与锯齿。
+    pub fn queue_thresholds(&self) -> (f64, f64, f64) {
+        let Some(min_rtt) = self.min_rtt.get() else {
+            return (QUEUE_LOW_MS, QUEUE_HIGH_MS, QUEUE_ALLOWANCE_MS);
+        };
+        let jitter_pad = (0.8 * self.owd_jitter_ms).min(10.0);
+        let high = (12.0 + 0.30 * min_rtt + jitter_pad).clamp(12.0, 42.0);
+        let low = (high * 0.35).clamp(4.0, 15.0);
+        let allowance = (high + 15.0).clamp(22.0, 60.0);
+        (low, high, allowance)
+    }
+
     /// 平均一帧多少字节（按编码器现在的码率）
     pub fn frame_bytes(&self, fps: u8) -> usize {
         frame_bytes(self.bitrate_kbps(), fps)
@@ -480,19 +531,20 @@ impl FlowState {
                 .is_some_and(|t| t.elapsed() > ACK_TIMEOUT)
     }
 
-    /// 在途字节的上限：码率 × (基础 RTT + [`QUEUE_ALLOWANCE_MS`])。
+    /// 在途字节的上限：码率 × (基础 RTT + 自适应排队余量)。
     ///
     /// 关闭自适应时严格以用户设定的 `rate.target` 计算预算，避免短暂抖动或丢包把估测码率压低后
     /// 通过 `wait_window` 反向限流、拉垮固定码率与帧率。
     pub fn window_bytes(&self) -> usize {
         let rtt = self.min_rtt.get().unwrap_or(DEFAULT_RTT_MS);
+        let (_, _, allowance) = self.queue_thresholds();
         let budget_kbps = if self.adaptive {
             self.rate.estimate
         } else {
             self.rate.target as f64
         };
         // kbps × ms / 8 = 字节
-        let bytes = budget_kbps * (rtt + QUEUE_ALLOWANCE_MS) / 8.0;
+        let bytes = budget_kbps * (rtt + allowance) / 8.0;
         (bytes as usize).clamp(MIN_WINDOW_BYTES, MAX_INFLIGHT_BYTES)
     }
 
@@ -554,6 +606,26 @@ impl FlowState {
                     <= self.window_bytes().max(floor.min(MAX_INFLIGHT_BYTES)))
     }
 
+    /// 编码后已知真实字节数时的防自锁判定：
+    /// * 含 `2 * avg_frame_bytes` 下限保护，对齐编码前 `wait_window` 契约；
+    /// * 单帧体积突发大于整个窗口时，只要前序在途余额已足够薄（`<= min(avg, eff_window/2)`）即直接放行。
+    pub fn can_send_encoded(&self, bytes: usize, fps: u8) -> bool {
+        if self.pending.is_empty() {
+            return true;
+        }
+        if self.pending.len() >= MAX_WINDOW as usize {
+            return false;
+        }
+        let avg = self.frame_bytes(fps);
+        let eff_window = self.window_bytes().max((2 * avg).min(MAX_INFLIGHT_BYTES));
+        if bytes <= eff_window {
+            self.pending_bytes + bytes <= eff_window
+        } else {
+            self.pending_bytes <= avg.min(eff_window / 2)
+                && self.pending_bytes + bytes <= MAX_INFLIGHT_BYTES
+        }
+    }
+
     /// 在途的、第 `after` 帧之后的帧都作废（控制端等不到它们了，见模块说明的"等不到的帧"）：不再算在途
     pub fn abandon(&mut self, after: u32) {
         let before = self.pending.len();
@@ -571,12 +643,17 @@ impl FlowState {
     /// 在途的、`decoded` 之后的帧作废了，它们的流也该放弃；`false`：恢复帧已经在路上了，重复的请求；或者只能编关键帧、
     /// 等不到的帧还会重传、这是第一次报告（见 [`crate::refs`]）
     pub fn lost(&mut self, decoded: u32, now: Instant) -> bool {
+        self.lost_with_hint(decoded, false, now)
+    }
+
+    /// 带无重传提示的丢帧处理（`immediate == true` 时在无可用 LTR 槽位下直接旁路 `KeyframeGate`）。
+    pub fn lost_with_hint(&mut self, decoded: u32, immediate: bool, now: Instant) -> bool {
         let srtt = if self.srtt_ms > 0.0 {
             self.srtt_ms
         } else {
             DEFAULT_RTT_MS
         };
-        if !self.refs.lost(decoded, srtt, now) {
+        if !self.refs.lost_with_hint(decoded, srtt, immediate, now) {
             return false;
         }
         self.abandon(decoded);
@@ -596,6 +673,9 @@ impl FlowState {
         self.acked = self.sent;
         self.stalled_since = None;
         self.pruned_need_key = false;
+        self.last_owd_ms = None;
+        self.owd_jitter_ms = 0.0;
+        self.last_standing_ms = 0.0;
     }
 
     /// 画面换了一条路（见模块说明的"换路"）。`lost`：旧路断了，在途的帧不会确认了
@@ -603,6 +683,9 @@ impl FlowState {
         self.min_rtt = WindowMin::default();
         self.min_owd = WindowMin::default();
         self.samples.clear();
+        self.last_owd_ms = None;
+        self.owd_jitter_ms = 0.0;
+        self.last_standing_ms = 0.0;
         // 还在旧路上的帧确认回来时不算时延样本（旧路快的话，新路会被当成一直在排队）
         self.old_path = Some(self.sent);
         self.last_report = None;
@@ -643,6 +726,10 @@ struct Signals {
     srtt: f64,
     /// 在途字节挡住过要发的帧
     blocked: bool,
+    /// 连续自适应低排队阈值（毫秒）
+    queue_low: f64,
+    /// 连续自适应高排队拥塞阈值（毫秒）
+    queue_high: f64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -716,7 +803,7 @@ impl Rate {
         let held = self.hold.is_some_and(|t| now < t);
         // 降了之后多久再看：一个往返加上排着的队
         let wait = Duration::from_secs_f64(((s.srtt + s.standing) / 1000.0).clamp(0.1, 1.0));
-        if s.standing > QUEUE_HIGH_MS || (s.blocked && s.standing > QUEUE_LOW_MS) {
+        if s.standing > s.queue_high || (s.blocked && s.standing > s.queue_low) {
             self.raised = None;
             if held {
                 return Verdict::Keep;
@@ -747,7 +834,7 @@ impl Rate {
             let times = self.episode.map_or(0, |(t, _)| t);
             self.episode = Some((times + 1, s.standing));
             self.hold = Some(now + wait);
-        } else if s.standing < QUEUE_LOW_MS {
+        } else if s.standing < s.queue_low {
             self.episode = None;
             if held {
                 self.raised = None;
@@ -826,9 +913,26 @@ impl Flow {
 
     /// 见 [`FlowState::lost`]
     pub fn lost(&self, decoded: u32) -> bool {
-        let abandoned = self.state.lock().unwrap().lost(decoded, Instant::now());
+        self.lost_with_hint(decoded, false)
+    }
+
+    /// 见 [`FlowState::lost_with_hint`]
+    pub fn lost_with_hint(&self, decoded: u32, immediate: bool) -> bool {
+        let abandoned = self
+            .state
+            .lock()
+            .unwrap()
+            .lost_with_hint(decoded, immediate, Instant::now());
         self.cv.notify_all();
         abandoned
+    }
+
+    pub fn standing_queue_ms(&self) -> f64 {
+        self.state.lock().unwrap().standing_queue_ms()
+    }
+
+    pub fn srtt_ms(&self) -> f64 {
+        self.state.lock().unwrap().srtt_ms
     }
 
     /// A frame assigned a sequence but cancelled before enqueueing needs no ACK.
@@ -862,6 +966,37 @@ impl Flow {
     /// 编码后知道真实大小，再等字节预算；等待期间必须保留这一帧，否则后续增量帧失去参考。
     pub fn wait_room(&self, bytes: usize, stop: &AtomicBool, timeout: Duration) -> bool {
         self.wait_until(stop, timeout, |s| s.can_send(bytes))
+    }
+    /// 编码后带帧率与帧长下限保护的发送许可等待：
+    /// 单帧切屏/IDR 突发即使大于当前窄窗口也不会无端自锁或误记 `note_blocked()` 砍码率。
+    pub fn wait_room_for_fps(
+        &self,
+        bytes: usize,
+        fps: u8,
+        stop: &AtomicBool,
+        timeout: Duration,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state.prune_expired(Instant::now());
+        if !state.can_send_encoded(bytes, fps) {
+            let avg = state.frame_bytes(fps);
+            let eff_window = state
+                .window_bytes()
+                .max((2 * avg).min(MAX_INFLIGHT_BYTES));
+            if state.pending_bytes >= eff_window / 2 {
+                state.note_blocked();
+            }
+        }
+        let (mut state, _) = self
+            .cv
+            .wait_timeout_while(state, timeout, |s| {
+                !s.can_send_encoded(bytes, fps) && !stop.load(Ordering::Acquire)
+            })
+            .unwrap();
+        if !state.can_send_encoded(bytes, fps) {
+            state.prune_expired(Instant::now());
+        }
+        !stop.load(Ordering::Acquire) && state.can_send_encoded(bytes, fps)
     }
     /// 驱逐超时僵尸帧并唤醒等待线程；返回 true 表示需要强制关键帧恢复
     pub fn prune_expired(&self) -> bool {
@@ -1119,6 +1254,8 @@ mod tests {
             used: Some(used),
             srtt: 50.0,
             blocked: false,
+            queue_low: QUEUE_LOW_MS,
+            queue_high: QUEUE_HIGH_MS,
         };
         let grows = |r: &mut Rate, at: Instant| {
             let before = r.estimate;
@@ -1176,10 +1313,11 @@ mod tests {
         f.set_target(4000, true);
         // 还没有 RTT 样本：按 100 ms 算，4000 kbps × 150 ms = 75 000 字节
         assert_eq!(f.window_bytes(), 75_000);
+        // min_rtt = 30 ms, jitter = 0 ms -> allowance = 36.0 ms -> 4000 * 66.0 / 8 = 33_000 字节
         f.min_rtt.push(30.0, Instant::now());
-        assert_eq!(f.window_bytes(), 40_000);
+        assert_eq!(f.window_bytes(), 33_000);
         assert!(f.can_send(10 * 1024 * 1024));
-        f.on_sent(1, 30_000);
+        f.on_sent(1, 23_000);
         assert!(f.can_send(10_000));
         assert!(!f.can_send(10_001));
         f.on_ack(1, None);
@@ -1438,6 +1576,8 @@ mod tests {
             used: Some(4000.0),
             srtt: 50.0,
             blocked: false,
+            queue_low: QUEUE_LOW_MS,
+            queue_high: QUEUE_HIGH_MS,
         };
         // 最小值低于门槛：不降
         r.update(now, s(QUEUE_HIGH_MS));
@@ -1456,6 +1596,8 @@ mod tests {
             used: Some(4000.0),
             srtt: 50.0,
             blocked,
+            queue_low: QUEUE_LOW_MS,
+            queue_high: QUEUE_HIGH_MS,
         };
         let mut r = Rate::new(4000);
         r.update(now, s(QUEUE_LOW_MS - 1.0, true));
@@ -1478,6 +1620,8 @@ mod tests {
             used: Some(100.0),
             srtt: 50.0,
             blocked: false,
+            queue_low: QUEUE_LOW_MS,
+            queue_high: QUEUE_HIGH_MS,
         };
         for i in 0..100 {
             r.update(t0 + Duration::from_millis(i * 100), idle);
@@ -1555,5 +1699,48 @@ mod tests {
         r.estimate = 2099.0;
         r.apply();
         assert_eq!(r.applied, 2099);
+    }
+
+    #[test]
+    fn adaptive_queue_thresholds_scale_with_rtt_and_jitter() {
+        let mut f = FlowState::default();
+        // 无样本时保持稳健默认值
+        assert_eq!(
+            f.queue_thresholds(),
+            (QUEUE_LOW_MS, QUEUE_HIGH_MS, QUEUE_ALLOWANCE_MS)
+        );
+        // 干净局域网（min_rtt = 2ms, jitter = 0）：自动收紧队列压低延迟
+        let now = Instant::now();
+        f.min_rtt.push(2.0, now);
+        let (low_lan, high_lan, allow_lan) = f.queue_thresholds();
+        assert!(high_lan <= 13.0 && allow_lan <= 28.0);
+        assert!(low_lan < high_lan);
+        // 高抖动公网（min_rtt = 50ms, jitter = 12ms）：平滑放宽保护阈值防锯齿砍码率
+        f.min_rtt.push(50.0, now + MIN_RTT_WINDOW * 2);
+        f.owd_jitter_ms = 12.0;
+        let (_, high_wan, allow_wan) = f.queue_thresholds();
+        assert!(high_wan >= 36.0 && allow_wan >= 50.0);
+    }
+
+    #[test]
+    fn wait_room_for_fps_handles_oversized_frame_without_false_congestion() {
+        let f = Flow::default();
+        {
+            let mut s = f.state.lock().unwrap();
+            s.set_target(12_000, true);
+            s.warm_start = None;
+            s.min_rtt.push(4.0, Instant::now()); // window ~ 40 KB, avg frame @ 60fps = 25 KB
+        }
+        let stop = AtomicBool::new(false);
+        // 在途只有 10 KB（< avg 25 KB 及 eff_window/2），切屏突然编出 80 KB 大 P 帧：不应被锁死也不得误记 blocked 砍码率
+        let seq1 = f.sent(10_000);
+        assert!(f.wait_room_for_fps(80_000, 60, &stop, Duration::ZERO));
+        assert!(!f.state.lock().unwrap().blocked);
+        // 若在途已超过 avg，暂时等待但也绝不能误记 blocked（当在途未达半窗）
+        let seq2 = f.sent(16_000); // pending = 26_000 > avg(25_000), eff_window = 50_000 -> wait without blocked until close
+        assert!(!f.wait_room_for_fps(80_000, 60, &stop, Duration::ZERO));
+        f.ack(seq1, None);
+        f.ack(seq2, None);
+        assert!(f.wait_room_for_fps(80_000, 60, &stop, Duration::ZERO));
     }
 }

@@ -23,7 +23,7 @@ class AudioBuffer(private val rate: Int = 48_000) {
     private var playing = false
     private var starved = false
     private var rebuffer = false
-    private var target = 60 * perMs
+    private var target = INITIAL_TARGET_MS * perMs
     private var extra = 0.0
     private var average = 0.0
     private var low = Double.POSITIVE_INFINITY
@@ -112,8 +112,8 @@ class AudioBuffer(private val rate: Int = 48_000) {
         average += (written - read - average) * 0.02
         val errorMs = (average - goal) / perMs
         val adjustment = when {
-            errorMs > 10 -> min(0.02, (errorMs - 10) / 2000)
-            errorMs < -10 -> -min(0.01, (-errorMs - 10) / 2000)
+            errorMs > 4 -> min(0.02, (errorMs - 4) / 1000)
+            errorMs < -4 -> -min(0.01, (-errorMs - 4) / 800)
             else -> 0.0
         }
         val step = if (finishBurst) 1.0 else 1 + adjustment
@@ -180,10 +180,11 @@ class AudioBuffer(private val rate: Int = 48_000) {
     }
 
     private companion object {
+        const val INITIAL_TARGET_MS = 40.0
         const val MIN_TARGET_MS = 40.0
         const val MAX_TARGET_MS = 400.0
         /**
-         * 目标延迟至少比晚到量多这么多：包到达前缓冲里本来就少半个包（10 ms 的锯齿）、变速的死区（10 ms）、
+         * 目标延迟至少比晚到量多这么多：包到达前缓冲里本来就少半个包（10 ms 的锯齿）、变速的死区（4 ms）、
          * 一个输出块，再留一点余量
          */
         const val LATE_MARGIN_MS = 30.0

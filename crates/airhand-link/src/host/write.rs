@@ -6,8 +6,8 @@
 //!
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use airhand_proto::SessionLane;
 use airhand_proto::datagram;
@@ -23,6 +23,7 @@ use tokio::time::Instant;
 use tracing::debug;
 
 use super::queue::LaneReceiver;
+use super::session::Acks;
 use crate::audio::Bundler;
 use crate::fec;
 use crate::lanes::open_lane;
@@ -39,6 +40,8 @@ pub(super) struct FecSender {
     pub sealer: Arc<Mutex<Sealer>>,
     /// 每路原始分片丢包率（`f32::to_bits()`）
     pub raw_loss: Vec<Arc<AtomicU32>>,
+    /// 共享确认/码率状态接口（读取 Flow 维护的平滑丢包、排队时延与 RTT）
+    pub acks: Arc<OnceLock<Arc<dyn Acks>>>,
 }
 
 /// 本端各条通道的写任务要的东西
@@ -79,6 +82,7 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
                     .get(stream)
                     .cloned()
                     .unwrap_or_else(|| Arc::new(AtomicU32::new(0))),
+                acks: fec.acks.clone(),
             };
             async move { write_frames(&video, rx, sealer, to).await }
         })
@@ -92,30 +96,59 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
     Ok(())
 }
 
-/// 直连上一帧画面这么久写不进去，就当它断了（这一帧改从中转发）
-const DIRECT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// 直连上一帧画面这么久写不进去，就当它断了（这一帧改从中转发）：随平滑 RTT 自适应缩短黑洞卡顿时间
+fn direct_write_timeout(srtt_ms: f64) -> Duration {
+    if srtt_ms > 0.0 && srtt_ms.is_finite() {
+        Duration::from_secs_f64((srtt_ms * 6.0 / 1000.0).clamp(0.45, 1.2))
+    } else {
+        Duration::from_millis(900)
+    }
+}
 /// 300ms 重叠期直连已发出时，中转冗余副本的开流/写入上限：中转慢时直接放弃副本，绝不阻塞主循环或杀会话
 const RELAY_MIRROR_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// 忘掉确认丢失的旧流句柄后 QUIC 仍会送完它。
 const MAX_FRAME_STREAMS: usize = 4 * crate::flow::MAX_WINDOW as usize;
 
-/// 在途的帧流（见模块说明）：按发出的先后，带着帧序号
+/// 在途的帧流（见模块说明）：按发出的先后带着帧序号，并记录已走 `VIDEO_FEC` 发出的帧序号以识别无重传丢帧
 #[derive(Default)]
-pub(crate) struct FrameStreams(Mutex<VecDeque<(u32, SendStream)>>);
+pub(crate) struct FrameStreams {
+    streams: Mutex<VecDeque<(u32, SendStream)>>,
+    last_fec_seq: AtomicU32,
+    has_fec_sent: AtomicBool,
+}
 
 impl FrameStreams {
     fn add(&self, seq: u32, s: SendStream) {
-        let mut q = self.0.lock().unwrap();
+        let mut q = self.streams.lock().unwrap();
         if q.len() == MAX_FRAME_STREAMS {
             q.pop_front();
         }
         q.push_back((seq, s));
     }
 
+    pub(crate) fn record_fec(&self, seq: u32) {
+        self.last_fec_seq.store(seq, Ordering::Relaxed);
+        self.has_fec_sent.store(true, Ordering::Release);
+    }
+
+    /// 判定控制端在 `decoded` 之后等待的那一帧（`decoded + 1`）是否属于无重传 `VIDEO_FEC` 帧。
+    pub(crate) fn is_unreliable_missing(&self, decoded: u32) -> bool {
+        if !self.has_fec_sent.load(Ordering::Acquire) {
+            return false;
+        }
+        let target = decoded.wrapping_add(1);
+        let last_fec = self.last_fec_seq.load(Ordering::Relaxed);
+        if (last_fec.wrapping_sub(target) as i32) < 0 {
+            return false;
+        }
+        let q = self.streams.lock().unwrap();
+        !q.iter().any(|(seq, _)| *seq == target)
+    }
+
     /// 控制端确认到了第 `seq` 帧（累积）：它和它之前的帧流不用管了
     pub(crate) fn acked(&self, seq: u32) {
-        let mut q = self.0.lock().unwrap();
+        let mut q = self.streams.lock().unwrap();
         while q
             .front()
             .is_some_and(|(s, _)| s.wrapping_sub(seq) as i32 <= 0)
@@ -131,12 +164,12 @@ impl FrameStreams {
 
     #[cfg(test)]
     pub(crate) fn len_for_test(&self) -> usize {
-        self.0.lock().unwrap().len()
+        self.streams.lock().unwrap().len()
     }
 
     /// 控制端等不到了：第 `after` 帧之后的帧流都放弃（reset，不再重传）。返回放弃了几条
     pub(crate) fn abandon(&self, after: u32) -> usize {
-        let mut q = self.0.lock().unwrap();
+        let mut q = self.streams.lock().unwrap();
         let before = q.len();
         q.retain_mut(|(seq, s)| {
             let keep = seq.wrapping_sub(after) as i32 <= 0;
@@ -157,6 +190,7 @@ struct Target {
     fec_enabled: bool,
     fec_sealer: Arc<Mutex<Sealer>>,
     raw_loss: Arc<AtomicU32>,
+    acks: Arc<OnceLock<Arc<dyn Acks>>>,
 }
 
 /// 直连 `VIDEO_FEC` 安全单帧上限：关键帧或超过此阈值的大帧直接走可靠 QUIC 帧流，防止顶爆数据报发送缓冲引起局部丢片死循环
@@ -165,6 +199,7 @@ const FEC_MAX_FRAME_BYTES: usize = 64 * 1024;
 /// 尝试在直连 P2P 路径上以 `datagram::VIDEO_FEC`（依赖 Quinn BBR 原生步调）发送中小 P 帧。
 /// 返回 `Ok(true)` 表示已发完；`Ok(false)` 表示不适用 FEC（关键帧、大帧、缓冲空间不足或直连不支持数据报），应回退可靠帧流；
 /// `Err` 表示直连已断。
+#[allow(clippy::too_many_arguments)]
 async fn try_write_fec(
     conn: &quinn::Connection,
     paths: &Paths,
@@ -175,14 +210,17 @@ async fn try_write_fec(
     plain_frame: &[u8],
     sealer: &Mutex<Sealer>,
     raw_loss: f64,
+    standing_queue_ms: f64,
+    srtt_ms: f64,
 ) -> Result<bool> {
     if is_key || plain_frame.len() > FEC_MAX_FRAME_BYTES {
         return Ok(false);
     }
     let relay = paths.relay();
-    // 第一性原理：仅在直连确实存在明显丢包（1.5% <= raw_loss < 8%）且未触发熔断时，才按需走中转跨路径 RS 校验；
-    // 干净直连（局域网/优质公网 < 1.5% 丢包）全走直连内联冗余与 1200B MTU，绝不无故往小水管中转狂灌 15-25% 视频码率。
+    // 第一性原理：仅在直连存在明显丢包（1.5% <= raw_loss < 8%）、未处于高排队拥塞（standing < 25ms）且未熔断时，
+    // 才按需走中转跨路径 RS 校验；拥塞型丢包或干净直连绝不往小水管中转灌冗余校验包。
     let mut cross_path = paths.cross_path_parity_enabled()
+        && standing_queue_ms < 25.0
         && raw_loss >= 0.015
         && raw_loss < 0.08
         && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
@@ -202,11 +240,8 @@ async fn try_write_fec(
         return Ok(false);
     }
     let max_shard = max_dgram - overhead;
-    let raw_ratio = fec::adaptive_parity_ratio(raw_loss);
-    let parity_ratio = if raw_loss > crate::flow::LOSS_HIGH {
-        // 丢包率已突破高阈值（可能遭遇无排队令牌桶限速或重度拥塞），封顶冗余比例防止雪崩并交由 Flow 降码率
-        raw_ratio.min(0.15)
-    } else if cross_path {
+    let raw_ratio = fec::adaptive_parity_ratio_attributed(raw_loss, standing_queue_ms, srtt_ms);
+    let parity_ratio = if cross_path {
         raw_ratio.clamp(0.15, 0.25)
     } else {
         raw_ratio
@@ -311,6 +346,7 @@ async fn write_frames(
         fec_enabled,
         fec_sealer,
         raw_loss,
+        acks,
     } = to;
     let lane = SessionLane::Video(stream);
     while let Some(frame) = rx.recv().await {
@@ -339,7 +375,12 @@ async fn write_frames(
         // 非重叠期的纯直连模式：优先走 RS-FEC 无重传数据报
         if let Some(conn) = direct.as_ref().filter(|_| !also_relay) {
             if fec_enabled {
-                let loss = f32::from_bits(raw_loss.load(Ordering::Relaxed)) as f64;
+                let ack_ref = acks.get();
+                let loss = ack_ref
+                    .and_then(|a| a.raw_loss_rate(stream))
+                    .unwrap_or_else(|| f32::from_bits(raw_loss.load(Ordering::Relaxed)) as f64);
+                let standing_ms = ack_ref.map_or(0.0, |a| a.standing_queue_ms(stream));
+                let srtt_ms = ack_ref.map_or(0.0, |a| a.srtt_ms(stream));
                 match try_write_fec(
                     conn,
                     &paths,
@@ -350,10 +391,15 @@ async fn write_frames(
                     &frame[4..],
                     &fec_sealer,
                     loss,
+                    standing_ms,
+                    srtt_ms,
                 )
                 .await
                 {
-                    Ok(true) => continue,
+                    Ok(true) => {
+                        streams.record_fec(seq);
+                        continue;
+                    }
                     Ok(false) => {}
                     Err(e) => {
                         debug!(stream, "writing VIDEO_FEC to the direct path failed: {e:#}");
@@ -365,8 +411,9 @@ async fn write_frames(
         let sealed = seal(frame, &mut sealer)?;
         let mut sent_direct = false;
         if let Some(conn) = direct {
-            // 开流、写这一帧加起来最多等这么久：直连卡住了就改从中转发，不先在开流上等好几秒
-            let deadline = Instant::now() + DIRECT_WRITE_TIMEOUT;
+            // 开流、写这一帧加起来最多等这么久：随平滑 RTT 自适应收紧直连卡死判定并切回中转
+            let srtt_ms = acks.get().map_or(0.0, |a| a.srtt_ms(stream));
+            let deadline = Instant::now() + direct_write_timeout(srtt_ms);
             let written = async {
                 let mut s = tokio::time::timeout_at(deadline, open_lane(&conn, session_id, lane))
                     .await
@@ -440,6 +487,8 @@ async fn write_frame(s: &mut SendStream, sealed: Bytes, deadline: Instant) -> Re
 
 /// 声音的数据报：发送缓冲排满了最多等这么久，等不到这一包就丢了
 const AUDIO_WAIT: Duration = Duration::from_millis(40);
+/// 双路并发镜像发送时单路最大等待上限，绝不让拥塞路拖慢健康路
+const AUDIO_WAIT_DUAL: Duration = Duration::from_millis(15);
 
 /// 声音：`rx` 里排好队的声音包（`media::frame` 编好的，带长度前缀）连同之前几包的副本（[`Bundler`]）
 /// 加密后发成数据报，发在画面走的那条路上（[`Paths::media`]）。单独一包都放不进一个数据报的
@@ -457,18 +506,28 @@ async fn write_audio(
             debug!(len, "dropped an audio packet too large for a datagram");
             continue;
         };
-        // 声音带宽极小：直连通着时双路镜像发送（同一密文计数，接收端防重放窗口自动去重），
-        // 避免中转 ⇄ 直连切换或直连瞬断时出现音频爆音/断层。
+        // 声音带宽极小：直连通着时双路并发镜像发送（同一密文计数，接收端防重放窗口自动去重），
+        // 避免中转 ⇄ 直连切换或单路瞬时拥塞相互拖累，消除音频爆音/断层。
         let d = Bytes::from(sealer.seal_datagram(session_id, datagram::AUDIO, &plain)?);
         if let Some(direct) = paths.direct() {
-            if let Err(e) = send_datagram(&direct, d.clone(), AUDIO_WAIT).await {
+            let (direct_res, relay_res) = tokio::join!(
+                send_datagram(&direct, d.clone(), AUDIO_WAIT_DUAL),
+                send_datagram(paths.relay(), d, AUDIO_WAIT_DUAL),
+            );
+            if let Err(e) = direct_res {
                 debug!("dropped an audio packet on direct path: {e}");
             }
-        }
-        match send_datagram(paths.relay(), d, AUDIO_WAIT).await {
-            Ok(()) => {}
-            Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
-            Err(e) => debug!("dropped an audio packet on relay path: {e}"),
+            match relay_res {
+                Ok(()) => {}
+                Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
+                Err(e) => debug!("dropped an audio packet on relay path: {e}"),
+            }
+        } else {
+            match send_datagram(paths.relay(), d, AUDIO_WAIT).await {
+                Ok(()) => {}
+                Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
+                Err(e) => debug!("dropped an audio packet on relay path: {e}"),
+            }
         }
     }
     Ok(())
@@ -508,6 +567,7 @@ mod tests {
             fec_enabled: false,
             fec_sealer: Arc::new(Mutex::new(crate::secure::test_lane(false).0)),
             raw_loss: Arc::new(AtomicU32::new(0)),
+            acks: Arc::default(),
         }
     }
 
@@ -811,7 +871,8 @@ mod tests {
         }
         streams.acked(0);
         let left = |s: &FrameStreams| {
-            s.0.lock()
+            s.streams
+                .lock()
                 .unwrap()
                 .iter()
                 .map(|(q, _)| *q)
@@ -821,5 +882,23 @@ mod tests {
         assert_eq!(streams.abandon(1), 1);
         assert_eq!(left(&streams), [1]);
         assert_eq!(streams.abandon(1), 0);
+    }
+
+    #[tokio::test]
+    async fn fec_unreliable_missing_detection() {
+        let (client, _server) = crate::tests::quic_pair().await;
+        let streams = FrameStreams::default();
+        // 尚未使用过 FEC 前不判定为无重传丢帧
+        assert!(!streams.is_unreliable_missing(1));
+        // 第 2 帧走可靠帧流，第 3、4 帧走 VIDEO_FEC
+        streams.add(2, client.open_uni().await.unwrap());
+        streams.record_fec(3);
+        streams.record_fec(4);
+        // 缺少第 2 帧（可靠帧流在途）-> 不旁路 KeyframeGate
+        assert!(!streams.is_unreliable_missing(1));
+        // 缺少第 3 帧（确系 FEC 数据报无重传通道）-> 旁路 KeyframeGate 秒恢复
+        assert!(streams.is_unreliable_missing(2));
+        // decoded == 4 时第 5 帧尚未发出，不误判
+        assert!(!streams.is_unreliable_missing(4));
     }
 }
