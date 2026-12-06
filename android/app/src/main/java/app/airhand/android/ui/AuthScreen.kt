@@ -1,20 +1,24 @@
 package app.airhand.android.ui
 
-import android.app.Activity
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Base64
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,18 +34,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -50,9 +63,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,23 +80,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
-import app.airhand.android.core.AirhandInvite
-import app.airhand.android.core.QrInvite
 import app.airhand.android.data.AccountManager
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.resolveDarkTheme
@@ -98,16 +115,12 @@ import kotlin.math.roundToInt
 private enum class AndroidAuthTab { SMS, PASSWORD, RESET }
 
 /**
- * 私有版 Android 强制受邀用户登录门禁界面：
- * 支持手机号验证码登录/注册（可同步设密码）、密码登录、短信重置密码，
- * 也支持先扫描电脑端登录二维码再完成登录并自动弹出授权确认。
+ * Android 受邀用户登录门禁界面：
+ * 支持手机号验证码登录/注册（可同步设密码）、密码登录与短信重置密码；未登录前不展示任何扫码入口。
  */
 @Composable
 fun AuthScreen(
-    pendingAuthQrId: String?,
-    onPendingAuthQrScanned: (String) -> Unit,
     onAuthenticated: () -> Unit,
-    showQrScanButton: Boolean = true,
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
@@ -123,6 +136,8 @@ fun AuthScreen(
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var alsoSetPassword by remember { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
 
     var cooldown by remember { mutableIntStateOf(0) }
     var sendingSms by remember { mutableStateOf(false) }
@@ -141,17 +156,10 @@ fun AuthScreen(
         }
     }
 
-    val qrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
-        val inv = QrInvite.parse(raw)
-        if (inv is AirhandInvite.AuthQr) {
-            onPendingAuthQrScanned(inv.qrId)
-            infoMsg = ctx.getString(R.string.auth_qr_pending_after_login)
-            error = null
-        } else {
-            error = ctx.getString(R.string.auth_qr_scan_login_first)
-        }
+    fun switchTab(next: AndroidAuthTab) {
+        tab = next
+        error = null
+        infoMsg = null
     }
 
     fun sendSmsCode() {
@@ -256,19 +264,52 @@ fun AuthScreen(
         }
     }
 
-    Surface(
+    val fieldShape = RoundedCornerShape(14.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color(0xFFFAFBFD),
+        unfocusedContainerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color(0xFFF6F8FC),
+        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f),
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+    )
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        color = MaterialTheme.colorScheme.background,
+            .background(MaterialTheme.colorScheme.background)
+            .drawBehind {
+                // 顶部柔和极光氛围光晕（深/浅色双主题与任意屏幕尺寸自适应）
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Brand.c2.copy(alpha = if (isDark) 0.24f else 0.14f),
+                            Brand.c1.copy(alpha = if (isDark) 0.13f else 0.07f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.08f),
+                        radius = size.minDimension * 0.85f,
+                    ),
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Brand.c3.copy(alpha = if (isDark) 0.15f else 0.10f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.86f, size.height * 0.14f),
+                        radius = size.minDimension * 0.65f,
+                    ),
+                )
+            },
     ) {
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 24.dp),
+                .padding(horizontal = 20.dp, vertical = 28.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -276,22 +317,63 @@ fun AuthScreen(
                     .widthIn(max = 420.dp)
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Logo(52.dp)
+                // 品牌图标与主标题区
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = if (isDark) Color(0xFF151A2B) else Color.White,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDark) Brand.accent.copy(alpha = 0.34f) else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    shadowElevation = if (isDark) 0.dp else 10.dp,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        Brand.c1.copy(alpha = if (isDark) 0.22f else 0.10f),
+                                        Brand.c2.copy(alpha = if (isDark) 0.16f else 0.08f),
+                                        Brand.c3.copy(alpha = if (isDark) 0.14f else 0.08f),
+                                    ),
+                                ),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Logo(44.dp)
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
                 Text(
                     stringResource(R.string.auth_title),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
                 )
+
+                Spacer(Modifier.height(6.dp))
+
                 Text(
                     stringResource(R.string.auth_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 10.dp),
                 )
+
+                Spacer(Modifier.height(12.dp))
+
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.09f),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.20f),
+                    ),
                 ) {
                     Row(
                         Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -312,206 +394,433 @@ fun AuthScreen(
                     }
                 }
 
-                if (!pendingAuthQrId.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = goodColor.copy(alpha = 0.12f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            stringResource(R.string.auth_qr_pending_after_login),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = goodColor,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
+                Spacer(Modifier.height(22.dp))
 
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val items = listOf(
-                        AndroidAuthTab.SMS to R.string.auth_tab_sms,
-                        AndroidAuthTab.PASSWORD to R.string.auth_tab_password,
-                        AndroidAuthTab.RESET to R.string.auth_tab_reset,
-                    )
-                    items.forEachIndexed { idx, (tVal, resId) ->
-                        SegmentedButton(
-                            selected = tab == tVal,
-                            onClick = {
-                                tab = tVal
-                                error = null
-                                infoMsg = null
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = items.size),
-                        ) {
-                            Text(stringResource(resId), maxLines = 1)
-                        }
-                    }
-                }
-
-                if (!error.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            error!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
-                if (!infoMsg.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = goodColor.copy(alpha = 0.14f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            infoMsg!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = goodColor,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it; error = null },
-                    label = { Text(stringResource(R.string.auth_phone)) },
-                    placeholder = { Text(stringResource(R.string.auth_phone_placeholder)) },
-                    singleLine = true,
-                    enabled = !submitting,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                // 主登录卡片
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDark) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+                    ),
+                    shadowElevation = if (isDark) 0.dp else 8.dp,
                     modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (tab == AndroidAuthTab.SMS || tab == AndroidAuthTab.RESET) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
+                        if (tab == AndroidAuthTab.RESET) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                TextButton(
+                                    onClick = { switchTab(AndroidAuthTab.PASSWORD) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.ArrowBack,
+                                        null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        stringResource(R.string.auth_back_password),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                                Text(
+                                    stringResource(R.string.auth_tab_reset),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        } else {
+                            // 双栏精致胶囊切换器（避免三栏挤压文字）
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    val tabs = listOf(
+                                        AndroidAuthTab.SMS to R.string.auth_tab_sms,
+                                        AndroidAuthTab.PASSWORD to R.string.auth_tab_password,
+                                    )
+                                    tabs.forEach { (tVal, resId) ->
+                                        val selected = tab == tVal
+                                        Surface(
+                                            shape = RoundedCornerShape(11.dp),
+                                            color = if (selected) {
+                                                if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            border = if (selected) {
+                                                BorderStroke(
+                                                    1.dp,
+                                                    if (isDark) Brand.accent.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.06f),
+                                                )
+                                            } else null,
+                                            shadowElevation = if (selected && !isDark) 2.dp else 0.dp,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(40.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .clickable { switchTab(tVal) },
+                                        ) {
+                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    stringResource(resId),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) {
+                                                        if (isDark) Color.White else MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = !error.isNullOrBlank(),
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ErrorOutline,
+                                        null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                    Text(
+                                        error.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = !infoMsg.isNullOrBlank(),
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = goodColor.copy(alpha = if (isDark) 0.16f else 0.10f),
+                                border = BorderStroke(1.dp, goodColor.copy(alpha = 0.32f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.CheckCircle,
+                                        null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = goodColor,
+                                    )
+                                    Text(
+                                        infoMsg.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = goodColor,
+                                    )
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
-                            value = smsCode,
-                            onValueChange = { smsCode = it.filter(Char::isDigit).take(8); error = null },
-                            label = { Text(stringResource(R.string.auth_sms_code)) },
+                            value = phone,
+                            onValueChange = { phone = it; error = null },
+                            label = { Text(stringResource(R.string.auth_phone)) },
+                            placeholder = { Text(stringResource(R.string.auth_phone_placeholder)) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.Smartphone,
+                                    null,
+                                    modifier = Modifier.size(19.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
                             singleLine = true,
                             enabled = !submitting,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
+                            shape = fieldShape,
+                            colors = fieldColors,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        FilledTonalButton(
-                            onClick = { sendSmsCode() },
-                            enabled = !sendingSms && cooldown <= 0 && phone.isNotBlank() && !submitting,
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(
-                                when {
-                                    cooldown > 0 -> stringResource(R.string.auth_resend_after, cooldown)
-                                    sendingSms -> stringResource(R.string.auth_sending)
-                                    else -> stringResource(R.string.auth_send_code)
+
+                        if (tab == AndroidAuthTab.SMS || tab == AndroidAuthTab.RESET) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = smsCode,
+                                    onValueChange = { smsCode = it.filter(Char::isDigit).take(8); error = null },
+                                    label = { Text(stringResource(R.string.auth_sms_code)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Pin,
+                                            null,
+                                            modifier = Modifier.size(19.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    singleLine = true,
+                                    enabled = !submitting,
+                                    shape = fieldShape,
+                                    colors = fieldColors,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FilledTonalButton(
+                                    onClick = { sendSmsCode() },
+                                    enabled = !sendingSms && cooldown <= 0 && phone.isNotBlank() && !submitting,
+                                    shape = fieldShape,
+                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                    modifier = Modifier
+                                        .padding(top = 6.dp)
+                                        .height(54.dp),
+                                ) {
+                                    Text(
+                                        when {
+                                            cooldown > 0 -> stringResource(R.string.auth_resend_after, cooldown)
+                                            sendingSms -> stringResource(R.string.auth_sending)
+                                            else -> stringResource(R.string.auth_send_code)
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (tab == AndroidAuthTab.SMS) {
+                            Surface(
+                                shape = fieldShape,
+                                color = if (alsoSetPassword) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
                                 },
-                                maxLines = 1,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (alsoSetPassword) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(fieldShape)
+                                    .clickable(enabled = !submitting) { alsoSetPassword = !alsoSetPassword },
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = alsoSetPassword,
+                                        onCheckedChange = { alsoSetPassword = it },
+                                        enabled = !submitting,
+                                    )
+                                    Text(
+                                        stringResource(R.string.auth_also_set_password),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (tab == AndroidAuthTab.PASSWORD || tab == AndroidAuthTab.RESET || (tab == AndroidAuthTab.SMS && alsoSetPassword)) {
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = { password = it; error = null },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            if (tab == AndroidAuthTab.PASSWORD) R.string.auth_password else R.string.auth_new_password,
+                                        ),
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.Lock,
+                                        null,
+                                        modifier = Modifier.size(19.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(
+                                            if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                            null,
+                                            modifier = Modifier.size(19.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                                supportingText = if (tab != AndroidAuthTab.PASSWORD) {
+                                    { Text(stringResource(R.string.auth_password_rule_hint)) }
+                                } else null,
+                                singleLine = true,
+                                enabled = !submitting,
+                                shape = fieldShape,
+                                colors = fieldColors,
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+
+                        if (tab == AndroidAuthTab.RESET || (tab == AndroidAuthTab.SMS && alsoSetPassword)) {
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it; error = null },
+                                label = { Text(stringResource(R.string.auth_confirm_password)) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.Lock,
+                                        null,
+                                        modifier = Modifier.size(19.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                                        Icon(
+                                            if (showConfirmPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                            null,
+                                            modifier = Modifier.size(19.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                enabled = !submitting,
+                                shape = fieldShape,
+                                colors = fieldColors,
+                                visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        if (tab == AndroidAuthTab.PASSWORD) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                TextButton(
+                                    onClick = { switchTab(AndroidAuthTab.RESET) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        stringResource(R.string.auth_forgot_password),
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(2.dp))
+
+                        // 品牌渐变主操作按钮
+                        val ctaShape = RoundedCornerShape(15.dp)
+                        Button(
+                            onClick = { submit() },
+                            enabled = !submitting,
+                            shape = ctaShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = Color.White,
+                            ),
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        if (!submitting) Brand.gradient
+                                        else SolidColor(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    if (submitting) {
+                                        CircularProgressIndicator(
+                                            Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                    }
+                                    Text(
+                                        stringResource(
+                                            when (tab) {
+                                                AndroidAuthTab.SMS -> R.string.auth_sms_submit
+                                                AndroidAuthTab.PASSWORD -> R.string.auth_login_btn
+                                                AndroidAuthTab.RESET -> R.string.auth_reset_submit
+                                            },
+                                        ),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (!submitting) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 if (tab == AndroidAuthTab.SMS) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = alsoSetPassword,
-                            onCheckedChange = { alsoSetPassword = it },
-                            enabled = !submitting,
-                        )
-                        Text(
-                            stringResource(R.string.auth_also_set_password),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-
-                if (tab == AndroidAuthTab.PASSWORD || tab == AndroidAuthTab.RESET || (tab == AndroidAuthTab.SMS && alsoSetPassword)) {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it; error = null },
-                        label = {
-                            Text(
-                                stringResource(
-                                    if (tab == AndroidAuthTab.PASSWORD) R.string.auth_password else R.string.auth_new_password,
-                                ),
-                            )
-                        },
-                        supportingText = if (tab != AndroidAuthTab.PASSWORD) {
-                            { Text(stringResource(R.string.auth_password_rule_hint)) }
-                        } else null,
-                        singleLine = true,
-                        enabled = !submitting,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                if (tab == AndroidAuthTab.RESET || (tab == AndroidAuthTab.SMS && alsoSetPassword)) {
-                    OutlinedTextField(
-                        value = confirmPassword,
-                        onValueChange = { confirmPassword = it; error = null },
-                        label = { Text(stringResource(R.string.auth_confirm_password)) },
-                        singleLine = true,
-                        enabled = !submitting,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                Button(
-                    onClick = { submit() },
-                    enabled = !submitting,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    if (submitting) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(
-                        stringResource(
-                            when (tab) {
-                                AndroidAuthTab.SMS -> R.string.auth_sms_submit
-                                AndroidAuthTab.PASSWORD -> R.string.auth_login_btn
-                                AndroidAuthTab.RESET -> R.string.auth_reset_submit
-                            },
-                        ),
-                    )
-                }
-
-                if (tab == AndroidAuthTab.SMS) {
+                    Spacer(Modifier.height(14.dp))
                     Text(
                         stringResource(R.string.auth_auto_register_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp),
                     )
-                }
-
-                if (showQrScanButton) {
-                    OutlinedButton(
-                        onClick = { qrLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(17.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.auth_scan_pc_qr))
-                    }
                 }
             }
         }
@@ -895,13 +1204,25 @@ fun SliderCaptchaDialog(
 
     AlertDialog(
         onDismissRequest = { if (status != "verifying" && status != "passed") onDismiss() },
+        shape = RoundedCornerShape(22.dp),
         title = {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(stringResource(R.string.auth_captcha_title), style = MaterialTheme.typography.titleMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.VerifiedUser,
+                        null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(stringResource(R.string.auth_captcha_title), style = MaterialTheme.typography.titleMedium)
+                }
                 IconButton(
                     enabled = status == "ready" || status == "error" || status == "failed",
                     onClick = { reloadSeq += 1 },

@@ -105,8 +105,6 @@ class MainActivity : ComponentActivity() {
             AirhandTheme(dark = resolveDarkTheme(settings.themeMode)) {
                 if (account.enabled && !account.loggedIn) {
                     AuthScreen(
-                        pendingAuthQrId = pendingAuthQr.value,
-                        onPendingAuthQrScanned = { pendingAuthQr.value = it },
                         onAuthenticated = {},
                     )
                 } else {
@@ -131,10 +129,6 @@ class MainActivity : ComponentActivity() {
     private fun handleInviteIntent(intent: Intent) {
         val raw = intent.dataString ?: return
         val inv = QrInvite.parse(raw) ?: return
-        if (inv is AirhandInvite.AuthQr) {
-            pendingAuthQr.value = inv.qrId
-            return
-        }
         if (!AirhandApp.instance.account.isAuthenticatedLocal()) {
             Toast.makeText(this, R.string.auth_login_required_toast, Toast.LENGTH_SHORT).show()
             return

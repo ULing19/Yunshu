@@ -110,10 +110,7 @@ class TvActivity : ComponentActivity() {
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
                     if (account.enabled && !account.loggedIn) {
                         AuthScreen(
-                            pendingAuthQrId = null,
-                            onPendingAuthQrScanned = {},
                             onAuthenticated = {},
-                            showQrScanButton = false,
                         )
                     } else if (settings) {
                         TvSettings(onBack = { settings = false })

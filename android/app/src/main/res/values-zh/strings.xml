@@ -977,6 +977,8 @@
     <string name="auth_tab_sms">验证码登录/注册</string>
     <string name="auth_tab_password">密码登录</string>
     <string name="auth_tab_reset">重置密码</string>
+    <string name="auth_forgot_password">忘记密码？短信重置</string>
+    <string name="auth_back_password">返回密码登录</string>
     <string name="auth_phone">手机号</string>
     <string name="auth_phone_placeholder">请输入受邀 11 位大陆手机号</string>
     <string name="auth_sms_code">短信验证码</string>
