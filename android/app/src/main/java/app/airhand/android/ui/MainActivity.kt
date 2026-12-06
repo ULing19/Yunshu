@@ -146,6 +146,9 @@ fun applyAirhandInvite(
     val app = AirhandApp.instance
     return when (invite) {
         is AirhandInvite.Server -> {
+            if (app.airhand.android.BuildConfig.LOCK_SERVERS) {
+                return context.getString(R.string.qr_invalid)
+            }
             app.updateSettings {
                 it.copy(server = invite.addr, fingerprint = invite.fp, trustedServer = "", trustedFp = "")
             }
@@ -153,7 +156,7 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.Device -> {
-            if (!invite.server.isNullOrBlank() && invite.server != app.settings.value.server) {
+            if (!app.airhand.android.BuildConfig.LOCK_SERVERS && !invite.server.isNullOrBlank() && invite.server != app.settings.value.server) {
                 app.updateSettings {
                     it.copy(
                         server = invite.server,
@@ -180,6 +183,9 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.ScanDropServer -> {
+            if (app.airhand.android.BuildConfig.LOCK_SERVERS) {
+                return context.getString(R.string.qr_invalid)
+            }
             app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = invite.url) }
             onMessage(context.getString(R.string.qr_scandrop_imported))
             onSwitchTab(MainActivity.TAB_TRANSFER)

@@ -63,20 +63,22 @@ object ShareConfig {
         data class Err(val message: String) : Result
     }
 
-    /** 仅从白名单字段构造导出文本，绝不触碰任何私密字段 */
+    /** 仅从白名单字段构造导出文本，绝不触碰任何私密字段（私有锁定版本不导出服务器地址） */
     fun exportFrom(s: Settings): String {
         val root = JSONObject().put("v", VERSION)
-        val normAddr = normalizeAddr(s.server)
-        val normFp = normalizeFp(s.fingerprint) ?: ""
-        if (normAddr != null) {
-            val arr = JSONArray().put(
-                JSONObject()
-                    .put("name", normAddr)
-                    .put("addr", normAddr)
-                    .put("fp", normFp),
-            )
-            root.put("servers", arr)
-            root.put("activeServer", normAddr)
+        if (!app.airhand.android.BuildConfig.LOCK_SERVERS) {
+            val normAddr = normalizeAddr(s.server)
+            val normFp = normalizeFp(s.fingerprint) ?: ""
+            if (normAddr != null) {
+                val arr = JSONArray().put(
+                    JSONObject()
+                        .put("name", normAddr)
+                        .put("addr", normAddr)
+                        .put("fp", normFp),
+                )
+                root.put("servers", arr)
+                root.put("activeServer", normAddr)
+            }
         }
         val prefs = JSONObject()
             .put("preset", s.preset)
@@ -179,17 +181,19 @@ object ShareConfig {
     /** 将已校验的白名单载荷安全合并到本地 Settings（绝不覆盖 identity、WebDAV、deviceName 等私密字段） */
     fun applyTo(current: Settings, payload: Payload): Settings {
         var next = current
-        val chosen = payload.activeServer?.let { a -> payload.servers.firstOrNull { it.addr == a } }
-            ?: payload.servers.firstOrNull()
-        if (chosen != null) {
-            val serverChanged = chosen.addr != current.server.trim()
-            next = next.copy(
-                server = chosen.addr,
-                fingerprint = chosen.fp,
-                // 换了服务器或配置了固定指纹时清除旧的 TOFU 记录
-                trustedServer = if (serverChanged || chosen.fp.isNotEmpty()) "" else current.trustedServer,
-                trustedFp = if (serverChanged || chosen.fp.isNotEmpty()) "" else current.trustedFp,
-            )
+        if (!app.airhand.android.BuildConfig.LOCK_SERVERS) {
+            val chosen = payload.activeServer?.let { a -> payload.servers.firstOrNull { it.addr == a } }
+                ?: payload.servers.firstOrNull()
+            if (chosen != null) {
+                val serverChanged = chosen.addr != current.server.trim()
+                next = next.copy(
+                    server = chosen.addr,
+                    fingerprint = chosen.fp,
+                    // 换了服务器或配置了固定指纹时清除旧的 TOFU 记录
+                    trustedServer = if (serverChanged || chosen.fp.isNotEmpty()) "" else current.trustedServer,
+                    trustedFp = if (serverChanged || chosen.fp.isNotEmpty()) "" else current.trustedFp,
+                )
+            }
         }
         val p = payload.prefs
         if (p != null) {

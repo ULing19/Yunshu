@@ -82,6 +82,9 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       OPT_SERVER: ${{ vars.AIRHAND_SERVER }}
       OPT_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+      OPT_SCANDROP_URL: ${{ vars.AIRHAND_SCANDROP_URL }}
+      OPT_LOCK_SERVERS: ${{ vars.AIRHAND_LOCK_SERVERS }}
+      OPT_UPDATE_TOKEN: ${{ secrets.AIRHAND_UPDATE_TOKEN }}
     steps:
       - uses: actions/checkout@v6
 
@@ -92,6 +95,15 @@ jobs:
           fi
           if [ -n "$OPT_SERVER_FP" ]; then
             echo "AIRHAND_SERVER_FP=$OPT_SERVER_FP" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_SCANDROP_URL" ]; then
+            echo "AIRHAND_SCANDROP_URL=$OPT_SCANDROP_URL" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_LOCK_SERVERS" ]; then
+            echo "AIRHAND_LOCK_SERVERS=$OPT_LOCK_SERVERS" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_UPDATE_TOKEN" ]; then
+            echo "AIRHAND_UPDATE_TOKEN=$OPT_UPDATE_TOKEN" >> "$GITHUB_ENV"
           fi
 
       - uses: actions/setup-node@v6
@@ -144,6 +156,9 @@ jobs:
       AIRHAND_ABIS: ${{ inputs.android_abis }}
       OPT_SERVER: ${{ vars.AIRHAND_SERVER }}
       OPT_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+      OPT_SCANDROP_URL: ${{ vars.AIRHAND_SCANDROP_URL }}
+      OPT_LOCK_SERVERS: ${{ vars.AIRHAND_LOCK_SERVERS }}
+      OPT_UPDATE_TOKEN: ${{ secrets.AIRHAND_UPDATE_TOKEN }}
     steps:
       - uses: actions/checkout@v6
 
@@ -154,6 +169,15 @@ jobs:
           fi
           if [ -n "$OPT_SERVER_FP" ]; then
             echo "AIRHAND_SERVER_FP=$OPT_SERVER_FP" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_SCANDROP_URL" ]; then
+            echo "AIRHAND_SCANDROP_URL=$OPT_SCANDROP_URL" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_LOCK_SERVERS" ]; then
+            echo "AIRHAND_LOCK_SERVERS=$OPT_LOCK_SERVERS" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_UPDATE_TOKEN" ]; then
+            echo "AIRHAND_UPDATE_TOKEN=$OPT_UPDATE_TOKEN" >> "$GITHUB_ENV"
           fi
 
       - uses: actions/setup-java@v6

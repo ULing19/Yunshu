@@ -27,8 +27,20 @@ use crate::status::StatusHub;
 
 pub use install::{Target, open_url};
 
-/// 默认更新源（本项目的独立仓库）
-pub const DEFAULT_REPO: &str = "learning-kai/airhand";
+/// 默认更新源（本项目的独立仓库，或私有定制版仓库）
+pub const DEFAULT_REPO: &str = airhand_link::edition::EDITION_UPDATE_REPO;
+
+/// 可选：私有 GitHub 仓库检查与下载 Release 资产所需的只读 Token（公开版为空）
+pub const UPDATE_TOKEN: Option<&str> = match option_env!("AIRHAND_UPDATE_TOKEN") {
+    Some(t) if !t.is_empty() => Some(t),
+    _ => {
+        if airhand_link::edition::EDITION_UPDATE_TOKEN.is_empty() {
+            None
+        } else {
+            Some(airhand_link::edition::EDITION_UPDATE_TOKEN)
+        }
+    }
+};
 
 /// 更新源：GitHub 仓库 `owner/repo`，构建时可用环境变量 `AIRHAND_UPDATE_REPO` 覆盖；
 /// 未设置时默认使用 [`DEFAULT_REPO`]（`learning-kai/airhand`），显式设为空字符串时禁用自动更新。
@@ -247,6 +259,8 @@ pub struct GhRelease {
 #[derive(Debug, Deserialize)]
 pub struct GhAsset {
     pub name: String,
+    #[serde(default)]
+    pub url: String,
     pub browser_download_url: String,
     #[serde(default)]
     pub size: u64,
@@ -276,6 +290,8 @@ pub fn pick(
     suffix: &str,
 ) -> Option<Release> {
     let download = format!("https://github.com/{repo}/releases/download/");
+    let api_assets = format!("https://api.github.com/repos/{repo}/releases/assets/");
+    let use_api_asset = UPDATE_TOKEN.is_some();
     let page = format!("https://github.com/{repo}/releases/");
     releases
         .into_iter()
@@ -291,13 +307,24 @@ pub fn pick(
             if !a.browser_download_url.starts_with(&download) {
                 return None;
             }
+            let asset_url = if use_api_asset && a.url.starts_with(&api_assets) {
+                a.url.clone()
+            } else {
+                a.browser_download_url.clone()
+            };
             let sums = r
                 .assets
                 .iter()
                 .find(|a| {
                     a.name == "SHA256SUMS.txt" && a.browser_download_url.starts_with(&download)
                 })
-                .map(|a| a.browser_download_url.clone());
+                .map(|a| {
+                    if use_api_asset && a.url.starts_with(&api_assets) {
+                        a.url.clone()
+                    } else {
+                        a.browser_download_url.clone()
+                    }
+                });
             let release = Release {
                 version: v.to_string(),
                 prerelease: pre,
@@ -308,7 +335,7 @@ pub fn pick(
                 },
                 asset: Asset {
                     name,
-                    url: a.browser_download_url.clone(),
+                    url: asset_url,
                     size: a.size,
                     sha256: a.digest.as_deref().and_then(parse_digest),
                     sums,
@@ -642,6 +669,7 @@ mod tests {
         let v = tag.trim_start_matches('v');
         let mut assets = vec![GhAsset {
             name: "SHA256SUMS.txt".into(),
+            url: String::new(),
             browser_download_url: format!(
                 "https://github.com/{REPO}/releases/download/{tag}/SHA256SUMS.txt"
             ),
@@ -651,6 +679,7 @@ mod tests {
         if with_asset {
             assets.push(GhAsset {
                 name: format!("Airhand_{v}_{SUFFIX}"),
+                url: String::new(),
                 browser_download_url: format!(
                     "https://github.com/{REPO}/releases/download/{tag}/Airhand_{v}_{SUFFIX}"
                 ),

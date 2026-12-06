@@ -24,14 +24,38 @@ val appVersionCode: Int = run {
     major.toInt() * 1_000_000 + minor.toInt() * 10_000 + patch.toInt() * 100 + suffix
 }
 
-/** 构建参数：先找 Gradle 属性（-Pairhand.server=...），再找环境变量（AIRHAND_SERVER） */
-fun setting(prop: String, env: String): String? =
+val editionProps = java.util.Properties().apply {
+    val f = rootProject.file("edition.properties")
+    if (f.isFile) {
+        f.inputStream().use { load(it) }
+    }
+}
+
+/** 构建参数：先找 Gradle 属性（-Pairhand.server=...），再找环境变量（AIRHAND_SERVER），最后读 edition.properties */
+fun setting(prop: String, env: String, editionKey: String? = null): String? =
     (findProperty(prop) as String?)?.takeIf { it.isNotBlank() }
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+        ?: editionKey?.let { editionProps.getProperty(it)?.trim()?.takeIf { v -> v.isNotEmpty() } }
 
-// 中转服务器地址和证书指纹的默认值编译进程序（和桌面版一样），装好之后可以在"设置"里改
-val defaultServer = setting("airhand.server", "AIRHAND_SERVER") ?: ""
-val defaultFingerprint = setting("airhand.serverFp", "AIRHAND_SERVER_FP") ?: ""
+fun boolSetting(prop: String, env: String, editionKey: String? = null, default: Boolean = false): Boolean {
+    val raw = setting(prop, env, editionKey)?.trim()?.lowercase() ?: return default
+    return when (raw) {
+        "1", "true", "yes", "on" -> true
+        "0", "false", "no", "off" -> false
+        else -> default
+    }
+}
+
+// 中转服务器地址和证书指纹的默认值编译进程序（和桌面版一样），公开版装好之后可以在"设置"里改，私有定制版可锁定隐藏
+val defaultServer = setting("airhand.server", "AIRHAND_SERVER", "airhand.edition.server") ?: ""
+val defaultFingerprint = setting("airhand.serverFp", "AIRHAND_SERVER_FP", "airhand.edition.serverFp") ?: ""
+val rawScandropUrl = setting("airhand.scandropUrl", "AIRHAND_SCANDROP_URL", "airhand.edition.scandropUrl")?.trim() ?: ""
+val defaultScandropUrl = when {
+    rawScandropUrl.isEmpty() -> ""
+    rawScandropUrl.contains("://") -> rawScandropUrl
+    else -> "https://$rawScandropUrl"
+}
+val lockServers = boolSetting("airhand.lockServers", "AIRHAND_LOCK_SERVERS", "airhand.edition.lockServers", default = false)
 run {
     // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_fingerprint 相同）
     val hexDigits = "0123456789abcdef"
@@ -42,10 +66,12 @@ run {
     }
 }
 
-// 自动更新默认指向本项目的 GitHub Releases（learning-kai/airhand，见 core/Update.kt）。
+// 自动更新默认指向本项目的 GitHub Releases（learning-kai/airhand，或私有定制版仓库，见 core/Update.kt）。
 // 构建时可用 -Pairhand.updateRepo=... 或 AIRHAND_UPDATE_REPO 覆盖；设为 none/off 时禁用自动更新。
-val defaultUpdateRepo = "learning-kai/airhand"
+val defaultUpdateRepo = editionProps.getProperty("airhand.edition.updateRepo")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "learning-kai/airhand"
 val rawUpdateRepo = setting("airhand.updateRepo", "AIRHAND_UPDATE_REPO")?.trim()
+val updateToken = setting("airhand.updateToken", "AIRHAND_UPDATE_TOKEN", "airhand.edition.updateToken")?.trim() ?: ""
 val updateRepo = when {
     rawUpdateRepo == null -> defaultUpdateRepo
     rawUpdateRepo.equals("none", ignoreCase = true) || rawUpdateRepo.equals("off", ignoreCase = true) -> ""
@@ -75,7 +101,10 @@ android {
         versionName = appVersion
         buildConfigField("String", "DEFAULT_SERVER", "\"${defaultServer.replace("\"", "")}\"")
         buildConfigField("String", "DEFAULT_SERVER_FP", "\"${defaultFingerprint.trim()}\"")
+        buildConfigField("String", "DEFAULT_SCANDROP_URL", "\"${defaultScandropUrl.replace("\"", "")}\"")
+        buildConfigField("boolean", "LOCK_SERVERS", lockServers.toString())
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+        buildConfigField("String", "UPDATE_TOKEN", "\"${updateToken.replace("\"", "")}\"")
         ndk { abiFilters += rustAbis }
     }
 

@@ -243,6 +243,9 @@ class ScanDropClient(private val app: AirhandApp) {
     }.asCoroutineDispatcher()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
+        .proxy(java.net.Proxy.NO_PROXY)
+        .socketFactory(DirectNetwork.socketFactory)
+        .dns(DirectNetwork.dns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
@@ -271,13 +274,16 @@ class ScanDropClient(private val app: AirhandApp) {
         if (keyBytes == null || keyBytes.size != 32) {
             return app.getString(R.string.scandrop_invalid_key)
         }
-        val baseUrl = runCatching { ScanDropCrypto.normalizeBaseUrl(invite.baseUrl.ifBlank { invite.url }) }.getOrNull()
-            ?: return app.getString(R.string.qr_invalid)
+        val baseUrl = if (app.airhand.android.BuildConfig.LOCK_SERVERS && app.airhand.android.BuildConfig.DEFAULT_SCANDROP_URL.isNotBlank()) {
+            runCatching { ScanDropCrypto.normalizeBaseUrl(app.airhand.android.BuildConfig.DEFAULT_SCANDROP_URL) }.getOrNull()
+        } else {
+            runCatching { ScanDropCrypto.normalizeBaseUrl(invite.baseUrl.ifBlank { invite.url }) }.getOrNull()
+        } ?: return app.getString(R.string.qr_invalid)
         val roomId = invite.roomId.trim().lowercase()
         if (roomId.isEmpty()) return app.getString(R.string.qr_invalid)
 
-        // 自动将扫描到的 ScanDrop 服务地址写入本机设置
-        if (app.settings.value.scandropUrl != baseUrl) {
+        // 自动将扫描到的 ScanDrop 服务地址写入本机设置（私有锁定版本除外）
+        if (!app.airhand.android.BuildConfig.LOCK_SERVERS && app.settings.value.scandropUrl != baseUrl) {
             app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = baseUrl) }
         }
         val keyFp = invite.keyB64.take(8)

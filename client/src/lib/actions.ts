@@ -190,11 +190,12 @@ export async function runWebDavAutoSync(initPeriodic = false): Promise<void> {
     const cfg = await dav.loadConfig();
     if (initPeriodic) void refreshWebDavPeriodicSync(cfg);
     if (!cfg.autoSync || !cfg.url.trim()) return;
+    const locked = !!store.get().app?.addressesLocked;
     const res = await dav.sync(
       {
         sourceProfile: cfg.sourceProfile || "__all__",
         syncDevices: cfg.syncDevices,
-        syncServer: cfg.syncServer,
+        syncServer: locked ? false : cfg.syncServer,
         syncSettings: cfg.syncSettings,
       },
       exportFrontendPrefs(),
@@ -252,12 +253,13 @@ export async function openHostQrModal(): Promise<boolean> {
   try {
     const info: HostShareInfo = await api.hostShareInfo();
     if (!info.code) return false;
+    const locked = !!store.get().app?.addressesLocked;
     const uri = formatDeviceInvite({
       code: info.code,
       pairing: info.pairingLocked ? null : info.pairing,
       name: info.hostname,
-      server: info.server,
-      fp: info.serverFp,
+      server: locked ? null : info.server,
+      fp: locked ? null : info.serverFp,
     });
     store.openQrModal({
       title: t("qr.hostTitle"),

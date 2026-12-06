@@ -40,10 +40,10 @@ use tracing::{error, info, warn};
 
 use crate::i18n::Lang;
 
-/// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
+/// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置（或私有版本锁定地址）时使用。
 pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
-    Some(v) => v,
-    None => "",
+    Some(v) if !v.is_empty() => v,
+    _ => airhand_link::edition::EDITION_SERVER,
 };
 
 /// 编译进程序的服务器证书 SHA-256 指纹（64 位十六进制，允许用 `:` 或空白分隔），`config.toml` 里没有设置时使用。
@@ -51,9 +51,54 @@ pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
 /// * 非空：严格校验，指纹不符直接拒绝连接（防中间人）。
 /// * 为空：第一次连上服务器时记下它的指纹（`[server_trust]`），之后只认它。
 pub const DEFAULT_SERVER_FP: &str = match option_env!("AIRHAND_SERVER_FP") {
-    Some(v) => v,
-    None => "",
+    Some(v) if !v.is_empty() => v,
+    _ => airhand_link::edition::EDITION_SERVER_FP,
 };
+
+/// 编译进程序的默认 ScanDrop 服务地址（公开版本为空，私有版本可预置默认地址）。
+pub const DEFAULT_SCANDROP_URL: &str = match option_env!("AIRHAND_SCANDROP_URL") {
+    Some(v) if !v.is_empty() => v,
+    _ => airhand_link::edition::EDITION_SCANDROP_URL,
+};
+
+/// 是否锁定并隐藏中转服务器与 ScanDrop 服务地址相关设置（公开版为 `false`，私有定制版为 `true`）。
+pub const LOCK_SERVERS: bool = match option_env!("AIRHAND_LOCK_SERVERS") {
+    Some(v) if const_is_truthy(v) => true,
+    Some(v) if const_is_falsy(v) => false,
+    _ => airhand_link::edition::EDITION_LOCK_SERVERS,
+};
+
+const fn const_is_truthy(s: &str) -> bool {
+    let b = s.as_bytes();
+    matches!(
+        b,
+        b"1" | b"true" | b"TRUE" | b"True" | b"yes" | b"YES" | b"on" | b"ON"
+    )
+}
+
+const fn const_is_falsy(s: &str) -> bool {
+    let b = s.as_bytes();
+    matches!(
+        b,
+        b"0" | b"false" | b"FALSE" | b"False" | b"no" | b"NO" | b"off" | b"OFF"
+    )
+}
+
+pub fn addresses_locked() -> bool {
+    LOCK_SERVERS
+}
+
+pub fn normalize_scandrop_url_default(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.contains("://") {
+        t.to_string()
+    } else {
+        format!("https://{t}")
+    }
+}
 
 // 指纹写错了在编译时就报错，而不是等到运行时连不上服务器（规则与 airhand_link::net::parse_fingerprint 相同）
 const _: () = assert!(
@@ -196,7 +241,7 @@ impl Default for Settings {
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
-            scandrop_url: String::new(),
+            scandrop_url: normalize_scandrop_url_default(DEFAULT_SCANDROP_URL),
             scandrop_hotkey: default_scandrop_hotkey().to_string(),
             scandrop_float_enabled: true,
             drop_temp_days: 7,
@@ -335,7 +380,10 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("check_updates").and_then(|v| v.as_bool()) {
         s.check_updates = v;
     }
-    if let Some(v) = doc.get("scandrop_url").and_then(|v| v.as_str()) {
+    if !LOCK_SERVERS
+        && let Some(v) = doc.get("scandrop_url").and_then(|v| v.as_str())
+        && (!v.trim().is_empty() || DEFAULT_SCANDROP_URL.is_empty())
+    {
         s.scandrop_url = v.trim().to_string();
     }
     if let Some(v) = doc.get("scandrop_hotkey").and_then(|v| v.as_str())
@@ -363,6 +411,16 @@ fn parse(text: &str) -> Result<Settings> {
         if let (Some(code), Some(secret)) = (code, secret) {
             s.saved_code = Some((code, secret.to_string()));
         }
+    }
+
+    if LOCK_SERVERS {
+        let def = Settings::default();
+        s.servers = def.servers;
+        s.active_server = def.active_server;
+        s.server = def.server;
+        s.server_fp = def.server_fp;
+        s.scandrop_url = def.scandrop_url;
+        return Ok(s);
     }
 
     // 解析 [[servers]] 多服务器列表与 active_server；若无 [[servers]] 则从旧的 server / server_fp 无损迁移
@@ -558,27 +616,39 @@ pub fn server_profiles() -> (Vec<ServerProfile>, String) {
     (rt.servers.clone(), rt.active_server.clone())
 }
 
-/// 校验并仅在内存中更新多服务器列表（Windows 安装版由托盘先校验并刷新控制端，写文件交给 SYSTEM 服务）
+/// 校验并仅在内存中更新多服务器列表（Windows 安装版由托盘先校验并刷新控制端，写文件交给 SYSTEM 服务）。
+/// 返回 `(规范化列表, 激活地址, 当前生效中转地址或指纹是否真正发生了变化)`。
 pub fn apply_servers_in_memory(
     servers: &[ServerProfile],
     active_server: &str,
-) -> Result<(Vec<ServerProfile>, String)> {
+) -> Result<(Vec<ServerProfile>, String, bool)> {
+    if LOCK_SERVERS {
+        anyhow::bail!("server address is locked in this edition");
+    }
     let (norm_list, norm_active) = normalize_server_profiles(servers, active_server)?;
     let rt = build_server_runtime_from_list(norm_list.clone(), norm_active.clone())?;
-    *server_runtime().write().unwrap_or_else(|e| e.into_inner()) = rt;
-    Ok((norm_list, norm_active))
+    let mut guard = server_runtime().write().unwrap_or_else(|e| e.into_inner());
+    let active_changed = guard.server != rt.server || guard.server_fp != rt.server_fp;
+    *guard = rt;
+    Ok((norm_list, norm_active, active_changed))
 }
 
 /// 校验、写入 config.toml 并立即更新内存中的多服务器列表。
 /// 保留每个已有节点（按规范化 `addr` 匹配）的固定控制码 `code`/`code_secret` 与 `trusted_fp`。
+/// 返回 `(规范化列表, 激活地址, 当前生效中转地址或指纹是否真正发生了变化)`。
 pub fn save_servers(
     servers: &[ServerProfile],
     active_server: &str,
-) -> Result<(Vec<ServerProfile>, String)> {
+) -> Result<(Vec<ServerProfile>, String, bool)> {
+    if LOCK_SERVERS {
+        anyhow::bail!("server address is locked in this edition");
+    }
     let (norm_list, norm_active) = normalize_server_profiles(servers, active_server)?;
     let rt = build_server_runtime_from_list(norm_list.clone(), norm_active.clone())?;
     let active_addr = rt.server.clone();
     let active_fp = rt.server_fp.clone();
+    let prev_cfg = server_config();
+    let mut trust_cleared = false;
 
     edit(|doc| {
         // 先收集旧 [[servers]] 中按 addr 保存的私有状态（固定控制码与 TOFU 指纹），升级/切换绝不丢失
@@ -674,13 +744,21 @@ pub fn save_servers(
         }
 
         if prev_server.as_deref() != Some(active_addr.as_str()) || !active_fp.is_empty() {
-            doc.remove("server_trust");
+            if doc.remove("server_trust").is_some() && prev_server.as_deref() != Some(active_addr.as_str()) {
+                trust_cleared = true;
+            }
         }
         Ok(())
     })?;
 
-    *server_runtime().write().unwrap_or_else(|e| e.into_inner()) = rt;
-    Ok((norm_list, norm_active))
+    let mut guard = server_runtime().write().unwrap_or_else(|e| e.into_inner());
+    let active_changed = prev_cfg.0 != rt.server
+        || prev_cfg.1 != rt.server_fp
+        || guard.server != rt.server
+        || guard.server_fp != rt.server_fp
+        || trust_cleared;
+    *guard = rt;
+    Ok((norm_list, norm_active, active_changed))
 }
 
 fn active_server_note() -> String {
@@ -693,7 +771,7 @@ fn active_server_note() -> String {
 }
 
 /// 校验并仅在内存中更新单条中转服务器配置（向后兼容旧接口）
-pub fn apply_server_in_memory(server: &str, server_fp: &str) -> Result<(String, String)> {
+pub fn apply_server_in_memory(server: &str, server_fp: &str) -> Result<(String, String, bool)> {
     let addr = airhand_link::invite::normalize_addr(server).map_err(|e| anyhow::anyhow!("{e}"))?;
     let fp = airhand_link::invite::normalize_fingerprint(server_fp)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -707,12 +785,12 @@ pub fn apply_server_in_memory(server: &str, server_fp: &str) -> Result<(String, 
             fp: fp.clone(),
         });
     }
-    apply_servers_in_memory(&list, &addr)?;
-    Ok((addr, fp))
+    let (_, _, changed) = apply_servers_in_memory(&list, &addr)?;
+    Ok((addr, fp, changed))
 }
 
 /// 校验、写入 config.toml 并立即更新内存中的中转服务器配置（向后兼容旧接口，自动 Upsert 进 [[servers]]）
-pub fn save_server(server: &str, server_fp: &str) -> Result<(String, String)> {
+pub fn save_server(server: &str, server_fp: &str) -> Result<(String, String, bool)> {
     let addr = airhand_link::invite::normalize_addr(server).map_err(|e| anyhow::anyhow!("{e}"))?;
     let fp = airhand_link::invite::normalize_fingerprint(server_fp)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -726,8 +804,8 @@ pub fn save_server(server: &str, server_fp: &str) -> Result<(String, String)> {
             fp: fp.clone(),
         });
     }
-    save_servers(&list, &addr)?;
-    Ok((addr, fp))
+    let (_, _, changed) = save_servers(&list, &addr)?;
+    Ok((addr, fp, changed))
 }
 
 fn server_note() -> String {
@@ -862,7 +940,7 @@ fn trust_comment() -> String {
 
 /// 新建配置文件时的内容（按系统语言写注释）
 fn template() -> String {
-    let fp = if DEFAULT_SERVER_FP.is_empty() {
+    let fp = if LOCK_SERVERS || DEFAULT_SERVER_FP.is_empty() {
         tr!(
             "（未设置，第一次连接时记住服务器的证书）",
             "(none, the server's certificate is remembered on the first connection)"
@@ -870,7 +948,11 @@ fn template() -> String {
     } else {
         DEFAULT_SERVER_FP.to_string()
     };
-    let server = DEFAULT_SERVER;
+    let server = if LOCK_SERVERS {
+        "(locked)"
+    } else {
+        DEFAULT_SERVER
+    };
     #[cfg(not(windows))]
     {
         template_user(server, &fp)
@@ -1485,7 +1567,11 @@ pub fn set_drop_settings_runtime(
     scandrop_float_enabled: bool,
     drop_temp_days: u32,
 ) {
-    let url = scandrop_url.trim().to_string();
+    let url = if LOCK_SERVERS {
+        normalize_scandrop_url_default(DEFAULT_SCANDROP_URL)
+    } else {
+        scandrop_url.trim().to_string()
+    };
     let hk = if scandrop_hotkey.trim().is_empty() {
         default_scandrop_hotkey().to_string()
     } else {
@@ -1505,19 +1591,25 @@ pub fn save_drop_settings(
     scandrop_float_enabled: bool,
     drop_temp_days: u32,
 ) -> Result<()> {
-    let url = scandrop_url.trim().to_string();
+    let url = if LOCK_SERVERS {
+        normalize_scandrop_url_default(DEFAULT_SCANDROP_URL)
+    } else {
+        scandrop_url.trim().to_string()
+    };
     let hk = if scandrop_hotkey.trim().is_empty() {
         default_scandrop_hotkey().to_string()
     } else {
         scandrop_hotkey.trim().to_string()
     };
     edit(|doc| {
-        put_setting(
-            doc,
-            "scandrop_url",
-            toml_edit::value(url.as_str()),
-            scandrop_url_note,
-        );
+        if !LOCK_SERVERS {
+            put_setting(
+                doc,
+                "scandrop_url",
+                toml_edit::value(url.as_str()),
+                scandrop_url_note,
+            );
+        }
         put_setting(
             doc,
             "scandrop_hotkey",

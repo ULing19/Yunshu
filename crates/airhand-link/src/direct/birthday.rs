@@ -9,7 +9,7 @@
 //!   4. 一旦任一辅助 socket 收到合法 Disco Ping/Pong：立刻销毁其余 `127` 个临时 socket，将胜出 socket 扩容至 8 MiB 缓冲并封装成带 DPI 伪装的独立 `quinn::Endpoint`，直接在已验证通畅的洞口上完成双向 mTLS QUIC 直连！
 
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -192,6 +192,7 @@ struct AuxWinner {
 }
 
 /// 打开 `cfg.aux_sockets` 个轻量 IPv4 临时 UDP socket，向 `peer_targets` 发双格式 Disco Ping 并等待任意一个命中回包。
+/// 优先绑定真实默认网关物理网卡（与 Android 底层物理网络），防止辅助 socket 池在 Clash / Mihomo 全局 TUN 下被代理劫持。
 /// 一旦命中，立刻丢弃 `JoinSet` 释放其余全部临时 socket。
 async fn race_aux_sockets(
     peer_targets: Vec<SocketAddr>,
@@ -203,13 +204,39 @@ async fn race_aux_sockets(
     if peer_targets.is_empty() {
         return None;
     }
-    let mut sockets = Vec::with_capacity(cfg.aux_sockets);
-    for _ in 0..cfg.aux_sockets {
-        match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
-            Ok(s) => sockets.push(s),
-            Err(_) => break,
+    let only_loopback = peer_targets.iter().all(|a| a.ip().is_loopback());
+    let phys_route = if only_loopback {
+        None
+    } else {
+        crate::nic::discover("")
+            .await
+            .physical
+            .and_then(|p| p.v4)
+    };
+    let aux_count = cfg.aux_sockets;
+    let sockets = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(aux_count);
+        for _ in 0..aux_count {
+            let std_sock = match crate::udp::bind_lightweight(phys_route) {
+                Ok(s) => s,
+                Err(_) if phys_route.is_some() => match crate::udp::bind_lightweight(None) {
+                    Ok(s) => s,
+                    Err(_) => break,
+                },
+                Err(_) => break,
+            };
+            if std_sock.set_nonblocking(true).is_err() {
+                continue;
+            }
+            match UdpSocket::from_std(std_sock) {
+                Ok(s) => out.push(s),
+                Err(_) => break,
+            }
         }
-    }
+        out
+    })
+    .await
+    .unwrap_or_default();
     if sockets.is_empty() {
         return None;
     }

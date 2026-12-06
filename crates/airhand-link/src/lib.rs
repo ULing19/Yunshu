@@ -71,6 +71,7 @@ pub mod secure;
 pub mod tasks;
 #[cfg(feature = "client")]
 pub mod transport;
+pub mod edition;
 pub mod invite;
 #[cfg(feature = "console")]
 pub mod share_cfg;

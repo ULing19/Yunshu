@@ -111,12 +111,14 @@ const scandropApi: ScanDropControlApi = {
   getSettings: async () => {
     const s = await invoke<{
       scandropUrl?: string;
+      scandropUrlLocked?: boolean;
       scandropHotkey?: string;
       scandropFloatEnabled?: boolean;
       dropTempDays?: number;
     }>("scandrop_state");
     return {
       scandropUrl: s.scandropUrl ?? "",
+      scandropUrlLocked: s.scandropUrlLocked === true,
       scandropHotkey: s.scandropHotkey ?? "",
       scandropFloatEnabled: s.scandropFloatEnabled !== false,
       dropTempDays: s.dropTempDays ?? 7,

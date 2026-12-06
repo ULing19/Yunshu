@@ -293,9 +293,9 @@ export function SettingsModal() {
   if (!tab) return null;
 
   const hasHostTab = !web && !!tray;
-  const hasServerTab = !!app;
+  const hasServerTab = !!app && !app.addressesLocked;
   const hasDropTab = !web && !!api.scandrop;
-  const hasSyncTab = !web && !!(api.webdav || api.shareConfig);
+  const hasSyncTab = !web && !!(api.webdav || (!app?.addressesLocked && api.shareConfig));
   const hasUpdateTab = !web && !!update?.enabled && !!api.updates;
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
 
@@ -803,6 +803,9 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
     }
   };
 
+  const app = useStore((s) => s.app);
+  const urlLocked = !!(app?.addressesLocked || form.scandropUrlLocked);
+
   const onShareServerQr = () => {
     try {
       const uri = formatScanDropServerInvite(form.scandropUrl);
@@ -825,7 +828,7 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
             <span className="st-row-hint">{t("drop.subtitle")}</span>
           </div>
           <div className="am-btn-row" style={{ marginTop: 0 }}>
-            {form.scandropUrl.trim() && (
+            {!urlLocked && form.scandropUrl.trim() && (
               <button type="button" className="btn btn-sm" onClick={onShareServerQr}>
                 <IconQr size={13} />
                 <span>{t("drop.shareServerQr")}</span>
@@ -844,20 +847,22 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
       )}
 
       <form className="st-card st-form-card" onSubmit={(e) => void onSave(e)}>
-        <label className="sp-input-group" htmlFor={urlId}>
-          <span className="am-label">{t("drop.urlLabel")}</span>
-          <input
-            id={urlId}
-            className="sp-input mono"
-            type="text"
-            value={form.scandropUrl}
-            disabled={!loaded || saving}
-            placeholder={t("drop.urlPlaceholder")}
-            spellCheck={false}
-            onChange={(e) => setForm((p) => ({ ...p, scandropUrl: e.target.value }))}
-          />
-          <span className="am-hint">{t("drop.urlHint")}</span>
-        </label>
+        {!urlLocked && (
+          <label className="sp-input-group" htmlFor={urlId}>
+            <span className="am-label">{t("drop.urlLabel")}</span>
+            <input
+              id={urlId}
+              className="sp-input mono"
+              type="text"
+              value={form.scandropUrl}
+              disabled={!loaded || saving}
+              placeholder={t("drop.urlPlaceholder")}
+              spellCheck={false}
+              onChange={(e) => setForm((p) => ({ ...p, scandropUrl: e.target.value }))}
+            />
+            <span className="am-hint">{t("drop.urlHint")}</span>
+          </label>
+        )}
 
         <div className="wd-grid-2">
           <label className="sp-input-group" htmlFor={hotkeyId}>
@@ -911,7 +916,7 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
         )}
 
         <div className="sp-actions">
-          {compactHeader && form.scandropUrl.trim() && (
+          {compactHeader && !urlLocked && form.scandropUrl.trim() && (
             <button type="button" className="btn btn-sm" onClick={onShareServerQr}>
               <IconQr size={13} />
               <span>{t("drop.shareServerQr")}</span>
@@ -930,6 +935,8 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
 
 export function SyncSettingsTab() {
   const t = useT();
+  const app = useStore((s) => s.app);
+  const locked = !!app?.addressesLocked;
   return (
     <div className="st-stack">
       {api.webdav && (
@@ -940,7 +947,7 @@ export function SyncSettingsTab() {
           </div>
         </section>
       )}
-      {api.shareConfig && (
+      {api.shareConfig && !locked && (
         <section className="st-section">
           <div className="st-section-title">{t("shareCfg.title")}</div>
           <div className="st-card st-form-card">
@@ -1087,6 +1094,8 @@ function formatSyncTime(ms: number): string {
 
 function WebDavPanel() {
   const t = useT();
+  const app = useStore((s) => s.app);
+  const locked = !!app?.addressesLocked;
   const dav = api.webdav;
   const [cfg, setCfg] = useState<WebDavConfig>(EMPTY_WEBDAV);
   const [loaded, setLoaded] = useState(false);
@@ -1162,7 +1171,7 @@ function WebDavPanel() {
   const currentSelection = (c: WebDavConfig, includeBackupFile = false): SyncSelection => ({
     sourceProfile: c.sourceProfile || "__all__",
     syncDevices: c.syncDevices,
-    syncServer: c.syncServer,
+    syncServer: locked ? false : c.syncServer,
     syncSettings: c.syncSettings,
     backupFile: includeBackupFile && selectedBackup ? selectedBackup : null,
   });
@@ -1173,7 +1182,8 @@ function WebDavPanel() {
       setNotice({ ok: false, text: t("webdav.needUrl") });
       return;
     }
-    if ((kind === "restore" || kind === "sync") && !cfg.syncDevices && !cfg.syncServer && !cfg.syncSettings) {
+    const effectiveSyncServer = locked ? false : cfg.syncServer;
+    if ((kind === "restore" || kind === "sync") && !cfg.syncDevices && !effectiveSyncServer && !cfg.syncSettings) {
       setNotice({ ok: false, text: t("webdav.needScope") });
       return;
     }
@@ -1390,15 +1400,17 @@ function WebDavPanel() {
             />
             <span>{t("webdav.scopeDevices")}</span>
           </label>
-          <label className="wd-check">
-            <input
-              type="checkbox"
-              checked={cfg.syncServer}
-              disabled={!loaded || busy}
-              onChange={(e) => patch({ syncServer: e.target.checked }, true)}
-            />
-            <span>{t("webdav.scopeServer")}</span>
-          </label>
+          {!locked && (
+            <label className="wd-check">
+              <input
+                type="checkbox"
+                checked={cfg.syncServer}
+                disabled={!loaded || busy}
+                onChange={(e) => patch({ syncServer: e.target.checked }, true)}
+              />
+              <span>{t("webdav.scopeServer")}</span>
+            </label>
+          )}
           <label className="wd-check">
             <input
               type="checkbox"
@@ -1698,6 +1710,18 @@ export function ServerIndicator() {
   const toggle = useCallback(() => setOpen((o) => !o), []);
 
   const label = t(`server.${server.state}`);
+  if (app?.addressesLocked) {
+    return (
+      <div
+        className={`server-ind ${status} ${server.state === "connecting" ? "trying" : ""}`}
+        title={`${t("server.title")} · ${label}`}
+        style={{ cursor: "default" }}
+      >
+        <span className="dot" />
+        <span className="server-ind-text">{t(`server.short.${status}`)}</span>
+      </div>
+    );
+  }
   return (
     <div className="menu-anchor">
       <button

@@ -151,7 +151,7 @@ function Console() {
     <div className={`app ${immersive ? "immersive" : ""}`}>
       {!immersive && <TitleBar />}
       <main className="main">
-        {api.kind === "desktop" && app && app.configured === false ? (
+        {api.kind === "desktop" && app && app.configured === false && !app.addressesLocked ? (
           <ServerOnboarding />
         ) : view === "grid" && sessions.length > 0 ? (
           <GridView />

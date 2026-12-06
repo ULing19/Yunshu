@@ -493,7 +493,23 @@ async fn handshake(
     first: Option<&ClientMsg>,
     mismatch: Arc<AtomicBool>,
 ) -> Result<Signal> {
-    let (mut resolved_addrs, sni) = resolve(&cfg.server).await?;
+    let (mut resolved_addrs, sni) = match resolve(&cfg.server).await {
+        Ok(res) => res,
+        Err(e) => {
+            // 当 Clash / Mihomo 全局或规则 DNS 劫持超时/拒绝时，允许后续经物理网卡直接查询公共 DNS 恢复
+            let host = cfg
+                .server
+                .rsplit_once(':')
+                .map(|(h, _)| h)
+                .unwrap_or(&cfg.server)
+                .trim_matches(['[', ']']);
+            if host.parse::<std::net::IpAddr>().is_ok() {
+                return Err(e);
+            }
+            warn!(server = %cfg.server, "system DNS resolve failed ({e:#}), attempting direct physical-NIC DNS");
+            (Vec::new(), host.to_string())
+        }
+    };
     let default_route =
         |addrs: Vec<SocketAddr>| addrs.into_iter().map(|addr| (addr, None)).collect();
     #[cfg(windows)]
@@ -516,10 +532,11 @@ async fn handshake(
         }
     } else {
         let discovery = crate::nic::discover(&cfg.server).await;
+        let any_fake_ip = resolved_addrs.iter().any(|a| crate::nic::is_fake_ip(a.ip()));
         let all_fake_ip = !resolved_addrs.is_empty()
             && resolved_addrs.iter().all(|a| crate::nic::is_fake_ip(a.ip()));
         if let Some(mut tun) = discovery.tun {
-            if all_fake_ip {
+            if any_fake_ip {
                 tun.fake_ip = true;
             }
             warn!(
@@ -527,32 +544,63 @@ async fn handshake(
                 fake_ip = tun.fake_ip,
                 bypass_nic = ?tun.bypass_nic,
                 rules = ?tun.direct_rules,
-                "TUN proxy detected; auto-binding UDP to physical NIC (add DIRECT rules if relay uses Fake-IP)"
+                "TUN proxy detected; forcing direct UDP binding to physical NIC"
             );
             tun_proxy = Some(tun);
         }
-        if let Some(phys) = discovery.physical
-            && (tun_proxy.is_some() || all_fake_ip)
+
+        // 若系统 DNS 失败、返回了 Fake-IP（198.18.0.0/15 等）或检测到代理 TUN（含 Android VPN），
+        // 直接经底层物理网卡/物理网络向公共 DNS 解析真实服务器 IP，彻底免疫全局/规则 DNS 污染。
+        let need_direct_dns = resolved_addrs.is_empty() || any_fake_ip || tun_proxy.is_some();
+        #[cfg(target_os = "android")]
+        let need_direct_dns = need_direct_dns || crate::udp::android_physical_network() != 0;
+
+        if need_direct_dns
+            && let Some(port) = cfg
+                .server
+                .rsplit_once(':')
+                .and_then(|(_, p)| p.parse::<u16>().ok())
         {
-            // 若系统 DNS 返回了 198.18.0.0/15 Fake-IP，直接经物理网卡向公共 DNS 解析真实中转 IP
-            if all_fake_ip
-                && let Some(v4_route) = phys.v4
-                && let Some(port) = cfg
-                    .server
-                    .rsplit_once(':')
-                    .and_then(|(_, p)| p.parse::<u16>().ok())
-            {
+            let v4_route = discovery.physical.as_ref().and_then(|p| p.v4);
+            #[cfg(target_os = "android")]
+            let can_query = v4_route.is_some() || crate::udp::android_physical_network() != 0;
+            #[cfg(not(target_os = "android"))]
+            let can_query = v4_route.is_some();
+
+            if can_query {
                 let real = crate::nic::resolve_a_over_interface(&sni, port, v4_route).await;
                 if !real.is_empty() {
                     info!(
                         server = %cfg.server,
-                        nic = %phys.name,
+                        nic = ?discovery.physical.as_ref().map(|p| &p.name),
                         real = ?real,
-                        "bypassed TUN Fake-IP via direct physical-NIC DNS resolution"
+                        "resolved real relay IP via direct physical network DNS"
                     );
-                    resolved_addrs = real.into_iter().chain(resolved_addrs).collect();
+                    let mut merged = real;
+                    for a in resolved_addrs {
+                        if !crate::nic::is_fake_ip(a.ip()) && !merged.contains(&a) {
+                            merged.push(a);
+                        }
+                    }
+                    resolved_addrs = merged;
                 }
             }
+        }
+
+        // 剔除所有代理 Fake-IP（除非真的没有任何真实地址时才保留兜底）
+        if resolved_addrs.iter().any(|a| !crate::nic::is_fake_ip(a.ip())) {
+            resolved_addrs.retain(|a| !crate::nic::is_fake_ip(a.ip()));
+        } else if all_fake_ip {
+            warn!(server = %cfg.server, "only Fake-IP resolved; falling back to system route");
+        }
+
+        if resolved_addrs.is_empty() {
+            bail!("{} has no usable IP address", cfg.server);
+        }
+
+        // 无论 Clash / Mihomo 是关闭、规则还是全局模式（甚至使用自定义无关键字 TUN 名称），
+        // 只要探测到了真实默认网关物理网卡，始终优先绑定物理网卡直连，将系统默认路由置于末尾兜底！
+        if let Some(phys) = discovery.physical {
             let mut candidates: Vec<RelayAddress> = Vec::new();
             for &addr in &resolved_addrs {
                 if crate::nic::is_fake_ip(addr.ip()) {
@@ -565,7 +613,7 @@ async fn handshake(
             }
             if !candidates.is_empty() {
                 auto_nic = Some(phys.name.clone());
-                // 物理网卡优先，默认系统路由作为兜底（兼容仅通过企业内网 VPN 可达的自建中转）
+                // 物理网卡优先，默认系统路由作为兜底（兼容仅通过企业内网专网路由可达的自建中转）
                 candidates.extend(default_route(resolved_addrs));
                 candidates
             } else {

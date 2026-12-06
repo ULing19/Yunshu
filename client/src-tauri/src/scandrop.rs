@@ -157,6 +157,7 @@ pub struct ClipboardPreview {
 pub struct ScanDropSnapshot {
     pub configured: bool,
     pub scandrop_url: String,
+    pub scandrop_url_locked: bool,
     pub scandrop_hotkey: String,
     pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
@@ -630,6 +631,12 @@ fn hostname_label() -> String {
 
 pub fn current_snapshot() -> ScanDropSnapshot {
     let cfg = crate::config::drop_settings();
+    let url_locked = crate::config::addresses_locked();
+    let exposed_url = if url_locked {
+        String::new()
+    } else {
+        cfg.scandrop_url.clone()
+    };
     let records = crate::drop_sink::recent_records();
     let (remote_peer_count, remote_peer_name) = crate::remote_controllers_summary();
     let guard = active_room().lock().unwrap();
@@ -639,7 +646,8 @@ pub fn current_snapshot() -> ScanDropSnapshot {
         peer_ids.sort();
         ScanDropSnapshot {
             configured: !r.base_url.is_empty(),
-            scandrop_url: cfg.scandrop_url,
+            scandrop_url: exposed_url,
+            scandrop_url_locked: url_locked,
             scandrop_hotkey: cfg.scandrop_hotkey,
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
@@ -663,7 +671,8 @@ pub fn current_snapshot() -> ScanDropSnapshot {
     } else {
         ScanDropSnapshot {
             configured: !cfg.scandrop_url.trim().is_empty(),
-            scandrop_url: cfg.scandrop_url,
+            scandrop_url: exposed_url,
+            scandrop_url_locked: url_locked,
             scandrop_hotkey: cfg.scandrop_hotkey,
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
@@ -1051,6 +1060,9 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
         };
         #[cfg(target_os = "macos")]
         let own_dir: Option<PathBuf> = None;
+
+        #[cfg(windows)]
+        let builder = builder.additional_browser_args("--no-proxy-server");
 
         let built = builder
             .title("Airhand × ScanDrop")
@@ -1628,13 +1640,35 @@ async fn stream_disk_file_to_room(
     Ok(())
 }
 
+/// 通过绑定到物理网卡的直连 TCP 建立 ScanDrop WebSocket 连接，彻底绕过 Clash / Mihomo 全局代理、系统代理与 Fake-IP 劫持
+async fn connect_ws_direct(
+    ws_url: &str,
+) -> Result<(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio_tungstenite::tungstenite::handshake::client::Response,
+)> {
+    let parsed = tauri::Url::parse(ws_url).context("invalid ScanDrop WebSocket URL")?;
+    let host = parsed
+        .host_str()
+        .context("ScanDrop WebSocket URL missing host")?;
+    let default_port = if parsed.scheme().eq_ignore_ascii_case("wss") {
+        443
+    } else {
+        80
+    };
+    let port = parsed.port().unwrap_or(default_port);
+    let tcp = airhand_link::nic::connect_tcp_direct(host, port, RELAY_CONNECT_TIMEOUT).await?;
+    let (stream, resp) = tokio_tungstenite::client_async_tls(ws_url, tcp).await?;
+    Ok((stream, resp))
+}
+
 async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wake: Arc<Notify>) {
     let mut attempt = 0usize;
     while !stop.load(Ordering::Acquire) {
         let connection = tokio::select! {
             biased;
             _ = wake.notified() => break,
-            result = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&ws_url)) => result,
+            result = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, connect_ws_direct(&ws_url)) => result,
         };
         let connect_error = match connection {
             Ok(Ok((ws_stream, _))) => {

@@ -158,6 +158,8 @@ export interface AppInfo {
   pinned: boolean;
   /** 是否已配置中转服务器（桌面端通用包首次启动为 false） */
   configured?: boolean;
+  /** 私有定制版是否锁定并隐藏了中转服务器与 ScanDrop 地址设置 */
+  addressesLocked?: boolean;
   /** 已保存的多服务器列表 */
   servers?: ServerEntry[];
   /** 当前激活的服务器地址 */
@@ -570,6 +572,7 @@ export interface HostShareInfo {
 
 export interface ScanDropSettings {
   scandropUrl: string;
+  scandropUrlLocked?: boolean;
   scandropHotkey: string;
   scandropFloatEnabled: boolean;
   dropTempDays: number;

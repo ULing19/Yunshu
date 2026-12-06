@@ -294,6 +294,9 @@ export class RemoteSession {
   // 布局
   private hostEl: HTMLElement | null = null;
   private resizeObs: ResizeObserver | null = null;
+  private resizing = false;
+  private resizeSettleTimer: number | undefined;
+  private enhanceLayoutTimer: number | undefined;
   /** 画面的显示区域（设备像素）；还没挂到页面上时为 null */
   private viewport: { w: number; h: number } | null = null;
   /**
@@ -690,7 +693,7 @@ export class RemoteSession {
         this.hostCodecs = ev.codecs;
         this.fitCodec();
         this.layout();
-        this.updateView();
+        this.updateView(true);
         break;
       case "displays":
         // 对方补上了显示器（虚拟显示器）、插回了显示器：撤下"没有显示器"
@@ -698,7 +701,7 @@ export class RemoteSession {
         this.setShown(ev.displays, ev.current, ev.shown);
         this.layout();
         // 同时看所有显示器时：对方插上了新的显示器也要看
-        this.updateView();
+        this.updateView(true);
         break;
       case "stats":
         this.stats = {
@@ -951,7 +954,23 @@ export class RemoteSession {
     this.hostEl = host;
     host.appendChild(this.screen);
     this.scroller.attach(host);
-    this.resizeObs = new ResizeObserver(() => this.layout());
+    let firstObserve = true;
+    this.resizeObs = new ResizeObserver(() => {
+      if (firstObserve) {
+        firstObserve = false;
+        this.layout();
+        return;
+      }
+      this.resizing = true;
+      clearTimeout(this.resizeSettleTimer);
+      this.resizeSettleTimer = window.setTimeout(() => {
+        this.resizeSettleTimer = undefined;
+        this.resizing = false;
+        this.applyCursor();
+        this.layout();
+      }, 150);
+      this.layout();
+    });
     this.resizeObs.observe(host);
     this.layout();
   }
@@ -959,6 +978,11 @@ export class RemoteSession {
   detach() {
     this.resizeObs?.disconnect();
     this.resizeObs = null;
+    this.resizing = false;
+    clearTimeout(this.resizeSettleTimer);
+    this.resizeSettleTimer = undefined;
+    clearTimeout(this.enhanceLayoutTimer);
+    this.enhanceLayoutTimer = undefined;
     this.scroller.detach();
     if (this.hostEl && this.screen.parentElement === this.hostEl) this.hostEl.removeChild(this.screen);
     this.hostEl = null;
@@ -982,6 +1006,7 @@ export class RemoteSession {
     this.zoom = nextZoom;
     host?.classList.toggle("native", this.nativeScale);
     this.layout();
+    this.updateView(true);
     if (host && m === "fit") {
       host.scrollLeft = host.scrollTop = 0;
     } else if (host && beforeHost && focus) {
@@ -1016,7 +1041,10 @@ export class RemoteSession {
     const main = this.layoutMain();
     for (const d of this.popouts.values()) this.layoutPopout(d);
     if (!main && !this.popouts.size) return;
-    this.applyCursor();
+    // 连续拖拽窗口边框缩放期间暂缓重复 PNG 光标重编码，停手后由 resizeSettleTimer 一次性精准刷新
+    if (!this.resizing) {
+      this.applyCursor();
+    }
     this.updateView();
   }
 
@@ -1129,11 +1157,19 @@ export class RemoteSession {
     return d ? { w: d.width, h: d.height } : { w: 16, h: 9 };
   }
 
-  /** 告诉 Worker 第 stream 路画面怎么显示（变了才发）。不增强时显示区域用不上，不发：拖动窗口边框时不用每一下都重画 */
+  /** 告诉 Worker 第 stream 路画面怎么显示（变了才发）。不增强时显示区域用不上，不发；开启增强且正在连续缩放窗口时节流防抖避免 OffscreenCanvas 每像素重建 */
   private sendLayout(stream: number, area: Area | null, enhance: EnhanceLevel) {
     const shown = enhance === "off" ? null : area;
     const key = `${shown ? `${shown.w}x${shown.h}` : "-"}/${enhance}`;
     if (key === this.sentLayouts[stream]) return;
+    if (this.resizing && shown !== null) {
+      clearTimeout(this.enhanceLayoutTimer);
+      this.enhanceLayoutTimer = window.setTimeout(() => {
+        this.enhanceLayoutTimer = undefined;
+        if (!this.disposed) this.layout();
+      }, 80);
+      return;
+    }
     this.sentLayouts[stream] = key;
     this.view.setLayout(stream, shown, enhance);
   }
@@ -1292,7 +1328,7 @@ export class RemoteSession {
     };
     const moved = !sent || sent.length !== want.length || sent.some((s, i) => s.display !== want[i].display);
     const t = performance.now();
-    const quiet = t - this.viewAt >= VIEW_LIMIT_DELAY_MS;
+    const quiet = !this.resizing && t - this.viewAt >= VIEW_LIMIT_DELAY_MS;
     this.viewAt = t;
     if (now || moved || quiet) apply();
     else this.viewTimer = window.setTimeout(apply, VIEW_LIMIT_DELAY_MS);

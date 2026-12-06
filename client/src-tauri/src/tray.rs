@@ -147,6 +147,16 @@ fn append_server_status(
     menu: &Menu<Wry>,
     server: &ServerState,
 ) -> tauri::Result<()> {
+    if crate::config::addresses_locked() {
+        let line = match server {
+            ServerState::Unconfigured => tr!("服务器：未配置", "Server: not configured"),
+            ServerState::Connecting => tr!("服务器：连接中…", "Server: connecting…"),
+            ServerState::Connected => tr!("服务器：已连接 ●", "Server: connected ●"),
+            ServerState::Disconnected { reason } => server_problem(reason),
+        };
+        menu.append(&label(app, line)?)?;
+        return Ok(());
+    }
     match server {
         ServerState::Unconfigured => {
             menu.append(&item(app, "server_settings", server_line(server))?)?;
@@ -410,11 +420,13 @@ fn host_manage_submenu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Submenu
 /// 子菜单：偏好与设置
 fn preferences_submenu(app: &AppHandle, st: &AppStatus, float_on: bool) -> tauri::Result<Submenu<Wry>> {
     let sub = Submenu::new(app, tr!("设置与偏好", "Settings"), true)?;
-    sub.append(&item(
-        app,
-        "server_settings",
-        tr!("中转服务器设置…", "Relay server settings…"),
-    )?)?;
+    if !crate::config::addresses_locked() {
+        sub.append(&item(
+            app,
+            "server_settings",
+            tr!("中转服务器设置…", "Relay server settings…"),
+        )?)?;
+    }
     sub.append(&CheckMenuItem::with_id(
         app,
         "toggle_scandrop_float",

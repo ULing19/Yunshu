@@ -29,17 +29,17 @@ export function TitleBar() {
   const sessionsCount = useStore((s) => s.sessions.length);
   const view = useStore((s) => s.view);
   const app = useStore((s) => s.app);
-  const inOnboarding = api.kind === "desktop" && !!app && app.configured === false;
+  const inOnboarding = api.kind === "desktop" && !!app && app.configured === false && !app.addressesLocked;
   // 没有任何活跃远控会话且停留在工作台时，收起冗余的浏览器式标签栏与重复顶栏按钮
   const minimalChrome = !inOnboarding && sessionsCount === 0 && view === "new";
 
   useEffect(() => {
     const openServerSettings = () => {
       void api.takeOpenServerPanel?.();
-      store.openSettings("server");
+      if (!store.get().app?.addressesLocked) store.openSettings("server");
     };
     void api.takeOpenServerPanel?.().then((yes) => {
-      if (yes) store.openSettings("server");
+      if (yes && !store.get().app?.addressesLocked) store.openSettings("server");
     });
     return api.onOpenServerPanel?.(openServerSettings);
   }, []);
