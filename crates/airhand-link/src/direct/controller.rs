@@ -243,6 +243,13 @@ pub(crate) async fn run(s: Session) {
     }
 }
 
+/// 若存在局域网私网 IPv4 候选，收到公网 Pong 时最多宽限这么久再拨公网，优先让物理私网 IPv4 胜出防 Hairpin 抢跑
+const LAN_PREFER_GRACE: Duration = Duration::from_millis(45);
+
+fn is_rfc1918_v4(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.is_private())
+}
+
 fn is_local_or_mesh(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -311,6 +318,8 @@ async fn connect_with_diag(
     } else {
         BIRTHDAY_DELAY_NORMAL
     };
+    let has_lan_candidate = addrs.iter().any(|a| is_rfc1918_v4(a.ip()));
+    let started_at = Instant::now();
 
     let last_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     let res = tokio::time::timeout(CONNECT_TIMEOUT, async {
@@ -330,6 +339,8 @@ async fn connect_with_diag(
         let mut legacy_wave2_fired = false;
         let mut birthday_started = false;
         let mut punch_count: usize = 1;
+        let mut deferred_wan: Vec<SocketAddr> = Vec::new();
+        let mut lan_grace_done = !has_lan_candidate;
 
         let dial = |attempts: &mut JoinSet<Result<Connection, quinn::ConnectionError>>,
                     dialed_at: &mut HashMap<SocketAddr, Instant>,
@@ -351,6 +362,8 @@ async fn connect_with_diag(
 
         let punch_sleep = tokio::time::sleep(Duration::from_millis(40));
         tokio::pin!(punch_sleep);
+        let lan_grace = tokio::time::sleep(LAN_PREFER_GRACE);
+        tokio::pin!(lan_grace);
         let legacy_wave1 = tokio::time::sleep(LEGACY_WAVE1_DELAY);
         tokio::pin!(legacy_wave1);
         let legacy_wave2 = tokio::time::sleep(LEGACY_WAVE2_DELAY);
@@ -401,8 +414,22 @@ async fn connect_with_diag(
                     if supports_mask {
                         punch.enable_mask_for(peer);
                     }
-                    // 对已验证畅通的洞口立刻发起伪装 QUIC 握手（首包直接穿过已打开的双向 NAT 洞口）
-                    dial(&mut attempts, &mut dialed_at, peer, false);
+                    // 若是私网 IPv4 或宽限窗口已满，立即发起 QUIC；否则暂缓公网拨号 45ms 让私网优先抢跑
+                    if is_rfc1918_v4(peer.ip())
+                        || lan_grace_done
+                        || started_at.elapsed() >= LAN_PREFER_GRACE
+                    {
+                        dial(&mut attempts, &mut dialed_at, peer, false);
+                    } else if !deferred_wan.contains(&peer) {
+                        deferred_wan.push(peer);
+                    }
+                }
+
+                _ = &mut lan_grace, if !lan_grace_done => {
+                    lan_grace_done = true;
+                    for addr in std::mem::take(&mut deferred_wan) {
+                        dial(&mut attempts, &mut dialed_at, addr, false);
+                    }
                 }
 
                 Some(done) = attempts.join_next(), if !attempts.is_empty() => {

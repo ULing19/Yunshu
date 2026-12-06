@@ -299,6 +299,7 @@ impl Paths {
     }
 
     /// 进入软切换重叠期：在 `duration` 内同时发直连和中转，结束后自动收敛到 `target`
+    #[cfg(test)]
     pub(crate) fn start_overlap(&self, target: Via, duration: Duration) {
         let mut st = self.0.state.lock().unwrap();
         if st.direct.is_some() && !duration.is_zero() {

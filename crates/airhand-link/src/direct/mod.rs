@@ -114,24 +114,27 @@ pub(crate) async fn candidates(
     let is_loopback = relay_addr.ip().is_loopback() || observed.ip().is_loopback();
 
     let bound = !local.ip().is_unspecified();
-    // 指定网卡时，STUN 与中转复用已绑定的 socket。UPnP 的独立 socket 走系统默认路由。
-    let (stun_res, upnp_addr, ifaces) = if bound {
+    let upnp_addr = if bound || is_loopback {
+        None
+    } else {
+        upnp::cached_map_udp(local.port())
+    };
+    // 指定网卡时，STUN 与中转复用已绑定的 socket。UPnP 走 0ms 缓存 + 后台预热，绝不阻塞首轮候选发送。
+    let (stun_res, ifaces) = if bound {
         let stun = if is_loopback {
             stun::ProbeResult::default()
         } else {
             stun::probe(punch, endpoint, observed, relay_addr).await
         };
-        (stun, None, None)
+        (stun, None)
     } else if is_loopback {
         (
             stun::ProbeResult::default(),
-            None,
             interfaces::enumerate().await,
         )
     } else {
         tokio::join!(
             stun::probe(punch, endpoint, observed, relay_addr),
-            upnp::try_map_udp(local.port()),
             interfaces::enumerate(),
         )
     };
@@ -165,11 +168,16 @@ pub(crate) async fn candidates(
         push_unique(observed);
     }
 
-    // 2. UPnP Full Cone 映射 + 中转观测地址 + 国内多线 STUN 反射 IPv4
+    // 2. UPnP Full Cone 映射 + 中转观测地址 + 物理局域网私网 IPv4 保底槽位（最多 2 个，防被挤出） + 国内多线 STUN 反射 IPv4
     if let Some(mapped) = upnp_addr {
         push_unique(mapped);
     }
     push_unique(observed);
+    if let Some(ifaces) = &ifaces {
+        for lan in interfaces::private_lan_v4s(ifaces, local.port(), 2) {
+            push_unique(lan);
+        }
+    }
     for a in &stun_res.public_v4 {
         push_unique(*a);
     }

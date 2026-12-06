@@ -6,9 +6,10 @@
 //! * 数学识别顺序对称型 NAT（同 IP 递增端口）与校园/企业多出口 IP 池 NAT（同端口多 IP），
 //!   自动合成少量低优先级预测候选，提高对端端口受限 NAT（NAT3）的放行概率。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use quinn::Endpoint;
 use rand::RngCore;
@@ -52,7 +53,12 @@ const RETRANSMIT_AT: Duration = Duration::from_millis(250);
 /// 一级国内 STUN 超过该时长仍未凑齐 2 个公网 IPv4 反射时，再按需启动二级全球/443 STUN
 const FALLBACK_DELAY: Duration = Duration::from_millis(250);
 /// 收到足够多的 IPv4 反射后，若本机支持双栈但尚未收到 IPv6 反射，最多再额外等这么久（免去纯 IPv4 网络每次白等 1s）
-const EARLY_EXIT_V6_GRACE: Duration = Duration::from_millis(280);
+const EARLY_EXIT_V6_GRACE: Duration = Duration::from_millis(120);
+const STUN_CACHE_TTL: Duration = Duration::from_secs(30);
+
+static STUN_CACHE: LazyLock<Mutex<HashMap<u16, (Instant, Vec<SocketAddr>)>>> =
+    LazyLock::new(Mutex::default);
+static STUN_IN_FLIGHT: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(Mutex::default);
 
 const MAX_PORT_PREDICTIONS: usize = 8;
 const MAX_POOL_PREDICTIONS: usize = 12;
@@ -259,15 +265,81 @@ fn spawn_probe_task(probe_tasks: &mut JoinSet<Option<SocketAddr>>, punch: &Punch
     });
 }
 
+/// 后台异步预探测当前端口的双栈 STUN 反射地址并写入 30s 缓存（去重、零阻塞）
+pub(super) fn spawn_prefetch(punch: Punch, endpoint: Endpoint, relay_addr: SocketAddr) {
+    if relay_addr.ip().is_loopback() {
+        return;
+    }
+    let Ok(local) = endpoint.local_addr() else {
+        return;
+    };
+    let port = local.port();
+    if port == 0 {
+        return;
+    }
+    if let Some((at, _)) = STUN_CACHE.lock().unwrap().get(&port)
+        && at.elapsed() < STUN_CACHE_TTL
+    {
+        return;
+    }
+    if !STUN_IN_FLIGHT.lock().unwrap().insert(port) {
+        return;
+    }
+    tokio::spawn(async move {
+        struct Guard(u16);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                STUN_IN_FLIGHT.lock().unwrap().remove(&self.0);
+            }
+        }
+        let _guard = Guard(port);
+        let mapped = probe_raw(&punch, &endpoint, relay_addr).await;
+        STUN_CACHE
+            .lock()
+            .unwrap()
+            .insert(port, (Instant::now(), mapped));
+    });
+}
+
 /// 通过连中转的同一个 QUIC UDP socket 并行执行双栈 STUN 探测并预测 NAT 候选。
 /// 自动过滤代理 Fake-IP（198.18.0.0/15），优先走一级国内直连 STUN + 中转同机 STUN（`relay_addr:3478`），
-/// 凑齐公网反射后直接返回而不触碰海外 STUN；仅在一级超时不足时才按需启用二级全球/443 STUN。
+/// 若 30s 内已有预热缓存则 0ms 直接返回。
 pub(super) async fn probe(
     punch: &Punch,
     endpoint: &Endpoint,
     observed: SocketAddr,
     relay_addr: SocketAddr,
 ) -> ProbeResult {
+    let port = endpoint.local_addr().map(|a| a.port()).unwrap_or(0);
+    if port != 0
+        && let Some((at, mapped)) = STUN_CACHE.lock().unwrap().get(&port).cloned()
+        && at.elapsed() < STUN_CACHE_TTL
+    {
+        return classify_and_predict(&mapped, canonical(observed));
+    }
+    let mapped = probe_raw(punch, endpoint, relay_addr).await;
+    if port != 0 {
+        STUN_CACHE
+            .lock()
+            .unwrap()
+            .insert(port, (Instant::now(), mapped.clone()));
+    }
+    let result = classify_and_predict(&mapped, canonical(observed));
+    debug!(
+        v6 = ?result.public_v6,
+        v4 = ?result.public_v4,
+        predicted = ?result.predicted_v4,
+        hard_symmetric = result.hard_symmetric,
+        "STUN dual-stack probe finished"
+    );
+    result
+}
+
+async fn probe_raw(
+    punch: &Punch,
+    endpoint: &Endpoint,
+    relay_addr: SocketAddr,
+) -> Vec<SocketAddr> {
     let allow_v6 = endpoint
         .local_addr()
         .map(|a| a.is_ipv6())
@@ -371,16 +443,7 @@ pub(super) async fn probe(
         }
     }
     probe_tasks.abort_all();
-
-    let result = classify_and_predict(&mapped, canonical(observed));
-    debug!(
-        v6 = ?result.public_v6,
-        v4 = ?result.public_v4,
-        predicted = ?result.predicted_v4,
-        hard_symmetric = result.hard_symmetric,
-        "STUN dual-stack probe finished"
-    );
-    result
+    mapped
 }
 
 /// 根据 STUN 反射结果 + 中转观察地址，拆出公网 IPv6 / IPv4 并计算对称 NAT / 多 IP 池预测候选

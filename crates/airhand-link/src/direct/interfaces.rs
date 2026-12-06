@@ -79,6 +79,37 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
     append_with_reserve(out, local, round, interfaces, 0);
 }
 
+/// 提取物理网卡上的 RFC 1918 私网 IPv4 地址（排除 P2P VPN 与代理/容器虚拟网卡），用于候选槽位保底
+pub(super) fn private_lan_v4s(
+    interfaces: &[Interface],
+    port: u16,
+    limit: usize,
+) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    if port == 0 || limit == 0 {
+        return out;
+    }
+    let mut seen = BTreeSet::new();
+    for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+        if iface.is_p2p() || is_junk_virtual_iface(&iface.name) {
+            continue;
+        }
+        if let IpAddr::V4(v4) = iface.ip().to_canonical()
+            && v4.is_private()
+            && super::usable_ip(IpAddr::V4(v4))
+        {
+            let addr = SocketAddr::new(IpAddr::V4(v4), port);
+            if seen.insert(addr) {
+                out.push(addr);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 地址优先级：公网 IPv6 > 公网 IPv4 > Tailscale/CGNAT Mesh > 局域网 IPv4 > ULA IPv6
 fn ip_tier(ip: IpAddr) -> u8 {
     match ip {

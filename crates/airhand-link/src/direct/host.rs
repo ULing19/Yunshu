@@ -121,6 +121,19 @@ impl DirectHub {
             expected: Notify::new(),
         });
         let task = OwnedTask(tokio::spawn(hub.clone().accept()));
+        if !relay.remote_address().ip().is_loopback()
+            && let Ok(local) = endpoint.local_addr()
+            && local.port() != 0
+        {
+            super::stun::spawn_prefetch(
+                punch.clone(),
+                endpoint.clone(),
+                super::canonical(relay.remote_address()),
+            );
+            if local.ip().is_unspecified() {
+                super::upnp::spawn_prefetch(local.port());
+            }
+        }
         Ok((hub, task))
     }
 
@@ -489,6 +502,10 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
     }
 }
 
+/// 直连建好初期按此间隔快速发前 10 个探针（150ms 内完成 3 样本定标），随后恢复 250ms 稳态
+const FAST_PROBE_EVERY: Duration = Duration::from_millis(50);
+const FAST_PROBE_TICKS: u8 = 10;
+
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
 /// 本端的通道开不了（直连没用上）时返回 false
 async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
@@ -513,35 +530,35 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
         }
     }
     let mut sel = Selector::default();
-    let mut base_direct_ms: Option<f64> = None;
-    let mut base_relay_ms: Option<f64> = None;
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
-    let mut tick = tokio::time::interval(PROBE_EVERY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut fast_ticks = 0u8;
+    let tick = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(tick);
     loop {
         let switch = tokio::select! {
-            _ = tick.tick() => {
+            _ = &mut tick => {
                 // 两条路上各发一个探测，控制端从同一条路弹回来
                 let probe = HostDatagram::Probe { t: now_us() };
                 s.datagrams.send_on(Via::Relay, &probe);
                 s.datagrams.send_on(Via::Direct, &probe);
-                if let (Some(d_rtt), Some(r_rtt)) = (
-                    sel.latest_rtt(Via::Direct).or_else(|| sel.rtt(Via::Direct)),
-                    sel.latest_rtt(Via::Relay).or_else(|| sel.rtt(Via::Relay)),
+                if let (Some(d_rtt), Some(r_rtt), Some(bd), Some(br)) = (
+                    sel.latest_rtt(Via::Direct),
+                    sel.latest_rtt(Via::Relay),
+                    sel.rtt(Via::Direct),
+                    sel.rtt(Via::Relay),
                 ) {
-                    let bd = *base_direct_ms.get_or_insert(d_rtt);
-                    let br = *base_relay_ms.get_or_insert(r_rtt);
-                    if d_rtt < bd {
-                        base_direct_ms = Some(d_rtt);
-                    }
-                    if r_rtt < br {
-                        base_relay_ms = Some(r_rtt);
-                    }
                     let direct_degraded = d_rtt > bd * 1.5 + 25.0;
                     let relay_degraded = r_rtt > br * 1.5 + 25.0;
                     s.paths.record_path_health(direct_degraded, relay_degraded);
                 }
+                let next_step = if sel.rtt(Via::Direct).is_none() && fast_ticks < FAST_PROBE_TICKS {
+                    fast_ticks = fast_ticks.saturating_add(1);
+                    FAST_PROBE_EVERY
+                } else {
+                    PROBE_EVERY
+                };
+                tick.as_mut().reset(Instant::now() + next_step);
                 sel.decide(Instant::now())
             }
             e = s.echoes.recv() => {
@@ -570,13 +587,6 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 direct_ms = ?sel.rtt(Via::Direct),
                 "video and audio switch paths"
             );
-            // 主动切往直连前发送短促预热探测，提前激活直连 QUIC pacing 与 RTT 估计
-            if sw.to == Via::Direct && !sw.lost {
-                for _ in 0..3 {
-                    s.datagrams
-                        .send_on(Via::Direct, &HostDatagram::Probe { t: now_us() });
-                }
-            }
             apply(s, sw, sel.rtt(sw.to));
         }
     }
@@ -595,19 +605,12 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     true
 }
 
-/// 主动软切换的双路重叠窗口时长：消除跨路径时延差导致的乱序憋帧与冷启动微顿
-const OVERLAP_DURATION: Duration = Duration::from_millis(300);
-
 /// 换路：
-/// * 计划内平滑换路（`!sw.lost`）进入 300ms 软切换重叠期（双路同发、接收端去重）；
+/// * 立即切换单一发送路径（控制通道与音频本来就一直双发不断，视频依赖 `Merge` 跨路有序拼接，消除 300ms 2x 带宽双发冲击）；
 /// * 直连异常断开（`sw.lost`）立即切回中转并触发关键帧兜底；
 /// * 同时把新路径已测得的基准 RTT 注入 `Acks`，避免在途窗口瞬时震荡。
 fn apply(s: &Session, sw: Switch, target_rtt_ms: Option<f64>) {
-    if sw.lost {
-        s.paths.set_media(sw.to);
-    } else {
-        s.paths.start_overlap(sw.to, OVERLAP_DURATION);
-    }
+    s.paths.set_media(sw.to);
     if let Some(acks) = s.acks.get() {
         acks.path_changed_with_rtt(sw.lost, target_rtt_ms);
     }

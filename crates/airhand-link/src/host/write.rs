@@ -159,27 +159,11 @@ struct Target {
     raw_loss: Arc<AtomicU32>,
 }
 
-/// 单个 FEC 分片等待发送缓冲的最长时间
-const FEC_WAIT: Duration = Duration::from_millis(8);
+/// 直连 `VIDEO_FEC` 安全单帧上限：关键帧或超过此阈值的大帧直接走可靠 QUIC 帧流，防止顶爆数据报发送缓冲引起局部丢片死循环
+const FEC_MAX_FRAME_BYTES: usize = 64 * 1024;
 
-/// 根据帧分片数与链路丢包率决定 FEC 发送的突发平滑参数 `(batch_size, pace_step)`。
-///
-/// * 零丢包且中小帧（<= 32 分片，约 40 KB）：0 延迟直出，避免 Windows 定时器粒度在每帧引入 8-15ms 隐性停顿；
-/// * 大帧（关键帧/高码率帧 > 32 分片）或丢包链路（`raw_loss >= 0.5%` 且 `n > 12`）：最多拆成 2-3 个大步突发
-///   （每帧累计让出 <= 1.2ms），既平滑 Wi-Fi AP 缓冲队列，又不拉垮 60-120fps 高码率吞吐。
-fn fec_pacing_plan(shards: usize, raw_loss: f64) -> (usize, Duration) {
-    let lossy = raw_loss >= 0.005;
-    if shards <= 12 || (!lossy && shards <= 32) {
-        return (shards.max(1), Duration::ZERO);
-    }
-    let batches = if shards > 48 { 3usize } else { 2usize };
-    let batch_size = shards.div_ceil(batches).max(8);
-    let step_us = if lossy { 600u64 } else { 400u64 };
-    (batch_size, Duration::from_micros(step_us))
-}
-
-/// 尝试在直连 P2P 路径上以 `datagram::VIDEO_FEC` + 条件突发平滑（Pacing）发送一帧。
-/// 返回 `Ok(true)` 表示已发完；`Ok(false)` 表示不适用 FEC（如超过分块上限或直连不支持数据报），应回退帧流；
+/// 尝试在直连 P2P 路径上以 `datagram::VIDEO_FEC`（依赖 Quinn BBR 原生步调）发送中小 P 帧。
+/// 返回 `Ok(true)` 表示已发完；`Ok(false)` 表示不适用 FEC（关键帧、大帧、缓冲空间不足或直连不支持数据报），应回退可靠帧流；
 /// `Err` 表示直连已断。
 async fn try_write_fec(
     conn: &quinn::Connection,
@@ -192,10 +176,13 @@ async fn try_write_fec(
     sealer: &Mutex<Sealer>,
     raw_loss: f64,
 ) -> Result<bool> {
+    if is_key || plain_frame.len() > FEC_MAX_FRAME_BYTES {
+        return Ok(false);
+    }
     let relay = paths.relay();
     // 第一性原理：仅在直连确实存在明显丢包（1.5% <= raw_loss < 8%）且未触发熔断时，才按需走中转跨路径 RS 校验；
     // 干净直连（局域网/优质公网 < 1.5% 丢包）全走直连内联冗余与 1200B MTU，绝不无故往小水管中转狂灌 15-25% 视频码率。
-    let cross_path = paths.cross_path_parity_enabled()
+    let mut cross_path = paths.cross_path_parity_enabled()
         && raw_loss >= 0.015
         && raw_loss < 0.08
         && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
@@ -215,32 +202,62 @@ async fn try_write_fec(
         return Ok(false);
     }
     let max_shard = max_dgram - overhead;
-    let parity_ratio = if cross_path {
-        fec::adaptive_parity_ratio(raw_loss).clamp(0.15, 0.25)
+    let raw_ratio = fec::adaptive_parity_ratio(raw_loss);
+    let parity_ratio = if raw_loss > crate::flow::LOSS_HIGH {
+        // 丢包率已突破高阈值（可能遭遇无排队令牌桶限速或重度拥塞），封顶冗余比例防止雪崩并交由 Flow 降码率
+        raw_ratio.min(0.15)
+    } else if cross_path {
+        raw_ratio.clamp(0.15, 0.25)
     } else {
-        fec::adaptive_parity_ratio(raw_loss)
+        raw_ratio
     };
-    let Some(shards) = fec::split_frame(stream, seq, plain_frame, max_shard, parity_ratio, is_key)
+    let Some(shards) = fec::split_frame(stream, seq, plain_frame, max_shard, parity_ratio, false)
     else {
         return Ok(false);
     };
 
-    let n = shards.len();
-    let (batch_size, pace_step) = fec_pacing_plan(n, raw_loss);
-
-    for (i, shard_plain) in shards.into_iter().enumerate() {
-        let is_parity = fec_dgram::FecShardHeader::decode(&shard_plain)
+    // 发送前整帧预算检查：缓冲余量不足时整帧回退可靠帧流，绝不发出前半截后在本地静默丢弃尾片
+    let mut direct_bytes = 0usize;
+    let mut relay_bytes = 0usize;
+    let mut shard_is_parity = Vec::with_capacity(shards.len());
+    for shard_plain in &shards {
+        let is_parity = fec_dgram::FecShardHeader::decode(shard_plain)
             .is_some_and(|(hdr, _)| hdr.shard_idx >= hdr.data_shards);
+        let sealed_len = datagram::HEADER + shard_plain.len() + SEAL_OVERHEAD;
+        if sealed_len > max_dgram {
+            return Ok(false);
+        }
+        if cross_path && is_parity {
+            relay_bytes += sealed_len;
+        } else {
+            direct_bytes += sealed_len;
+        }
+        shard_is_parity.push(is_parity);
+    }
+    if cross_path && relay.datagram_send_buffer_space() < relay_bytes + VIDEO_FEC_HEADROOM {
+        cross_path = false;
+        direct_bytes += relay_bytes;
+        paths.record_datagram_stall();
+    }
+    if conn.datagram_send_buffer_space() < direct_bytes + VIDEO_FEC_HEADROOM {
+        paths.record_datagram_stall();
+        return Ok(false);
+    }
+
+    for (shard_plain, is_parity) in shards.into_iter().zip(shard_is_parity) {
         let sealed = {
             let mut s = sealer.lock().unwrap();
             s.seal_datagram_max(session_id, datagram::VIDEO_FEC, &shard_plain, max_dgram)?
         };
         let payload = Bytes::from(sealed);
         if cross_path && is_parity {
-            // 校验片走中转时严格预留 32KB 控制面余量，避免挤丢中转 Ping/Pong/Probe/Control 流；
-            // 若中转瞬时写失败则优雅退回直连（同样预留控制面余量）。
-            match send_datagram_with_headroom(relay, payload.clone(), VIDEO_FEC_HEADROOM, FEC_WAIT)
-                .await
+            match send_datagram_with_headroom(
+                relay,
+                payload.clone(),
+                VIDEO_FEC_HEADROOM,
+                Duration::ZERO,
+            )
+            .await
             {
                 Ok(stalled) => {
                     if stalled {
@@ -248,13 +265,19 @@ async fn try_write_fec(
                     }
                 }
                 Err(_) => {
-                    let _ =
-                        send_datagram_with_headroom(conn, payload, VIDEO_FEC_HEADROOM, FEC_WAIT)
-                            .await;
+                    let _ = send_datagram_with_headroom(
+                        conn,
+                        payload,
+                        VIDEO_FEC_HEADROOM,
+                        Duration::ZERO,
+                    )
+                    .await;
                 }
             }
         } else {
-            match send_datagram_with_headroom(conn, payload, VIDEO_FEC_HEADROOM, FEC_WAIT).await {
+            match send_datagram_with_headroom(conn, payload, VIDEO_FEC_HEADROOM, Duration::ZERO)
+                .await
+            {
                 Ok(stalled) => {
                     if stalled {
                         paths.record_datagram_stall();
@@ -266,9 +289,6 @@ async fn try_write_fec(
                 }
                 Err(SendDatagramError::TooLarge) => return Ok(false),
             }
-        }
-        if !pace_step.is_zero() && (i + 1) % batch_size == 0 && i + 1 < n {
-            tokio::time::sleep(pace_step).await;
         }
     }
     Ok(true)
@@ -801,17 +821,5 @@ mod tests {
         assert_eq!(streams.abandon(1), 1);
         assert_eq!(left(&streams), [1]);
         assert_eq!(streams.abandon(1), 0);
-    }
-
-    #[test]
-    fn fec_pacing_plan_avoids_stalling_clean_lan_frames() {
-        // 零丢包 LAN 的常规帧（<= 32 分片）：0 延迟直出，不阻塞高帧率
-        assert_eq!(fec_pacing_plan(24, 0.0).1, Duration::ZERO);
-        assert_eq!(fec_pacing_plan(32, 0.0).1, Duration::ZERO);
-        // 超大关键帧或丢包链路才启用最多 2-3 批微步突发平滑
-        let (batch, step) = fec_pacing_plan(60, 0.0);
-        assert!(batch >= 16 && step <= Duration::from_micros(600));
-        let (batch_loss, step_loss) = fec_pacing_plan(24, 0.02);
-        assert!(batch_loss >= 8 && step_loss > Duration::ZERO && step_loss <= Duration::from_micros(600));
     }
 }

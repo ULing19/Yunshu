@@ -93,6 +93,10 @@ pub const LOSS_LOW: f64 = 0.02;
 pub const LOSS_CUT_EVERY: Duration = Duration::from_secs(1);
 /// 丢包率这么久没更新就不算数了（画面停着时控制端不报告）
 const LOSS_TTL: Duration = Duration::from_secs(3);
+/// 建连 / 换路冷启动缓启动起始封顶码率（kbps）：防止首帧直接以 40-150Mbps 冲爆冷启动 QUIC CWND
+const WARM_START_CAP_KBPS: u32 = 8_000;
+const WARM_START_INIT: Duration = Duration::from_millis(1200);
+const WARM_START_SWITCH: Duration = Duration::from_millis(800);
 
 /// `kbps` 的码率、`fps` 的帧率下平均一帧多少字节
 pub fn frame_bytes(kbps: u32, fps: u8) -> usize {
@@ -180,6 +184,9 @@ pub struct FlowState {
     pruned_need_key: bool,
     /// 连续未收到真实 ACK 的起始时刻（独立于单帧租约驱逐，保证 20s 会话级 ack_stalled 兜底有效）
     stalled_since: Option<Instant>,
+    /// 建连 / 换路冷启动缓启动窗口 `(起始时刻, 爬升总时长)` 与已收到确认数
+    warm_start: Option<(Instant, Duration)>,
+    warm_acks: u8,
 }
 
 impl Default for FlowState {
@@ -205,6 +212,8 @@ impl Default for FlowState {
             raw_loss_rate: 0.0,
             pruned_need_key: false,
             stalled_since: None,
+            warm_start: None,
+            warm_acks: 0,
         }
     }
 }
@@ -273,6 +282,13 @@ impl FlowState {
             self.old_path = None;
         }
         let rtt = now.saturating_duration_since(f.at).as_secs_f64() * 1000.0;
+        self.warm_acks = self.warm_acks.saturating_add(1);
+        if self
+            .warm_start
+            .is_some_and(|(at, dur)| now.saturating_duration_since(at) >= dur)
+        {
+            self.warm_start = None;
+        }
         self.srtt_ms = if self.srtt_ms == 0.0 {
             rtt
         } else {
@@ -330,6 +346,9 @@ impl FlowState {
             self.min_owd.push(owd, now);
             self.samples.clear();
         }
+        if self.rate.estimate <= WARM_START_CAP_KBPS as f64 {
+            self.warm_start = None;
+        }
     }
 
     /// 链路一直在忙的那几段（这一帧排的队比和上一次到达的间隔还长）里的交付速率：就是带宽（kbps）
@@ -363,39 +382,79 @@ impl FlowState {
     pub fn set_target(&mut self, kbps: u32, adaptive: bool) {
         if kbps != self.rate.target {
             self.rate = Rate::new(kbps);
+            if adaptive && kbps > WARM_START_CAP_KBPS && self.total == 0 {
+                self.warm_start = Some((Instant::now(), WARM_START_INIT));
+            } else {
+                self.warm_start = None;
+            }
+            self.warm_acks = 0;
+        }
+        if !adaptive {
+            self.warm_start = None;
         }
         self.adaptive = adaptive;
+    }
+
+    fn warm_cap_kbps(&self, now: Instant) -> Option<u32> {
+        if !self.adaptive || self.rate.target <= WARM_START_CAP_KBPS {
+            return None;
+        }
+        let (at, dur) = self.warm_start?;
+        if self.warm_acks < 2 {
+            return Some(WARM_START_CAP_KBPS);
+        }
+        let p = (now.saturating_duration_since(at).as_secs_f64() / dur.as_secs_f64())
+            .clamp(0.0, 1.0);
+        if p >= 1.0 {
+            return None;
+        }
+        let cap = WARM_START_CAP_KBPS as f64
+            * (self.rate.target as f64 / WARM_START_CAP_KBPS as f64).powf(p);
+        Some(cap.round() as u32)
     }
 
     /// 编码器当前使用的码率。
     pub fn bitrate_kbps(&self) -> u32 {
         if self.adaptive {
-            self.rate.applied
+            match self.warm_cap_kbps(Instant::now()) {
+                Some(cap) => self.rate.applied.min(cap),
+                None => self.rate.applied,
+            }
         } else {
             self.rate.target
         }
     }
 
     /// 两个相邻报告约覆盖一秒。样本过少时保留已有的码率估计。
+    /// `VIDEO_FEC` 模式下 `stalled == 0`，由 `raw_loss_rate` 独立驱动降码率防止限速链路雪崩。
     pub fn feedback(&mut self, report: VideoReport, now: Instant) {
+        let mut fec_loss: Option<f64> = None;
         if let Some(raw) = report.raw_loss_rate() {
             self.raw_loss_rate = self.raw_loss_rate * 0.6 + raw * 0.4;
+            if report.raw_shards_recv.saturating_add(report.raw_shards_lost) >= 20 {
+                fec_loss = Some(self.raw_loss_rate);
+            }
         }
-        if report.frames == 0 || report.stalled > report.frames {
-            return;
+        let mut stream_loss: Option<f64> = None;
+        if report.frames > 0 && report.stalled <= report.frames {
+            let prior = self
+                .last_report
+                .replace((now, report))
+                .filter(|(at, _)| now.saturating_duration_since(*at) < Duration::from_secs(1))
+                .map(|(_, r)| r)
+                .unwrap_or_default();
+            let frames = u64::from(report.frames) + u64::from(prior.frames);
+            if frames >= 20 {
+                let stalled = u64::from(report.stalled) + u64::from(prior.stalled);
+                let clean = 1.0 - stalled as f64 / frames as f64;
+                stream_loss = Some(1.0 - clean.powf(1.0 / self.packets_per_frame));
+            }
         }
-        let prior = self
-            .last_report
-            .replace((now, report))
-            .filter(|(at, _)| now.saturating_duration_since(*at) < Duration::from_secs(1))
-            .map(|(_, r)| r)
-            .unwrap_or_default();
-        let frames = u64::from(report.frames) + u64::from(prior.frames);
-        if frames >= 20 {
-            let stalled = u64::from(report.stalled) + u64::from(prior.stalled);
-            let clean = 1.0 - stalled as f64 / frames as f64;
-            self.rate
-                .on_loss(1.0 - clean.powf(1.0 / self.packets_per_frame), now);
+        if let Some(loss) = match (stream_loss, fec_loss) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        } {
+            self.rate.on_loss(loss, now);
         }
     }
 
@@ -487,6 +546,14 @@ impl FlowState {
                 && self.pending_bytes + bytes <= self.window_bytes())
     }
 
+    /// 带帧长下限保护的在途窗口判定（防止低 RTT / 中低码率时被单帧大关键帧或切屏帧自锁）
+    pub fn can_send_with_floor(&self, bytes: usize, floor: usize) -> bool {
+        self.pending.is_empty()
+            || (self.pending.len() < MAX_WINDOW as usize
+                && self.pending_bytes + bytes
+                    <= self.window_bytes().max(floor.min(MAX_INFLIGHT_BYTES)))
+    }
+
     /// 在途的、第 `after` 帧之后的帧都作废（控制端等不到它们了，见模块说明的"等不到的帧"）：不再算在途
     pub fn abandon(&mut self, after: u32) {
         let before = self.pending.len();
@@ -540,6 +607,10 @@ impl FlowState {
         self.old_path = Some(self.sent);
         self.last_report = None;
         self.packets_per_frame = 1.0;
+        if self.adaptive && self.rate.target > WARM_START_CAP_KBPS {
+            self.warm_start = Some((Instant::now(), WARM_START_SWITCH));
+            self.warm_acks = 0;
+        }
         if lost {
             self.pending.clear();
             self.pending_bytes = 0;
@@ -781,9 +852,12 @@ impl Flow {
     pub fn wake(&self) {
         self.cv.notify_all();
     }
-    /// 编码之前：等到在途的少到能再发平均大小的一帧（按现在的码率和 `fps` 估计）
+    /// 编码之前：等到在途的少到能再发平均大小的一帧（按现在的码率和 `fps` 估计，含 2 倍帧长下限保护）
     pub fn wait_window(&self, fps: u8, stop: &AtomicBool, timeout: Duration) -> bool {
-        self.wait_until(stop, timeout, |s| s.can_send(s.frame_bytes(fps)))
+        self.wait_until(stop, timeout, |s| {
+            let f = s.frame_bytes(fps);
+            s.can_send_with_floor(f, 2 * f)
+        })
     }
     /// 编码后知道真实大小，再等字节预算；等待期间必须保留这一帧，否则后续增量帧失去参考。
     pub fn wait_room(&self, bytes: usize, stop: &AtomicBool, timeout: Duration) -> bool {

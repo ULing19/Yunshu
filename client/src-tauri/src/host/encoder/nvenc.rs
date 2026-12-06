@@ -458,12 +458,9 @@ impl NvencEncoder {
         encode_cfg.write_u32(20, NVENC_INFINITE_GOPLENGTH); // gopLength
         encode_cfg.write_u32(24, 1); // frameIntervalP = 1 (无 B 帧，纯 IPPP)
 
-        // RC 参数（偏移 40）：CBR + 单帧 VBV + 零重排延迟 + 低延迟关键帧尺度
+        // RC 参数（偏移 40）：CBR + 3 帧 VBV（最低 64 KiB，防低码率公网大帧冲击） + 零重排延迟 + 低延迟关键帧尺度
         let bps = kbps.saturating_mul(1000).max(200_000);
-        // 至少 3 帧或 256 KiB 比特缓冲，避免 90/120fps 低码率下 IDR 帧突破单帧 VBV 导致糊屏或跳帧
-        let vbv = (bps / fps.max(1) as u32)
-            .saturating_mul(3)
-            .max(256 * 1024 * 8);
+        let vbv = calc_vbv_bits(bps, fps);
         encode_cfg.write_u32(40 + 4, NV_ENC_PARAMS_RC_CBR);
         encode_cfg.write_u32(40 + 20, bps); // averageBitRate
         encode_cfg.write_u32(40 + 24, bps); // maxBitRate
@@ -766,6 +763,12 @@ impl Drop for NvencEncoder {
     }
 }
 
+fn calc_vbv_bits(bps: u32, fps: u8) -> u32 {
+    (bps / fps.max(1) as u32)
+        .saturating_mul(3)
+        .max(64 * 1024 * 8)
+}
+
 impl VideoEncoder for NvencEncoder {
     fn info(&self) -> &EncoderInfo {
         &self.info
@@ -777,9 +780,7 @@ impl VideoEncoder for NvencEncoder {
         }
         self.kbps = kbps;
         let bps = kbps.saturating_mul(1000).max(200_000);
-        let vbv = (bps / self.fps.max(1) as u32)
-            .saturating_mul(3)
-            .max(256 * 1024 * 8);
+        let vbv = calc_vbv_bits(bps, self.fps);
         self.encode_cfg.write_u32(40 + 20, bps);
         self.encode_cfg.write_u32(40 + 24, bps);
         self.encode_cfg.write_u32(40 + 28, vbv);

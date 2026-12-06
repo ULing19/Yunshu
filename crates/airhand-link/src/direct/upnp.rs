@@ -4,7 +4,7 @@
 //! 即使对端处于无 IPv6 的随机对称型 NAT（NAT4）也能直接打通直连。
 //! 路由器不支持或禁用 UPnP 时在 ~1 秒内静默返回 `None`，不影响任何流程。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -32,6 +32,62 @@ struct CacheEntry {
 }
 
 static CACHE: LazyLock<Mutex<HashMap<u16, CacheEntry>>> = LazyLock::new(Mutex::default);
+static IN_FLIGHT: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(Mutex::default);
+
+/// 后台异步预探测并缓存 `local_port` 的 UPnP / NAT-PMP 映射（去重、零阻塞）
+pub(super) fn spawn_prefetch(local_port: u16) {
+    if local_port == 0 {
+        return;
+    }
+    {
+        let cache = CACHE.lock().unwrap();
+        if let Some(entry) = cache.get(&local_port) {
+            let ttl = if entry.mapped.is_some() {
+                CACHE_HIT_TTL
+            } else {
+                CACHE_MISS_TTL
+            };
+            if entry.at.elapsed() < ttl {
+                return;
+            }
+        }
+    }
+    if !IN_FLIGHT.lock().unwrap().insert(local_port) {
+        return;
+    }
+    tokio::spawn(async move {
+        struct Guard(u16);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                IN_FLIGHT.lock().unwrap().remove(&self.0);
+            }
+        }
+        let _guard = Guard(local_port);
+        let _ = try_map_udp(local_port).await;
+    });
+}
+
+/// 0ms 读取已缓存的 UPnP / NAT-PMP 映射；若尚未就绪则触发后台预取并立即返回 `None`
+pub(super) fn cached_map_udp(local_port: u16) -> Option<SocketAddr> {
+    if local_port == 0 {
+        return None;
+    }
+    {
+        let cache = CACHE.lock().unwrap();
+        if let Some(entry) = cache.get(&local_port) {
+            let ttl = if entry.mapped.is_some() {
+                CACHE_HIT_TTL
+            } else {
+                CACHE_MISS_TTL
+            };
+            if entry.at.elapsed() < ttl {
+                return entry.mapped;
+            }
+        }
+    }
+    spawn_prefetch(local_port);
+    None
+}
 
 /// 尝试通过局域网 UPnP IGD 映射 UDP `local_port`，成功时返回路由器公网 `IP:port`。
 pub(super) async fn try_map_udp(local_port: u16) -> Option<SocketAddr> {
