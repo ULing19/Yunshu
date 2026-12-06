@@ -598,6 +598,21 @@ pub(crate) fn bind_relay(
     )
 }
 
+/// 绑定走系统默认路由的直连 socket（Android 上不绑死物理网卡，确保 Tailscale VpnService 等 Mesh 路由可达）。
+pub(crate) fn bind_system_route(peer: SocketAddr) -> io::Result<Bound> {
+    let socket = crate::udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(
+        |_| {
+            let any: SocketAddr = if peer.is_ipv6() {
+                (Ipv6Addr::UNSPECIFIED, 0).into()
+            } else {
+                (Ipv4Addr::UNSPECIFIED, 0).into()
+            };
+            crate::udp::bind_system_route(any, false)
+        },
+    )?;
+    wrap_socket(socket, None, None)
+}
+
 /// 将已绑定好的标准 UDP socket（例如 Birthday Paradox 胜出的辅 socket）包装成带 ECN/DPI 伪装与 Disco 的 `quinn` socket
 pub(crate) fn wrap_std(
     socket: std::net::UdpSocket,

@@ -134,7 +134,7 @@ pub(crate) async fn run(s: Session) {
             && !observed.ip().is_loopback()
             && (peer_has_ts || super::has_tailscale_route())
         {
-            super::bind_relay(super::TAILSCALE_V4, false, None)
+            super::bind_system_route(super::TAILSCALE_V4)
                 .and_then(|(sock, mpunch, runtime)| {
                     Endpoint::new_with_abstract_socket(
                         quinn::EndpointConfig::default(),

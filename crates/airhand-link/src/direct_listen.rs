@@ -262,14 +262,19 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
     let cert = Cert::generate()?;
     let runtime =
         quinn::default_runtime().ok_or_else(|| anyhow!("no async runtime available"))?;
-    let sock = udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-        .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false))?;
-    let endpoint = Endpoint::new(EndpointConfig::default(), None, sock, runtime)?;
 
     let mut last_err = None;
     for target in addrs {
         let kind = classify_peer(target);
         let cfg = lan_client_config(&cert, kind)?;
+        let sock = if kind == PathKind::Tailscale {
+            udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+                .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))?
+        } else {
+            udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+                .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false))?
+        };
+        let endpoint = Endpoint::new(EndpointConfig::default(), None, sock, runtime.clone())?;
         let connect_target = if endpoint.local_addr().is_ok_and(|l| l.is_ipv6()) {
             match target {
                 SocketAddr::V4(v4) => SocketAddr::new(IpAddr::V6(v4.ip().to_ipv6_mapped()), v4.port()),

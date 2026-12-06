@@ -39,7 +39,7 @@ pub struct TunProxyInfo {
 
 /// 自动物理网卡选路结果
 #[derive(Debug, Clone)]
-pub(crate) struct PhysicalSelection {
+pub struct PhysicalSelection {
     pub name: String,
     pub v4: Option<InterfaceRoute>,
     pub v6: Option<InterfaceRoute>,
@@ -47,19 +47,25 @@ pub(crate) struct PhysicalSelection {
 
 /// 全局代理/物理网卡探测快照
 #[derive(Debug, Clone)]
-pub(crate) struct NicDiscovery {
+pub struct NicDiscovery {
     pub physical: Option<PhysicalSelection>,
     pub tun: Option<TunProxyInfo>,
 }
 
-/// 判断 IPv4 是否位于 RFC 2544 基准网段 `198.18.0.0/15`（代理软件广泛用作 Fake-IP 池）
+/// 判断 IP 是否位于代理工具广泛使用的 Fake-IP 网段：
+/// * IPv4：`198.18.0.0/15`（Clash / Mihomo / sing-box 默认 Fake-IP 池）与 `28.0.0.0/8`（常见备用 Fake-IP 池）；
+/// * IPv6：`fc00::/18`（sing-box / Mihomo 默认 IPv6 Fake-IP `fc00::/18`）。
 pub fn is_fake_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => {
             let [a, b, _, _] = v4.octets();
-            a == 198 && (b == 18 || b == 19)
+            (a == 198 && (b == 18 || b == 19)) || a == 28
         }
-        IpAddr::V6(_) => false,
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            // fc00::/18 => 0xfc00..=0xfc00 with top 18 bits matching 1111_1100_0000_0000_00
+            seg0 == 0xfc00 && (v6.segments()[1] & 0xc000) == 0
+        }
     }
 }
 
@@ -168,28 +174,31 @@ pub struct GatewayMetric {
     pub metric: u32,
 }
 
-/// 查询具有默认路由（0.0.0.0/0 或 ::/0）的接口索引及其路由 metric。
+/// 查询具有默认路由（0.0.0.0/0 或 ::/0）的物理网关接口，并收集带有全局/拆分路由（`0.0.0.0/0`、`0.0.0.0/1`、`128.0.0.0/1`）但无真实网关的自定义名称 TUN 接口索引。
 #[cfg(windows)]
-fn default_gateway_interfaces() -> HashMap<u32, GatewayMetric> {
+fn default_gateway_interfaces() -> (HashMap<u32, GatewayMetric>, std::collections::HashSet<u32>) {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_TABLE2,
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
 
     let mut out: HashMap<u32, GatewayMetric> = HashMap::new();
+    let mut tun_indices: std::collections::HashSet<u32> = std::collections::HashSet::new();
     let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
     let status = unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) };
     if status != 0 || table.is_null() {
-        return out;
+        return (out, tun_indices);
     }
     unsafe {
         let count = (*table).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
         for row in rows {
-            if row.DestinationPrefix.PrefixLength != 0 {
+            let prefix_len = row.DestinationPrefix.PrefixLength;
+            let family = row.DestinationPrefix.Prefix.si_family;
+            // Clash / Mihomo / sing-box TUN 常用 0.0.0.0/0 或 0.0.0.0/1 + 128.0.0.0/1 劫持全网流量
+            if prefix_len > 1 {
                 continue;
             }
-            let family = row.DestinationPrefix.Prefix.si_family;
             let (is_v4, is_v6, has_nexthop) = if family == AF_INET {
                 let nh = Ipv4Addr::from(u32::from_be(row.NextHop.Ipv4.sin_addr.S_un.S_addr));
                 (true, false, !nh.is_unspecified())
@@ -199,8 +208,13 @@ fn default_gateway_interfaces() -> HashMap<u32, GatewayMetric> {
             } else {
                 continue;
             };
-            // On-link 默认路由（如 TUN 的 NextHop 0.0.0.0）也记录，但无真实网关的不算物理默认网关
             if !has_nexthop {
+                tun_indices.insert(row.InterfaceIndex);
+                continue;
+            }
+            if prefix_len != 0 {
+                // 带网关但写成 /1 的通常是 TUN 虚拟网关（如 198.18.0.2 / 172.19.0.2），也记入疑似 TUN
+                tun_indices.insert(row.InterfaceIndex);
                 continue;
             }
             let entry = out.entry(row.InterfaceIndex).or_insert(GatewayMetric {
@@ -214,18 +228,35 @@ fn default_gateway_interfaces() -> HashMap<u32, GatewayMetric> {
         }
         FreeMibTable(table.cast());
     }
-    out
+    (out, tun_indices)
 }
 
 #[cfg(not(windows))]
-fn default_gateway_interfaces() -> HashMap<u32, GatewayMetric> {
-    HashMap::new()
+fn default_gateway_interfaces() -> (HashMap<u32, GatewayMetric>, std::collections::HashSet<u32>) {
+    (HashMap::new(), std::collections::HashSet::new())
+}
+
+fn is_mesh_vpn_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["tailscale", "wireguard", "zerotier", "easytier", "headscale"]
+        .iter()
+        .any(|k| lower.contains(k))
 }
 
 /// 纯逻辑物理网卡选择与 TUN 检测（可直接单元测试）
+#[cfg(test)]
 pub(crate) fn discover_from(
     interfaces: &[Interface],
     gateways: &HashMap<u32, GatewayMetric>,
+    server: &str,
+) -> NicDiscovery {
+    discover_from_with_tuns(interfaces, gateways, &std::collections::HashSet::new(), server)
+}
+
+fn discover_from_with_tuns(
+    interfaces: &[Interface],
+    gateways: &HashMap<u32, GatewayMetric>,
+    tun_route_indices: &std::collections::HashSet<u32>,
     server: &str,
 ) -> NicDiscovery {
     let mut tun_nic: Option<String> = None;
@@ -233,12 +264,16 @@ pub(crate) fn discover_from(
 
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
         let ip = iface.ip();
+        let by_route = iface
+            .index
+            .is_some_and(|idx| tun_route_indices.contains(&idx) && !gateways.contains_key(&idx))
+            && !is_mesh_vpn_name(&iface.name);
         if is_fake_ip(ip) {
             fake_ip_seen = true;
             if tun_nic.is_none() {
                 tun_nic = Some(iface.name.clone());
             }
-        } else if is_tun_proxy_name(&iface.name) {
+        } else if is_tun_proxy_name(&iface.name) || by_route {
             if tun_nic.is_none() {
                 tun_nic = Some(iface.name.clone());
             }
@@ -257,9 +292,13 @@ pub(crate) fn discover_from(
 
     let mut by_name: HashMap<String, Candidate> = HashMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+        let is_tun_route = iface
+            .index
+            .is_some_and(|idx| tun_route_indices.contains(&idx) && !gateways.contains_key(&idx));
         if iface.is_p2p()
             || is_tun_proxy_name(&iface.name)
             || is_container_or_virtual_name(&iface.name)
+            || is_tun_route
         {
             continue;
         }
@@ -329,7 +368,7 @@ pub(crate) fn discover_from(
 }
 
 /// 在阻塞线程池上探测当前系统的物理网卡与 TUN 代理状态
-pub(crate) async fn discover(server: &str) -> NicDiscovery {
+pub async fn discover(server: &str) -> NicDiscovery {
     let server = server.to_string();
     tokio::task::spawn_blocking(move || {
         let Ok(ifaces) = if_addrs::get_if_addrs() else {
@@ -338,8 +377,8 @@ pub(crate) async fn discover(server: &str) -> NicDiscovery {
                 tun: None,
             };
         };
-        let gws = default_gateway_interfaces();
-        discover_from(&ifaces, &gws, &server)
+        let (gws, tun_indices) = default_gateway_interfaces();
+        discover_from_with_tuns(&ifaces, &gws, &tun_indices, &server)
     })
     .await
     .unwrap_or(NicDiscovery {
@@ -348,12 +387,12 @@ pub(crate) async fn discover(server: &str) -> NicDiscovery {
     })
 }
 
-/// 当系统 DNS 返回 Fake-IP（198.18.0.0/15）时，通过物理网卡直连公共 DNS 做最小 RFC 1035 A 记录解析，
-/// 拿到中转服务器的真实公网 IP，彻底绕过代理 Fake-IP 劫持。
-pub(crate) async fn resolve_a_over_interface(
+/// 通过物理网卡（或 Android 底层物理网络）直连公共 DNS 做最小 RFC 1035 A 记录解析，
+/// 拿到服务器的真实公网 IP，彻底绕过 Clash / Mihomo 全局/规则模式下的 Fake-IP 与 DNS 劫持。
+pub async fn resolve_a_over_interface(
     host: &str,
     port: u16,
-    route: InterfaceRoute,
+    route: Option<InterfaceRoute>,
 ) -> Vec<SocketAddr> {
     if host.is_empty() || host.parse::<IpAddr>().is_ok() {
         return Vec::new();
@@ -364,20 +403,21 @@ pub(crate) async fn resolve_a_over_interface(
         .unwrap_or_default()
 }
 
-fn resolve_a_blocking(host: &str, port: u16, route: InterfaceRoute) -> Vec<SocketAddr> {
-    let Ok(sock) = crate::udp::bind_interface(route) else {
+fn resolve_a_blocking(host: &str, port: u16, route: Option<InterfaceRoute>) -> Vec<SocketAddr> {
+    let Ok(sock) = crate::udp::bind_lightweight(route) else {
         return Vec::new();
     };
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(750)));
     let _ = sock.set_write_timeout(Some(Duration::from_millis(500)));
     let txid: u16 = rand::random();
     let Some(query) = build_dns_a_query(host, txid) else {
         return Vec::new();
     };
-    const DNS_SERVERS: [SocketAddr; 3] = [
+    const DNS_SERVERS: [SocketAddr; 4] = [
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 53),
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(119, 29, 29, 29)), 53),
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53),
     ];
     for dns in DNS_SERVERS {
         if sock.send_to(&query, dns).is_err() {
@@ -392,12 +432,159 @@ fn resolve_a_blocking(host: &str, port: u16, route: InterfaceRoute) -> Vec<Socke
                 .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
                 .collect();
             if !real.is_empty() {
-                debug!(%host, %dns, addrs = ?real, "resolved real relay IP over physical NIC bypassing Fake-IP");
+                debug!(%host, %dns, addrs = ?real, "resolved real server IP over physical NIC bypassing proxy DNS");
                 return real;
             }
         }
     }
     Vec::new()
+}
+
+/// 建立一条绑定到物理默认网关网卡（绕过 Clash/Mihomo 系统代理环境变量与全局 TUN）的直连 TCP 连接。
+/// 若绑定物理网卡失败或物理直连超时，自动回退普通系统直连（仍绝不读取 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`）。
+pub async fn connect_tcp_direct(host: &str, port: u16, timeout: Duration) -> std::io::Result<tokio::net::TcpStream> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let discovery = discover(&format!("{host}:{port}")).await;
+    let phys_v4 = discovery.physical.as_ref().and_then(|p| p.v4);
+    let phys_v6 = discovery.physical.as_ref().and_then(|p| p.v6);
+
+    let mut addrs: Vec<SocketAddr> = Vec::new();
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        addrs.push(SocketAddr::new(ip, port));
+    } else {
+        if let Ok(Ok(iter)) = tokio::time::timeout(
+            Duration::from_secs(4),
+            tokio::net::lookup_host((host, port)),
+        )
+        .await
+        {
+            addrs.extend(iter);
+        }
+        let has_fake_or_tun = discovery.tun.is_some()
+            || addrs.is_empty()
+            || addrs.iter().any(|a| is_fake_ip(a.ip()));
+        if has_fake_or_tun {
+            #[cfg(target_os = "android")]
+            let can_direct_dns = phys_v4.is_some() || crate::udp::android_physical_network() != 0;
+            #[cfg(not(target_os = "android"))]
+            let can_direct_dns = phys_v4.is_some();
+            if can_direct_dns {
+                let direct_v4 = resolve_a_over_interface(host, port, phys_v4).await;
+                for a in direct_v4.into_iter().rev() {
+                    if !addrs.contains(&a) {
+                        addrs.insert(0, a);
+                    }
+                }
+            }
+        }
+        addrs.retain(|a| !is_fake_ip(a.ip()));
+    }
+
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("no direct IP address resolved for {host}:{port}"),
+        ));
+    }
+
+    let mut last_err: Option<std::io::Error> = None;
+
+    // 1. 优先通过物理网卡显式绑定发起 TCP 连接（彻底绕开 Clash/Mihomo 全局 TUN 路由劫持）
+    for &target in &addrs {
+        let route = if target.is_ipv6() { phys_v6 } else { phys_v4 };
+        if let Some(route) = route {
+            let attempt = async {
+                let sock = Socket::new(Domain::for_address(target), Type::STREAM, Some(Protocol::TCP))?;
+                sock.set_nonblocking(true)?;
+                let _ = sock.set_tcp_nodelay(true);
+                #[cfg(target_os = "android")]
+                crate::udp::bind_socket_to_android_physical(&sock);
+                #[cfg(target_os = "macos")]
+                {
+                    use std::os::fd::AsRawFd;
+                    let (level, option) = if target.is_ipv4() {
+                        (libc::IPPROTO_IP, libc::IP_BOUND_IF)
+                    } else {
+                        (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF)
+                    };
+                    let index = route.index;
+                    let rc = unsafe {
+                        libc::setsockopt(
+                            sock.as_raw_fd(),
+                            level,
+                            option,
+                            (&raw const index).cast(),
+                            size_of::<u32>() as libc::socklen_t,
+                        )
+                    };
+                    if rc != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::io::AsRawSocket;
+                    use windows_sys::Win32::Networking::WinSock::{
+                        IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, WSAGetLastError,
+                        setsockopt,
+                    };
+                    let (level, option, index) = if target.is_ipv4() {
+                        (IPPROTO_IP, IP_UNICAST_IF, route.index.to_be())
+                    } else {
+                        (IPPROTO_IPV6, IPV6_UNICAST_IF, route.index)
+                    };
+                    let rc = unsafe {
+                        setsockopt(
+                            sock.as_raw_socket() as _,
+                            level,
+                            option,
+                            (&raw const index).cast(),
+                            size_of::<u32>() as i32,
+                        )
+                    };
+                    if rc != 0 {
+                        return Err(std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+                    }
+                }
+                sock.bind(&SocketAddr::new(route.ip, 0).into())?;
+                let tcp_sock = tokio::net::TcpSocket::from_std_stream(sock.into());
+                tcp_sock.connect(target).await
+            };
+            match tokio::time::timeout(timeout, attempt).await {
+                Ok(Ok(stream)) => {
+                    let _ = stream.set_nodelay(true);
+                    return Ok(stream);
+                }
+                Ok(Err(e)) => last_err = Some(e),
+                Err(_) => {
+                    last_err = Some(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "direct TCP connect timed out",
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. 兜底：使用普通系统路由直连（兼容仅经内网专网路由可达的自建节点）
+    for &target in &addrs {
+        match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(target)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Ok(Err(e)) => last_err = Some(e),
+            Err(_) => {
+                last_err = Some(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "TCP connect timed out",
+                ));
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("direct TCP connect failed")))
 }
 
 fn build_dns_a_query(host: &str, txid: u16) -> Option<Vec<u8>> {

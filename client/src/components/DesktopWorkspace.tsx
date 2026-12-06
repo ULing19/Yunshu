@@ -120,18 +120,27 @@ export function DesktopWorkspace() {
         </nav>
 
         <div className="ws-sidebar-foot">
-          <button
-            type="button"
-            className={`ws-status-card ${status}`}
-            onClick={() => store.openSettings("server")}
-            title={app?.server || t("server.title")}
-          >
-            <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
-            <div className="ws-status-text">
-              <div className="ws-status-line">{t(`server.short.${status}`)}</div>
-              <div className="ws-status-sub mono ellipsis">{app?.server || t("server.unconfigured")}</div>
+          {app?.addressesLocked ? (
+            <div className={`ws-status-card ${status}`} style={{ cursor: "default" }} title={t(`server.short.${status}`)}>
+              <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+              <div className="ws-status-text">
+                <div className="ws-status-line">{t(`server.short.${status}`)}</div>
+              </div>
             </div>
-          </button>
+          ) : (
+            <button
+              type="button"
+              className={`ws-status-card ${status}`}
+              onClick={() => store.openSettings("server")}
+              title={app?.server || t("server.title")}
+            >
+              <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+              <div className="ws-status-text">
+                <div className="ws-status-line">{t(`server.short.${status}`)}</div>
+                <div className="ws-status-sub mono ellipsis">{app?.server || t("server.unconfigured")}</div>
+              </div>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -215,11 +224,12 @@ function DevicesPage() {
 
   const shareDevice = (d: SavedDevice) => {
     try {
+      const locked = !!app?.addressesLocked;
       const uri = formatDeviceInvite({
         code: d.code,
         name: deviceTitle(d),
-        server: app?.activeServer || app?.server || null,
-        fp: app?.serverFp || null,
+        server: locked ? null : app?.activeServer || app?.server || null,
+        fp: locked ? null : app?.serverFp || null,
       });
       store.openQrModal({
         title: t("qr.deviceTitle", { name: deviceTitle(d) }),
@@ -330,8 +340,8 @@ function SettingsPage() {
   const web = api.kind === "web";
 
   const hasHost = !web && !!tray && (tray.showsHost || tray.serviceMode);
-  const hasServer = !!app;
-  const hasSync = !web && !!(api.webdav || api.shareConfig);
+  const hasServer = !!app && !app.addressesLocked;
+  const hasSync = !web && !!(api.webdav || (!app?.addressesLocked && api.shareConfig));
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
 
   const rawTabs: SubTabItem[] = [

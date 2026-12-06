@@ -344,6 +344,8 @@ fn open_console(app: &AppHandle) {
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
+        #[cfg(windows)]
+        let builder = builder.additional_browser_args("--no-proxy-server");
         #[cfg(not(target_os = "macos"))]
         let builder = builder.decorations(false);
         let built = builder.build();
@@ -458,6 +460,10 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         // Windows 安装版从被控端模式打开控制台时，也要启动控制端服务，不能只创建窗口。
         "to_controller" | "console" => set_mode(app, Mode::Controller),
         "server_settings" => {
+            if config::addresses_locked() {
+                set_mode(app, Mode::Controller);
+                return;
+            }
             let state = app.state::<AppState>();
             if app.get_webview_window(CONSOLE).is_none()
                 || state.console_opening.load(Ordering::Acquire)
@@ -828,6 +834,9 @@ async fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
 /// 导出可安全分享给朋友的紧凑配置文本（Default-Deny 严格白名单：仅服务器列表/指纹与 ScanDrop 公共地址）
 #[tauri::command]
 fn export_share_config() -> Result<String, Problem> {
+    if config::addresses_locked() {
+        return Err(Problem::failed("server addresses are locked in this edition"));
+    }
     use airhand_link::share_cfg::{SharedConfig, SharedScanDrop, SharedServer};
 
     let (profiles, active) = config::server_profiles();
@@ -883,6 +892,9 @@ async fn import_share_config(
     state: tauri::State<'_, AppState>,
     raw: String,
 ) -> Result<ShareImportResult, Problem> {
+    if config::addresses_locked() {
+        return Err(Problem::failed("server addresses are locked in this edition"));
+    }
     let cfg = airhand_link::share_cfg::SharedConfig::decode(&raw).map_err(Problem::failed)?;
 
     let mut servers_imported = 0usize;
@@ -955,6 +967,7 @@ struct AppInfo {
     server_fp: String,
     pinned: bool,
     configured: bool,
+    addresses_locked: bool,
     servers: Vec<config::ServerProfile>,
     active_server: String,
     hostname: String,
@@ -966,8 +979,17 @@ struct AppInfo {
 }
 
 fn app_info() -> AppInfo {
-    let (server, server_fp) = config::server_config();
-    let (servers, active_server) = config::server_profiles();
+    let locked = config::addresses_locked();
+    let (server, server_fp) = if locked {
+        (String::new(), String::new())
+    } else {
+        config::server_config()
+    };
+    let (servers, active_server) = if locked {
+        (Vec::new(), String::new())
+    } else {
+        config::server_profiles()
+    };
     let direct_port = airhand_link::direct_listen::DEFAULT_DIRECT_PORT;
     AppInfo {
         version: config::VERSION,
@@ -975,6 +997,7 @@ fn app_info() -> AppInfo {
         server_fp,
         pinned: config::pinned(),
         configured: config::is_configured(),
+        addresses_locked: locked,
         servers,
         active_server,
         hostname: sysinfo::host_identity().0,
@@ -1035,15 +1058,16 @@ fn render_invite_qr_svg(uri: String) -> Result<String, Problem> {
     Ok(image)
 }
 
-/// 保存多服务器配置列表与当前激活节点（整表幂等写入 config.toml，并热重连被控端与控制台）
+/// 保存多服务器配置列表与当前激活节点（整表幂等写入 config.toml；仅当生效节点或指纹实际变化时才热重连被控端与控制台，避免打开控制台触发 WebDAV 同步时闪断）
 #[tauri::command]
 async fn save_servers(
     state: tauri::State<'_, AppState>,
     servers: Vec<config::ServerProfile>,
     active_server: String,
 ) -> Result<AppInfo, Problem> {
-    let (norm_servers, norm_active) = config::apply_servers_in_memory(&servers, &active_server)
-        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    let (norm_servers, norm_active, mem_changed) =
+        config::apply_servers_in_memory(&servers, &active_server)
+            .map_err(|e| Problem::failed(format!("{e:#}")))?;
 
     #[cfg(windows)]
     if state.service_mode {
@@ -1066,33 +1090,38 @@ async fn save_servers(
                 "the Airhand service isn't reachable from this session",
             ));
         }
-        state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+        if mem_changed {
+            state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+        }
         return Ok(app_info());
     }
 
     let s = norm_servers.clone();
     let a = norm_active.clone();
-    tauri::async_runtime::spawn_blocking(move || config::save_servers(&s, &a))
+    let (_, _, saved_changed) = tauri::async_runtime::spawn_blocking(move || config::save_servers(&s, &a))
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
 
-    if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
-        h.reload_server();
+    if mem_changed || saved_changed {
+        if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
+            h.reload_server();
+        }
+        state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
     }
-    state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
     Ok(app_info())
 }
 
-/// 修改中转服务器地址与证书指纹：校验后写入 config.toml，并立即热重连被控端与控制台（无需重启）
+/// 修改中转服务器地址与证书指纹：校验后写入 config.toml，仅当实际变更时热重连被控端与控制台
 #[tauri::command]
 async fn save_server(
     state: tauri::State<'_, AppState>,
     server: String,
     server_fp: String,
 ) -> Result<AppInfo, Problem> {
-    let (norm_server, norm_fp) = config::apply_server_in_memory(&server, &server_fp)
-        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    let (norm_server, norm_fp, mem_changed) =
+        config::apply_server_in_memory(&server, &server_fp)
+            .map_err(|e| Problem::failed(format!("{e:#}")))?;
 
     #[cfg(windows)]
     if state.service_mode {
@@ -1115,21 +1144,25 @@ async fn save_server(
                 "the Airhand service isn't reachable from this session",
             ));
         }
-        state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+        if mem_changed {
+            state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+        }
         return Ok(app_info());
     }
 
     let s = norm_server.clone();
     let f = norm_fp.clone();
-    tauri::async_runtime::spawn_blocking(move || config::save_server(&s, &f))
+    let (_, _, saved_changed) = tauri::async_runtime::spawn_blocking(move || config::save_server(&s, &f))
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
 
-    if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
-        h.reload_server();
+    if mem_changed || saved_changed {
+        if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
+            h.reload_server();
+        }
+        state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
     }
-    state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
     Ok(app_info())
 }
 
@@ -1161,7 +1194,11 @@ struct HostShareInfo {
 #[tauri::command]
 fn host_share_info(state: tauri::State<'_, AppState>) -> HostShareInfo {
     let st = state.hub.borrow();
-    let (server, server_fp) = config::server_config();
+    let (server, server_fp) = if config::addresses_locked() {
+        (String::new(), String::new())
+    } else {
+        config::server_config()
+    };
     HostShareInfo {
         code: st.host.code.map(|c| format!("{c:06}")),
         pairing: st.host.pairing.clone(),
@@ -1415,9 +1452,12 @@ async fn apply_webdav_result(
     if let Some(devs) = &res.applied_devices {
         let _ = devices_save(state.clone(), devs.clone()).await;
     }
-    if let Some(srv) = &res.applied_server {
+    if let Some(srv) = &res.applied_server
+        && !config::addresses_locked()
+    {
         if !srv.servers.is_empty() {
-            let (mut merged, local_active) = config::server_profiles();
+            let (local_profiles, local_active) = config::server_profiles();
+            let mut merged = local_profiles.clone();
             for remote in &srv.servers {
                 let Ok(addr) = airhand_link::invite::normalize_addr(&remote.addr) else {
                     continue;
@@ -1435,15 +1475,22 @@ async fn apply_webdav_result(
                 }
             }
             let next_active = if !srv.active_server.trim().is_empty() {
-                srv.active_server.clone()
+                airhand_link::invite::normalize_addr(&srv.active_server).unwrap_or(local_active.clone())
             } else if !srv.server.trim().is_empty() {
-                srv.server.clone()
+                airhand_link::invite::normalize_addr(&srv.server).unwrap_or(local_active.clone())
             } else {
-                local_active
+                local_active.clone()
             };
-            let _ = save_servers(state.clone(), merged, next_active).await;
+            if merged != local_profiles || next_active != local_active {
+                let _ = save_servers(state.clone(), merged, next_active).await;
+            }
         } else if !srv.server.trim().is_empty() {
-            let _ = save_server(state.clone(), srv.server.clone(), srv.fingerprint.clone()).await;
+            let (cur_srv, cur_fp) = config::server_config();
+            let norm_srv = airhand_link::invite::normalize_addr(&srv.server).unwrap_or_default();
+            let norm_fp = airhand_link::invite::normalize_fingerprint(&srv.fingerprint).unwrap_or_default();
+            if !norm_srv.is_empty() && (norm_srv != cur_srv || norm_fp != cur_fp) {
+                let _ = save_server(state.clone(), norm_srv, norm_fp).await;
+            }
         }
     }
     if let Some(desk) = res.applied_desktop.as_ref().and_then(|v| v.as_object()) {
@@ -2242,7 +2289,13 @@ async fn apply_drop_settings(
     drop_temp_days: u32,
 ) -> Result<(), String> {
     let prev = config::drop_settings();
-    let relay_changed = prev.scandrop_url != scandrop_url.trim();
+    let effective_url = if config::addresses_locked() {
+        prev.scandrop_url.clone()
+    } else {
+        scandrop_url
+    };
+    let relay_changed = prev.scandrop_url != effective_url.trim();
+    let scandrop_url = effective_url;
     let is_service = {
         #[cfg(windows)]
         {

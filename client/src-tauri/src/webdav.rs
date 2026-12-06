@@ -621,6 +621,7 @@ fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(HTTP_TIMEOUT))
         .http_status_as_error(false)
+        .proxy(None)
         .build()
         .into()
 }
@@ -1080,9 +1081,18 @@ pub fn build_local_profile(
     host_code: Option<String>,
     frontend: &FrontendPrefs,
 ) -> DeviceProfile {
+    let locked = crate::config::addresses_locked();
     let (hostname, host_os) = crate::sysinfo::host_identity();
-    let (server, fingerprint) = crate::config::server_config();
-    let (servers_list, active_server) = crate::config::server_profiles();
+    let (server, fingerprint) = if locked {
+        (String::new(), String::new())
+    } else {
+        crate::config::server_config()
+    };
+    let (servers_list, active_server) = if locked {
+        (Vec::new(), String::new())
+    } else {
+        crate::config::server_profiles()
+    };
     let settings = crate::config::settings();
     let drop_cfg = crate::config::drop_settings();
 
@@ -1104,10 +1114,14 @@ pub fn build_local_profile(
         serde_json::to_value(settings.update_channel).unwrap_or(Value::String("stable".into())),
     );
     desktop_obj.insert("checkUpdates".into(), Value::Bool(settings.check_updates));
-    desktop_obj.insert(
-        "scandropUrl".into(),
-        Value::String(drop_cfg.scandrop_url.clone()),
-    );
+    if !locked {
+        desktop_obj.insert(
+            "scandropUrl".into(),
+            Value::String(drop_cfg.scandrop_url.clone()),
+        );
+    } else {
+        desktop_obj.remove("scandropUrl");
+    }
     desktop_obj.insert(
         "scandropHotkey".into(),
         Value::String(drop_cfg.scandrop_hotkey.clone()),
@@ -1124,14 +1138,18 @@ pub fn build_local_profile(
         host_code,
         host_os,
         updated_at: now_ms(),
-        server: Some(ServerProfile {
-            server,
-            fingerprint,
-            trusted_server: String::new(),
-            trusted_fp: String::new(),
-            servers: servers_list,
-            active_server,
-        }),
+        server: if locked {
+            None
+        } else {
+            Some(ServerProfile {
+                server,
+                fingerprint,
+                trusted_server: String::new(),
+                trusted_fp: String::new(),
+                servers: servers_list,
+                active_server,
+            })
+        },
         shared: frontend.shared.clone(),
         desktop: Some(Value::Object(desktop_obj)),
         android: None,
@@ -1273,7 +1291,7 @@ pub fn pull_or_sync(
         );
     let (raw_server, raw_shared, raw_desktop) =
         select_settings(&source_doc, &selection.source_profile);
-    let applied_server = if pull_settings && selection.sync_server {
+    let applied_server = if pull_settings && selection.sync_server && !crate::config::addresses_locked() {
         raw_server.filter(|s| !s.server.trim().is_empty())
     } else {
         None

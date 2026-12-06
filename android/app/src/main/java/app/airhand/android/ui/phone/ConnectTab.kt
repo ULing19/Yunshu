@@ -78,6 +78,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.AirhandInvite
@@ -280,7 +281,7 @@ fun ConnectTab(
                         Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
                     }
                     Spacer(Modifier.width(4.dp))
-                    ServerPill(server) { serverDetails = true }
+                    ServerPill(server, onClick = if (BuildConfig.LOCK_SERVERS) null else ({ serverDetails = true }))
                 },
             )
         }
@@ -559,7 +560,10 @@ fun ConnectTab(
 
         if (server is ServerState.Disconnected) {
             item {
-                ServerProblemCard((server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) }, onOpenSettings)
+                ServerProblemCard(
+                    text = (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
+                    onOpenSettings = if (BuildConfig.LOCK_SERVERS) null else onOpenSettings,
+                )
             }
         }
 
@@ -757,12 +761,13 @@ fun ConnectTab(
     }
     sharingDevice?.let { d ->
         val cfg = app.settings.value
-        val uri = remember(d.code, d.alias, d.hostName, cfg.server, cfg.fingerprint) {
+        val locked = BuildConfig.LOCK_SERVERS
+        val uri = remember(d.code, d.alias, d.hostName, cfg.server, cfg.fingerprint, locked) {
             QrInvite.formatDevice(
                 code = d.code,
                 name = d.title().ifBlank { null },
-                server = cfg.server.takeIf { it.isNotBlank() },
-                fp = cfg.fingerprint.ifBlank { cfg.learnedFp.orEmpty() }.takeIf { it.isNotBlank() },
+                server = if (locked) null else cfg.server.takeIf { it.isNotBlank() },
+                fp = if (locked) null else cfg.fingerprint.ifBlank { cfg.learnedFp.orEmpty() }.takeIf { it.isNotBlank() },
             )
         }
         QrShareDialog(
@@ -801,7 +806,7 @@ private fun ActiveSessionCard(name: String, os: String, monitorMode: Boolean, on
 }
 
 @Composable
-private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
+private fun ServerProblemCard(text: String, onOpenSettings: (() -> Unit)?) {
     Card(
         Modifier
             .widthIn(max = ContentMaxWidth)
@@ -817,7 +822,9 @@ private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.open_settings)) }
+            if (onOpenSettings != null) {
+                TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.open_settings)) }
+            }
         }
     }
 }

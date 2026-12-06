@@ -333,9 +333,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             })
             .await;
             match r {
-                Ok(Ok((srv, _))) => {
-                    info!(server = %srv, "relay server saved by host service, reconnecting");
-                    agent.reload.notify_one();
+                Ok(Ok((srv, _, changed))) => {
+                    if changed {
+                        info!(server = %srv, "relay server changed in host service, reconnecting");
+                        agent.reload.notify_one();
+                    } else {
+                        debug!(server = %srv, "relay server saved without active change; keeping live sessions");
+                    }
                 }
                 Ok(Err(e)) => warn!("can't save the relay server: {e:#}"),
                 Err(e) => warn!("can't save the relay server: {e}"),
@@ -350,9 +354,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             })
             .await;
             match r {
-                Ok(Ok((_, active))) => {
-                    info!(server = %active, "relay server profiles saved by host service, reconnecting");
-                    agent.reload.notify_one();
+                Ok(Ok((_, active, changed))) => {
+                    if changed {
+                        info!(server = %active, "active relay server changed in host service, reconnecting");
+                        agent.reload.notify_one();
+                    } else {
+                        debug!(server = %active, "relay server profiles saved without active change; keeping live sessions");
+                    }
                 }
                 Ok(Err(e)) => warn!("can't save the relay server profiles: {e:#}"),
                 Err(e) => warn!("can't save the relay server profiles: {e}"),

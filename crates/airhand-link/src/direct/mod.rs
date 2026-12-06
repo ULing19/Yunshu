@@ -39,7 +39,7 @@ pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
-pub(crate) use socket::bind_relay;
+pub(crate) use socket::{bind_relay, bind_system_route};
 
 /// 媒体传输实际走的路径类型（按对端 IP 语义分类，不改变线上协议）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

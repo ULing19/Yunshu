@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import app.airhand.android.BuildConfig
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -406,14 +407,15 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     }
     if (showQrDialog && st.code != null) {
         val cfg = app.settings.value
+        val locked = BuildConfig.LOCK_SERVERS
         val pairedCount = pairing?.paired?.size ?: 0
-        val qrUri = remember(st.code, pairing?.code, pairing?.locked, cfg.server, cfg.fingerprint) {
+        val qrUri = remember(st.code, pairing?.code, pairing?.locked, cfg.server, cfg.fingerprint, locked) {
             QrInvite.formatDevice(
                 code = st.code!!,
                 pairing = pairing?.takeIf { !it.locked }?.code,
                 name = app.settings.deviceName(),
-                server = cfg.server.takeIf { it.isNotBlank() },
-                fp = cfg.fingerprint.ifBlank { cfg.learnedFp.orEmpty() }.takeIf { it.isNotBlank() },
+                server = if (locked) null else cfg.server.takeIf { it.isNotBlank() },
+                fp = if (locked) null else cfg.fingerprint.ifBlank { cfg.learnedFp.orEmpty() }.takeIf { it.isNotBlank() },
             )
         }
         QrShareDialog(

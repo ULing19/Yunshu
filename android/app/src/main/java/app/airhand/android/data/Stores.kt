@@ -192,8 +192,8 @@ data class Settings(
     val enableTextLinkSend: Boolean = false,
     /** 剪贴板文本同步：关闭时停止双端剪贴板文本推送与同步，并隐藏发剪贴板入口 */
     val enableClipboardSync: Boolean = false,
-    /** 可选 ScanDrop 服务地址（支持二维码分享与扫码导入） */
-    val scandropUrl: String = "",
+    /** 可选 ScanDrop 服务地址（支持二维码分享与扫码导入；私有版可默认预置） */
+    val scandropUrl: String = BuildConfig.DEFAULT_SCANDROP_URL,
     /** 开启声音时静音被控端本机扬声器，仅在控制端播放 */
     val muteHostAudio: Boolean = false,
     /** 在电脑上点击输入框时，手机/平板自动弹出输入法软键盘（连接物理外接键盘且控制远端时自动避让） */
@@ -331,8 +331,8 @@ data class Settings(
                 }
             }
             return Settings(
-                server = o.optString("server", d.server).ifBlank { d.server },
-                fingerprint = o.optString("fingerprint", d.fingerprint),
+                server = if (BuildConfig.LOCK_SERVERS) d.server else o.optString("server", d.server).ifBlank { d.server },
+                fingerprint = if (BuildConfig.LOCK_SERVERS) d.fingerprint else o.optString("fingerprint", d.fingerprint),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),
@@ -378,7 +378,7 @@ data class Settings(
                 enableClipboardFileSync = o.optBoolean("enableClipboardFileSync", d.enableClipboardFileSync),
                 enableTextLinkSend = o.optBoolean("enableTextLinkSend", d.enableTextLinkSend),
                 enableClipboardSync = o.optBoolean("enableClipboardSync", d.enableClipboardSync),
-                scandropUrl = o.optString("scandropUrl", d.scandropUrl),
+                scandropUrl = if (BuildConfig.LOCK_SERVERS) d.scandropUrl else o.optString("scandropUrl", d.scandropUrl).ifBlank { d.scandropUrl },
                 muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
                 floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
@@ -420,7 +420,14 @@ class SettingsStore(context: Context) {
 
     @Synchronized
     fun update(f: (Settings) -> Settings) {
-        val next = f(_flow.value)
+        var next = f(_flow.value)
+        if (BuildConfig.LOCK_SERVERS) {
+            next = next.copy(
+                server = BuildConfig.DEFAULT_SERVER,
+                fingerprint = BuildConfig.DEFAULT_SERVER_FP,
+                scandropUrl = BuildConfig.DEFAULT_SCANDROP_URL,
+            )
+        }
         if (next == _flow.value) return
         _flow.value = next
         JsonFile.write(file, next.toJson().toString())

@@ -92,6 +92,18 @@ pub extern "system" fn Java_app_airhand_android_core_Native_protocolVersion(
     airhand_proto::SIGNAL_VERSION as jint
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_setPhysicalNetwork(
+    _: JNIEnv,
+    _: JClass,
+    handle: jlong,
+) {
+    #[cfg(target_os = "android")]
+    airhand_link::udp::set_android_physical_network(handle as u64);
+    #[cfg(not(target_os = "android"))]
+    let _ = handle;
+}
+
 /// 校验服务器证书指纹：合法返回 null，否则返回原因（英文）
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(

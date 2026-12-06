@@ -6,9 +6,61 @@
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "android")]
+use std::sync::atomic::AtomicU64;
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tracing::{debug, warn};
+
+/// Android 底层物理网络句柄（`Network.getNetworkHandle()`）。
+/// 为 0 时表示未设置或使用系统默认路由；非 0 时对客户端新建的 UDP socket 调用 `android_setsocknetwork`
+/// 直连绑定物理 Wi-Fi / 蜂窝 / 以太网，彻底绕过 Clash / Mihomo / FlClash / sing-box 等 Android VPN 全局/规则劫持。
+#[cfg(target_os = "android")]
+static ANDROID_PHYSICAL_NET_HANDLE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "android")]
+pub fn set_android_physical_network(handle: u64) {
+    ANDROID_PHYSICAL_NET_HANDLE.store(handle, Ordering::Release);
+}
+
+#[cfg(target_os = "android")]
+pub fn android_physical_network() -> u64 {
+    ANDROID_PHYSICAL_NET_HANDLE.load(Ordering::Acquire)
+}
+
+#[cfg(target_os = "android")]
+fn bind_android_physical_fd(fd: std::os::fd::RawFd) {
+    use std::sync::OnceLock;
+    type SetSockNetworkFn = unsafe extern "C" fn(u64, libc::c_int) -> libc::c_int;
+    let handle = ANDROID_PHYSICAL_NET_HANDLE.load(Ordering::Acquire);
+    if handle == 0 {
+        return;
+    }
+    static FN: OnceLock<Option<SetSockNetworkFn>> = OnceLock::new();
+    let Some(func) = *FN.get_or_init(|| unsafe {
+        let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return None;
+        }
+        let sym = libc::dlsym(lib, c"android_setsocknetwork".as_ptr());
+        if sym.is_null() {
+            return None;
+        }
+        Some(std::mem::transmute::<*mut libc::c_void, SetSockNetworkFn>(sym))
+    }) else {
+        return;
+    };
+    let rc = unsafe { func(handle, fd) };
+    if rc != 0 {
+        debug!(handle, rc, "android_setsocknetwork failed, falling back to default route");
+    }
+}
+
+/// 绑定任意实现了 `AsRawFd` 的 socket 到 Android 底层物理网络（供 DNS/辅助 socket 共用）
+#[cfg(target_os = "android")]
+pub fn bind_socket_to_android_physical<S: std::os::fd::AsRawFd>(sock: &S) {
+    bind_android_physical_fd(sock.as_raw_fd());
+}
 
 /// 想要的收发缓冲区大小。系统不给这么大时依次减半（macOS 的上限略小于 8 MiB）；
 /// Linux 上超过 `net.core.rmem_max` / `wmem_max` 的部分会被悄悄截掉，见 [`bind`] 的警告
@@ -24,15 +76,15 @@ pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
 }
 
 #[cfg(feature = "client")]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct InterfaceRoute {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterfaceRoute {
     pub ip: std::net::IpAddr,
     #[cfg(any(windows, target_os = "macos"))]
     pub index: u32,
 }
 
 #[cfg(feature = "client")]
-pub(crate) fn bind_interface(route: InterfaceRoute) -> io::Result<UdpSocket> {
+pub fn bind_interface(route: InterfaceRoute) -> io::Result<UdpSocket> {
     let addr = SocketAddr::new(route.ip, 0);
     #[cfg(target_os = "macos")]
     return bind_configured(addr, false, |s| {
@@ -88,12 +140,105 @@ pub(crate) fn bind_interface(route: InterfaceRoute) -> io::Result<UdpSocket> {
     })
 }
 
+/// 绑定轻量临时 UDP socket（不扩大 8 MiB 缓冲区，用于 Birthday Paradox 160 端口并发打洞与直连 DNS 查询），
+/// 同时保留物理网卡 `IP_UNICAST_IF` / `IP_BOUND_IF` 与 Android `android_setsocknetwork` 强制直连绑定。
+#[cfg(feature = "client")]
+pub fn bind_lightweight(route: Option<InterfaceRoute>) -> io::Result<UdpSocket> {
+    if let Some(route) = route {
+        let addr = SocketAddr::new(route.ip, 0);
+        let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+        #[cfg(target_os = "android")]
+        {
+            use std::os::fd::AsRawFd;
+            bind_android_physical_fd(s.as_raw_fd());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            let (level, option) = if addr.is_ipv4() {
+                (libc::IPPROTO_IP, libc::IP_BOUND_IF)
+            } else {
+                (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF)
+            };
+            let index = route.index;
+            let rc = unsafe {
+                libc::setsockopt(
+                    s.as_raw_fd(),
+                    level,
+                    option,
+                    (&raw const index).cast(),
+                    size_of::<u32>() as libc::socklen_t,
+                )
+            };
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawSocket;
+            use windows_sys::Win32::Networking::WinSock::{
+                IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, WSAGetLastError,
+                setsockopt,
+            };
+            let (level, option, index) = if addr.is_ipv4() {
+                (IPPROTO_IP, IP_UNICAST_IF, route.index.to_be())
+            } else {
+                (IPPROTO_IPV6, IPV6_UNICAST_IF, route.index)
+            };
+            let rc = unsafe {
+                setsockopt(
+                    s.as_raw_socket() as _,
+                    level,
+                    option,
+                    (&raw const index).cast(),
+                    size_of::<u32>() as i32,
+                )
+            };
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+            }
+        }
+        s.bind(&addr.into())?;
+        return Ok(s.into());
+    }
+
+    let addr: SocketAddr = (std::net::Ipv4Addr::UNSPECIFIED, 0).into();
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    #[cfg(target_os = "android")]
+    {
+        use std::os::fd::AsRawFd;
+        bind_android_physical_fd(s.as_raw_fd());
+    }
+    s.bind(&addr.into())?;
+    Ok(s.into())
+}
+
+/// 绑定走系统默认路由表的 UDP socket（在 Android 上跳过 `android_setsocknetwork`，以便直连 Tailscale 等本地 Mesh VpnService）。
+pub fn bind_system_route(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
+    bind_configured_inner(addr, dual, false, |_| Ok(()))
+}
+
 fn bind_configured(
     addr: SocketAddr,
     dual: bool,
     configure: impl FnOnce(&Socket) -> io::Result<()>,
 ) -> io::Result<UdpSocket> {
+    bind_configured_inner(addr, dual, true, configure)
+}
+
+fn bind_configured_inner(
+    addr: SocketAddr,
+    dual: bool,
+    #[cfg_attr(not(target_os = "android"), allow(unused_variables))] bypass_android_vpn: bool,
+    configure: impl FnOnce(&Socket) -> io::Result<()>,
+) -> io::Result<UdpSocket> {
     let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    #[cfg(target_os = "android")]
+    if bypass_android_vpn {
+        use std::os::fd::AsRawFd;
+        bind_android_physical_fd(s.as_raw_fd());
+    }
     configure(&s)?;
     if dual {
         s.set_only_v6(false)?;

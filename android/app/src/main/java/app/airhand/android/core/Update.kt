@@ -178,8 +178,16 @@ object UpdateCheck {
     private fun isSha256(s: String) = s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' }
 
     /** 从 GitHub API 回答的发布列表里挑出这个通道上比 [current] 新、有 APK 的最新版本。文件必须在 [repo] 的下载地址下面 */
-    fun pick(releases: JSONArray, channel: UpdateChannel, current: AppVersion, repo: String, suffix: String = ASSET_SUFFIX): UpdateRelease? {
+    fun pick(
+        releases: JSONArray,
+        channel: UpdateChannel,
+        current: AppVersion,
+        repo: String,
+        suffix: String = ASSET_SUFFIX,
+        useApiAssetUrl: Boolean = false,
+    ): UpdateRelease? {
         val download = "https://github.com/$repo/releases/download/"
+        val apiAssets = "https://api.github.com/repos/$repo/releases/assets/"
         val pages = "https://github.com/$repo/releases/"
         var best: Pair<AppVersion, UpdateRelease>? = null
         for (i in 0 until releases.length()) {
@@ -194,6 +202,10 @@ object UpdateCheck {
             val assets = r.optJSONArray("assets") ?: JSONArray()
             fun asset(n: String): JSONObject? = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
                 .firstOrNull { it.optString("name") == n && it.optString("browser_download_url").startsWith(download) }
+            fun assetDownloadUrl(a: JSONObject): String {
+                val apiUrl = a.optString("url")
+                return if (useApiAssetUrl && apiUrl.startsWith(apiAssets)) apiUrl else a.optString("browser_download_url")
+            }
             val apk = asset(name) ?: continue
             val html = r.optString("html_url")
             best = v to UpdateRelease(
@@ -201,10 +213,10 @@ object UpdateCheck {
                 prerelease = pre,
                 page = if (html.startsWith(pages)) html else "https://github.com/$repo/releases/tag/$tag",
                 assetName = name,
-                url = apk.optString("browser_download_url"),
+                url = assetDownloadUrl(apk),
                 size = apk.optLong("size"),
                 sha256 = digest(apk.optStringOrNull("digest")),
-                sums = asset("SHA256SUMS.txt")?.optString("browser_download_url"),
+                sums = asset("SHA256SUMS.txt")?.let(::assetDownloadUrl),
             )
         }
         return best?.second
@@ -293,7 +305,13 @@ class Updater(context: Context, private val settings: SettingsStore) {
         scope.launch {
             try {
                 val found = withContext(Dispatchers.IO) {
-                    UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo)
+                    UpdateCheck.pick(
+                        releases(repo, channel),
+                        channel,
+                        CURRENT,
+                        repo,
+                        useApiAssetUrl = BuildConfig.UPDATE_TOKEN.isNotBlank(),
+                    )
                 }
                 Log.i(TAG, if (found != null) "version ${found.version} is available" else "Airhand is up to date (${channel.id})")
                 // 检查期间换了通道：按新的通道再查一次
@@ -403,9 +421,30 @@ class Updater(context: Context, private val settings: SettingsStore) {
         c.connectTimeout = 20_000
         // 一分钟收不到数据算断了（下载不限总时长）
         c.readTimeout = 60_000
-        c.instanceFollowRedirects = true
+        val isApiAsset = url.startsWith("https://api.github.com/") && accept == null
+        c.instanceFollowRedirects = !isApiAsset
         c.setRequestProperty("User-Agent", "Airhand/${BuildConfig.VERSION_NAME} (android)")
-        accept?.let { c.setRequestProperty("Accept", it) }
+        val effectiveAccept = accept ?: if (isApiAsset) "application/octet-stream" else null
+        effectiveAccept?.let { c.setRequestProperty("Accept", it) }
+        val tok = BuildConfig.UPDATE_TOKEN.trim()
+        if (tok.isNotEmpty() && url.startsWith("https://api.github.com/")) {
+            c.setRequestProperty("Authorization", "Bearer $tok")
+        }
+        if (isApiAsset) {
+            val code = c.responseCode
+            if (code in 301..308) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (!loc.isNullOrBlank()) {
+                    val redir = URL(loc).openConnection() as HttpURLConnection
+                    redir.connectTimeout = 20_000
+                    redir.readTimeout = 60_000
+                    redir.instanceFollowRedirects = true
+                    redir.setRequestProperty("User-Agent", "Airhand/${BuildConfig.VERSION_NAME} (android)")
+                    return redir
+                }
+            }
+        }
         return c
     }
 

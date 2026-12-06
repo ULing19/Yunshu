@@ -60,12 +60,14 @@ impl SenderState {
             self.recent_deltas.pop_front();
         }
         self.recent_deltas.push_back((self.delta_seq, dx, dy));
-        let mut out: Vec<WireEvent> = self
-            .recent_deltas
-            .iter()
-            .map(|&(seq, dx, dy)| WireEvent::MouseDelta { seq, dx, dy })
-            .collect();
+        let mut out = Vec::with_capacity(DISCRETE_RED + DELTA_RED);
+        // 先放未确认的离散按键/鼠标按键，再放后续增量移动，保证接收端遇到缺口重传时先恢复按下状态再移动！
         self.append_unacked(&mut out);
+        out.extend(
+            self.recent_deltas
+                .iter()
+                .map(|&(seq, dx, dy)| WireEvent::MouseDelta { seq, dx, dy }),
+        );
         out
     }
 
@@ -75,25 +77,27 @@ impl SenderState {
             self.recent_wheels.pop_front();
         }
         self.recent_wheels.push_back((self.wheel_seq, dx, dy));
-        let mut out: Vec<WireEvent> = self
-            .recent_wheels
-            .iter()
-            .map(|&(seq, dx, dy)| WireEvent::Wheel { seq, dx, dy })
-            .collect();
+        let mut out = Vec::with_capacity(DISCRETE_RED + DELTA_RED);
         self.append_unacked(&mut out);
+        out.extend(
+            self.recent_wheels
+                .iter()
+                .map(|&(seq, dx, dy)| WireEvent::Wheel { seq, dy, dx }),
+        );
         out
     }
 
     fn push_move(&mut self, stream: u8, x: f32, y: f32) -> Vec<WireEvent> {
         self.mouse_seq = self.mouse_seq.wrapping_add(1);
-        let mut out = Vec::with_capacity(1 + DISCRETE_RED);
+        let mut out = Vec::with_capacity(DISCRETE_RED + 1);
+        // 先放未确认的离散按键（如前序包丢失的 MouseButton Down），再放本次最新坐标，杜绝先移动后按下导致拖窗失效！
+        self.append_unacked(&mut out);
         out.push(WireEvent::MouseMove {
             stream,
             seq: self.mouse_seq,
             x_u16: quantize_coord(x),
             y_u16: quantize_coord(y),
         });
-        self.append_unacked(&mut out);
         out
     }
 
@@ -253,7 +257,8 @@ impl InputDatagramSender {
         true
     }
 
-    /// 尝试整批走 `datagram::INPUT`；若批内所有事件均支持紧凑编码则依次发出并返回 `true`，否则返回 `false` 保持批内严格顺序走控制流。
+    /// 尝试整批走 `datagram::INPUT`；将同批事件（例如 `[MouseMove(hit), MouseButton(Down)]`）合并进同一个原子数据报发出，
+    /// 彻底杜绝点击按下或松开与坐标分拆成两包在网络上乱序/丢包导致的拖窗落空或缩放粘滞。
     pub fn try_send_batch(&self, events: &[InputEvent]) -> bool {
         if !self.is_enabled() || events.is_empty() {
             return false;
@@ -270,9 +275,135 @@ impl InputDatagramSender {
         if !all_fast {
             return false;
         }
-        for e in events {
-            let ok = self.try_send_event(e);
-            debug_assert!(ok);
+        if events.len() == 1 {
+            return self.try_send_event(&events[0]);
+        }
+
+        let now = Instant::now();
+        let mut has_new_discrete = false;
+        let wire_batches: Vec<Vec<WireEvent>> = {
+            let mut st = self.0.state.lock().unwrap();
+            let mut chunks: Vec<Vec<WireEvent>> = Vec::new();
+            let mut cur: Vec<WireEvent> = Vec::with_capacity(DISCRETE_RED + events.len());
+            let mut cur_bytes = input_dgram::HEADER_LEN;
+            // 包头先捎带旧的未确认离散事件，确保接收端先补齐历史缺口再执行本批坐标与按键
+            st.append_unacked(&mut cur);
+            for w in &cur {
+                cur_bytes += w.encoded_len();
+            }
+
+            let mut push_one = |w: WireEvent, st_ref: &SenderState| {
+                let len = w.encoded_len();
+                if cur.len() >= 240 || cur_bytes + len > MAX_INPUT_PLAIN {
+                    chunks.push(std::mem::take(&mut cur));
+                    cur_bytes = input_dgram::HEADER_LEN;
+                    st_ref.append_unacked(&mut cur);
+                    for u in &cur {
+                        cur_bytes += u.encoded_len();
+                    }
+                }
+                cur.push(w);
+                cur_bytes += len;
+            };
+
+            for ev in events {
+                match ev {
+                    InputEvent::MouseMove { x, y, stream } => {
+                        st.mouse_seq = st.mouse_seq.wrapping_add(1);
+                        let w = WireEvent::MouseMove {
+                            stream: *stream,
+                            seq: st.mouse_seq,
+                            x_u16: quantize_coord(*x),
+                            y_u16: quantize_coord(*y),
+                        };
+                        push_one(w, &st);
+                    }
+                    InputEvent::MouseDelta { dx, dy } => {
+                        let (Ok(dx), Ok(dy)) = (i16::try_from(*dx), i16::try_from(*dy)) else {
+                            continue;
+                        };
+                        let seq = st.delta_seq.wrapping_add(1);
+                        st.delta_seq = seq;
+                        if st.recent_deltas.len() == DELTA_RED {
+                            st.recent_deltas.pop_front();
+                        }
+                        st.recent_deltas.push_back((seq, dx, dy));
+                        for &(seq, rdx, rdy) in &st.recent_deltas {
+                            push_one(WireEvent::MouseDelta { seq, dx: rdx, dy: rdy }, &st);
+                        }
+                    }
+                    InputEvent::Wheel { dx, dy } => {
+                        let seq = st.wheel_seq.wrapping_add(1);
+                        st.wheel_seq = seq;
+                        if st.recent_wheels.len() == DELTA_RED {
+                            st.recent_wheels.pop_front();
+                        }
+                        st.recent_wheels.push_back((seq, *dx, *dy));
+                        for &(seq, rdx, rdy) in &st.recent_wheels {
+                            push_one(WireEvent::Wheel { seq, dx: rdx, dy: rdy }, &st);
+                        }
+                    }
+                    InputEvent::MouseButton { button, down } => {
+                        let code = button.code() as u8;
+                        let eseq = st.event_seq.wrapping_add(1);
+                        st.event_seq = eseq;
+                        let w = WireEvent::MouseButton {
+                            event_seq: eseq,
+                            button: code,
+                            down: *down,
+                        };
+                        st.unacked_discrete.push_back((eseq, now, w));
+                        while st.unacked_discrete.len() > 32 {
+                            st.unacked_discrete.pop_front();
+                        }
+                        has_new_discrete = true;
+                        push_one(w, &st);
+                    }
+                    InputEvent::Key { code, down } => {
+                        let Some(code_id) = key_code_to_id(code) else {
+                            continue;
+                        };
+                        let eseq = st.event_seq.wrapping_add(1);
+                        st.event_seq = eseq;
+                        let w = WireEvent::Key {
+                            event_seq: eseq,
+                            down: *down,
+                            code_id,
+                        };
+                        st.unacked_discrete.push_back((eseq, now, w));
+                        while st.unacked_discrete.len() > 32 {
+                            st.unacked_discrete.pop_front();
+                        }
+                        has_new_discrete = true;
+                        push_one(w, &st);
+                    }
+                    InputEvent::ReleaseAll => {
+                        let eseq = st.event_seq.wrapping_add(1);
+                        st.event_seq = eseq;
+                        let w = WireEvent::ReleaseAll {
+                            event_seq: eseq,
+                        };
+                        st.unacked_discrete.push_back((eseq, now, w));
+                        while st.unacked_discrete.len() > 32 {
+                            st.unacked_discrete.pop_front();
+                        }
+                        has_new_discrete = true;
+                        push_one(w, &st);
+                    }
+                    _ => {}
+                }
+            }
+            if !cur.is_empty() {
+                chunks.push(cur);
+            }
+            chunks
+        };
+
+        if has_new_discrete {
+            self.0.wake_retx.notify_one();
+        }
+        for chunk in &wire_batches {
+            self.send_wire(chunk);
         }
         true
     }
@@ -356,6 +487,25 @@ impl InputDatagramReceiver {
         let mut events = Vec::with_capacity(pkt.events.len());
         let mut saw_discrete = false;
 
+        let flush_ready_discrete = |this: &mut Self, out: &mut Vec<InputEvent>| {
+            if let Some(&max_seq) = this.pending_discrete.keys().next_back()
+                && max_seq.wrapping_sub(this.delivered_event_seq) > MAX_REORDER_GAP
+            {
+                this.delivered_event_seq = max_seq.wrapping_sub(1);
+                let floor = this.delivered_event_seq;
+                this.pending_discrete.retain(|&k, _| seq_gt(k, floor));
+            }
+            loop {
+                let next = this.delivered_event_seq.wrapping_add(1);
+                if let Some(ie) = this.pending_discrete.remove(&next) {
+                    this.delivered_event_seq = next;
+                    out.push(ie);
+                } else {
+                    break;
+                }
+            }
+        };
+
         for ev in pkt.events {
             match ev {
                 WireEvent::MouseMove { seq, .. } => {
@@ -391,28 +541,14 @@ impl InputDatagramReceiver {
                     }
                     if let Some(ie) = ev.to_input_event() {
                         self.pending_discrete.insert(event_seq, ie);
+                        // 立即在包内当前位置交付所有连续就绪的离散事件，严格保持与包内前后 MouseMove 的相对顺序！
+                        flush_ready_discrete(self, &mut events);
                     }
                 }
             }
         }
 
-        // 连续取出按序就绪的离散事件；若缺口超过 MAX_REORDER_GAP（极罕见旧包彻底丢失），向前跳齐避免永久卡死
-        if let Some(&max_seq) = self.pending_discrete.keys().next_back()
-            && max_seq.wrapping_sub(self.delivered_event_seq) > MAX_REORDER_GAP
-        {
-            self.delivered_event_seq = max_seq.wrapping_sub(1);
-            let floor = self.delivered_event_seq;
-            self.pending_discrete.retain(|&k, _| seq_gt(k, floor));
-        }
-        loop {
-            let next = self.delivered_event_seq.wrapping_add(1);
-            if let Some(ie) = self.pending_discrete.remove(&next) {
-                self.delivered_event_seq = next;
-                events.push(ie);
-            } else {
-                break;
-            }
-        }
+        flush_ready_discrete(self, &mut events);
 
         let ack_seq = (saw_discrete && self.delivered_event_seq != 0)
             .then_some(self.delivered_event_seq);
@@ -507,5 +643,58 @@ mod tests {
         // Ack prunes unacked queue
         s.ack(4);
         assert!(!s.has_unacked());
+    }
+
+    #[test]
+    fn batch_preserves_exact_move_and_button_order_for_window_drag_and_resize() {
+        use airhand_proto::session::MouseButton;
+        let mut s = SenderState::default();
+        let mut r = InputDatagramReceiver::default();
+        let now = Instant::now();
+
+        // Simulate clicking and dragging a window border: [MouseMove(border), MouseButton(Left, down)]
+        s.mouse_seq = s.mouse_seq.wrapping_add(1);
+        let mv1 = WireEvent::MouseMove {
+            stream: 0,
+            seq: s.mouse_seq,
+            x_u16: quantize_coord(0.5),
+            y_u16: quantize_coord(0.5),
+        };
+        s.event_seq = s.event_seq.wrapping_add(1);
+        let down = WireEvent::MouseButton {
+            event_seq: s.event_seq,
+            button: MouseButton::Left.code() as u8,
+            down: true,
+        };
+        s.unacked_discrete.push_back((s.event_seq, now, down));
+        let p_click = encode_packet(0, 100, &[mv1, down]);
+
+        // Simulate packet loss of p_click, followed by a drag MouseMove:
+        // push_move prepends unacked `down` BEFORE the new move so Windows receives button-down BEFORE drag!
+        let drag_wire = s.push_move(0, 0.75, 0.5);
+        let p_drag = encode_packet(0, 110, &drag_wire);
+        let dec = r.receive(&p_drag).unwrap();
+        assert_eq!(dec.events.len(), 2);
+        assert_eq!(
+            dec.events[0],
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: true,
+            }
+        );
+        assert!(matches!(dec.events[1], InputEvent::MouseMove { .. }));
+
+        // And when p_click is NOT lost, `[MouseMove, MouseButton]` stays in exact `[MouseMove, MouseButton]` order!
+        let mut r2 = InputDatagramReceiver::default();
+        let dec2 = r2.receive(&p_click).unwrap();
+        assert_eq!(dec2.events.len(), 2);
+        assert!(matches!(dec2.events[0], InputEvent::MouseMove { .. }));
+        assert_eq!(
+            dec2.events[1],
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: true,
+            }
+        );
     }
 }

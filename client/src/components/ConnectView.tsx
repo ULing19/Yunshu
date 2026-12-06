@@ -179,6 +179,10 @@ export function ConnectView() {
     setImportNotice(null);
     try {
       if (/^airhand-cfg:\/\//i.test(trimmed) && api.shareConfig) {
+        if (app?.addressesLocked) {
+          setImportNotice({ ok: false, text: t("qr.importInvalid") });
+          return;
+        }
         const res = await api.shareConfig.importText(trimmed);
         store.setApp(res.app);
         setImportText("");
@@ -197,7 +201,7 @@ export function ConnectView() {
         return;
       }
       if (parsed.kind === "server") {
-        if (!api.saveServers || !app) {
+        if (!api.saveServers || !app || app.addressesLocked) {
           setImportNotice({ ok: false, text: t("qr.importInvalid") });
           return;
         }
@@ -229,7 +233,7 @@ export function ConnectView() {
         return;
       }
       if (parsed.kind === "scandropServer") {
-        if (!api.scandrop) {
+        if (!api.scandrop || app?.addressesLocked) {
           setImportNotice({ ok: false, text: t("qr.importInvalid") });
           return;
         }
@@ -240,7 +244,13 @@ export function ConnectView() {
       }
       if (parsed.kind === "device") {
         let switchedServer = false;
-        if (parsed.server && api.saveServers && app && parsed.server.toLowerCase() !== (app.activeServer || app.server).toLowerCase()) {
+        if (
+          !app?.addressesLocked &&
+          parsed.server &&
+          api.saveServers &&
+          app &&
+          parsed.server.toLowerCase() !== (app.activeServer || app.server).toLowerCase()
+        ) {
           const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
           const entry = { name: parsed.server, addr: parsed.server, fp: parsed.fp ?? "" };
           const lower = entry.addr.toLowerCase();
@@ -825,7 +835,9 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
       )}
 
       <div className="uu-panel-foot uu-host-foot">
-        <span className="muted small">{t("server.title")} · {app?.server || "—"}</span>
+        <span className="muted small">
+          {app?.addressesLocked ? statusText : `${t("server.title")} · ${app?.server || "—"}`}
+        </span>
         <button type="button" className="text-btn uu-inline-link" onClick={() => store.openSettings("host")}>
           <IconShield size={13} />
           <span>{t("hostCard.manage")}</span>

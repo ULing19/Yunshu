@@ -181,7 +181,7 @@ object WebDavSync {
     }
 
     private fun openConn(urlStr: String, method: String, user: String, pass: String): HttpURLConnection {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        val conn = app.airhand.android.core.DirectNetwork.openConnection(URL(urlStr))
         conn.requestMethod = method
         conn.connectTimeout = TIMEOUT_MS
         conn.readTimeout = TIMEOUT_MS
@@ -386,11 +386,15 @@ object WebDavSync {
         deletedDevices: Map<String, Long>,
         nowMs: Long = System.currentTimeMillis(),
     ): JSONObject {
-        val serverObj = JSONObject()
-            .put("server", s.server)
-            .put("fingerprint", s.fingerprint)
-            .put("trustedServer", s.trustedServer)
-            .put("trustedFp", s.trustedFp)
+        val serverObj = if (app.airhand.android.BuildConfig.LOCK_SERVERS) {
+            null
+        } else {
+            JSONObject()
+                .put("server", s.server)
+                .put("fingerprint", s.fingerprint)
+                .put("trustedServer", s.trustedServer)
+                .put("trustedFp", s.trustedFp)
+        }
 
         val sharedObj = JSONObject()
             .put("preset", s.preset)
@@ -462,7 +466,7 @@ object WebDavSync {
             .put("hostCode", hostCode ?: JSONObject.NULL)
             .put("hostOs", "Android ${Build.VERSION.RELEASE ?: ""}".trim())
             .put("updatedAt", nowMs)
-            .put("server", serverObj)
+            .apply { if (serverObj != null) put("server", serverObj) }
             .put("shared", sharedObj)
             .put("android", androidObj)
             .put("devices", devArr)
@@ -672,7 +676,7 @@ object WebDavSync {
         val primary = pickProfile()
         var next = current
 
-        if (selection.syncServer) {
+        if (selection.syncServer && !app.airhand.android.BuildConfig.LOCK_SERVERS) {
             val srv = primary?.optJSONObject("server") ?: pickLatestWith("server")
             if (srv != null) {
                 val addr = srv.optString("server", "").trim()

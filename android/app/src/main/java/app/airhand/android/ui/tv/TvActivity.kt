@@ -3,6 +3,7 @@ package app.airhand.android.ui.tv
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent as AndroidKeyEvent
+import app.airhand.android.BuildConfig
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -482,11 +483,12 @@ private fun TvKey(
 private fun TvSettings(onBack: () -> Unit) {
     val app = AirhandApp.instance
     val s = app.settings.value
+    val locked = BuildConfig.LOCK_SERVERS
     var server by remember { mutableStateOf(s.server) }
     var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }
-    val serverOk = validServer(server)
-    val fpError = Native.checkFingerprint(fp)
+    val serverOk = locked || validServer(server)
+    val fpError = if (locked) null else Native.checkFingerprint(fp)
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     BackHandler(onBack = onBack)
@@ -500,25 +502,27 @@ private fun TvSettings(onBack: () -> Unit) {
     ) {
         Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(24.dp))
-        OutlinedTextField(
-            value = server,
-            onValueChange = { server = it },
-            label = { Text(stringResource(R.string.server_address)) },
-            isError = !serverOk,
-            supportingText = { Text(if (serverOk) stringResource(R.string.server_address_hint) else stringResource(R.string.server_address_invalid)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth().focusRequester(first),
-        )
-        OutlinedTextField(
-            value = fp,
-            onValueChange = { fp = it },
-            label = { Text(stringResource(R.string.server_fingerprint)) },
-            isError = fpError != null,
-            supportingText = { Text(if (fpError != null) stringResource(R.string.fingerprint_invalid) else stringResource(R.string.fingerprint_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (!locked) {
+            OutlinedTextField(
+                value = server,
+                onValueChange = { server = it },
+                label = { Text(stringResource(R.string.server_address)) },
+                isError = !serverOk,
+                supportingText = { Text(if (serverOk) stringResource(R.string.server_address_hint) else stringResource(R.string.server_address_invalid)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth().focusRequester(first),
+            )
+            OutlinedTextField(
+                value = fp,
+                onValueChange = { fp = it },
+                label = { Text(stringResource(R.string.server_fingerprint)) },
+                isError = fpError != null,
+                supportingText = { Text(if (fpError != null) stringResource(R.string.fingerprint_invalid) else stringResource(R.string.fingerprint_hint)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
@@ -526,21 +530,25 @@ private fun TvSettings(onBack: () -> Unit) {
             placeholder = { Text(app.settings.deviceName()) },
             supportingText = { Text(stringResource(R.string.device_name_hint)) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = if (locked) Modifier.fillMaxWidth().focusRequester(first) else Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvKey(stringResource(R.string.save), accent = true, enabled = serverOk && fpError == null, wide = true) {
                 app.updateSettings {
-                    // 改了指纹：第一次连接时记下的那个也不要了（清空指纹 = 下次连接时重新记）
-                    val reset = fp.trim() != it.fingerprint
-                    it.copy(
-                        server = server.trim(),
-                        fingerprint = fp.trim(),
-                        deviceName = name.trim(),
-                        trustedServer = if (reset) "" else it.trustedServer,
-                        trustedFp = if (reset) "" else it.trustedFp,
-                    )
+                    if (locked) {
+                        it.copy(deviceName = name.trim())
+                    } else {
+                        // 改了指纹：第一次连接时记下的那个也不要了（清空指纹 = 下次连接时重新记）
+                        val reset = fp.trim() != it.fingerprint
+                        it.copy(
+                            server = server.trim(),
+                            fingerprint = fp.trim(),
+                            deviceName = name.trim(),
+                            trustedServer = if (reset) "" else it.trustedServer,
+                            trustedFp = if (reset) "" else it.trustedFp,
+                        )
+                    }
                 }
                 onBack()
             }

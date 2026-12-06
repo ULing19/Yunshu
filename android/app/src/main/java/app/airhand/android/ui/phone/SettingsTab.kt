@@ -262,10 +262,15 @@ fun SettingsTab(
             PageHeader(title = stringResource(R.string.tab_settings))
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
+            val addressesLocked = BuildConfig.LOCK_SERVERS
             CategoryRow(
                 Icons.Outlined.Dns,
                 stringResource(R.string.cat_connection),
-                "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}",
+                if (addressesLocked) {
+                    "${app.settings.deviceName()} · ${Messages.server(ctx, server)}"
+                } else {
+                    "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}"
+                },
             ) { category = SettingsCategory.CONNECTION }
             CategoryRow(
                 Icons.Outlined.HighQuality,
@@ -281,7 +286,7 @@ fun SettingsTab(
                 Icons.Outlined.CloudSync,
                 stringResource(R.string.cat_transfer_sync),
                 buildList {
-                    if (s.scandropUrl.isNotBlank()) add("ScanDrop")
+                    if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
                     if (s.webdavUrl.isNotBlank()) add("WebDAV")
                     if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
                 }.joinToString(" · "),
@@ -462,28 +467,30 @@ fun SettingsTab(
                         }
                     }
 
-                    SectionTitle("ScanDrop")
-                    SettingsGroupCard {
-                        Item(
-                            Icons.Outlined.Link,
-                            stringResource(R.string.qr_scandrop_url),
-                            s.scandropUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
-                        ) { dialog = "scandropUrl" }
-                        Item(
-                            Icons.Outlined.QrCode2,
-                            stringResource(R.string.qr_scandrop_share),
-                            enabled = s.scandropUrl.isNotBlank(),
-                        ) {
-                            if (s.scandropUrl.isBlank()) {
-                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_need_url)) }
-                            } else {
-                                dialog = "scandropQrShare"
+                    if (!BuildConfig.LOCK_SERVERS) {
+                        SectionTitle("ScanDrop")
+                        SettingsGroupCard {
+                            Item(
+                                Icons.Outlined.Link,
+                                stringResource(R.string.qr_scandrop_url),
+                                s.scandropUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
+                            ) { dialog = "scandropUrl" }
+                            Item(
+                                Icons.Outlined.QrCode2,
+                                stringResource(R.string.qr_scandrop_share),
+                                enabled = s.scandropUrl.isNotBlank(),
+                            ) {
+                                if (s.scandropUrl.isBlank()) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_need_url)) }
+                                } else {
+                                    dialog = "scandropQrShare"
+                                }
                             }
+                            Item(
+                                Icons.Outlined.QrCodeScanner,
+                                stringResource(R.string.qr_scandrop_import),
+                            ) { dialog = "scandropQrImport" }
                         }
-                        Item(
-                            Icons.Outlined.QrCodeScanner,
-                            stringResource(R.string.qr_scandrop_import),
-                        ) { dialog = "scandropQrImport" }
                     }
 
                     SectionTitle(stringResource(R.string.share_cfg_title))
@@ -598,12 +605,14 @@ fun SettingsTab(
                                 stringResource(R.string.webdav_sync_devices_desc),
                                 s.webdavSyncDevices,
                             ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncDevices = v) } }
-                            CheckRow(
-                                Icons.Outlined.Dns,
-                                stringResource(R.string.webdav_sync_server),
-                                stringResource(R.string.webdav_sync_server_desc),
-                                s.webdavSyncServer,
-                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncServer = v) } }
+                            if (!BuildConfig.LOCK_SERVERS) {
+                                CheckRow(
+                                    Icons.Outlined.Dns,
+                                    stringResource(R.string.webdav_sync_server),
+                                    stringResource(R.string.webdav_sync_server_desc),
+                                    s.webdavSyncServer,
+                                ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncServer = v) } }
+                            }
                             CheckRow(
                                 Icons.Outlined.Tune,
                                 stringResource(R.string.webdav_sync_settings),
@@ -666,7 +675,8 @@ fun SettingsTab(
                                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
                                     return@Item
                                 }
-                                if (!s.webdavSyncDevices && !s.webdavSyncServer && !s.webdavSyncSettings) {
+                                val syncSrv = !BuildConfig.LOCK_SERVERS && s.webdavSyncServer
+                                if (!s.webdavSyncDevices && !syncSrv && !s.webdavSyncSettings) {
                                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
                                     return@Item
                                 }
@@ -675,7 +685,7 @@ fun SettingsTab(
                                     val sel = WebDavSync.Selection(
                                         sourceProfile = s.webdavSourceProfile,
                                         syncDevices = s.webdavSyncDevices,
-                                        syncServer = s.webdavSyncServer,
+                                        syncServer = syncSrv,
                                         syncSettings = s.webdavSyncSettings,
                                         backupFile = webdavSelectedBackup,
                                     )
@@ -695,13 +705,14 @@ fun SettingsTab(
                                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
                                     return@Item
                                 }
-                                if (!s.webdavSyncDevices && !s.webdavSyncServer && !s.webdavSyncSettings) {
+                                val syncSrv = !BuildConfig.LOCK_SERVERS && s.webdavSyncServer
+                                if (!s.webdavSyncDevices && !syncSrv && !s.webdavSyncSettings) {
                                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
                                     return@Item
                                 }
                                 webdavBusy = true
                                 scope.launch {
-                                    val sel = WebDavSync.Selection(s.webdavSourceProfile, s.webdavSyncDevices, s.webdavSyncServer, s.webdavSyncSettings)
+                                    val sel = WebDavSync.Selection(s.webdavSourceProfile, s.webdavSyncDevices, syncSrv, s.webdavSyncSettings)
                                     val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
                                     webdavBusy = false
                                     res.onSuccess { r ->
@@ -814,32 +825,34 @@ fun SettingsTab(
                     }
                 }
                 SettingsCategory.CONNECTION -> {
-                    SectionTitle(stringResource(R.string.settings_server))
-                    SettingsGroupCard {
-                        Item(
-                            Icons.Outlined.Dns,
-                            stringResource(R.string.server_address),
-                            "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}",
-                        ) { dialog = "server" }
-                        val learned = s.learnedFp
-                        Item(
-                            Icons.Outlined.VerifiedUser,
-                            stringResource(R.string.server_fingerprint),
-                            when {
-                                s.fingerprint.isNotBlank() -> s.fingerprint
-                                learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
-                                else -> stringResource(R.string.fingerprint_none)
-                            },
-                        ) { dialog = "fingerprint" }
-                        Item(
-                            Icons.Outlined.QrCode2,
-                            stringResource(R.string.qr_server_share),
-                            enabled = s.server.isNotBlank(),
-                        ) { dialog = "serverQrShare" }
-                        Item(
-                            Icons.Outlined.QrCodeScanner,
-                            stringResource(R.string.qr_server_import),
-                        ) { dialog = "serverQrImport" }
+                    if (!BuildConfig.LOCK_SERVERS) {
+                        SectionTitle(stringResource(R.string.settings_server))
+                        SettingsGroupCard {
+                            Item(
+                                Icons.Outlined.Dns,
+                                stringResource(R.string.server_address),
+                                "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}",
+                            ) { dialog = "server" }
+                            val learned = s.learnedFp
+                            Item(
+                                Icons.Outlined.VerifiedUser,
+                                stringResource(R.string.server_fingerprint),
+                                when {
+                                    s.fingerprint.isNotBlank() -> s.fingerprint
+                                    learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
+                                    else -> stringResource(R.string.fingerprint_none)
+                                },
+                            ) { dialog = "fingerprint" }
+                            Item(
+                                Icons.Outlined.QrCode2,
+                                stringResource(R.string.qr_server_share),
+                                enabled = s.server.isNotBlank(),
+                            ) { dialog = "serverQrShare" }
+                            Item(
+                                Icons.Outlined.QrCodeScanner,
+                                stringResource(R.string.qr_server_import),
+                            ) { dialog = "serverQrImport" }
+                        }
                     }
 
                     SectionTitle(stringResource(R.string.settings_this_device))

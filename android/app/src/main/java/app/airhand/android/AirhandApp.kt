@@ -80,6 +80,7 @@ class AirhandApp : Application() {
         CrashLog.install(this)
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
+        app.airhand.android.core.DirectNetwork.install(this)
         settings = SettingsStore(this)
         unlockVault = UnlockVault(this)
         devices = DeviceStore(

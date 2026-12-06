@@ -40,6 +40,7 @@ interface DropRecord {
 interface ScanDropSnapshot {
   configured: boolean;
   scandropUrl: string;
+  scandropUrlLocked?: boolean;
   scandropHotkey: string;
   scandropFloatEnabled: boolean;
   dropTempDays: number;
@@ -197,7 +198,7 @@ export function EmbeddedDropPanel({
   };
 
   let serverShareUri = "";
-  if (snap.scandropUrl) {
+  if (snap.scandropUrl && !snap.scandropUrlLocked) {
     try {
       serverShareUri = formatScanDropServerInvite(snap.scandropUrl);
     } catch {
@@ -646,7 +647,7 @@ export function ScanDropWindow() {
         dropTempDays: days,
       });
       const hasAny = snap.peerCount > 0 || (snap.remotePeerCount ?? 0) > 0;
-      setTab(hasAny || !cleanUrl ? "transfer" : "pair");
+      setTab(hasAny || (!cleanUrl && !snap.scandropUrlLocked) ? "transfer" : "pair");
       showToast(t("sd.toastSaved"));
     } catch (e) {
       showToast(t("sd.toastSaveFail", { err: String(e) }), 3000);
@@ -745,7 +746,7 @@ export function ScanDropWindow() {
               : t("sd.statusUnconfigured");
 
   let serverShareUri = "";
-  if (snap.scandropUrl) {
+  if (snap.scandropUrl && !snap.scandropUrlLocked) {
     try {
       serverShareUri = formatScanDropServerInvite(snap.scandropUrl);
     } catch {
@@ -852,16 +853,18 @@ export function ScanDropWindow() {
         {/* 设置页 */}
         {tab === "settings" && (
           <div className="sd-settings">
-            <label className="sp-input-group">
-              <span className="am-label">{t("drop.urlLabel")}</span>
-              <input
-                className="sp-input mono"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                placeholder={t("drop.urlPlaceholder")}
-                spellCheck={false}
-              />
-            </label>
+            {!snap.scandropUrlLocked && (
+              <label className="sp-input-group">
+                <span className="am-label">{t("drop.urlLabel")}</span>
+                <input
+                  className="sp-input mono"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  placeholder={t("drop.urlPlaceholder")}
+                  spellCheck={false}
+                />
+              </label>
+            )}
             <label className="sp-input-group">
               <span className="am-label">{t("drop.hotkeyLabel")}</span>
               <input
