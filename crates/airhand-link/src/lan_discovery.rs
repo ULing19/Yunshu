@@ -103,13 +103,16 @@ impl LanResponder {
                     continue;
                 };
                 let mut addrs = local_direct_addrs(direct_port);
-                // 若探测来自 Tailscale 对端，优先把本机 Tailscale 隧道 IP 排在首位，避免跨异地组网误连对方内网同名私有段
+                // 若探测来自 Tailscale 对端，仅返回本机 Tailscale 隧道地址，避免把对端不可达的私网 LAN 段混入导致误判为局域网
                 if is_tailscale_ip(src.ip()) {
-                    addrs.sort_by_key(|s| {
-                        s.parse::<SocketAddr>()
-                            .ok()
-                            .map_or(2u8, |a| if is_tailscale_ip(a.ip()) { 0 } else { 1 })
-                    });
+                    let ts_only: Vec<String> = addrs
+                        .iter()
+                        .filter(|s| s.parse::<SocketAddr>().ok().is_some_and(|a| is_tailscale_ip(a.ip())))
+                        .cloned()
+                        .collect();
+                    if !ts_only.is_empty() {
+                        addrs = ts_only;
+                    }
                 }
                 let src_addr = canonical(SocketAddr::new(src.ip(), direct_port));
                 if (src_addr.ip().is_loopback() || addrs.is_empty())
@@ -581,8 +584,9 @@ fn normalize_discovered(
         .collect();
     let src_sock = canonical(SocketAddr::new(src_ip, direct_port));
     if is_tailscale_ip(src_sock.ip()) {
-        // 对端经由 Tailscale 隧道回包：该对端私有 LAN IP（如家庭 192.168.x.x）在异地通常不可达甚至与本机网段冲突，
-        // 必须将验证连通的 Tailscale 源地址排在首位，确保点击即走 Tailscale 秒连。
+        // 对端经由 Tailscale 隧道回包：仅保留已验证的 Tailscale 地址，剔除未在当前局域网验证过的私网 LAN 段，
+        // 避免第二波探测 merge 或列表展示时把 Tailscale 设备误判为局域网。
+        addrs.retain(|a| is_tailscale_ip(a.ip()));
         addrs.retain(|a| *a != src_sock);
         addrs.insert(0, src_sock);
     } else {
@@ -614,6 +618,7 @@ fn normalize_discovered(
 }
 
 fn merge_discovered(prev: &mut DiscoveredHost, next: &DiscoveredHost) {
+    let has_verified_lan = prev.path_kind == PathKind::Lan || next.path_kind == PathKind::Lan;
     for a in &next.addrs {
         if !prev.addrs.contains(a) {
             prev.addrs.push(a.clone());
@@ -624,7 +629,13 @@ fn merge_discovered(prev: &mut DiscoveredHost, next: &DiscoveredHost) {
         .iter()
         .filter_map(|s| s.parse::<SocketAddr>().ok())
         .collect();
-    parsed.sort_by_key(|a| path_rank(classify_peer(*a)));
+    if !has_verified_lan {
+        // 双方均非真实局域网回包时，剔除未验证的私网 LAN 地址并始终保持 Tailscale 主地址与 path_kind
+        parsed.retain(|a| is_tailscale_ip(a.ip()) || !is_lan_ip(a.ip()));
+        parsed.sort_by_key(|a| if is_tailscale_ip(a.ip()) { 0u8 } else { 1u8 });
+    } else {
+        parsed.sort_by_key(|a| path_rank(classify_peer(*a)));
+    }
     parsed.dedup();
     if let Some(first) = parsed.first() {
         prev.path_kind = classify_peer(*first);
@@ -774,7 +785,7 @@ mod tests {
 
     #[test]
     fn tailscale_source_reply_prioritizes_tailscale_addr_over_unreachable_lan_subnet() {
-        let host = normalize_discovered(
+        let mut host = normalize_discovered(
             "RemotePC".into(),
             "windows".into(),
             "cd".repeat(32),
@@ -783,6 +794,33 @@ mod tests {
             IpAddr::V4("100.92.15.8".parse().unwrap()),
         );
         assert_eq!(host.path_kind, PathKind::Tailscale);
-        assert_eq!(host.addrs[0], "100.92.15.8:4434");
+        assert_eq!(host.addrs, vec!["100.92.15.8:4434".to_string()]);
+
+        // 模拟 420ms 第二波探测回包合并：仍保持 Tailscale，不被误判为局域网
+        let wave2 = normalize_discovered(
+            "RemotePC".into(),
+            "windows".into(),
+            "cd".repeat(32),
+            4434,
+            vec!["192.168.3.59:4434".into(), "100.92.15.8:4434".into()],
+            IpAddr::V4("100.92.15.8".parse().unwrap()),
+        );
+        merge_discovered(&mut host, &wave2);
+        assert_eq!(host.path_kind, PathKind::Tailscale);
+        assert_eq!(host.addrs, vec!["100.92.15.8:4434".to_string()]);
+
+        // 若同一台设备同时也经真实物理局域网应答，才合法升级为局域网并保留 Tailscale 兜底
+        let lan_reply = normalize_discovered(
+            "RemotePC".into(),
+            "windows".into(),
+            "cd".repeat(32),
+            4434,
+            vec!["192.168.3.59:4434".into(), "100.92.15.8:4434".into()],
+            IpAddr::V4("192.168.3.59".parse().unwrap()),
+        );
+        merge_discovered(&mut host, &lan_reply);
+        assert_eq!(host.path_kind, PathKind::Lan);
+        assert_eq!(host.addrs[0], "192.168.3.59:4434");
+        assert!(host.addrs.contains(&"100.92.15.8:4434".to_string()));
     }
 }

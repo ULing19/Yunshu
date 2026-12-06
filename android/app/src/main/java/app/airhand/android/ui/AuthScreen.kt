@@ -1,6 +1,7 @@
 package app.airhand.android.ui
 
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
@@ -103,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.core.QrCode
 import app.airhand.android.data.AccountManager
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.resolveDarkTheme
@@ -112,11 +114,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-private enum class AndroidAuthTab { SMS, PASSWORD, RESET }
+private enum class AndroidAuthTab { QR, SMS, PASSWORD, RESET }
 
 /**
  * Android 受邀用户登录门禁界面：
- * 支持手机号验证码登录/注册（可同步设密码）、密码登录与短信重置密码；未登录前不展示任何扫码入口。
+ * 支持另一台已登录设备扫码登录、手机号验证码登录/注册（可同步设密码）、密码登录与短信重置密码；未登录前不展示相机扫码按钮。
  */
 @Composable
 fun AuthScreen(
@@ -129,8 +131,9 @@ fun AuthScreen(
     val settings by app.settings.flow.collectAsState()
     val isDark = resolveDarkTheme(settings.themeMode)
     val goodColor = Brand.goodText(isDark)
+    val isTv = remember { AirhandApp.isTv(ctx) }
 
-    var tab by remember { mutableStateOf(AndroidAuthTab.SMS) }
+    var tab by remember { mutableStateOf(if (isTv) AndroidAuthTab.QR else AndroidAuthTab.SMS) }
     var phone by remember { mutableStateOf("") }
     var smsCode by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -138,6 +141,14 @@ fun AuthScreen(
     var alsoSetPassword by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var showConfirmPassword by remember { mutableStateOf(false) }
+
+    // 本台 Android 展示登录二维码，供另一台已登录设备扫码授权
+    var qrSession by remember { mutableStateOf<AccountManager.QrCreateResult?>(null) }
+    var qrBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var qrStatus by remember { mutableStateOf("loading") } // loading | pending | scanned | rejected | expired | error
+    var qrMaskedPhone by remember { mutableStateOf<String?>(null) }
+    var qrRemaining by remember { mutableIntStateOf(0) }
+    var qrRefreshSeq by remember { mutableIntStateOf(0) }
 
     var cooldown by remember { mutableIntStateOf(0) }
     var sendingSms by remember { mutableStateOf(false) }
@@ -153,6 +164,90 @@ fun AuthScreen(
         if (cooldown > 0) {
             delay(1000L)
             cooldown -= 1
+        }
+    }
+
+    LaunchedEffect(tab, qrRefreshSeq) {
+        if (tab != AndroidAuthTab.QR) return@LaunchedEffect
+        qrStatus = "loading"
+        qrSession = null
+        qrBitmap = null
+        qrMaskedPhone = null
+        qrRemaining = 0
+        val deviceName = buildString {
+            val brand = Build.MANUFACTURER?.trim().orEmpty()
+            val model = Build.MODEL?.trim().orEmpty()
+            if (model.isNotEmpty() && model.startsWith(brand, ignoreCase = true)) {
+                append(model)
+            } else {
+                if (brand.isNotEmpty()) append(brand).append(' ')
+                append(model.ifEmpty { "Android" })
+            }
+        }.trim().ifEmpty { "Android" }
+        val platform = if (isTv) "android-tv" else "android"
+        val res = withContext(Dispatchers.IO) { app.account.qrCreate(deviceName, platform) }
+        res.onSuccess { created ->
+            val bmp = withContext(Dispatchers.Default) {
+                QrCode.toBitmap(created.qrPayload, pixelSize = 512, quietZone = 2)?.asImageBitmap()
+            }
+            if (bmp != null) {
+                qrSession = created
+                qrBitmap = bmp
+                qrRemaining = created.expiresIn.coerceAtLeast(30)
+                qrStatus = "pending"
+            } else {
+                qrStatus = "error"
+            }
+        }.onFailure { e ->
+            qrStatus = "error"
+            error = AccountManager.formatError(ctx, e.message)
+        }
+    }
+
+    LaunchedEffect(tab, qrSession, qrStatus) {
+        if (tab != AndroidAuthTab.QR) return@LaunchedEffect
+        val cur = qrSession ?: return@LaunchedEffect
+        if (qrStatus != "pending" && qrStatus != "scanned") return@LaunchedEffect
+        while (true) {
+            delay(1600L)
+            val pollRes = withContext(Dispatchers.IO) { app.account.qrPoll(cur.qrId, cur.pollSecret) }
+            pollRes.onSuccess { p ->
+                p.expiresIn?.let { qrRemaining = it.coerceAtLeast(0) }
+                when (p.status) {
+                    "approved" -> {
+                        app.onAccountLoggedIn()
+                        onAuthenticated()
+                        return@LaunchedEffect
+                    }
+                    "scanned" -> {
+                        qrStatus = "scanned"
+                        qrMaskedPhone = p.phoneMasked
+                    }
+                    "rejected" -> {
+                        qrStatus = "rejected"
+                        return@LaunchedEffect
+                    }
+                    "expired" -> {
+                        qrStatus = "expired"
+                        qrRemaining = 0
+                        return@LaunchedEffect
+                    }
+                }
+            }.onFailure { e ->
+                if (e.message.orEmpty().contains("qr_expired")) {
+                    qrStatus = "expired"
+                    qrRemaining = 0
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(tab, qrRemaining, qrStatus) {
+        if (tab == AndroidAuthTab.QR && (qrStatus == "pending" || qrStatus == "scanned") && qrRemaining > 0) {
+            delay(1000L)
+            qrRemaining = (qrRemaining - 1).coerceAtLeast(0)
+            if (qrRemaining == 0) qrStatus = "expired"
         }
     }
 
@@ -201,6 +296,7 @@ fun AuthScreen(
             return
         }
         when (tab) {
+            AndroidAuthTab.QR -> return
             AndroidAuthTab.SMS -> {
                 if (!smsCode.trim().matches(Regex("""^\d{4,8}$"""))) {
                     error = ctx.getString(R.string.auth_err_otp_invalid)
@@ -251,6 +347,7 @@ fun AuthScreen(
                         AndroidAuthTab.SMS -> app.account.verifySms(p, codeClean, if (setPw) pwVal else null, captchaToken)
                         AndroidAuthTab.PASSWORD -> app.account.loginPassword(p, pwVal, captchaToken)
                         AndroidAuthTab.RESET -> app.account.resetPassword(p, codeClean, pwVal, captchaToken)
+                        AndroidAuthTab.QR -> Result.failure(IllegalStateException("qr"))
                     }
                 }
                 submitting = false
@@ -454,7 +551,8 @@ fun AuthScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     val tabs = listOf(
-                                        AndroidAuthTab.SMS to R.string.auth_tab_sms,
+                                        AndroidAuthTab.QR to R.string.auth_tab_qr,
+                                        AndroidAuthTab.SMS to R.string.auth_tab_sms_short,
                                         AndroidAuthTab.PASSWORD to R.string.auth_tab_password,
                                     )
                                     tabs.forEach { (tVal, resId) ->
@@ -562,6 +660,131 @@ fun AuthScreen(
                             }
                         }
 
+                        if (tab == AndroidAuthTab.QR) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                val stale = qrStatus == "expired" || qrStatus == "rejected" || qrStatus == "error"
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    shadowElevation = if (isDark) 0.dp else 4.dp,
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(216.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        val bmp = qrBitmap
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = stringResource(R.string.auth_tab_qr),
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(10.dp),
+                                            )
+                                        } else if (qrStatus == "loading") {
+                                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                                        }
+                                        if (stale) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color(0xD60F172A)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier.padding(16.dp),
+                                                ) {
+                                                    Text(
+                                                        stringResource(
+                                                            when (qrStatus) {
+                                                                "rejected" -> R.string.auth_qr_rejected
+                                                                else -> R.string.auth_qr_expired
+                                                            },
+                                                        ),
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                    FilledTonalButton(
+                                                        onClick = {
+                                                            error = null
+                                                            qrRefreshSeq += 1
+                                                        },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                    ) {
+                                                        Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(stringResource(R.string.auth_qr_refresh))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (qrStatus == "scanned") {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = goodColor.copy(alpha = if (isDark) 0.18f else 0.12f),
+                                        border = BorderStroke(1.dp, goodColor.copy(alpha = 0.35f)),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.CheckCircle, null, tint = goodColor, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                stringResource(R.string.auth_qr_scanned, qrMaskedPhone ?: "Airhand"),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = goodColor,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        stringResource(R.string.auth_qr_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (qrRemaining > 0 && (qrStatus == "pending" || qrStatus == "scanned")) {
+                                        Text(
+                                            stringResource(R.string.auth_qr_remaining, qrRemaining),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            error = null
+                                            qrRefreshSeq += 1
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, null, Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.auth_qr_refresh), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        } else {
                         OutlinedTextField(
                             value = phone,
                             onValueChange = { phone = it; error = null },
@@ -800,6 +1023,7 @@ fun AuthScreen(
                                                 AndroidAuthTab.SMS -> R.string.auth_sms_submit
                                                 AndroidAuthTab.PASSWORD -> R.string.auth_login_btn
                                                 AndroidAuthTab.RESET -> R.string.auth_reset_submit
+                                                AndroidAuthTab.QR -> R.string.auth_login_btn
                                             },
                                         ),
                                         fontSize = 15.sp,
@@ -808,6 +1032,7 @@ fun AuthScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }

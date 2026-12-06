@@ -500,10 +500,16 @@ export function ConnectView() {
                   {lanHosts.map((h) => {
                     const primary = h.addrs[0];
                     const target = primary ? formatDirectEndpoint(primary, h.directPort) : "";
+                    const hostOnly = (primary || "").replace(/^\[/, "").split("]")[0].split(":")[0];
+                    const octets = hostOnly.split(".");
+                    const looksTailscale =
+                      (octets.length === 4 && Number(octets[0]) === 100 && Number(octets[1]) >= 64 && Number(octets[1]) <= 127) ||
+                      (primary || "").toLowerCase().includes("fd7a:115c:a1e0:");
+                    const effectiveKind = looksTailscale ? "tailscale" : h.pathKind;
                     const kindLabel =
-                      h.pathKind === "tailscale"
+                      effectiveKind === "tailscale"
                         ? t("session.pathTailscale")
-                        : h.pathKind === "lan"
+                        : effectiveKind === "lan"
                           ? t("session.pathLan")
                           : t("session.pathP2p");
                     return (

@@ -521,7 +521,15 @@ fun ConnectTab(
                                 lanHosts.forEach { h ->
                                     val primary = h.addrs.firstOrNull()
                                     val endpoint = primary?.let { formatDirectEndpoint(it, h.directPort) }.orEmpty()
-                                    val kindRes = when (h.pathKind) {
+                                    val looksTailscale = primary?.let { addr ->
+                                        val clean = addr.trim().removePrefix("[").substringBefore("]")
+                                        val ipOnly = if (clean.count { it == ':' } == 1) clean.substringBefore(":") else clean
+                                        val parts = ipOnly.split(".")
+                                        (parts.size == 4 && parts[0] == "100" && (parts[1].toIntOrNull() ?: -1) in 64..127) ||
+                                            ipOnly.lowercase().startsWith("fd7a:115c:a1e0:")
+                                    } == true
+                                    val effectiveKind = if (looksTailscale) PathKind.TAILSCALE else h.pathKind
+                                    val kindRes = when (effectiveKind) {
                                         PathKind.TAILSCALE -> R.string.path_tailscale
                                         PathKind.LAN -> R.string.path_lan
                                         PathKind.P2P -> R.string.path_p2p

@@ -1097,7 +1097,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
             }
         };
         if !has_room {
-            start_or_refresh_room();
+            std::thread::spawn(start_or_refresh_room);
         } else {
             emit_snapshot();
             spawn_clipboard_preview_refresh();
@@ -1154,7 +1154,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
             }
         };
         if !has_room {
-            start_or_refresh_room();
+            std::thread::spawn(start_or_refresh_room);
         }
 
         let mut builder = WebviewWindowBuilder::new(

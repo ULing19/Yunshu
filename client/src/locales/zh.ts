@@ -766,8 +766,8 @@ export default {
   // 私有版账号门禁、扫码登录与单份账号云同步
   "settings.tab.account": "账号与云同步",
   "nav.settingsSubPrivate": "通用选项、本机安全、账号密码与跨设备云同步",
-  "qr.hostUnifiedSubtitle": "手机端扫一次即可同时配对本机远程控制并连入 ScanDrop 文件快传",
-  "qr.hostUnifiedPairedSubtitle": "已配对 {count} 台设备 · 手机端扫一次即可配对远程控制并连入文件快传",
+  "qr.hostUnifiedSubtitle": "手机端扫一次即可同时配对本机远程控制并连入文件传输",
+  "qr.hostUnifiedPairedSubtitle": "已配对 {count} 台设备 · 手机端扫一次即可配对远程控制并连入文件传输",
   "qr.importScanDropRoomOk": "已连入文件快传房间：{room}",
   "qr.importPlaceholderPrivate": "粘贴设备配对码（airhand://device?...）或快传房间链接",
   "auth.title": "登录 Airhand",
@@ -865,4 +865,8 @@ export default {
   "account.sync.working": "同步中…",
   "account.sync.lastSync": "上次同步：{time}",
   "account.sync.sharedDevices": "当前共享此配置的设备（{count} 台）",
+  "account.sync.devicesDesc": "跨设备同步已保存的远控列表，并自动排除本机避免重复显示",
+  "account.sync.settingsDesc": "同步主题外观、画质预设与常规使用偏好",
+  "sd.chooseFiles": "选择文件",
+  "sd.emptyRecords": "暂无传输记录，拖入文件、发送文本或剪贴板即可快速互传",
 } satisfies Record<string, Msg>;

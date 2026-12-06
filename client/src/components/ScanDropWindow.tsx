@@ -117,11 +117,62 @@ const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
 };
 
 let cachedDropSnap: ScanDropSnapshot | null = null;
+let sharedEmbeddedRtc: ScanDropRtcBridge | null = null;
+let sharedEmbeddedUnlisten: Promise<() => void> | null = null;
+let sharedEmbeddedEnsureStarted = false;
+const embeddedListeners = new Set<(s: ScanDropSnapshot) => void>();
+
+function subscribeEmbeddedDrop(cb: (s: ScanDropSnapshot) => void): () => void {
+  embeddedListeners.add(cb);
+  if (!sharedEmbeddedRtc) {
+    const rtc = new ScanDropRtcBridge();
+    sharedEmbeddedRtc = rtc;
+    void rtc.start();
+  }
+  if (!sharedEmbeddedUnlisten) {
+    sharedEmbeddedUnlisten = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
+      const next = ev.payload;
+      cachedDropSnap = next;
+      sharedEmbeddedRtc?.reconcile(next);
+      for (const fn of embeddedListeners) fn(next);
+    });
+  }
+  if (!sharedEmbeddedEnsureStarted || !cachedDropSnap) {
+    sharedEmbeddedEnsureStarted = true;
+    void invoke<ScanDropSnapshot>("scandrop_ensure_room")
+      .then((s) => {
+        cachedDropSnap = s;
+        sharedEmbeddedRtc?.reconcile(s);
+        for (const fn of embeddedListeners) fn(s);
+      })
+      .catch(() =>
+        invoke<ScanDropSnapshot>("scandrop_state")
+          .then((s) => {
+            cachedDropSnap = s;
+            sharedEmbeddedRtc?.reconcile(s);
+            for (const fn of embeddedListeners) fn(s);
+          })
+          .catch(() => {}),
+      );
+  }
+  return () => {
+    embeddedListeners.delete(cb);
+  };
+}
+
+function formatRecordTime(ts: number): string {
+  if (!ts || ts <= 0) return "";
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
 
 /**
  * 内嵌在主窗口「文件快传」页中的设置中心风格面板：
- * - mode="transfer"（默认平时态）：专注文件拖拽/选择、剪贴板与文字发送，以及一行一行的最近传输记录；
- * - mode="pair"（单独入口/选项）：独立展示房间二维码、服务地址二维码与更换房间操作，不在平时占满右侧空间。
+ * - 复用模块级常驻快照订阅与 P2P 桥接，切换页签零重建、零卡顿；
+ * - 优先走 Tauri 原生文件拖拽路径直传（scandrop_send_files），避免大文件整包读入 WebView 内存卡死界面。
  */
 export function EmbeddedDropPanel({
   mode = "transfer",
@@ -140,6 +191,7 @@ export function EmbeddedDropPanel({
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
+  const pairedRef = useRef(false);
 
   const showToast = (msg: string, ms = 2400) => {
     window.clearTimeout(toastTimerRef.current);
@@ -148,38 +200,13 @@ export function EmbeddedDropPanel({
   };
 
   useEffect(() => {
-    let alive = true;
-    const rtc = new ScanDropRtcBridge();
-    void rtc.start();
-
-    const applySnap = (s: ScanDropSnapshot) => {
-      cachedDropSnap = s;
-      if (!alive) return;
+    const unsub = subscribeEmbeddedDrop((s) => {
       setSnap(s);
       setReady(true);
-      rtc.reconcile(s);
-    };
-
-    const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
-      applySnap(ev.payload);
     });
-
-    // 单次原子命令确保房间创建并返回包含 roomId / qrUrl 的完整快照，消除先拿空快照又漏掉早期事件导致的空白或无二维码
-    void invoke<ScanDropSnapshot>("scandrop_ensure_room")
-      .then((s) => applySnap(s))
-      .catch(() =>
-        invoke<ScanDropSnapshot>("scandrop_state")
-          .then((s) => applySnap(s))
-          .catch(() => {
-            if (alive) setReady(true);
-          }),
-      );
-
     return () => {
-      alive = false;
       window.clearTimeout(toastTimerRef.current);
-      rtc.dispose();
-      void unlistenState.then((fn) => fn());
+      unsub();
     };
   }, []);
 
@@ -197,6 +224,39 @@ export function EmbeddedDropPanel({
   const hasScanDrop = snap.peerCount > 0;
   const hasRemote = (snap.remotePeerCount ?? 0) > 0;
   const paired = hasScanDrop || hasRemote;
+  pairedRef.current = paired;
+
+  // 监听 Tauri 原生文件拖放事件：直接把本地文件路径交给 Rust 后台流式发送，避免大文件卡死 WebView2
+  useEffect(() => {
+    if (mode !== "transfer") return;
+    let alive = true;
+    const unlistenDrop = getCurrentWebviewWindow()
+      .onDragDropEvent((ev) => {
+        if (!alive) return;
+        if (ev.payload.type === "over" || ev.payload.type === "enter") {
+          setDragActive(true);
+        } else if (ev.payload.type === "leave") {
+          setDragActive(false);
+        } else if (ev.payload.type === "drop") {
+          setDragActive(false);
+          const paths = ev.payload.paths || [];
+          if (paths.length === 0) return;
+          if (!pairedRef.current) {
+            showToast(t("sd.toastNoPeer"), 3000);
+            return;
+          }
+          showToast(t("sd.toastSending", { count: paths.length }), 4000);
+          void invoke("scandrop_send_files", { paths })
+            .then(() => showToast(t("sd.toastSentFiles", { count: paths.length })))
+            .catch((e) => showToast(t("sd.toastSendFail", { err: String(e) }), 3200));
+        }
+      })
+      .catch(() => () => {});
+    return () => {
+      alive = false;
+      void unlistenDrop.then((fn) => fn());
+    };
+  }, [mode, t]);
 
   const sendFilesList = async (files: File[]) => {
     if (files.length === 0) return;
@@ -292,11 +352,11 @@ export function EmbeddedDropPanel({
                     </button>
                   </div>
                 )}
-                <div className="sd-qr-wrap">
+                <div className="sd-qr-wrap dp-qr-frame">
                   {activeQrUri ? (
-                    <QrSvg text={activeQrUri} size={186} />
+                    <QrSvg text={activeQrUri} size={196} />
                   ) : (
-                    <div style={{ width: 186, height: 186, display: "grid", placeItems: "center" }} className="muted small">
+                    <div style={{ width: 196, height: 196, display: "grid", placeItems: "center" }} className="muted small">
                       {t("sd.loading")}
                     </div>
                   )}
@@ -305,7 +365,7 @@ export function EmbeddedDropPanel({
                   {pairQrKind === "room" ? (
                     <>
                       <span>{t("sd.roomId")}</span>
-                      <code className="am-code">{snap.roomId}</code>
+                      <code className="am-code">{snap.roomId || "—"}</code>
                     </>
                   ) : (
                     <span>{t("sd.serverQrHint")}</span>
@@ -366,20 +426,42 @@ export function EmbeddedDropPanel({
 
   return (
     <div className="st-stack">
-      {/* 分组 1：连接状态与文件发送 */}
+      {/* 分组 1：连接状态与文件 / 文字 / 剪贴板快传 */}
       <section className="st-section">
         <div className="st-section-title">{t("sd.tabTransfer")}</div>
-        <div className="st-card">
-          <div className="st-row">
-            <div className="dp-status-inline">
-              <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
-              <span className="st-row-title">
-                {hasRemote && !hasScanDrop
-                  ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
-                  : paired
-                    ? t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })
-                    : t("sd.noPeerBanner")}
-              </span>
+        <div className="st-card dp-transfer-card">
+          <div className="dp-status-hero">
+            <div className="dp-status-left">
+              <div className={`dp-status-orb ${paired ? "live" : snap.wsConnected ? "connecting" : ""}`} aria-hidden="true">
+                <IconDrop size={18} />
+              </div>
+              <div className="st-row-text">
+                <div className="dp-status-title-row">
+                  <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
+                  <span className="st-row-title">
+                    {hasRemote && !hasScanDrop
+                      ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
+                      : paired
+                        ? t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })
+                        : t("sd.noPeerBanner")}
+                  </span>
+                </div>
+                <div className="dp-status-meta">
+                  {snap.roomId && (
+                    <span className="dp-meta-pill">
+                      {t("sd.roomId")} {snap.roomId}
+                    </span>
+                  )}
+                  {snap.p2pConnected && (
+                    <span className="dp-meta-pill ok">
+                      {snap.p2pRoute || "P2P"}
+                    </span>
+                  )}
+                  {snap.peerName && (
+                    <span className="dp-meta-pill">{snap.peerName}</span>
+                  )}
+                </div>
+              </div>
             </div>
             {onSwitchMode && (
               <button
@@ -393,7 +475,7 @@ export function EmbeddedDropPanel({
             )}
           </div>
 
-          <div className="st-row st-row-col">
+          <div className="st-row st-row-col dp-composer-block">
             <div
               className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
               role="button"
@@ -415,11 +497,12 @@ export function EmbeddedDropPanel({
                 void sendFilesList(list);
               }}
             >
-              <div className="sd-dropzone-icon">
-                <IconDrop size={22} />
+              <div className="sd-dropzone-icon dp-drop-icon">
+                <IconDrop size={24} />
               </div>
               <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
               <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
+              <span className="dp-drop-cta">{t("sd.chooseFiles")}</span>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -429,7 +512,7 @@ export function EmbeddedDropPanel({
               />
             </div>
 
-            <div className="sd-text-row">
+            <div className="sd-text-row dp-text-composer">
               <input
                 className="sp-input"
                 value={textDraft}
@@ -451,21 +534,22 @@ export function EmbeddedDropPanel({
             </div>
           </div>
 
-          <div className="st-row">
-            <div className="st-row-main">
-              <span className="st-row-title">
-                {t("sd.clipboard")}：{snap.clipPreview.summary}
-              </span>
-              <label className="wd-check small" style={{ marginTop: 2 }}>
-                <input
-                  type="checkbox"
-                  checked={snap.autoSendOnJoin}
-                  onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
-                />
-                <span className="muted">{t("sd.autoSendClip")}</span>
-              </label>
+          <div className="st-row dp-clip-row">
+            <div className="st-row-text">
+              <div className="st-row-title">
+                {t("sd.clipboard")}
+                <span className="dp-clip-summary">{snap.clipPreview.summary || "—"}</span>
+              </div>
+              <div className="st-row-desc">{t("sd.autoSendClip")}</div>
             </div>
-            <div className="am-btn-row" style={{ marginTop: 0 }}>
+            <div className="dp-clip-controls">
+              <input
+                type="checkbox"
+                className="switch"
+                checked={snap.autoSendOnJoin}
+                aria-label={t("sd.autoSendClip")}
+                onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
+              />
               <button
                 type="button"
                 className="btn btn-sm"
@@ -489,11 +573,11 @@ export function EmbeddedDropPanel({
 
       {busyMsg && <div className="sd-toast">{busyMsg}</div>}
 
-      {/* 分组 2：最近传输记录（一行一行设置中心式列表） */}
-      {snap.records.length > 0 && (
-        <section className="st-section">
-          <div className="sd-records-head">
-            <span className="st-section-title">{t("sd.recent", { count: snap.records.length })}</span>
+      {/* 分组 2：最近传输记录 */}
+      <section className="st-section">
+        <div className="sd-records-head">
+          <span className="st-section-title">{t("sd.recent", { count: snap.records.length })}</span>
+          {snap.records.length > 0 && (
             <button
               type="button"
               className="text-btn sd-clear-btn"
@@ -501,9 +585,13 @@ export function EmbeddedDropPanel({
             >
               {t("sd.clearRecords")}
             </button>
-          </div>
-          <div className="st-card">
-            {snap.records.map((rec) => (
+          )}
+        </div>
+        <div className="st-card">
+          {snap.records.length === 0 ? (
+            <div className="dp-empty-records muted small">{t("sd.emptyRecords")}</div>
+          ) : (
+            snap.records.map((rec) => (
               <div key={rec.id} className={`st-row dp-rec-row ${rec.dangerous ? "danger" : ""}`}>
                 <div className="dp-rec-main">
                   <div className="sd-rec-top">
@@ -511,6 +599,9 @@ export function EmbeddedDropPanel({
                       {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
                     </span>
                     <span className="sd-rec-title ellipsis">{rec.title}</span>
+                    {rec.timestampMs > 0 && (
+                      <span className="dp-rec-time">{formatRecordTime(rec.timestampMs)}</span>
+                    )}
                   </div>
                   <div className="sd-rec-preview ellipsis">{rec.preview}</div>
                 </div>
@@ -559,10 +650,10 @@ export function EmbeddedDropPanel({
                   </button>
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            ))
+          )}
+        </div>
+      </section>
     </div>
   );
 }

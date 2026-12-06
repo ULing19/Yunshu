@@ -89,6 +89,7 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.phone.presetDesc
 import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.LocalAirhandDark
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -203,17 +204,18 @@ fun MonitorSession(
                 decoder?.decodeMs?.let { add("${it.roundToInt()} ms dec") }
             }
             if (parts.isNotEmpty()) {
+                val isDark = LocalAirhandDark.current
                 Text(
                     parts.joinToString(" · "),
-                    color = Color.White.copy(alpha = 0.9f),
+                    color = Brand.hudTextPrimary(isDark),
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .safeDrawingPadding()
                         .padding(12.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Brand.hudSurface)
-                        .border(1.dp, Brand.hudBorder, RoundedCornerShape(12.dp))
+                        .background(Brand.hudBg(isDark))
+                        .border(1.dp, Brand.hudBorderColor(isDark), RoundedCornerShape(12.dp))
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                 )
             }
@@ -229,12 +231,13 @@ fun MonitorSession(
                 .safeDrawingPadding()
                 .padding(top = 12.dp, start = 16.dp, end = 16.dp),
         ) {
+            val isDark = LocalAirhandDark.current
             Row(
                 Modifier
-                    .shadow(14.dp, RoundedCornerShape(30.dp), ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Brand.c2.copy(alpha = 0.35f))
+                    .shadow(14.dp, RoundedCornerShape(30.dp), ambientColor = Color.Black.copy(alpha = if (isDark) 0.6f else 0.24f), spotColor = Brand.c2.copy(alpha = 0.35f))
                     .clip(RoundedCornerShape(30.dp))
-                    .background(Brand.pillGradient)
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(30.dp))
+                    .background(Brand.pillBrush(isDark))
+                    .border(1.dp, Brand.pillBorder(isDark), RoundedCornerShape(30.dp))
                     .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -251,7 +254,7 @@ fun MonitorSession(
                 Column(Modifier.widthIn(max = 260.dp)) {
                     Text(
                         who,
-                        color = Color.White,
+                        color = Brand.hudTextPrimary(isDark),
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -266,7 +269,7 @@ fun MonitorSession(
                     }.joinToString(" · ")
                     Text(
                         meta,
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = Brand.hudTextSecondary(isDark),
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -274,17 +277,17 @@ fun MonitorSession(
                 }
                 Spacer(Modifier.width(10.dp))
                 IconButton(onClick = { settingsOpen = true }) {
-                    Icon(Icons.Outlined.Tune, stringResource(R.string.monitor_settings), tint = Color.White)
+                    Icon(Icons.Outlined.Tune, stringResource(R.string.monitor_settings), tint = Brand.hudIconTint(isDark))
                 }
                 IconButton(onClick = onRotate) {
                     Icon(
                         Icons.Outlined.ScreenRotation,
                         stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
-                        tint = Color.White,
+                        tint = Brand.hudIconTint(isDark),
                     )
                 }
                 IconButton(onClick = { confirmExit = true }) {
-                    Icon(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), tint = Brand.bad)
+                    Icon(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), tint = Brand.badText(isDark))
                 }
             }
         }

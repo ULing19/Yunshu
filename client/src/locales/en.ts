@@ -755,8 +755,8 @@ const en: Record<MsgKey, Msg> = {
   // Private edition account auth gate, QR login & single-file cloud sync
   "settings.tab.account": "Account & Sync",
   "nav.settingsSubPrivate": "General preferences, host security, account password & cloud sync",
-  "qr.hostUnifiedSubtitle": "Scan once on Android to pair remote control and connect ScanDrop together",
-  "qr.hostUnifiedPairedSubtitle": "{count} paired · Scan once on Android to pair remote control and connect ScanDrop",
+  "qr.hostUnifiedSubtitle": "Scan once on Android to pair remote control and connect file transfer together",
+  "qr.hostUnifiedPairedSubtitle": "{count} paired · Scan once on Android to pair remote control and connect file transfer",
   "qr.importScanDropRoomOk": "Joined ScanDrop room: {room}",
   "qr.importPlaceholderPrivate": "Paste device pair link (airhand://device?...) or ScanDrop room link",
   "auth.title": "Sign in to Airhand",
@@ -854,6 +854,10 @@ const en: Record<MsgKey, Msg> = {
   "account.sync.working": "Syncing…",
   "account.sync.lastSync": "Last synced: {time}",
   "account.sync.sharedDevices": "Devices sharing this profile ({count})",
+  "account.sync.devicesDesc": "Sync saved devices across platforms while automatically excluding this machine",
+  "account.sync.settingsDesc": "Sync theme, quality presets, and general client preferences",
+  "sd.chooseFiles": "Choose Files",
+  "sd.emptyRecords": "No transfers yet — drop files, send text, or share your clipboard to start",
 };
 
 export default en;

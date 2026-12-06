@@ -181,6 +181,7 @@ import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.LocalAirhandDark
 import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.pow
@@ -494,15 +495,18 @@ private fun PhoneSessionControls(
         }
 
         // 组字中的文字（拼音等），显示在特殊键上方
+        val isDark = LocalAirhandDark.current
         if (imeVisible && kb.composing.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = Color.Black.copy(alpha = 0.8f),
+                color = Brand.hudBg(isDark),
+                border = BorderStroke(1.dp, Brand.hudBorderColor(isDark)),
+                shadowElevation = 6.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = imeBottom + keysBar + 8.dp),
             ) {
-                Text(kb.composing, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 18.sp)
+                Text(kb.composing, color = Brand.hudTextPrimary(isDark), modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 18.sp)
             }
         }
 
@@ -702,9 +706,15 @@ private fun PhoneSessionControls(
     }
 
     if (menu) {
+        val isDark = LocalAirhandDark.current
         val menuAlpha = (settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f)
-        val panelAlpha = (0.35f + menuAlpha * 0.63f).coerceIn(0.45f, 0.98f)
-        val scrimAlpha = (menuAlpha * 0.52f).coerceIn(0.12f, 0.52f)
+        // 保证深/浅色悬浮菜单在任意远程画面背景上始终清晰易读
+        val panelAlpha = if (isDark) {
+            (0.76f + menuAlpha * 0.22f).coerceIn(0.78f, 0.98f)
+        } else {
+            (0.88f + menuAlpha * 0.11f).coerceIn(0.90f, 0.99f)
+        }
+        val scrimAlpha = (menuAlpha * 0.48f).coerceIn(0.14f, 0.48f)
         if (settings.sessionMenuStyle == SessionMenuStyle.FLOATING) {
             BackHandler {
                 if (page != Page.MAIN) page = Page.MAIN else menu = false
@@ -724,7 +734,7 @@ private fun PhoneSessionControls(
                 Surface(
                     shape = RoundedCornerShape(26.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = panelAlpha),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                    border = BorderStroke(1.dp, Brand.sheetBorderColor(isDark)),
                     shadowElevation = 18.dp,
                     modifier = Modifier
                         .widthIn(max = 460.dp)
@@ -797,11 +807,12 @@ private fun WindowsUnlockPill(
     onUnlock: () -> Unit,
     onConfigure: () -> Unit,
 ) {
+    val isDark = LocalAirhandDark.current
     val pillShape = RoundedCornerShape(24.dp)
     Surface(
         shape = pillShape,
-        color = Brand.hudSurface,
-        border = BorderStroke(1.dp, Brand.accent.copy(alpha = 0.5f)),
+        color = Brand.hudBg(isDark),
+        border = BorderStroke(1.dp, if (isDark) Brand.accent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         shadowElevation = 10.dp,
     ) {
         Row(
@@ -823,20 +834,20 @@ private fun WindowsUnlockPill(
                     CircularProgressIndicator(
                         Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = Brand.c3,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 } else {
                     Box(
                         Modifier
                             .size(24.dp)
                             .clip(CircleShape)
-                            .background(Brand.accent.copy(alpha = 0.22f)),
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Outlined.LockOpen,
                             contentDescription = null,
-                            tint = Color(0xFFDDE4FF),
+                            tint = if (isDark) Color(0xFFDDE4FF) else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -849,7 +860,7 @@ private fun WindowsUnlockPill(
                             else -> R.string.win_unlock_setup
                         },
                     ),
-                    color = Color.White,
+                    color = Brand.hudTextPrimary(isDark),
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
@@ -858,7 +869,7 @@ private fun WindowsUnlockPill(
                     Icon(
                         Icons.Outlined.Settings,
                         contentDescription = stringResource(R.string.win_unlock_settings),
-                        tint = Color.White.copy(alpha = 0.72f),
+                        tint = Brand.hudTextSecondary(isDark),
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -873,10 +884,12 @@ private fun IncomingFilePill(
     onAction: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isDark = LocalAirhandDark.current
+    val cyanTint = if (isDark) Brand.c3 else MaterialTheme.colorScheme.secondary
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = Brand.hudSurface,
-        border = BorderStroke(1.dp, Brand.c3.copy(alpha = 0.48f)),
+        color = Brand.hudBg(isDark),
+        border = BorderStroke(1.dp, cyanTint.copy(alpha = if (isDark) 0.48f else 0.35f)),
         shadowElevation = 10.dp,
     ) {
         Row(
@@ -888,19 +901,19 @@ private fun IncomingFilePill(
                 Modifier
                     .size(26.dp)
                     .clip(CircleShape)
-                    .background(Brand.c3.copy(alpha = 0.18f)),
+                    .background(cyanTint.copy(alpha = if (isDark) 0.18f else 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     if (banner.savedUri != null) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.Download,
                     contentDescription = null,
-                    tint = Brand.c3,
+                    tint = cyanTint,
                     modifier = Modifier.size(15.dp),
                 )
             }
             Text(
                 stringResource(R.string.transfer_banner_received, banner.title),
-                color = Color.White,
+                color = Brand.hudTextPrimary(isDark),
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -909,12 +922,12 @@ private fun IncomingFilePill(
             Surface(
                 onClick = onAction,
                 shape = CircleShape,
-                color = Brand.accent.copy(alpha = 0.28f),
-                border = BorderStroke(1.dp, Brand.accent.copy(alpha = 0.5f)),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.14f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
             ) {
                 Text(
                     stringResource(if (banner.savedUri != null) R.string.transfer_open else R.string.transfer_save_and_open),
-                    color = Color.White,
+                    color = if (isDark) Color.White else MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -924,7 +937,7 @@ private fun IncomingFilePill(
                 Icon(
                     Icons.Outlined.Close,
                     contentDescription = stringResource(R.string.close),
-                    tint = Color.White.copy(alpha = 0.7f),
+                    tint = Brand.hudTextSecondary(isDark),
                     modifier = Modifier.size(14.dp),
                 )
             }
@@ -1140,13 +1153,14 @@ private fun MenuHandle(
                         },
                     contentAlignment = if (isLeft) Alignment.CenterStart else Alignment.CenterEnd,
                 ) {
+                    val isDarkPill = LocalAirhandDark.current
                     Box(
                         Modifier
                             .size(width = 12.dp, height = 52.dp)
                             .shadow(8.dp, pillShape, ambientColor = Brand.c1.copy(alpha = 0.35f), spotColor = Brand.c2.copy(alpha = 0.4f))
                             .clip(pillShape)
-                            .background(Brand.pillGradient)
-                            .border(1.dp, Color.White.copy(alpha = 0.24f), pillShape),
+                            .background(Brand.pillBrush(isDarkPill))
+                            .border(1.dp, Brand.pillBorder(isDarkPill), pillShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -1158,14 +1172,15 @@ private fun MenuHandle(
                     }
                 }
             } else if (quickBarOpen && drag == null) {
+                val isDarkPill = LocalAirhandDark.current
                 val capsuleShape = CircleShape
                 Row(
                     Modifier
                         .fillMaxSize()
-                        .shadow(14.dp, capsuleShape, ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Brand.c2.copy(alpha = 0.4f))
+                        .shadow(14.dp, capsuleShape, ambientColor = Color.Black.copy(alpha = if (isDarkPill) 0.6f else 0.24f), spotColor = Brand.c2.copy(alpha = 0.35f))
                         .clip(capsuleShape)
-                        .background(Brand.pillGradient)
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), capsuleShape)
+                        .background(Brand.pillBrush(isDarkPill))
+                        .border(1.dp, Brand.pillBorder(isDarkPill), capsuleShape)
                         .padding(horizontal = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1209,13 +1224,14 @@ private fun MenuHandle(
                     }
                 }
             } else {
+                val isDarkPill = LocalAirhandDark.current
                 Box(
                     Modifier
                         .size(ballSize)
-                        .shadow(12.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.55f), spotColor = Brand.c2.copy(alpha = 0.45f))
+                        .shadow(12.dp, CircleShape, ambientColor = Color.Black.copy(alpha = if (isDarkPill) 0.55f else 0.24f), spotColor = Brand.c2.copy(alpha = 0.38f))
                         .clip(CircleShape)
-                        .background(Brand.pillGradient)
-                        .border(1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
+                        .background(Brand.pillBrush(isDarkPill))
+                        .border(1.dp, Brand.pillBorder(isDarkPill), CircleShape)
                         .clickable {
                             wakeTick++
                             quickBarOpen = true
@@ -1266,8 +1282,17 @@ private fun QuickPillIcon(
     active: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val bg = if (active) Brand.accent.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.06f)
-    val tint = if (active) Color(0xFFDDE4FF) else Color.White.copy(alpha = 0.9f)
+    val isDark = LocalAirhandDark.current
+    val bg = when {
+        active && isDark -> Brand.accent.copy(alpha = 0.26f)
+        active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        else -> Brand.hudIconBg(isDark)
+    }
+    val tint = when {
+        active && isDark -> Color(0xFFDDE4FF)
+        active -> MaterialTheme.colorScheme.primary
+        else -> Brand.hudIconTint(isDark)
+    }
     Box(
         Modifier
             .size(34.dp)
@@ -1337,13 +1362,14 @@ private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
     } else null
     val dropsText = "c${st?.dropCapture ?: 0}/n${st?.dropNet ?: 0}/d${dec?.dropDecode ?: 0}/r${dec?.dropRenderExpired ?: 0}"
 
+    val isDark = LocalAirhandDark.current
     Box(
         Modifier
             .widthIn(max = 680.dp)
             .shadow(10.dp, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
-            .background(Brand.hudSurface)
-            .border(1.dp, Brand.hudBorder, RoundedCornerShape(14.dp))
+            .background(Brand.hudBg(isDark))
+            .border(1.dp, Brand.hudBorderColor(isDark), RoundedCornerShape(14.dp))
             .padding(horizontal = 13.dp, vertical = 8.dp),
     ) {
         FlowRow(
@@ -1380,17 +1406,18 @@ private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
 
 @Composable
 private fun HudItem(label: String, value: String) {
+    val isDark = LocalAirhandDark.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             "$label: ",
-            color = Color.White.copy(alpha = 0.7f),
+            color = Brand.hudTextSecondary(isDark),
             fontSize = 11.sp,
             lineHeight = 14.sp,
             maxLines = 1,
         )
         Text(
             value,
-            color = Color.White,
+            color = Brand.hudTextPrimary(isDark),
             fontSize = 11.sp,
             lineHeight = 14.sp,
             fontWeight = FontWeight.SemiBold,
@@ -1426,10 +1453,11 @@ private fun MainMenu(
     val extend by session.extendState.collectAsState()
     val app = AirhandApp.instance
 
+    val isDark = LocalAirhandDark.current
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.78f else 0.94f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.65f else 0.9f)),
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
     ) {
         Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1516,13 +1544,14 @@ private fun MainMenu(
 @Composable
 private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    val isDark = LocalAirhandDark.current
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) c.primary.copy(alpha = 0.15f) else c.surfaceContainerHigh.copy(alpha = 0.65f),
+        color = if (selected) c.primary.copy(alpha = if (isDark) 0.16f else 0.12f) else c.surfaceContainerHigh.copy(alpha = if (isDark) 0.72f else 0.94f),
         border = BorderStroke(
             if (selected) 1.5.dp else 1.dp,
-            if (selected) c.primary.copy(alpha = 0.7f) else c.outlineVariant.copy(alpha = 0.55f),
+            if (selected) c.primary.copy(alpha = 0.72f) else c.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.9f),
         ),
         modifier = modifier,
     ) {
@@ -1555,16 +1584,17 @@ private fun Action(
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
+    val isDark = LocalAirhandDark.current
     val tileShape = RoundedCornerShape(18.dp)
     val tileBg = when {
-        danger -> c.errorContainer.copy(alpha = 0.28f)
-        active -> c.primary.copy(alpha = 0.14f)
-        else -> c.surfaceContainerHigh.copy(alpha = 0.55f)
+        danger -> c.errorContainer.copy(alpha = if (isDark) 0.32f else 0.85f)
+        active -> c.primary.copy(alpha = if (isDark) 0.16f else 0.12f)
+        else -> c.surfaceContainerHigh.copy(alpha = if (isDark) 0.65f else 0.92f)
     }
     val tileBorder = when {
-        danger -> c.error.copy(alpha = 0.35f)
-        active -> c.primary.copy(alpha = 0.45f)
-        else -> c.outlineVariant.copy(alpha = 0.45f)
+        danger -> c.error.copy(alpha = 0.42f)
+        active -> c.primary.copy(alpha = 0.48f)
+        else -> c.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.85f)
     }
     Surface(
         onClick = onClick,
@@ -2627,9 +2657,10 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
 
 @Composable
 private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false, onHide: () -> Unit, modifier: Modifier) {
+    val isDark = LocalAirhandDark.current
     val meta = if (os == OsKind.MAC) "⌘" else if (os == OsKind.ANDROID) "◯" else "Win"
-    Column(modifier.fillMaxWidth().background(Brand.keyBarBg)) {
-        HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.14f))
+    Column(modifier.fillMaxWidth().background(Brand.keyBarBgColor(isDark))) {
+        HorizontalDivider(thickness = 0.5.dp, color = Brand.keyBarDividerColor(isDark))
         Row(
             Modifier.fillMaxWidth().weight(1f),
             verticalAlignment = Alignment.CenterVertically,
@@ -2663,10 +2694,10 @@ private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false
                 Modifier
                     .width(1.dp)
                     .height(20.dp)
-                    .background(Color.White.copy(alpha = 0.12f)),
+                    .background(Brand.keyBarDividerColor(isDark)),
             )
             IconButton(onClick = onHide, modifier = Modifier.size(if (compact) 36.dp else 44.dp)) {
-                Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Color.White.copy(alpha = 0.9f))
+                Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Brand.hudIconTint(isDark))
             }
         }
     }
@@ -2674,21 +2705,22 @@ private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false
 
 @Composable
 private fun Key(label: String, compact: Boolean = false, onClick: () -> Unit) {
+    val isDark = LocalAirhandDark.current
     val shape = RoundedCornerShape(9.dp)
     Box(
         Modifier
             .widthIn(min = if (compact) 38.dp else 42.dp)
             .height(if (compact) 28.dp else 34.dp)
             .clip(shape)
-            .background(Brand.keyCapBg)
-            .border(1.dp, Brand.keyCapBorder, shape)
+            .background(Brand.keyCapBgColor(isDark))
+            .border(1.dp, Brand.keyCapBorderColor(isDark), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 8.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = Color(0xFFF1F5F9),
+            color = Brand.keyCapTextColor(isDark),
             fontSize = if (compact) 12.5.sp else 13.5.sp,
             fontWeight = FontWeight.Medium,
         )
@@ -2697,21 +2729,28 @@ private fun Key(label: String, compact: Boolean = false, onClick: () -> Unit) {
 
 @Composable
 private fun ModKey(label: String, kb: KeyboardController, m: KeyboardController.Mod, compact: Boolean = false) {
+    val isDark = LocalAirhandDark.current
     val st = kb.state(m)
     val shape = RoundedCornerShape(9.dp)
+    val accent = MaterialTheme.colorScheme.primary
     val bg by animateColorAsState(
         targetValue = when (st) {
-            KeyboardController.Sticky.LOCK -> Brand.accent
-            KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.42f)
-            KeyboardController.Sticky.OFF -> Brand.keyCapBg
+            KeyboardController.Sticky.LOCK -> accent
+            KeyboardController.Sticky.ONCE -> accent.copy(alpha = if (isDark) 0.42f else 0.18f)
+            KeyboardController.Sticky.OFF -> Brand.keyCapBgColor(isDark)
         },
         animationSpec = tween(140),
         label = "modKeyBg",
     )
     val borderColor = when (st) {
-        KeyboardController.Sticky.LOCK -> Color.White.copy(alpha = 0.72f)
-        KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.85f)
-        KeyboardController.Sticky.OFF -> Brand.keyCapBorder
+        KeyboardController.Sticky.LOCK -> if (isDark) Color.White.copy(alpha = 0.72f) else accent
+        KeyboardController.Sticky.ONCE -> accent.copy(alpha = 0.85f)
+        KeyboardController.Sticky.OFF -> Brand.keyCapBorderColor(isDark)
+    }
+    val textColor = when (st) {
+        KeyboardController.Sticky.LOCK -> Color.White
+        KeyboardController.Sticky.ONCE -> if (isDark) Color.White else accent
+        KeyboardController.Sticky.OFF -> Brand.keyCapTextColor(isDark)
     }
     Box(
         Modifier
@@ -2726,7 +2765,7 @@ private fun ModKey(label: String, kb: KeyboardController, m: KeyboardController.
     ) {
         Text(
             label,
-            color = Color.White,
+            color = textColor,
             fontSize = if (compact) 12.5.sp else 13.5.sp,
             fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.SemiBold else FontWeight.Medium,
         )
@@ -2736,10 +2775,11 @@ private fun ModKey(label: String, kb: KeyboardController, m: KeyboardController.
 /** 控制手机时的返回 / 主页 / 最近任务（对方能执行哪些就显示哪些） */
 @Composable
 private fun AndroidNavBar(actions: List<SystemAction>, onAction: (SystemAction) -> Unit, modifier: Modifier) {
+    val isDark = LocalAirhandDark.current
     Row(
         modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(if (isDark) Color.Black else MaterialTheme.colorScheme.surfaceContainer)
             .windowInsetsPadding(WindowInsets.navigationBars),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
@@ -2757,6 +2797,7 @@ private fun AndroidNavBar(actions: List<SystemAction>, onAction: (SystemAction) 
 
 @Composable
 private fun NavKey(symbol: String, desc: String, onClick: () -> Unit) {
+    val isDark = LocalAirhandDark.current
     Box(
         Modifier
             .size(width = 72.dp, height = 44.dp)
@@ -2764,25 +2805,27 @@ private fun NavKey(symbol: String, desc: String, onClick: () -> Unit) {
             .clickable(onClickLabel = desc, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(symbol, color = Color.White, fontSize = 22.sp)
+        Text(symbol, color = Brand.hudTextPrimary(isDark), fontSize = 22.sp)
     }
 }
 
 @Composable
 private fun NoticePill(text: String, onDismiss: () -> Unit) {
+    val isDark = LocalAirhandDark.current
+    val warnTint = Brand.warnText(isDark)
     AnimatedVisibility(true, enter = fadeIn(), exit = fadeOut()) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = Color(0xE81C1810),
-            border = BorderStroke(1.dp, Brand.warn.copy(alpha = 0.42f)),
+            color = Brand.noticeBgColor(isDark),
+            border = BorderStroke(1.dp, warnTint.copy(alpha = 0.45f)),
             shadowElevation = 8.dp,
         ) {
             Row(Modifier.padding(start = 12.dp, top = 7.dp, bottom = 7.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(17.dp))
+                Icon(Icons.Outlined.WarningAmber, null, tint = warnTint, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(text, color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
+                Text(text, color = Brand.noticeTextColor(isDark), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
                 IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
+                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Brand.noticeTextColor(isDark).copy(alpha = 0.78f), modifier = Modifier.size(15.dp))
                 }
             }
         }

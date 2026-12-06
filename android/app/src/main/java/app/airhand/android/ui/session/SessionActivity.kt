@@ -73,6 +73,7 @@ import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.OsKind
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
+import app.airhand.android.ui.theme.resolveDarkTheme
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -196,7 +197,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
         updatePipParams()
         setContent {
-            AirhandTheme(dark = true) {
+            val settings by app.settings.flow.collectAsState()
+            AirhandTheme(dark = if (tv) true else resolveDarkTheme(settings.themeMode)) {
                 when {
                     monitor -> MonitorSession(s, view, landscape.value, onRotate = ::rotate, onExit = ::exit)
                     tv -> TvSession(s, view, onExit = ::exit)
@@ -682,7 +684,9 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
                     }
                 } else if (s.scrim) {
                     if (phase is RemoteSession.Phase.WaitingHost) {
-                        OutlinedButton(onClick = { session.retryNow() }) { Text(stringResource(R.string.retry)) }
+                        OutlinedButton(onClick = { session.retryNow() }) {
+                            Text(stringResource(R.string.retry), color = Color.White)
+                        }
                         Spacer(Modifier.height(8.dp))
                     }
                     OutlinedButton(onClick = onExit, modifier = Modifier.focusRequester(focus)) {

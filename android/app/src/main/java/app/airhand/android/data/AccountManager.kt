@@ -42,6 +42,20 @@ class AccountManager(
         val notice: String? = null,
     )
 
+    data class QrCreateResult(
+        val qrId: String,
+        val pollSecret: String,
+        val qrPayload: String,
+        val expiresIn: Int,
+    )
+
+    data class QrPollResult(
+        val status: String,
+        val phoneMasked: String?,
+        val expiresIn: Int?,
+        val account: AccountState?,
+    )
+
     data class QrScanInfo(
         val qrId: String,
         val deviceName: String,
@@ -394,7 +408,45 @@ class AccountManager(
         _state.value
     }
 
-    /** Android 扫描 Windows 登录二维码后先标记已扫码并拉取电脑信息用于展示确认弹窗 */
+    /** 为本台 Android 设备生成登录二维码，供另一台已登录设备扫码授权 */
+    fun qrCreate(deviceName: String, platform: String = "android"): Result<QrCreateResult> = runCatching {
+        val cleanName = deviceName.trim().ifBlank { "Android" }.take(64)
+        val cleanPlatform = platform.trim().lowercase().ifBlank { "android" }
+        val (code, res) = requestJson(
+            "POST",
+            "/v1/auth/qr/create",
+            body = JSONObject()
+                .put("device_name", cleanName)
+                .put("platform", cleanPlatform),
+        )
+        if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
+        QrCreateResult(
+            qrId = res.optString("qr_id", ""),
+            pollSecret = res.optString("poll_secret", ""),
+            qrPayload = res.optString("qr_payload", ""),
+            expiresIn = res.optInt("expires_in", 180),
+        )
+    }
+
+    /** 轮询本台 Android 登录二维码的扫码/授权状态；对方确认后自动保存本地会话 */
+    fun qrPoll(qrId: String, pollSecret: String): Result<QrPollResult> = runCatching {
+        val idEnc = URLEncoder.encode(qrId.trim(), "UTF-8")
+        val secEnc = URLEncoder.encode(pollSecret.trim(), "UTF-8")
+        val (code, res) = requestJson("GET", "/v1/auth/qr/poll?id=$idEnc&secret=$secEnc")
+        if (code != 200) error(mapApiError(code, res))
+        val st = res.optString("status", "expired")
+        val phoneMasked = res.optString("phone_masked", "").ifBlank { null }
+        val expiresIn = if (res.has("expires_in")) res.optInt("expires_in") else null
+        val account = if (st == "approved") parseAndStoreSession(res) else null
+        QrPollResult(
+            status = st,
+            phoneMasked = phoneMasked,
+            expiresIn = expiresIn,
+            account = account,
+        )
+    }
+
+    /** 已登录设备扫描另一台设备的登录二维码后先标记已扫码并拉取设备信息用于展示确认弹窗 */
     fun qrScan(qrId: String): Result<QrScanInfo> = runCatching {
         val sess = loadSession() ?: error("AUTH:unauthorized")
         val (code, res) = requestJson(

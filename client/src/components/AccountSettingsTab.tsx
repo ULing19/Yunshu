@@ -277,57 +277,76 @@ export function AccountSettingsTab() {
 
   return (
     <div className="st-stack">
-      {/* 分组 1：受邀账号与密码管理 */}
+      {/* 分组 1：受邀账号与安全卡片 */}
       <section className="st-section">
         <div className="st-section-title">{t("account.sectionTitle")}</div>
-        <div className="st-card">
-          <div className="st-row">
-            <div className="st-row-text">
-              <div className="st-row-title">{maskPhoneDisplay(account?.phone ?? "")}</div>
-              <div className="st-row-desc">
-                {account?.offlineGrace ? t("account.statusOfflineGrace") : t("account.statusVerified")}
+        <div className="st-card account-card">
+          <div className="account-hero">
+            <div className="account-hero-left">
+              <div className="account-avatar" aria-hidden="true">
+                <IconShield size={20} />
+              </div>
+              <div className="st-row-text">
+                <div className="account-phone-line">
+                  <span className="account-phone">{maskPhoneDisplay(account?.phone ?? "")}</span>
+                  <span className="account-badge">
+                    <IconCheck size={11} />
+                    <span>{t("auth.inviteOnlyShort")}</span>
+                  </span>
+                </div>
+                <div className="st-row-desc">
+                  {account?.offlineGrace ? t("account.statusOfflineGrace") : t("account.statusVerified")}
+                </div>
               </div>
             </div>
-            <span className="account-badge">
-              <IconShield size={13} />
-              <span>{t("auth.inviteOnlyShort")}</span>
-            </span>
+            <div className="account-hero-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setPwOpen((v) => !v);
+                  setPwNotice(null);
+                }}
+              >
+                {account?.passwordSet ? t("account.changePassword") : t("account.setPassword")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger-soft"
+                disabled={loggingOut}
+                onClick={() => void handleLogout()}
+              >
+                {loggingOut ? t("common.connecting") : t("account.logoutBtn")}
+              </button>
+            </div>
           </div>
 
-          <div className="st-row">
+          <div className="st-row account-meta-row">
             <div className="st-row-text">
               <div className="st-row-title">{t("account.passwordTitle")}</div>
               <div className="st-row-desc">
                 {account?.passwordSet ? t("account.passwordSetDesc") : t("account.passwordUnsetDesc")}
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setPwOpen((v) => !v);
-                setPwNotice(null);
-              }}
-            >
+            <span className={`account-pill-status ${account?.passwordSet ? "ok" : ""}`}>
               {account?.passwordSet ? t("account.changePassword") : t("account.setPassword")}
-            </button>
+            </span>
           </div>
 
           {pwOpen && (
             <form className="st-row st-row-col account-pw-form" onSubmit={submitPasswordChange}>
               {account?.passwordSet && (
-                <div className="account-pw-mode">
+                <div className="segmented account-pw-tabs">
                   <button
                     type="button"
-                    className={`text-btn ${!pwUseSms ? "active-link" : ""}`}
+                    className={!pwUseSms ? "active" : ""}
                     onClick={() => setPwUseSms(false)}
                   >
                     {t("account.byCurrentPassword")}
                   </button>
-                  <span className="muted">·</span>
                   <button
                     type="button"
-                    className={`text-btn ${pwUseSms ? "active-link" : ""}`}
+                    className={pwUseSms ? "active" : ""}
                     onClick={() => setPwUseSms(true)}
                   >
                     {t("account.bySmsVerify")}
@@ -369,24 +388,26 @@ export function AccountSettingsTab() {
                 </div>
               )}
 
-              <input
-                className="sp-input"
-                type="password"
-                autoComplete="new-password"
-                placeholder={t("auth.passwordRuleHint")}
-                value={newPw}
-                onChange={(e) => setNewPw(e.target.value)}
-                disabled={pwBusy}
-              />
-              <input
-                className="sp-input"
-                type="password"
-                autoComplete="new-password"
-                placeholder={t("auth.confirmPasswordPlaceholder")}
-                value={confirmPw}
-                onChange={(e) => setConfirmPw(e.target.value)}
-                disabled={pwBusy}
-              />
+              <div className="account-pw-grid">
+                <input
+                  className="sp-input"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={t("auth.passwordRuleHint")}
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  disabled={pwBusy}
+                />
+                <input
+                  className="sp-input"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={t("auth.confirmPasswordPlaceholder")}
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                  disabled={pwBusy}
+                />
+              </div>
               <div className="row" style={{ gap: 8 }}>
                 <button type="submit" className="btn btn-sm btn-primary" disabled={pwBusy}>
                   {pwBusy ? t("server.saving") : t("account.savePassword")}
@@ -406,21 +427,6 @@ export function AccountSettingsTab() {
               </div>
             </div>
           )}
-
-          <div className="st-row">
-            <div className="st-row-text">
-              <div className="st-row-title">{t("account.logoutTitle")}</div>
-              <div className="st-row-desc">{t("account.logoutDesc")}</div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              disabled={loggingOut}
-              onClick={() => void handleLogout()}
-            >
-              {loggingOut ? t("common.connecting") : t("account.logoutBtn")}
-            </button>
-          </div>
         </div>
       </section>
 
@@ -428,13 +434,26 @@ export function AccountSettingsTab() {
       {syncApi && (
         <section className="st-section">
           <div className="st-section-title">{t("account.sync.title")}</div>
-          <div className="st-card">
-            <div className="st-row">
-              <div className="st-row-text">
-                <div className="st-row-title">{t("account.sync.singleFileTitle")}</div>
-                <div className="st-row-desc">{t("account.sync.singleFileDesc")}</div>
+          <div className="st-card account-sync-card">
+            <div className="account-sync-hero">
+              <div className="account-hero-left">
+                <div className="account-cloud-icon" aria-hidden="true">
+                  <IconCloud size={19} />
+                </div>
+                <div className="st-row-text">
+                  <div className="st-row-title">{t("account.sync.singleFileTitle")}</div>
+                  <div className="st-row-desc">{t("account.sync.singleFileDesc")}</div>
+                </div>
               </div>
-              <IconCloud size={18} className="muted" />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busySync !== null}
+                onClick={() => void runSyncAction("sync")}
+              >
+                <IconRefresh size={13} />
+                <span>{busySync === "sync" ? t("account.sync.working") : t("account.sync.syncNow")}</span>
+              </button>
             </div>
 
             <div className="st-row">
@@ -457,7 +476,7 @@ export function AccountSettingsTab() {
                 </div>
                 <select
                   className="sp-input wd-select"
-                  style={{ width: "auto", minWidth: 148 }}
+                  style={{ width: "auto", minWidth: 156 }}
                   value={cfg.autoSyncIntervalMin}
                   onChange={(e) => patchSync({ autoSyncIntervalMin: Number(e.target.value) })}
                 >
@@ -473,6 +492,7 @@ export function AccountSettingsTab() {
             <div className="st-row">
               <div className="st-row-text">
                 <div className="st-row-title">{t("webdav.scopeDevices")}</div>
+                <div className="st-row-desc">{t("account.sync.devicesDesc")}</div>
               </div>
               <input
                 type="checkbox"
@@ -485,6 +505,7 @@ export function AccountSettingsTab() {
             <div className="st-row">
               <div className="st-row-text">
                 <div className="st-row-title">{t("webdav.scopeSettings")}</div>
+                <div className="st-row-desc">{t("account.sync.settingsDesc")}</div>
               </div>
               <input
                 type="checkbox"
@@ -494,36 +515,29 @@ export function AccountSettingsTab() {
               />
             </div>
 
-            <div className="st-row st-row-col">
-              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={busySync !== null}
-                  onClick={() => void runSyncAction("sync")}
-                >
-                  <IconRefresh size={13} />
-                  <span>{busySync === "sync" ? t("account.sync.working") : t("account.sync.syncNow")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={busySync !== null}
-                  onClick={() => void runSyncAction("backup")}
-                >
-                  {busySync === "backup" ? t("account.sync.working") : t("account.sync.uploadOverwrite")}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={busySync !== null}
-                  onClick={() => void runSyncAction("restore")}
-                >
-                  {busySync === "restore" ? t("account.sync.working") : t("account.sync.restoreCloud")}
-                </button>
-              </div>
-              <div className="muted small">
-                {t("account.sync.lastSync", { time: formatSyncTime(cfg.lastSyncAt) })}
+            <div className="st-row st-row-col account-sync-footer">
+              <div className="account-sync-foot-bar">
+                <span className="account-sync-time">
+                  {t("account.sync.lastSync", { time: formatSyncTime(cfg.lastSyncAt) })}
+                </span>
+                <div className="account-sync-secondary-btns">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busySync !== null}
+                    onClick={() => void runSyncAction("backup")}
+                  >
+                    {busySync === "backup" ? t("account.sync.working") : t("account.sync.uploadOverwrite")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busySync !== null}
+                    onClick={() => void runSyncAction("restore")}
+                  >
+                    {busySync === "restore" ? t("account.sync.working") : t("account.sync.restoreCloud")}
+                  </button>
+                </div>
               </div>
               {syncNotice && (
                 <div className={`auth-alert ${syncNotice.ok ? "ok" : "err"}`}>
@@ -536,7 +550,7 @@ export function AccountSettingsTab() {
                   <div className="small muted">{t("account.sync.sharedDevices", { count: profiles.length })}</div>
                   <div className="account-device-chips">
                     {profiles.map((p) => (
-                      <span key={p.profileId} className="account-device-chip">
+                      <span key={p.profileId} className={`account-device-chip ${p.isSelf ? "self" : ""}`}>
                         {p.deviceName}
                         {p.isSelf ? ` (${t("webdav.profileSelf")})` : ""} · {p.platform}
                       </span>

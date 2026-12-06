@@ -99,6 +99,7 @@ import app.airhand.android.data.KeyMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.LocalAirhandDark
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -406,10 +407,11 @@ fun GameEditOverlay(ed: LayoutEditor, onCancel: () -> Unit, onDone: () -> Unit) 
 
 @Composable
 private fun EditToolbar(ed: LayoutEditor, onAdd: () -> Unit, onCancel: () -> Unit, onDone: () -> Unit, onDrag: (Offset) -> Unit) {
+    val isDark = LocalAirhandDark.current
     Surface(
         shape = RoundedCornerShape(28.dp),
-        color = Brand.sheetGlass,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+        color = Brand.sheetGlassColor(isDark),
+        border = BorderStroke(1.dp, Brand.sheetBorderColor(isDark)),
         shadowElevation = 12.dp,
     ) {
         Row(
@@ -458,10 +460,11 @@ private fun EditToolbar(ed: LayoutEditor, onAdd: () -> Unit, onCancel: () -> Uni
 /** 侧边的设置面板（挡住触摸，不会点到后面的按钮） */
 @Composable
 private fun BoxScope.SidePanel(left: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val isDark = LocalAirhandDark.current
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Brand.sheetGlass,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        color = Brand.sheetGlassColor(isDark),
+        border = BorderStroke(1.dp, Brand.sheetBorderColor(isDark)),
         shadowElevation = 14.dp,
         modifier = Modifier
             .align(if (left) Alignment.CenterStart else Alignment.CenterEnd)

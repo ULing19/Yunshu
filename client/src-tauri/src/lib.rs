@@ -885,9 +885,12 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
 }
 
 #[tauri::command]
-fn tray_state(state: tauri::State<'_, AppState>) -> TraySnapshot {
-    let st = state.hub.borrow().clone();
-    build_tray_snapshot(&st)
+async fn tray_state(app: AppHandle) -> TraySnapshot {
+    let st = app.state::<AppState>().hub.borrow().clone();
+    let fallback = st.clone();
+    tauri::async_runtime::spawn_blocking(move || build_tray_snapshot(&st))
+        .await
+        .unwrap_or_else(|_| build_tray_snapshot(&fallback))
 }
 
 /// 控制台复用的托盘动作分发器：与右键托盘共用 `on_menu`，仅允许显式白名单动作 ID
@@ -1573,11 +1576,16 @@ async fn auth_verify(app: AppHandle) -> account::AccountState {
         .await
         .unwrap_or_else(|_| account::AccountState::logged_out(None));
     if st.enabled {
-        if st.logged_in {
-            activate_authenticated_services(&app);
-        } else {
-            deactivate_authenticated_services(&app, &st);
-        }
+        let app_c = app.clone();
+        let st_c = st.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if st_c.logged_in {
+                activate_authenticated_services(&app_c);
+            } else {
+                deactivate_authenticated_services(&app_c, &st_c);
+            }
+        })
+        .await;
     }
     st
 }
@@ -1627,7 +1635,8 @@ async fn auth_verify_sms(
     .await
     .map_err(Problem::failed)?
     .map_err(|e| Problem::failed(format!("{e:#}")))?;
-    activate_authenticated_services(&app);
+    let app_c = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
     Ok(st)
 }
 
@@ -1644,7 +1653,8 @@ async fn auth_login_password(
     .await
     .map_err(Problem::failed)?
     .map_err(|e| Problem::failed(format!("{e:#}")))?;
-    activate_authenticated_services(&app);
+    let app_c = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
     Ok(st)
 }
 
@@ -1662,7 +1672,8 @@ async fn auth_reset_password(
     .await
     .map_err(Problem::failed)?
     .map_err(|e| Problem::failed(format!("{e:#}")))?;
-    activate_authenticated_services(&app);
+    let app_c = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
     Ok(st)
 }
 
@@ -1718,7 +1729,8 @@ async fn auth_qr_poll(
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
     if res.status == "approved" {
-        activate_authenticated_services(&app);
+        let app_c = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
     }
     Ok(res)
 }
@@ -1728,7 +1740,9 @@ async fn auth_logout(app: AppHandle) -> account::AccountState {
     let st = tauri::async_runtime::spawn_blocking(account::logout)
         .await
         .unwrap_or_else(|_| account::AccountState::logged_out(None));
-    deactivate_authenticated_services(&app, &st);
+    let app_c = app.clone();
+    let st_c = st.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || deactivate_authenticated_services(&app_c, &st_c)).await;
     st
 }
 
@@ -2166,7 +2180,12 @@ pub fn run() {
                             .await
                             .unwrap_or_else(|_| account::AccountState::logged_out(None));
                         if verified.enabled && !verified.logged_in {
-                            deactivate_authenticated_services(&verify_handle, &verified);
+                            let vh = verify_handle.clone();
+                            let v_c = verified.clone();
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                deactivate_authenticated_services(&vh, &v_c);
+                            })
+                            .await;
                         } else {
                             let _ = verify_handle.emit_to(CONSOLE, "auth-changed", &verified);
                         }
@@ -2212,7 +2231,10 @@ pub fn run() {
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
-                    let tray_snap = build_tray_snapshot(&st);
+                    let st_for_snap = st.clone();
+                    let tray_snap = tauri::async_runtime::spawn_blocking(move || build_tray_snapshot(&st_for_snap))
+                        .await
+                        .unwrap_or_else(|_| build_tray_snapshot(&st));
                     if last_tray.as_ref() != Some(&tray_snap) {
                         let controllers_changed = last_tray.as_ref().is_none_or(|prev| {
                             prev.controller_count != tray_snap.controller_count
@@ -3094,7 +3116,7 @@ fn scandrop_p2p_state(
 
 #[tauri::command]
 async fn scandrop_p2p_text(raw: String) {
-    scandrop::handle_p2p_text(&raw);
+    let _ = tauri::async_runtime::spawn_blocking(move || scandrop::handle_p2p_text(&raw)).await;
 }
 
 #[tauri::command]
@@ -3102,6 +3124,7 @@ async fn scandrop_p2p_binary(request: tauri::ipc::Request<'_>) -> Result<(), Str
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected raw binary body".into());
     };
-    scandrop::handle_p2p_binary(bytes);
+    let owned = bytes.to_vec();
+    let _ = tauri::async_runtime::spawn_blocking(move || scandrop::handle_p2p_binary(&owned)).await;
     Ok(())
 }

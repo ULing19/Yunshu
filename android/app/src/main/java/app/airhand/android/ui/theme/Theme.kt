@@ -7,7 +7,9 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
@@ -18,7 +20,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.airhand.android.data.ThemeMode
 
-/** 品牌色与磨砂浮层令牌：与桌面控制台深色极光玻璃风格保持一致 */
+val LocalAirhandDark = staticCompositionLocalOf { true }
+
+/** 品牌色与磨砂浮层令牌：支持深色极光玻璃与浅色清爽毛砂双主题自适应 */
 object Brand {
     val c1 = Color(0xFF7B5CFF)
     val c2 = Color(0xFF4C7DFF)
@@ -29,8 +33,10 @@ object Brand {
     val warn = Color(0xFFF5B84A)
     val warnLight = Color(0xFFB45309)
     val bad = Color(0xFFFF5D6C)
+    val badLight = Color(0xFFBE123C)
     fun goodText(dark: Boolean): Color = if (dark) good else goodLight
     fun warnText(dark: Boolean): Color = if (dark) warn else warnLight
+    fun badText(dark: Boolean): Color = if (dark) bad else badLight
     val gradient = Brush.linearGradient(listOf(c1, c2, c3))
     val pillGradient = Brush.linearGradient(listOf(Color(0xE8171C2B), Color(0xE80E121D)))
     val hudSurface = Color(0xCC0D111C)
@@ -39,6 +45,28 @@ object Brand {
     val keyBarBg = Color(0xEB111521)
     val keyCapBg = Color(0xFF23293D)
     val keyCapBorder = Color(0x28FFFFFF)
+
+    fun pillBrush(dark: Boolean): Brush = if (dark) {
+        Brush.linearGradient(listOf(Color(0xEE171C2B), Color(0xEE0E121D)))
+    } else {
+        Brush.linearGradient(listOf(Color(0xF5FFFFFF), Color(0xF5EEF2FA)))
+    }
+    fun pillBorder(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.24f) else Color(0xFFCBD5E1)
+    fun hudBg(dark: Boolean): Color = if (dark) Color(0xDE0D111C) else Color(0xF2FFFFFF)
+    fun hudBorderColor(dark: Boolean): Color = if (dark) Color(0x3DFFFFFF) else Color(0xFFCBD5E1)
+    fun hudTextPrimary(dark: Boolean): Color = if (dark) Color.White else Color(0xFF0F172A)
+    fun hudTextSecondary(dark: Boolean): Color = if (dark) Color(0xFFC8D1E6) else Color(0xFF475569)
+    fun hudIconTint(dark: Boolean): Color = if (dark) Color(0xFFE6ECFA) else Color(0xFF1E293B)
+    fun hudIconBg(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.06f)
+    fun sheetGlassColor(dark: Boolean): Color = if (dark) Color(0xF6131724) else Color(0xFAFFFFFF)
+    fun sheetBorderColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.18f) else Color(0xFFCBD5E1)
+    fun keyBarBgColor(dark: Boolean): Color = if (dark) Color(0xF0111521) else Color(0xF7EEF2F9)
+    fun keyBarDividerColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.14f) else Color(0xFFD5DCEB)
+    fun keyCapBgColor(dark: Boolean): Color = if (dark) Color(0xFF242B40) else Color.White
+    fun keyCapBorderColor(dark: Boolean): Color = if (dark) Color(0x30FFFFFF) else Color(0xFFCBD5E1)
+    fun keyCapTextColor(dark: Boolean): Color = if (dark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
+    fun noticeBgColor(dark: Boolean): Color = if (dark) Color(0xEC1C1810) else Color(0xFAFFFBEB)
+    fun noticeTextColor(dark: Boolean): Color = if (dark) Color.White else Color(0xFF78350F)
 }
 
 private val Dark = darkColorScheme(
@@ -116,17 +144,19 @@ fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () 
         }
     }
     val base = Typography()
-    MaterialTheme(
-        colorScheme = if (dark) Dark else Light,
-        typography = base.copy(
-            headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
-            titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
-            titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            titleSmall = base.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            labelLarge = base.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-        ),
-        content = content,
-    )
+    CompositionLocalProvider(LocalAirhandDark provides dark) {
+        MaterialTheme(
+            colorScheme = if (dark) Dark else Light,
+            typography = base.copy(
+                headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
+                titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+                titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                titleSmall = base.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                labelLarge = base.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            ),
+            content = content,
+        )
+    }
 }
 
 /** 大号的控制码数字 */

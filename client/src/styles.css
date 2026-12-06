@@ -4731,3 +4731,211 @@ input[type="range"]::-webkit-slider-thumb {
   font-weight: 700;
   line-height: 1;
 }
+
+/* Windows 端「账号与云同步」与「文件快传」视觉升级 */
+.account-hero,
+.account-sync-hero,
+.dp-status-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 16px;
+  flex-wrap: wrap;
+}
+.account-hero-left,
+.dp-status-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.account-avatar,
+.account-cloud-icon,
+.dp-status-orb {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.dp-status-orb.live {
+  background: rgba(53, 212, 154, 0.14);
+  color: var(--good);
+  border-color: rgba(53, 212, 154, 0.3);
+}
+.account-phone-line,
+.dp-status-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.account-phone {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+.account-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.account-meta-row {
+  border-top: 1px solid var(--line);
+}
+.account-pill-status {
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--glass-2);
+  color: var(--text-2);
+  border: 1px solid var(--line);
+}
+.account-pill-status.ok {
+  background: rgba(53, 212, 154, 0.14);
+  color: var(--good);
+  border-color: rgba(53, 212, 154, 0.28);
+}
+.account-pw-tabs {
+  max-width: 340px;
+}
+.account-pw-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+.account-sync-footer {
+  background: color-mix(in srgb, var(--well) 55%, transparent);
+}
+.account-sync-foot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.account-sync-time {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.account-sync-secondary-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.account-device-chip.self {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.dp-status-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 3px;
+}
+.dp-meta-pill {
+  font-size: 11px;
+  font-family: var(--mono);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--glass-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.dp-meta-pill.ok {
+  background: rgba(53, 212, 154, 0.14);
+  border-color: rgba(53, 212, 154, 0.3);
+  color: var(--good);
+}
+.dp-composer-block {
+  gap: 12px;
+  padding: 14px 16px;
+}
+.dp-dropzone {
+  padding: 26px 18px;
+  border-radius: 14px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.dp-dropzone:hover:not(.disabled),
+.dp-dropzone.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--well));
+}
+.dp-drop-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.dp-drop-cta {
+  margin-top: 4px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.dp-text-composer .sp-input {
+  flex: 1;
+}
+.dp-clip-row {
+  align-items: center;
+  gap: 12px;
+}
+.dp-clip-summary {
+  margin-left: 8px;
+  font-weight: 450;
+  color: var(--text-2);
+}
+.dp-clip-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.dp-qr-frame {
+  padding: 12px;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+.dp-empty-records {
+  padding: 22px 16px;
+  text-align: center;
+}
+.dp-rec-time {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-left: auto;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Windows WebView2 流畅度优化：关闭大面积高开销实时高斯模糊并开启布局隔离，避免窗口拖动与滚动掉帧卡顿 */
+.st-card {
+  contain: layout style;
+}
+html[data-os="win"] .modal-backdrop,
+html[data-os="win"] .popover,
+html[data-os="win"] .toast,
+html[data-os="win"] .sd-shell,
+html[data-os="win"] .settings-modal {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
