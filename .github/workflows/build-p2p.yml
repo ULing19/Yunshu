@@ -296,8 +296,9 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Light/Dark Theme Contrast Sweep**: Fixes dark-card / dark-text clash on session reconnecting/waiting overlays (.overlay-card), popout bars (.popout-bar), settings modals (.settings-modal), WebDAV QR boxes (.wd-qr-box), offline status badges, and loading spinner rings (.spinner.large / .spinner.tiny) so animations and text stay crisp in both Light and Dark modes.
-          - **Windows Quality Selector Redesign**: Replaces the mismatched segmented bar + native dropdown with a unified 4-card quick preset grid (showing resolution & FPS) plus a sleek 3-pill high-tier strip (2K 60fps / 90Hz / 120Hz) and an active spec badge pill.
+          - **Android Pre-Connect Quality Cockpit**: Adds an interactive 7-tier Quality Deck right on the Android Connect tab (works for both 6-digit relay and LAN/Tailscale direct) featuring a live animated 7-segment clarity/bandwidth energy bar, 4 quick preset cards (720p·24 / 1080p·30 / 1080p·60 / 1:1·60), 3 pro high-refresh pills (1440p / 90Hz / 120Hz), haptic feedback, and full Light/Dark theme support.
+          - **Light/Dark Theme Contrast Sweep**: Fixes dark-card / dark-text clash on Windows session reconnecting/waiting overlays (.overlay-card), popout bars (.popout-bar), settings modals (.settings-modal), WebDAV QR boxes (.wd-qr-box), offline status badges, and loading spinner rings (.spinner.large / .spinner.tiny) so animations and text stay crisp in both Light and Dark modes.
+          - **Windows Quality Selector Redesign**: Replaces the mismatched segmented bar + native dropdown with a unified 4-card quick preset grid plus a sleek 3-pill high-tier strip and an active spec badge pill.
 
           ### Downloads
           | Platform | File |

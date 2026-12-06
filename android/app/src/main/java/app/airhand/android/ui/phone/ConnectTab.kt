@@ -8,9 +8,13 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,12 +72,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -86,6 +96,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.DiscoveredHost
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PathKind
+import app.airhand.android.core.Preset
 import app.airhand.android.core.Problem
 import app.airhand.android.core.QrInvite
 import app.airhand.android.core.ServerState
@@ -110,6 +121,8 @@ import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.LocalAirhandDark
+import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -185,6 +198,8 @@ fun ConnectTab(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
+    val settings by app.settings.flow.collectAsState()
+    val activePreset = remember(settings.preset) { Preset.of(settings.preset) }
     val rawDevices by app.devices.flow.collectAsState()
     val hostState by HostState.flow.collectAsState()
     val selfHostCode = remember(hostState.code) {
@@ -456,6 +471,12 @@ fun ConnectTab(
                             )
                         }
                         Spacer(Modifier.height(14.dp))
+                        PreConnectQualityDeck(
+                            selected = activePreset,
+                            enabled = busyCode == null,
+                            onSelect = { chosen -> app.updateSettings { it.copy(preset = chosen.id) } },
+                        )
+                        Spacer(Modifier.height(14.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
                                 onClick = { connect(code, monitorMode = true) },
@@ -581,6 +602,12 @@ fun ConnectTab(
                                 modifier = Modifier.padding(top = 10.dp),
                             )
                         }
+                        Spacer(Modifier.height(14.dp))
+                        PreConnectQualityDeck(
+                            selected = activePreset,
+                            enabled = busyCode == null,
+                            onSelect = { chosen -> app.updateSettings { it.copy(preset = chosen.id) } },
+                        )
                         Spacer(Modifier.height(14.dp))
                         val canDirect = directAddr.trim().isNotEmpty() && busyCode == null
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1063,4 +1090,243 @@ private fun rememberClipHasText(): Boolean {
         }
     }
     return has
+}
+
+private val QUICK_QUALITY_PRESETS = listOf(Preset.SAVER, Preset.BALANCED, Preset.SMOOTH, Preset.NATIVE)
+private val PRO_QUALITY_PRESETS = listOf(Preset.HD, Preset.ULTRA, Preset.EXTREME)
+
+private fun presetLabelRes(p: Preset): Int = when (p) {
+    Preset.SAVER -> R.string.preset_saver
+    Preset.BALANCED -> R.string.preset_balanced
+    Preset.SMOOTH -> R.string.preset_smooth
+    Preset.HD -> R.string.preset_hd
+    Preset.NATIVE -> R.string.preset_native
+    Preset.ULTRA -> R.string.preset_ultra
+    Preset.EXTREME -> R.string.preset_extreme
+}
+
+private fun presetAccentColor(p: Preset, dark: Boolean): Color = when (p) {
+    Preset.SAVER -> if (dark) Color(0xFF35D49A) else Color(0xFF057A55)
+    Preset.BALANCED -> if (dark) Color(0xFF6B85FF) else Color(0xFF3D52DE)
+    Preset.SMOOTH -> if (dark) Color(0xFF4C7DFF) else Color(0xFF2563EB)
+    Preset.HD -> if (dark) Color(0xFF9B7BFF) else Color(0xFF6D28D9)
+    Preset.NATIVE -> if (dark) Color(0xFF12D3EE) else Color(0xFF0284C7)
+    Preset.ULTRA -> if (dark) Color(0xFFF5B84A) else Color(0xFFB45309)
+    Preset.EXTREME -> if (dark) Color(0xFFFF5D6C) else Color(0xFFBE123C)
+}
+
+private fun presetSpecText(p: Preset): String {
+    val res = if (p.maxShort > 0) "${p.maxShort}p" else "1:1"
+    val mbps = if (p.kbps % 1000 == 0) "${p.kbps / 1000}M" else "${"%.1f".format(p.kbps / 1000f)}M"
+    return "$res · ${p.fps}fps · $mbps"
+}
+
+private fun presetMiniSpec(p: Preset): String = when {
+    p.maxShort > 0 -> "${p.maxShort}p·${p.fps}"
+    else -> "1:1·${p.fps}"
+}
+
+/**
+ * 发起连接前的创意画质驾驶舱：
+ * - 顶部 7 段动态能量条随所选档位渐变点亮，直观呈现清晰度/帧率/码率等级；
+ * - 4 格常用画质微卡片 + 3 格高阶高刷胶囊，支持触觉反馈与深/浅色双主题自适应。
+ */
+@Composable
+private fun PreConnectQualityDeck(
+    selected: Preset,
+    enabled: Boolean,
+    onSelect: (Preset) -> Unit,
+) {
+    val isDark = LocalAirhandDark.current
+    val haptic = LocalHapticFeedback.current
+    val tierIdx = Preset.entries.indexOf(selected).coerceAtLeast(0)
+    val accent by animateColorAsState(presetAccentColor(selected, isDark), label = "qAccent")
+    val barBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (isDark) 0.72f else 0.9f)
+    val inactiveBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val inactiveBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, inactiveBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(accent),
+                    )
+                    Text(
+                        stringResource(R.string.menu_quality),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = if (isDark) 0.16f else 0.11f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.34f else 0.24f)),
+                ) {
+                    Text(
+                        presetSpecText(selected),
+                        fontFamily = Mono,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            // 7 段动态画质能量条（可点按任意档位）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Preset.entries.forEachIndexed { idx, p ->
+                    val lit = idx <= tierIdx
+                    val segColor by animateColorAsState(
+                        if (lit) presetAccentColor(p, isDark) else barBg,
+                        label = "qSeg$idx",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(segColor)
+                            .clickable(enabled = enabled) {
+                                if (p != selected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(p)
+                                }
+                            },
+                    )
+                }
+            }
+
+            // Row 1: 4 格常用画质微卡片
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                QUICK_QUALITY_PRESETS.forEach { p ->
+                    val active = selected == p
+                    val shape = RoundedCornerShape(11.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .then(
+                                if (active) {
+                                    Modifier.background(Brand.gradient)
+                                } else {
+                                    Modifier
+                                        .background(inactiveBg)
+                                        .border(1.dp, inactiveBorder, shape)
+                                },
+                            )
+                            .clickable(enabled = enabled) {
+                                if (!active) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(p)
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                stringResource(presetLabelRes(p)),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                presetMiniSpec(p),
+                                fontFamily = Mono,
+                                fontSize = 10.sp,
+                                color = if (active) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Row 2: 3 格高阶高刷胶囊（2K / 90Hz / 120Hz）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PRO_QUALITY_PRESETS.forEach { p ->
+                    val active = selected == p
+                    val shape = RoundedCornerShape(9.dp)
+                    val meta = if (p.maxShort > 0) "${p.maxShort}p" else "${p.fps}Hz"
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .then(
+                                if (active) {
+                                    Modifier.background(Brand.gradient)
+                                } else {
+                                    Modifier
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .border(1.dp, inactiveBorder, shape)
+                                },
+                            )
+                            .clickable(enabled = enabled) {
+                                if (!active) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(p)
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                stringResource(presetLabelRes(p)),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                meta,
+                                fontFamily = Mono,
+                                fontSize = 10.sp,
+                                color = if (active) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
