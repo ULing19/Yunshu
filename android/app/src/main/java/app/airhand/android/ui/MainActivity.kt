@@ -3,7 +3,6 @@ package app.airhand.android.ui
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
-import app.airhand.android.BuildConfig
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -52,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.AirhandInvite
