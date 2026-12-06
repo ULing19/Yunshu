@@ -277,6 +277,12 @@ pub enum Command {
         sid: u32,
         muted: bool,
     },
+    /// 下发剪贴板同步策略给被控端（源头拦截普通剪贴板文本/文件推送）
+    ClipboardPolicy {
+        sid: u32,
+        text: bool,
+        files: bool,
+    },
     /// 开启 / 调整 / 关闭被控端的扩展虚拟显示器（无线副屏，`spec = null` 关闭）
     Extend {
         sid: u32,
@@ -306,6 +312,7 @@ impl Command {
             | Command::Disconnect { sid }
             | Command::OpenScanDrop { sid }
             | Command::MuteHostAudio { sid, .. }
+            | Command::ClipboardPolicy { sid, .. }
             | Command::Extend { sid, .. } => *sid,
         }
     }
@@ -717,6 +724,9 @@ impl ControllerService {
             Command::OpenScanDrop { sid } => (sid, ControllerMsg::OpenScanDrop),
             Command::MuteHostAudio { sid, muted } => {
                 (sid, ControllerMsg::MuteHostAudio { muted })
+            }
+            Command::ClipboardPolicy { sid, text, files } => {
+                (sid, ControllerMsg::ClipboardPolicy { text, files })
             }
             Command::Extend { sid, spec } => (
                 sid,

@@ -118,5 +118,17 @@ class SettingsTest {
         assertEquals(ThemeMode.LIGHT, Settings.parse(Settings(themeMode = ThemeMode.LIGHT).toJson()).themeMode)
         assertEquals(ThemeMode.DARK, Settings.parse(Settings(themeMode = ThemeMode.DARK).toJson()).themeMode)
         assertEquals(100, Settings.parse(JSONObject().put("trackpadSensitivity", 999)).trackpadSensitivity)
+        assertFalse(Settings().enableClipboardFileSync)
+        assertFalse(Settings().enableTextLinkSend)
+        assertFalse(Settings().enableClipboardSync)
+        val transferToggles = Settings(
+            enableClipboardFileSync = true,
+            enableTextLinkSend = true,
+            enableClipboardSync = true,
+        )
+        val parsedToggles = Settings.parse(transferToggles.toJson())
+        assertTrue(parsedToggles.enableClipboardFileSync)
+        assertTrue(parsedToggles.enableTextLinkSend)
+        assertTrue(parsedToggles.enableClipboardSync)
     }
 }

@@ -354,78 +354,84 @@ fun TransferTab(
                             Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.transfer_notif_action_image), maxLines = 1)
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val clip = app.clipboard.read()
-                                if (clip.isNullOrBlank()) {
-                                    Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
-                                } else if (remoteReady && liveSession != null) {
-                                    liveSession.sendClipboard(clip)
-                                    TransferHistory.record(
-                                        kind = TransferHistory.Kind.TEXT,
-                                        outgoing = true,
-                                        title = ctx.getString(R.string.transfer_hist_clipboard),
-                                        preview = clip.replace('\n', ' ').take(120),
-                                        source = TransferHistory.Source.REMOTE,
-                                        fullText = clip,
-                                    )
-                                    Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                } else if (app.scandrop.sendText(clip)) {
-                                    Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            enabled = canSend,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
+                        if (settings.enableClipboardSync) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!app.settings.value.enableClipboardSync) return@OutlinedButton
+                                    val clip = app.clipboard.read()
+                                    if (clip.isNullOrBlank()) {
+                                        Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
+                                    } else if (remoteReady && liveSession != null) {
+                                        liveSession.sendClipboard(clip)
+                                        TransferHistory.record(
+                                            kind = TransferHistory.Kind.TEXT,
+                                            outgoing = true,
+                                            title = ctx.getString(R.string.transfer_hist_clipboard),
+                                            preview = clip.replace('\n', ' ').take(120),
+                                            source = TransferHistory.Source.REMOTE,
+                                            fullText = clip,
+                                        )
+                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                    } else if (app.scandrop.sendText(clip)) {
+                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                enabled = canSend,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
+                            }
                         }
                     }
 
                     // 统一发送文字 / 链接行
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = textDraft,
-                            onValueChange = { textDraft = it },
-                            placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
-                            singleLine = true,
-                            enabled = canSend,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            enabled = canSend && textDraft.isNotBlank(),
-                            onClick = {
-                                val msg = textDraft.trim()
-                                if (msg.isNotEmpty()) {
-                                    if (remoteReady && liveSession != null) {
-                                        liveSession.sendClipboard(msg)
-                                        val isUrl = TransferHistory.isPureUrl(msg)
-                                        TransferHistory.record(
-                                            kind = TransferHistory.Kind.TEXT,
-                                            outgoing = true,
-                                            title = ctx.getString(if (isUrl) R.string.transfer_hist_url else R.string.transfer_hist_text),
-                                            preview = msg.replace('\n', ' ').take(120),
-                                            source = TransferHistory.Source.REMOTE,
-                                            fullText = msg,
-                                        )
-                                        textDraft = ""
-                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                    } else if (app.scandrop.sendText(msg)) {
-                                        textDraft = ""
-                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
+                    if (settings.enableTextLinkSend) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(stringResource(R.string.transfer_send_text))
+                            OutlinedTextField(
+                                value = textDraft,
+                                onValueChange = { textDraft = it },
+                                placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
+                                singleLine = true,
+                                enabled = canSend,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                enabled = canSend && textDraft.isNotBlank(),
+                                onClick = {
+                                    if (!app.settings.value.enableTextLinkSend) return@Button
+                                    val msg = textDraft.trim()
+                                    if (msg.isNotEmpty()) {
+                                        if (remoteReady && liveSession != null) {
+                                            liveSession.sendClipboard(msg)
+                                            val isUrl = TransferHistory.isPureUrl(msg)
+                                            TransferHistory.record(
+                                                kind = TransferHistory.Kind.TEXT,
+                                                outgoing = true,
+                                                title = ctx.getString(if (isUrl) R.string.transfer_hist_url else R.string.transfer_hist_text),
+                                                preview = msg.replace('\n', ' ').take(120),
+                                                source = TransferHistory.Source.REMOTE,
+                                                fullText = msg,
+                                            )
+                                            textDraft = ""
+                                            Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                        } else if (app.scandrop.sendText(msg)) {
+                                            textDraft = ""
+                                            Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(stringResource(R.string.transfer_send_text))
+                            }
                         }
                     }
                 }

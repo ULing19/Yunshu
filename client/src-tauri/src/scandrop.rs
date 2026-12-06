@@ -42,8 +42,33 @@ const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
 static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
 static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
 static WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
+static WINDOW_CLOSING: AtomicBool = AtomicBool::new(false);
+static LAST_OPEN_MS: AtomicU64 = AtomicU64::new(0);
 static IDLE_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
 static WEBVIEW_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+struct WindowOpeningGuard;
+impl Drop for WindowOpeningGuard {
+    fn drop(&mut self) {
+        WINDOW_OPENING.store(false, Ordering::Release);
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn remove_webview_dir(dir: &Path) {
+    let mut list = webview_dirs().lock().unwrap();
+    if let Some(pos) = list.iter().position(|p| p == dir) {
+        let removed = list.remove(pos);
+        drop(list);
+        crate::ephemeral::remove_in_background(removed);
+    }
+}
 
 fn webview_dirs() -> &'static Mutex<Vec<PathBuf>> {
     WEBVIEW_DIRS.get_or_init(Mutex::default)
@@ -695,7 +720,7 @@ fn is_foreground_fullscreen() -> bool {
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
     use windows::Win32::UI::Shell::{
-        QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+        QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
@@ -704,7 +729,7 @@ fn is_foreground_fullscreen() -> bool {
 
     unsafe {
         if let Ok(state) = SHQueryUserNotificationState() {
-            if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY {
+            if state == QUNS_RUNNING_D3D_FULL_SCREEN {
                 return true;
             }
         }
@@ -767,19 +792,25 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
         let mut hidden_for_fs = false;
         loop {
             tokio::time::sleep(Duration::from_millis(1200)).await;
+            if WINDOW_CLOSING.load(Ordering::Acquire) {
+                return;
+            }
             let Some(win) = app.get_webview_window(WINDOW_LABEL) else {
                 return;
             };
+            let opened_recently = now_unix_ms().saturating_sub(LAST_OPEN_MS.load(Ordering::Acquire)) < 4_000;
             let fs = tokio::task::spawn_blocking(is_foreground_fullscreen)
                 .await
                 .unwrap_or(false);
             if fs && !hidden_for_fs {
-                if win.is_visible().unwrap_or(false) {
+                if !opened_recently && !win.is_focused().unwrap_or(false) && win.is_visible().unwrap_or(false) {
                     let _ = win.hide();
                     hidden_for_fs = true;
                 }
             } else if !fs && hidden_for_fs {
-                let _ = win.show();
+                if !WINDOW_CLOSING.load(Ordering::Acquire) {
+                    let _ = win.show();
+                }
                 hidden_for_fs = false;
             }
         }
@@ -876,15 +907,44 @@ pub fn start_or_refresh_room() {
     spawn_clipboard_preview_refresh();
 }
 
-pub fn destroy_room_and_window(app: &AppHandle) {
-    cleanup_room_state();
+/// 立即隐藏并异步销毁悬浮窗（不强制清空正在给主窗口内嵌页使用的房间，由 Destroyed 回调统一按主窗状态决定）
+pub fn close_window(app: &AppHandle) {
+    let main_open = app.get_webview_window("main").is_some();
+    if !main_open {
+        cleanup_room_state();
+    }
+    if WINDOW_CLOSING.swap(true, Ordering::AcqRel) {
+        if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
+            let _ = win.hide();
+        }
+        return;
+    }
     let app = app.clone();
-    // 放到异步任务中销毁，避免从悬浮窗自身 IPC 命令同步 destroy() 时在 Windows WebView2 上死锁
+    // 放到异步任务中先 hide 再 destroy，避免从悬浮窗自身 IPC 命令同步 destroy() 时在 Windows WebView2 上死锁
     tauri::async_runtime::spawn(async move {
         if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
-            let _ = win.destroy();
+            let _ = win.hide();
+            if win.destroy().is_err() {
+                let _ = win.close();
+            }
+        } else {
+            WINDOW_CLOSING.store(false, Ordering::Release);
         }
+        // 兜底：若系统未触发 Destroyed 回调，等待最多 1.5s 后复位 WINDOW_CLOSING 防止永久锁死
+        for _ in 0..30 {
+            if !WINDOW_CLOSING.load(Ordering::Acquire) || app.get_webview_window(WINDOW_LABEL).is_none() {
+                WINDOW_CLOSING.store(false, Ordering::Release);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        WINDOW_CLOSING.store(false, Ordering::Release);
     });
+}
+
+pub fn destroy_room_and_window(app: &AppHandle) {
+    cleanup_room_state();
+    close_window(app);
 }
 
 /// 进程退出或让位时同步销毁浮窗并清理临时 WebView 数据目录
@@ -900,7 +960,12 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 pub fn open_or_focus(app: &AppHandle) -> Result<()> {
-    if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
+    LAST_OPEN_MS.store(now_unix_ms(), Ordering::Release);
+
+    // 若旧窗口正在销毁中，绝不复活垂死句柄，进入下方异步分支等旧窗口销毁完毕后再新建
+    if !WINDOW_CLOSING.load(Ordering::Acquire)
+        && let Some(win) = app.get_webview_window(WINDOW_LABEL)
+    {
         let has_room = {
             let mut guard = active_room().lock().unwrap();
             if let Some(r) = guard.as_mut() {
@@ -918,7 +983,9 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
         }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            if let Some(w) = app.get_webview_window(WINDOW_LABEL) {
+            if !WINDOW_CLOSING.load(Ordering::Acquire)
+                && let Some(w) = app.get_webview_window(WINDOW_LABEL)
+            {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -933,23 +1000,58 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
         return Ok(());
     }
 
-    start_or_refresh_room();
-
     let app = app.clone();
     // Windows 上在主线程同步创建 WebView2 会死锁（与 open_console 相同），必须放到异步任务中创建
     tauri::async_runtime::spawn(async move {
+        let _opening_guard = WindowOpeningGuard;
+
+        // 若旧窗口正在销毁，先等待最多 600ms 让 WebView2 完成释放，避免标签冲突或复用僵死窗口
+        for _ in 0..30 {
+            if !WINDOW_CLOSING.load(Ordering::Acquire) && app.get_webview_window(WINDOW_LABEL).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // 等待期间如果窗口最终存活且未在关闭，直接聚焦返回
+        if !WINDOW_CLOSING.load(Ordering::Acquire)
+            && let Some(w) = app.get_webview_window(WINDOW_LABEL)
+        {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            return;
+        }
+
+        // 确保房间存在并刷新活跃时间（避免空闲监测刚打开就误杀）
+        let has_room = {
+            let mut guard = active_room().lock().unwrap();
+            if let Some(r) = guard.as_mut() {
+                r.last_activity = Instant::now();
+                true
+            } else {
+                false
+            }
+        };
+        if !has_room {
+            start_or_refresh_room();
+        }
+
         let mut builder = WebviewWindowBuilder::new(
             &app,
             WINDOW_LABEL,
             WebviewUrl::App("index.html?scandrop=1".into()),
         );
-        // 与主控制台保持一致：使用临时目录 + 隐私模式，避免在 Program Files 或默认用户目录权限/锁冲突
+        // 每个窗口实例绑定自己独立的临时目录，销毁时只清理自己的目录，绝不误删新窗口的目录导致 WebView2 闪退
         #[cfg(not(target_os = "macos"))]
-        {
+        let own_dir: Option<PathBuf> = {
             let dir = crate::ephemeral::new_dir();
             webview_dirs().lock().unwrap().push(dir.clone());
-            builder = builder.data_directory(dir);
-        }
+            builder = builder.data_directory(dir.clone());
+            Some(dir)
+        };
+        #[cfg(target_os = "macos")]
+        let own_dir: Option<PathBuf> = None;
+
         let built = builder
             .title("Airhand × ScanDrop")
             .initialization_script(format!(
@@ -970,36 +1072,43 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
 
         match built {
             Ok(win) => {
+                LAST_OPEN_MS.store(now_unix_ms(), Ordering::Release);
                 let _ = win.set_focus();
-                win.on_window_event(|ev| {
-                    // 仅在窗口真正销毁时清理房间与临时数据目录，绝不在事件回调里递归调用 destroy()
-                    if matches!(ev, tauri::WindowEvent::Destroyed) {
-                        // 主控制台还开着时保留房间供内嵌「文件快传」页继续使用；仅清理浮窗临时目录
-                        let main_open = app_handle()
-                            .and_then(|a| a.get_webview_window("main"))
-                            .is_some();
+                let app_for_ev = app.clone();
+                let dir_for_ev = own_dir.clone();
+                win.on_window_event(move |ev| match ev {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        // 拦截系统/前端 close()，改走先 hide 再异步 destroy，杜绝 Windows WebView2 关闭卡死或关不掉
+                        api.prevent_close();
+                        close_window(&app_for_ev);
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        WINDOW_CLOSING.store(false, Ordering::Release);
+                        // 主控制台还开着时保留房间供内嵌「文件快传」页继续使用；仅清理本窗口自己的临时目录
+                        let main_open = app_for_ev.get_webview_window("main").is_some();
                         if !main_open {
                             cleanup_room_state();
                         }
-                        let dirs = std::mem::take(&mut *webview_dirs().lock().unwrap());
-                        for d in dirs {
-                            crate::ephemeral::remove_in_background(d);
+                        if let Some(d) = dir_for_ev.as_deref() {
+                            remove_webview_dir(d);
                         }
                     }
+                    _ => {}
                 });
                 spawn_idle_watcher(app.clone());
                 spawn_fullscreen_watcher(app.clone());
             }
             Err(e) => {
                 warn!("can't open ScanDrop window: {e:#}");
-                cleanup_room_state();
-                let dirs = std::mem::take(&mut *webview_dirs().lock().unwrap());
-                for d in dirs {
-                    crate::ephemeral::remove_in_background(d);
+                let main_open = app.get_webview_window("main").is_some();
+                if !main_open {
+                    cleanup_room_state();
+                }
+                if let Some(d) = own_dir.as_deref() {
+                    remove_webview_dir(d);
                 }
             }
         }
-        WINDOW_OPENING.store(false, Ordering::Release);
     });
 
     Ok(())
@@ -1009,11 +1118,12 @@ pub fn toggle_window(app: &AppHandle) -> Result<()> {
     if !crate::config::drop_settings().scandrop_float_enabled {
         return Ok(());
     }
-    if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
-        if win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false) {
-            destroy_room_and_window(app);
-            return Ok(());
-        }
+    if !WINDOW_CLOSING.load(Ordering::Acquire)
+        && let Some(win) = app.get_webview_window(WINDOW_LABEL)
+        && win.is_visible().unwrap_or(false)
+    {
+        close_window(app);
+        return Ok(());
     }
     open_or_focus(app)
 }

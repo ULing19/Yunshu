@@ -839,6 +839,12 @@
     <string name="transfer_float_menu_desc">Independent Android toggle for the integrated file transfer panel inside the remote floating menu</string>
     <string name="transfer_notif_pin">Pin quick transfer in notification bar</string>
     <string name="transfer_notif_pin_desc">Keep a persistent notification to send files, images, or clipboard without extra pairing</string>
+    <string name="transfer_enable_clip_file_sync">Auto-sync copied files &amp; photos</string>
+    <string name="transfer_enable_clip_file_sync_desc">Off: PC Ctrl+C copies are blocked at the source; only files dragged into the PC floating drop window download locally</string>
+    <string name="transfer_enable_text_link_send">Text &amp; link sending</string>
+    <string name="transfer_enable_text_link_send_desc">Off: hide text/link send inputs and block text/link send actions</string>
+    <string name="transfer_enable_clip_sync">Clipboard text sync</string>
+    <string name="transfer_enable_clip_sync_desc">Off: stop clipboard text sync at the source and hide the send clipboard button</string>
     <string name="transfer_notif_channel">Quick file transfer</string>
     <string name="transfer_notif_channel_desc">Pinned notification bar shortcuts for sending files, images, and clipboard during remote control</string>
     <string name="transfer_notif_title">Airhand Quick Transfer</string>

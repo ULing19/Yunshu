@@ -428,6 +428,9 @@ object WebDavSync {
             .put("autoShowKeyboard", s.autoShowKeyboard)
             .put("dropOriginalQuality", s.dropOriginalQuality)
             .put("dropAutoPaste", s.dropAutoPaste)
+            .put("enableClipboardFileSync", s.enableClipboardFileSync)
+            .put("enableTextLinkSend", s.enableTextLinkSend)
+            .put("enableClipboardSync", s.enableClipboardSync)
             .put("updateChannel", s.updateChannel.id)
             .put("checkUpdates", s.checkUpdates)
             .put("themeMode", s.themeMode.id)
@@ -739,6 +742,9 @@ object WebDavSync {
                     autoShowKeyboard = android.optBoolean("autoShowKeyboard", next.autoShowKeyboard),
                     dropOriginalQuality = android.optBoolean("dropOriginalQuality", next.dropOriginalQuality),
                     dropAutoPaste = android.optBoolean("dropAutoPaste", next.dropAutoPaste),
+                    enableClipboardFileSync = android.optBoolean("enableClipboardFileSync", next.enableClipboardFileSync),
+                    enableTextLinkSend = android.optBoolean("enableTextLinkSend", next.enableTextLinkSend),
+                    enableClipboardSync = android.optBoolean("enableClipboardSync", next.enableClipboardSync),
                     updateChannel = UpdateChannel.of(android.optStringOrNull("updateChannel") ?: next.updateChannel.id),
                     checkUpdates = android.optBoolean("checkUpdates", next.checkUpdates),
                     themeMode = ThemeMode.of(android.optStringOrNull("themeMode") ?: next.themeMode.id),

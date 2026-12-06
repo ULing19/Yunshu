@@ -57,9 +57,15 @@ fn offer(key: i64) -> Option<RemoteOffer> {
         .map(|(_, o)| o.clone())
 }
 
-/// 公告给 Kotlin 的样子：`{"type":"clipboardFiles","key","items"}`
+/// 公告给 Kotlin 的样子：`{"type":"clipboardFiles","key","items","isDrop"}`
 pub fn event(key: i64, offer: &RemoteOffer) -> String {
-    json!({ "type": "clipboardFiles", "key": key, "items": offer.items() }).to_string()
+    json!({
+        "type": "clipboardFiles",
+        "key": key,
+        "items": offer.items(),
+        "isDrop": offer.drop_hint().is_some(),
+    })
+    .to_string()
 }
 
 /// 放进剪贴板了（放不了也要说）

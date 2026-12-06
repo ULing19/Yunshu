@@ -216,7 +216,8 @@ impl Platform for Phone {
             | Request::Unlock { .. }
             | Request::OpenScanDrop
             | Request::MuteHostAudio(_)
-            | Request::Extend(_) => {}
+            | Request::Extend(_)
+            | Request::ClipboardPolicy { .. } => {}
         }
         Ok(())
     }

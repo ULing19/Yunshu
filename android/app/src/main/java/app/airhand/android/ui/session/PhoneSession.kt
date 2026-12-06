@@ -3193,80 +3193,86 @@ private fun DropCategoryPage(session: RemoteSession) {
             }
         }
 
-        // 发送文字 + 剪贴板一键发
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = textDraft,
-                onValueChange = { textDraft = it },
-                placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
-                singleLine = true,
-                enabled = canSendCurrent,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                enabled = canSendCurrent && textDraft.isNotBlank(),
-                shape = RoundedCornerShape(14.dp),
-                onClick = {
-                    val msg = textDraft.trim()
-                    if (msg.isNotEmpty()) {
-                        if (useScanDrop) {
-                            if (airhandApp.scandrop.sendText(msg)) {
+        // 发送文字 + 剪贴板一键发（受设置开关控制，保留完整逻辑）
+        if (settings.enableTextLinkSend) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = textDraft,
+                    onValueChange = { textDraft = it },
+                    placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
+                    singleLine = true,
+                    enabled = canSendCurrent,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    enabled = canSendCurrent && textDraft.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = {
+                        if (!airhandApp.settings.value.enableTextLinkSend) return@Button
+                        val msg = textDraft.trim()
+                        if (msg.isNotEmpty()) {
+                            if (useScanDrop) {
+                                if (airhandApp.scandrop.sendText(msg)) {
+                                    textDraft = ""
+                                    android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                session.sendClipboard(msg)
+                                TransferHistory.record(
+                                    kind = TransferHistory.Kind.TEXT,
+                                    outgoing = true,
+                                    title = ctx.getString(
+                                        if (TransferHistory.isPureUrl(msg)) R.string.transfer_hist_url
+                                        else R.string.transfer_hist_text,
+                                    ),
+                                    preview = msg.replace('\n', ' ').take(120),
+                                    source = TransferHistory.Source.REMOTE,
+                                    fullText = msg,
+                                )
                                 textDraft = ""
                                 android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            session.sendClipboard(msg)
-                            TransferHistory.record(
-                                kind = TransferHistory.Kind.TEXT,
-                                outgoing = true,
-                                title = ctx.getString(
-                                    if (TransferHistory.isPureUrl(msg)) R.string.transfer_hist_url
-                                    else R.string.transfer_hist_text,
-                                ),
-                                preview = msg.replace('\n', ' ').take(120),
-                                source = TransferHistory.Source.REMOTE,
-                                fullText = msg,
-                            )
-                            textDraft = ""
-                            android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
                         }
-                    }
-                },
-            ) {
-                Text(stringResource(R.string.transfer_send_text))
+                    },
+                ) {
+                    Text(stringResource(R.string.transfer_send_text))
+                }
             }
         }
 
-        OutlinedButton(
-            enabled = canSendCurrent,
-            shape = RoundedCornerShape(14.dp),
-            onClick = {
-                val clip = airhandApp.clipboard.read()
-                if (clip.isNullOrEmpty()) {
-                    android.widget.Toast.makeText(ctx, R.string.problem_no_clipboard_text, android.widget.Toast.LENGTH_SHORT).show()
-                } else if (useScanDrop) {
-                    if (airhandApp.scandrop.sendText(clip)) {
+        if (settings.enableClipboardSync) {
+            OutlinedButton(
+                enabled = canSendCurrent,
+                shape = RoundedCornerShape(14.dp),
+                onClick = {
+                    if (!airhandApp.settings.value.enableClipboardSync) return@OutlinedButton
+                    val clip = airhandApp.clipboard.read()
+                    if (clip.isNullOrEmpty()) {
+                        android.widget.Toast.makeText(ctx, R.string.problem_no_clipboard_text, android.widget.Toast.LENGTH_SHORT).show()
+                    } else if (useScanDrop) {
+                        if (airhandApp.scandrop.sendText(clip)) {
+                            android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        session.sendClipboard(clip)
+                        TransferHistory.record(
+                            kind = TransferHistory.Kind.TEXT,
+                            outgoing = true,
+                            title = ctx.getString(R.string.transfer_hist_clipboard),
+                            preview = clip.replace('\n', ' ').take(120),
+                            source = TransferHistory.Source.REMOTE,
+                            fullText = clip,
+                        )
                         android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
                     }
-                } else {
-                    session.sendClipboard(clip)
-                    TransferHistory.record(
-                        kind = TransferHistory.Kind.TEXT,
-                        outgoing = true,
-                        title = ctx.getString(R.string.transfer_hist_clipboard),
-                        preview = clip.replace('\n', ' ').take(120),
-                        source = TransferHistory.Source.REMOTE,
-                        fullText = clip,
-                    )
-                    android.widget.Toast.makeText(ctx, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.transfer_send_clipboard))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.transfer_send_clipboard))
+            }
         }
 
         // 传输记录与筛选（全部 / 已收 / 已发）

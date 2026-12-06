@@ -330,6 +330,17 @@ class RemoteSession(
             client.hostOnline.collect { if (it == code) signal() }
         }
         scope.launch {
+            var lastText = app.settings.value.enableClipboardSync
+            var lastFiles = app.settings.value.enableClipboardFileSync
+            app.settings.flow.collect { s ->
+                if (s.enableClipboardSync != lastText || s.enableClipboardFileSync != lastFiles) {
+                    lastText = s.enableClipboardSync
+                    lastFiles = s.enableClipboardFileSync
+                    syncClipboardPolicy(text = lastText, files = lastFiles)
+                }
+            }
+        }
+        scope.launch {
             client.server.collect { signal() }
         }
         thread(name = "airhand-session") {
@@ -646,6 +657,7 @@ class RemoteSession(
                 } else {
                     refreshSettings()
                 }
+                syncClipboardPolicy()
                 onHello()
             }
             "encoder" -> encoder.value = EncoderInfo(
@@ -733,7 +745,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
-                if (monitorMode) return
+                if (monitorMode || !app.settings.value.enableClipboardSync) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     val isUrl = TransferHistory.isPureUrl(text)
@@ -757,11 +769,12 @@ class RemoteSession(
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
+                val isDrop = e.optBoolean("isDrop", false)
                 if (h == 0L || s < 0) return
                 scope.launch(Dispatchers.IO) {
                     val cmd = JSONObject().put("cmd", "remoteFiles").put("sid", s).put("clip", e.optInt("clip"))
                     val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }.getOrNull() ?: return@launch
-                    if (r.has("ok")) ClipFiles.apply(app, r.getLong("ok"), items)
+                    if (r.has("ok")) ClipFiles.apply(app, r.getLong("ok"), items, isDrop = isDrop)
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
@@ -1237,6 +1250,17 @@ class RemoteSession(
     /** 系统操作（只有对方在 Hello 里列出的才发） */
     fun system(action: SystemAction) {
         if (hello.value?.actions?.contains(action) == true) input(listOf(Input.system(action)))
+    }
+
+    /** 将剪贴板文本/文件同步策略实时下发给被控端，在发送源头拦截不需要的推送 */
+    fun syncClipboardPolicy(
+        text: Boolean = app.settings.value.enableClipboardSync,
+        files: Boolean = app.settings.value.enableClipboardFileSync,
+    ) {
+        if (monitorMode) return
+        scope.launch(Dispatchers.IO) {
+            command { Commands.clipboardPolicy(it, text = text, files = files) }
+        }
     }
 
     fun sendClipboard(text: String) {

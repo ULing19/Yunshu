@@ -186,6 +186,12 @@ data class Settings(
     val transferFloatMenu: Boolean = true,
     /** 是否在 Android 通知栏 / 任务栏固定快捷传文件入口 */
     val transferNotificationPinned: Boolean = false,
+    /** 复制文件/图片自动快传：关闭时电脑端 Ctrl+C 复制文件/图片源头拦截，仅电脑悬浮窗拖拽会下载到本地 */
+    val enableClipboardFileSync: Boolean = false,
+    /** 文字/链接发送：关闭时隐藏入口并拦截文字/链接发送事件 */
+    val enableTextLinkSend: Boolean = false,
+    /** 剪贴板文本同步：关闭时停止双端剪贴板文本推送与同步，并隐藏发剪贴板入口 */
+    val enableClipboardSync: Boolean = false,
     /** 可选 ScanDrop 服务地址（支持二维码分享与扫码导入） */
     val scandropUrl: String = "",
     /** 开启声音时静音被控端本机扬声器，仅在控制端播放 */
@@ -271,6 +277,9 @@ data class Settings(
         .put("dropAutoPaste", dropAutoPaste)
         .put("transferFloatMenu", transferFloatMenu)
         .put("transferNotificationPinned", transferNotificationPinned)
+        .put("enableClipboardFileSync", enableClipboardFileSync)
+        .put("enableTextLinkSend", enableTextLinkSend)
+        .put("enableClipboardSync", enableClipboardSync)
         .put("scandropUrl", scandropUrl)
         .put("muteHostAudio", muteHostAudio)
         .put("autoShowKeyboard", autoShowKeyboard)
@@ -366,6 +375,9 @@ data class Settings(
                 dropAutoPaste = o.optBoolean("dropAutoPaste", d.dropAutoPaste),
                 transferFloatMenu = o.optBoolean("transferFloatMenu", d.transferFloatMenu),
                 transferNotificationPinned = o.optBoolean("transferNotificationPinned", d.transferNotificationPinned),
+                enableClipboardFileSync = o.optBoolean("enableClipboardFileSync", d.enableClipboardFileSync),
+                enableTextLinkSend = o.optBoolean("enableTextLinkSend", d.enableTextLinkSend),
+                enableClipboardSync = o.optBoolean("enableClipboardSync", d.enableClipboardSync),
                 scandropUrl = o.optString("scandropUrl", d.scandropUrl),
                 muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),

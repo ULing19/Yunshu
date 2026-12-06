@@ -321,9 +321,14 @@ pub enum SessionEvent {
     Notice { notice: NoticeView },
     /// 被控端复制了文本（只发给浏览器，见 [`super::Frontend::Browser`]；桌面版直接写入本机剪贴板）
     Clipboard { text: String },
-    /// 被控端复制了文件（只发给浏览器、Android，见 [`super::Frontend::Browser`]；桌面版直接放进本机剪贴板）：
-    /// 用户选中的那几项。界面要内容时从 [`super::ControllerService::remote_files`] 取（编号是 `clip`）
-    ClipboardFiles { clip: u32, items: Vec<FileEntry> },
+    /// 被控端复制或悬浮窗拖入了文件（只发给浏览器、Android，见 [`super::Frontend::Browser`]；桌面版直接放进本机剪贴板）：
+    /// 用户选中的那几项。界面要内容时从 [`super::ControllerService::remote_files`] 取（编号是 `clip`）。
+    /// `is_drop` 为 true 表示来自对方悬浮窗主动拖入（携带 `DropHint`），与普通剪贴板复制隔离。
+    ClipboardFiles {
+        clip: u32,
+        items: Vec<FileEntry>,
+        is_drop: bool,
+    },
     /// 剪贴板里的文件传不了（被控端那边的、本机这边的）：`name` 是哪个文件，`error` 是为什么
     /// （例如只能走中转、又超过了服务器允许的大小），界面按自己的语言显示
     FileError { name: String, error: FileError },
@@ -896,6 +901,7 @@ pub(super) async fn run(
                                 let _ = out.event(SessionEvent::ClipboardFiles {
                                     clip: offer.clip(),
                                     items: offer.items().to_vec(),
+                                    is_drop: offer.drop_hint().is_some(),
                                 });
                                 offer.ready();
                             }

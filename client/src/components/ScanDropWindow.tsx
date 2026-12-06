@@ -591,7 +591,9 @@ export function ScanDropWindow() {
         if (tabRef.current === "settings") {
           setTab(prevPeersRef.current > 0 ? "transfer" : "pair");
         } else {
-          void win.close();
+          void invoke("scandrop_close_window").catch(() =>
+            win.destroy().catch(() => win.close().catch(() => {})),
+          );
         }
       }
     };
@@ -621,7 +623,10 @@ export function ScanDropWindow() {
   };
 
   const closeWindow = () => {
-    void getCurrentWebviewWindow().close();
+    const win = getCurrentWebviewWindow();
+    void invoke("scandrop_close_window").catch(() =>
+      win.destroy().catch(() => win.close().catch(() => {})),
+    );
   };
 
   const saveConfig = async () => {

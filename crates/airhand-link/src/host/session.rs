@@ -185,6 +185,8 @@ pub enum Request {
     MuteHostAudio(bool),
     /// 控制端请求开启 / 调整 / 关闭扩展虚拟显示器（无线副屏）
     Extend(Option<airhand_proto::session::VirtualDisplaySpec>),
+    /// 控制端同步的剪贴板策略（普通剪贴板文本/文件是否允许由被控端推送；不影响悬浮窗主动拖入）
+    ClipboardPolicy { text: bool, files: bool },
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：

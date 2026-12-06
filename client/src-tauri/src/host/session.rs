@@ -244,6 +244,10 @@ struct Desktop {
     sound: Option<AudioSubscription>,
     /// 该控制端是否要求被控端本机静音（仅在控制端播放声音）
     mute_host_audio: bool,
+    /// 是否向该控制端同步普通剪贴板文本（默认 true 兼容桌面/网页控制端，Android 按配置实时下发）
+    sync_clip_text: bool,
+    /// 是否向该控制端同步普通 Ctrl+C 复制的文件（默认 true 兼容桌面/网页控制端，Android 按配置实时下发）
+    sync_clip_files: bool,
     clip: ClipSync,
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
@@ -406,6 +410,8 @@ impl Desktop {
             injector,
             sound: None,
             mute_host_audio: false,
+            sync_clip_text: true,
+            sync_clip_files: true,
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
@@ -1056,6 +1062,10 @@ impl Platform for Desktop {
                     s.set_mute_host(muted);
                 }
             }
+            Request::ClipboardPolicy { text, files } => {
+                self.sync_clip_text = text;
+                self.sync_clip_files = files;
+            }
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
@@ -1218,8 +1228,11 @@ impl Platform for Desktop {
         let session_id = self.session_id;
         match tick {
             Tick::Clipboard => match self.clip.poll() {
-                // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
+                // 源头拦截：剪贴板文本同步关闭时直接 return，不推送任何剪贴板文本
                 Some(Clip::Text(text)) => {
+                    if !self.sync_clip_text {
+                        return Ok(());
+                    }
                     if let Some(f) = &self.files {
                         f.withdraw();
                     }
@@ -1227,8 +1240,11 @@ impl Platform for Desktop {
                         warn!(session_id, "dropped a clipboard update: {e:#}");
                     }
                 }
-                // 本机复制了文件：只发清单，控制端粘贴时才来取。
+                // 源头拦截：剪贴板文件自动快传关闭时直接 return，不读磁盘元数据也不发 FileMsg::Offer
                 Some(Clip::Files(paths)) => {
+                    if !self.sync_clip_files {
+                        return Ok(());
+                    }
                     if let Some(f) = self.files.clone()
                         && let Some(provider) = super::clip_provider(paths).await
                     {
@@ -1238,15 +1254,19 @@ impl Platform for Desktop {
                 None => {}
             },
             Tick::HostPush(super::HostPush::Text(text)) => {
+                if !self.sync_clip_text {
+                    return Ok(());
+                }
                 if let Err(e) = self.out.send(&HostMsg::Clipboard { text }) {
                     warn!(session_id, "dropped a pushed clipboard text: {e:#}");
                 }
             }
+            // 通道隔离：电脑悬浮窗主动拖入的文件不受剪贴板开关影响，并携带 DropHint 明确标记来源
             Tick::HostPush(super::HostPush::Files(paths)) => {
                 if let Some(f) = self.files.clone()
                     && let Some(provider) = super::clip_provider(paths).await
                 {
-                    f.offer(provider);
+                    f.offer_with_hint(provider, Some(airhand_proto::files::DropHint::default()));
                 }
             }
             Tick::Audio(failure) => {

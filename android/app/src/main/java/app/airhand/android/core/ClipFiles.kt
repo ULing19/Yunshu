@@ -23,6 +23,7 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
+import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -329,8 +330,18 @@ object ClipFiles {
         return ext in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
     }
 
-    /** 对方复制了文件：放进剪贴板、记入传输记录、弹通知并在远控顶部显示一键保存提示 */
-    fun apply(context: Context, key: Long, items: JSONArray) {
+    /**
+     * 对方发来文件清单：
+     * * `isDrop == true`（电脑悬浮窗主动拖入）：不受剪贴板开关影响，始终自动下载保存到 `下载/Airhand` 并弹出提示。
+     * * `isDrop == false`（对方普通 Ctrl+C 复制）：受 `enableClipboardFileSync` 开关控制；
+     *   关闭时直接拦截（作为旧版被控端的接收端兜底，不写剪贴板、不落盘、不弹窗、不发通知，仅应答 `filesReady` 防对端阻塞）。
+     */
+    fun apply(context: Context, key: Long, items: JSONArray, isDrop: Boolean = false) {
+        val allowClipFiles = (context.applicationContext as? AirhandApp)?.settings?.value?.enableClipboardFileSync == true
+        if (!isDrop && !allowClipFiles) {
+            Native.filesReady(key)
+            return
+        }
         val entries = (0 until items.length()).map { Entry.parse(items.getJSONObject(it)) }
         offers[key] = entries
         while (offers.size > 8) offers.keys.minOrNull()?.let { offers.remove(it) }
@@ -365,7 +376,7 @@ object ClipFiles {
                 offerKey = key,
             )
             postIncomingBanner(recordId = recordId, title = title, offerKey = key, mimeType = mime)
-            val shouldAutoSave = entries.all { it.kind == "file" } && totalBytes in 0L..AUTO_SAVE_MAX_BYTES
+            val shouldAutoSave = isDrop || (entries.all { it.kind == "file" } && totalBytes in 0L..AUTO_SAVE_MAX_BYTES)
             if (shouldAutoSave) {
                 save(context, key, recordId = recordId, openAfter = false, autoSave = true)
                 return

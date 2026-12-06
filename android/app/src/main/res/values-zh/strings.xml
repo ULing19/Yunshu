@@ -832,6 +832,12 @@
     <string name="transfer_float_menu_desc">Android 端独立开关，控制是否在远控悬浮菜单中集成文件传输模块</string>
     <string name="transfer_notif_pin">固定快捷传文件到通知栏</string>
     <string name="transfer_notif_pin_desc">在通知栏 / 任务栏常驻快捷入口，直接发文件、图片与剪贴板，无需额外配对</string>
+    <string name="transfer_enable_clip_file_sync">复制文件 / 图片自动快传</string>
+    <string name="transfer_enable_clip_file_sync_desc">关闭时电脑端 Ctrl+C 复制文件与图片直接源头拦截，仅拖入电脑悬浮窗的文件会下载到平板本地</string>
+    <string name="transfer_enable_text_link_send">文字 / 链接发送</string>
+    <string name="transfer_enable_text_link_send_desc">关闭时隐藏文字和链接发送入口并拦截发送事件</string>
+    <string name="transfer_enable_clip_sync">剪贴板文本同步</string>
+    <string name="transfer_enable_clip_sync_desc">关闭时源头停止剪贴板文本同步与推送，并隐藏发剪贴板按钮</string>
     <string name="transfer_notif_channel">通知栏快捷传文件</string>
     <string name="transfer_notif_channel_desc">常驻通知栏快捷按钮，支持远程控制期间一键发送文件、图片与剪贴板</string>
     <string name="transfer_notif_title">Airhand 快捷传文件</string>

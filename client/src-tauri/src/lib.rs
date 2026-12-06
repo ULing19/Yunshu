@@ -1668,6 +1668,7 @@ pub fn run() {
             scandrop_ensure_room,
             scandrop_set_compact,
             scandrop_open_window,
+            scandrop_close_window,
             scandrop_set_float_enabled,
             scandrop_save_settings,
             scandrop_set_auto_send,
@@ -2313,6 +2314,12 @@ async fn scandrop_set_compact(app: AppHandle, compact: bool) -> Result<(), Strin
 #[tauri::command]
 async fn scandrop_open_window(app: AppHandle) -> Result<(), String> {
     scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn scandrop_close_window(app: AppHandle) -> Result<(), String> {
+    scandrop::close_window(&app);
+    Ok(())
 }
 
 #[tauri::command]

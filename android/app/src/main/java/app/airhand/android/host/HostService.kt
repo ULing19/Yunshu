@@ -236,7 +236,9 @@ class HostService : Service() {
                 }
             }
             // 控制端复制了文件：放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
-            "clipboardFiles" -> e.optJSONArray("items")?.let { ClipFiles.apply(this, e.optLong("key"), it) }
+            "clipboardFiles" -> e.optJSONArray("items")?.let {
+                ClipFiles.apply(this, e.optLong("key"), it, isDrop = e.optBoolean("isDrop", false))
+            }
             // 第一次连上服务器：记下它的证书指纹（不重新连接）
             "serverTrust" -> app.settings.learnTrust(e.optString("server"), e.optString("fp"))
             "identity" -> app.settings.learnIdentity(e.optString("key"))

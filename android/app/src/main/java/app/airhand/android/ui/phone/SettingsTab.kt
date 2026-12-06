@@ -436,6 +436,30 @@ fun SettingsTab(
                         ) { v ->
                             app.updateSettings { it.copy(dropAutoPaste = v) }
                         }
+                        Toggle(
+                            Icons.Outlined.CloudDownload,
+                            stringResource(R.string.transfer_enable_clip_file_sync),
+                            stringResource(R.string.transfer_enable_clip_file_sync_desc),
+                            s.enableClipboardFileSync,
+                        ) { v ->
+                            app.updateSettings { it.copy(enableClipboardFileSync = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.Link,
+                            stringResource(R.string.transfer_enable_text_link_send),
+                            stringResource(R.string.transfer_enable_text_link_send_desc),
+                            s.enableTextLinkSend,
+                        ) { v ->
+                            app.updateSettings { it.copy(enableTextLinkSend = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.ContentPaste,
+                            stringResource(R.string.transfer_enable_clip_sync),
+                            stringResource(R.string.transfer_enable_clip_sync_desc),
+                            s.enableClipboardSync,
+                        ) { v ->
+                            app.updateSettings { it.copy(enableClipboardSync = v) }
+                        }
                     }
 
                     SectionTitle("ScanDrop")

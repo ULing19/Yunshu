@@ -932,6 +932,14 @@ pub enum ControllerMsg {
         #[n(0)]
         spec: Option<VirtualDisplaySpec>,
     },
+    /// 控制端通知被控端剪贴板同步策略（源头拦截：关闭时被控端直接停止推送普通剪贴板文本/文件，不影响悬浮窗主动拖入）
+    #[n(19)]
+    ClipboardPolicy {
+        #[n(0)]
+        text: bool,
+        #[n(1)]
+        files: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -953,7 +961,8 @@ impl ControllerMsg {
             | Self::Unlock { .. }
             | Self::OpenScanDrop
             | Self::MuteHostAudio { .. }
-            | Self::Extend { .. } => SessionLane::Control,
+            | Self::Extend { .. }
+            | Self::ClipboardPolicy { .. } => SessionLane::Control,
         }
     }
 }
