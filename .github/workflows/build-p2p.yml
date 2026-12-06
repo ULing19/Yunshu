@@ -300,7 +300,7 @@ jobs:
           - **Android QR-Code Login for Windows**: Scan the Windows desktop login QR (\`airhand://auth?id=...\`) from Android to approve sign-in with one tap (including pre-login QR handoff that prompts confirmation immediately after Android signs in).
           - **Single-File Cross-Device Cloud Sync with Auto Self-Exclusion**: Automatically stores and reuses a single shared account profile (\`airhand-sync.json\`) across all Windows and Android devices under the same account, automatically excluding the current Windows or Android machine from its own synced device list.
           - **Unified Device Pairing + ScanDrop QR & Strict QR Scope**: Consolidates remote device pairing and ScanDrop room connection into one QR code so a single scan pairs remote control and connects ScanDrop simultaneously; disables all config-code import/export UI and restricts QR scanning strictly to ScanDrop rooms, device pairing, and device login.
-          - **Light/Dark Theme Readability, Tailscale Direct Discovery & Upstream v0.7.8 Merge**: Fixes light/dark contrast across buttons, switches, selects, alerts, and status labels on Windows and Android; enhances Tailscale peer discovery; merges upstream v0.7.8 fixes and improves Windows frameless dragging and UI responsiveness.
+          - **Light/Dark Theme Readability, Windows CAPTCHA Drag Fix & Upstream v0.7.8 Merge**: Fixes light/dark contrast across buttons, switches, selects, alerts, and status labels on Windows and Android; isolates the slider CAPTCHA modal via Portal + `data-tauri-drag-region="false"` so dragging the puzzle thumb never moves the frameless Windows window; enhances Tailscale peer discovery and merges upstream v0.7.8 fixes.
 
           ### Downloads
           | Platform | File |

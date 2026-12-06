@@ -346,17 +346,24 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
   };
 
   return (
-    <div
-      className="auth-gate"
-      data-tauri-drag-region
-      onMouseDown={(e) => {
-        if (e.button !== 0 || !api.frame) return;
-        const target = e.target as HTMLElement | null;
-        if (target?.closest(".auth-card")) return;
-        if (e.detail === 2) void api.frame.toggleMaximize();
-        else void api.frame.startDragging?.();
-      }}
-    >
+    <>
+      <div
+        className="auth-gate"
+        data-tauri-drag-region
+        onMouseDown={(e) => {
+          if (e.button !== 0 || !api.frame) return;
+          const target = e.target as HTMLElement | null;
+          if (
+            target?.closest(
+              '.auth-card, .modal-backdrop, .modal, [role="dialog"], [data-tauri-drag-region="false"], button, input, textarea, select, a, label',
+            )
+          ) {
+            return;
+          }
+          if (e.detail === 2) void api.frame.toggleMaximize();
+          else void api.frame.startDragging?.();
+        }}
+      >
       <div className="auth-card">
         <div className="auth-head">
           <div className="auth-logo">
@@ -674,6 +681,8 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         )}
       </div>
 
+      </div>
+
       {captchaReq && (
         <CaptchaModal
           purpose={captchaReq.purpose}
@@ -685,6 +694,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
           }}
         />
       )}
-    </div>
+    </>
   );
 }
