@@ -205,6 +205,7 @@ object ScanDropCrypto {
  * * 支持双向收发任意格式文件、图片、文字与剪贴板；
  * * 收到的文件自动解密并落盘至 `下载/Airhand`，写入持久化 [TransferHistory]，支持一键打开与通知直达。
  */
+/// 原生双向 ScanDrop 客户端（绑定直连物理网卡优先，若物理网卡握手不通自动回退系统默认路由，兼容代理与企业专网）：
 class ScanDropClient(private val app: AirhandApp) {
     data class State(
         val active: Boolean = false,
@@ -243,11 +244,17 @@ class ScanDropClient(private val app: AirhandApp) {
         Thread(r, "scandrop-rx").apply { isDaemon = true }
     }.asCoroutineDispatcher()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val http = OkHttpClient.Builder()
+    private val httpDirect = OkHttpClient.Builder()
         .proxy(java.net.Proxy.NO_PROXY)
         .socketFactory(DirectNetwork.socketFactory)
         .dns(DirectNetwork.dns)
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+    private val httpSystem = OkHttpClient.Builder()
+        .proxy(java.net.Proxy.NO_PROXY)
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
@@ -521,7 +528,8 @@ class ScanDropClient(private val app: AirhandApp) {
             return
         }
         val req = Request.Builder().url(wsUrl).build()
-        val ws = http.newWebSocket(
+        val client = if (reconnectAttempt % 2 == 1) httpSystem else httpDirect
+        val ws = client.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {

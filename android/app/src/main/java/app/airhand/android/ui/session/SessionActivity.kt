@@ -472,6 +472,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !inPip.value) {
+            // Android 10+ 仅在应用窗口获得前台焦点后才允许读取剪贴板，此时检测并自动推送新复制的文本
+            window.decorView.postDelayed({ session?.maybePushLocalClipboard() }, 80L)
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         val pipActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode

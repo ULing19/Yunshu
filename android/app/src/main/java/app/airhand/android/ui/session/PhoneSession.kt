@@ -2200,6 +2200,11 @@ private fun KeyboardCategoryPage(
     KeyRemapSection(settings = settings, onUpdate = onUpdate, horizontalPadding = 24)
 
     MenuSection(stringResource(R.string.menu_clipboard))
+    ToggleRow(
+        title = stringResource(R.string.transfer_enable_clip_sync),
+        desc = stringResource(R.string.transfer_enable_clip_sync_desc),
+        checked = settings.enableClipboardSync,
+    ) { v -> onUpdate { it.copy(enableClipboardSync = v) } }
     ClipboardActions(session, onDone = onClose)
 
     MenuSection(stringResource(R.string.menu_shortcuts))
@@ -3365,6 +3370,11 @@ private fun DropCategoryPage(session: RemoteSession) {
             )
         }
         if (optionsExpanded) {
+            ToggleRow(
+                title = stringResource(R.string.transfer_enable_clip_sync),
+                desc = stringResource(R.string.transfer_enable_clip_sync_desc),
+                checked = settings.enableClipboardSync,
+            ) { v -> airhandApp.updateSettings { it.copy(enableClipboardSync = v) } }
             ToggleRow(
                 title = stringResource(R.string.transfer_notif_pin),
                 desc = stringResource(R.string.transfer_notif_pin_desc),

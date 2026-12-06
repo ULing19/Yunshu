@@ -273,6 +273,11 @@ class RemoteSession(
     private var background = false
     private var connectedOnce = false
 
+    /** 最近一次通过剪贴板自动同步接收或发出的文本（抑制双向回声循环，并避免切回前台重复推送旧文本） */
+    @Volatile
+    private var lastSyncedClipText: String? = null
+    private var clipListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
+
     /** 被控端按槽位缓存的光标形状（动画光标反复用到的那几帧只传一次，见 [Media]）。只在一个会话里有效，只在会话线程上用 */
     private val cursorSlots = HashMap<Int, CursorState>()
     private val wake = Object()
@@ -361,12 +366,24 @@ class RemoteSession(
         scope.launch {
             var lastText = app.settings.value.enableClipboardSync
             var lastFiles = app.settings.value.enableClipboardFileSync
+            if (lastText) {
+                // 记录会话启动前本机已有剪贴板，避免刚连上就把旧剪贴板覆盖到电脑上；仅同步会话期间的新复制内容
+                lastSyncedClipText = app.clipboard.read()
+            }
             app.settings.flow.collect { s ->
                 if (s.enableClipboardSync != lastText || s.enableClipboardFileSync != lastFiles) {
+                    if (!lastText && s.enableClipboardSync) {
+                        lastSyncedClipText = app.clipboard.read()
+                    }
                     lastText = s.enableClipboardSync
                     lastFiles = s.enableClipboardFileSync
                     syncClipboardPolicy(text = lastText, files = lastFiles)
                 }
+            }
+        }
+        if (!viewOnly && !monitorMode) {
+            clipListener = app.clipboard.observeChanges {
+                maybePushLocalClipboard()
             }
         }
         scope.launch {
@@ -419,6 +436,7 @@ class RemoteSession(
                 _connectStage.value = ConnectStage.CONNECTING
                 // 按协商的画质与本机显示参数建编码器/虚拟屏，避免声音采集与首帧争用资源，并让第 1 帧直接按最终分辨率出帧。
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
+                val clipSyncWanted = !viewOnly && !monitorMode && app.settings.value.enableClipboardSync
                 val cmd = if (directTarget != null) {
                     Commands.connectDirect(
                         directTarget,
@@ -426,7 +444,7 @@ class RemoteSession(
                         settings,
                         hostKey,
                         pairing,
-                        false,
+                        clipSyncWanted,
                         privacyWanted,
                         if (monitorMode) null else currentDisplayPrefJson(),
                         !viewOnly && muteHostAudioOn.value,
@@ -439,7 +457,7 @@ class RemoteSession(
                         settings,
                         hostKey,
                         pairing,
-                        false,
+                        clipSyncWanted,
                         privacyWanted,
                         if (monitorMode) null else currentDisplayPrefJson(),
                         !viewOnly && muteHostAudioOn.value,
@@ -1036,6 +1054,7 @@ class RemoteSession(
                 if (monitorMode || !app.settings.value.enableClipboardSync) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
+                    lastSyncedClipText = text
                     val isUrl = TransferHistory.isPureUrl(text)
                     TransferHistory.record(
                         kind = TransferHistory.Kind.TEXT,
@@ -1610,7 +1629,25 @@ class RemoteSession(
     }
 
     fun sendClipboard(text: String) {
-        if (text.isNotEmpty()) command { Commands.clipboard(it, text) }
+        if (text.isNotEmpty()) {
+            lastSyncedClipText = text
+            command { Commands.clipboard(it, text) }
+        }
+    }
+
+    /**
+     * 当开启「自动同步剪贴板」时，在剪贴板变化或远程窗口重新获得焦点（Android 10+ 后台切回前台时才能读取剪贴板）时
+     * 自动将本机新复制的文本推送给远端电脑，并用 `lastSyncedClipText` 严格去重防回环。
+     */
+    fun maybePushLocalClipboard() {
+        if (viewOnly || monitorMode || closed || background || _phase.value != Phase.Live || sid < 0) return
+        if (!app.settings.value.enableClipboardSync) return
+        val text = app.clipboard.read()
+        if (text.isNullOrEmpty() || text == lastSyncedClipText) return
+        lastSyncedClipText = text
+        scope.launch(Dispatchers.IO) {
+            command { Commands.clipboard(it, text) }
+        }
     }
 
     /** 以键盘输入的方式把文本打到对方当前的输入框里 */
@@ -1642,6 +1679,8 @@ class RemoteSession(
     fun close() {
         if (closed) return
         closed = true
+        clipListener?.let { app.clipboard.removeObserver(it) }
+        clipListener = null
         signal()
         val (h, s) = handle to sid
         sender.release()

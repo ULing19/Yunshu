@@ -105,6 +105,8 @@ interface State {
   themeMode: ThemeMode;
   /** 播放远程声音时是否默认静音被控端本机扬声器（所有会话通用） */
   muteHostAudio: boolean;
+  /** 连接远程设备时是否自动双向同步剪贴板（所有会话通用，默认开启，可在设置与会话工具栏切换） */
+  autoClipboardSync: boolean;
   /** 用户跳过中转服务器引导，仅使用局域网 / Tailscale 零中转直连 */
   skipRelayOnboarding: boolean;
 }
@@ -114,6 +116,7 @@ const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const MUTE_HOST_AUDIO_KEY = "airhand.muteHostAudio";
+const AUTO_CLIPBOARD_SYNC_KEY = "airhand.autoClipboardSync";
 const SKIP_RELAY_ONBOARDING_KEY = "airhand.skipRelayOnboarding";
 
 /** 上次选的画面增强（读不到就是关） */
@@ -151,6 +154,15 @@ export function loadMuteHostAudio(): boolean {
     return globalThis.localStorage?.getItem(MUTE_HOST_AUDIO_KEY) === "1";
   } catch {
     return false;
+  }
+}
+
+/** 自动同步剪贴板的默认开关（读不到就是开启，保持向后兼容同时支持关闭） */
+export function loadAutoClipboardSync(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(AUTO_CLIPBOARD_SYNC_KEY) !== "0";
+  } catch {
+    return true;
   }
 }
 
@@ -203,6 +215,7 @@ let state: State = {
   scrollStyle: loadScrollStyle(),
   themeMode: loadThemeMode(),
   muteHostAudio: loadMuteHostAudio(),
+  autoClipboardSync: loadAutoClipboardSync(),
   skipRelayOnboarding: loadSkipRelayOnboarding(),
 };
 
@@ -321,6 +334,13 @@ export const store = {
     saveLocal(MUTE_HOST_AUDIO_KEY, muteHostAudio ? "1" : "0");
     set({ muteHostAudio });
   },
+  /** 自动双向同步剪贴板：记下来并立即同步到当前已打开的所有会话 */
+  setAutoClipboardSync: (autoClipboardSync: boolean) => {
+    if (autoClipboardSync === state.autoClipboardSync) return;
+    saveLocal(AUTO_CLIPBOARD_SYNC_KEY, autoClipboardSync ? "1" : "0");
+    set({ autoClipboardSync });
+    for (const s of state.sessions) s.applyAutoClipboardSync(autoClipboardSync);
+  },
   /** 跳过中转服务器配置引导，直接进入局域网 / Tailscale 直连工作台 */
   setSkipRelayOnboarding: (skipRelayOnboarding: boolean) => {
     saveLocal(SKIP_RELAY_ONBOARDING_KEY, skipRelayOnboarding ? "1" : "0");
@@ -405,6 +425,7 @@ export function exportFrontendPrefs(): FrontendPrefs {
     shared: {
       localCursor: state.localCursor,
       muteHostAudio: state.muteHostAudio,
+      autoClipboardSync: state.autoClipboardSync,
     },
     desktop: {
       enhance: state.enhance,
@@ -422,6 +443,7 @@ export function applyFrontendPrefs(
   if (shared) {
     if (typeof shared.localCursor === "boolean") store.setLocalCursor(shared.localCursor);
     if (typeof shared.muteHostAudio === "boolean") store.setMuteHostAudio(shared.muteHostAudio);
+    if (typeof shared.autoClipboardSync === "boolean") store.setAutoClipboardSync(shared.autoClipboardSync);
   }
   if (desktop) {
     if (typeof desktop.enhance === "string" && ENHANCE_LEVELS.includes(desktop.enhance as EnhanceLevel)) {

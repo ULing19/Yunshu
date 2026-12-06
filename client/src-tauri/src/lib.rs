@@ -2355,13 +2355,17 @@ async fn apply_drop_settings(
 }
 
 #[tauri::command]
-fn scandrop_state() -> scandrop::ScanDropSnapshot {
-    scandrop::current_snapshot()
+async fn scandrop_state() -> scandrop::ScanDropSnapshot {
+    tauri::async_runtime::spawn_blocking(scandrop::current_snapshot)
+        .await
+        .unwrap_or_else(|_| scandrop::current_snapshot())
 }
 
 #[tauri::command]
-fn scandrop_ensure_room() {
-    scandrop::ensure_room_active();
+async fn scandrop_ensure_room() -> scandrop::ScanDropSnapshot {
+    tauri::async_runtime::spawn_blocking(scandrop::ensure_room_and_snapshot)
+        .await
+        .unwrap_or_else(|_| scandrop::ensure_room_and_snapshot())
 }
 
 #[tauri::command]
@@ -2414,12 +2418,12 @@ async fn scandrop_save_settings(
 }
 
 #[tauri::command]
-fn scandrop_set_auto_send(on: bool) {
-    scandrop::set_auto_send_on_join(on);
+async fn scandrop_set_auto_send(on: bool) {
+    let _ = tauri::async_runtime::spawn_blocking(move || scandrop::set_auto_send_on_join(on)).await;
 }
 
 #[tauri::command]
-fn scandrop_refresh_clipboard() {
+async fn scandrop_refresh_clipboard() {
     scandrop::refresh_clipboard_preview();
 }
 
@@ -2519,18 +2523,23 @@ async fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn scandrop_clear_records() {
-    drop_sink::clear_records();
+async fn scandrop_clear_records() {
+    let _ = tauri::async_runtime::spawn_blocking(drop_sink::clear_records).await;
 }
 
 #[tauri::command]
-fn scandrop_remove_record(id: u64) {
-    drop_sink::remove_record(id);
+async fn scandrop_remove_record(id: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || drop_sink::remove_record(id)).await;
 }
 
 #[tauri::command]
-fn scandrop_refresh() {
-    scandrop::start_or_refresh_room();
+async fn scandrop_refresh() -> scandrop::ScanDropSnapshot {
+    tauri::async_runtime::spawn_blocking(|| {
+        scandrop::start_or_refresh_room();
+        scandrop::current_snapshot()
+    })
+    .await
+    .unwrap_or_else(|_| scandrop::current_snapshot())
 }
 
 #[cfg(windows)]

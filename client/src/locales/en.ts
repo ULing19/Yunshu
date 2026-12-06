@@ -191,9 +191,9 @@ const en: Record<MsgKey, Msg> = {
   "connect.directPlaceholder": "192.168.1.10 or host.ts.net (port 4434)",
   "connect.directHint": "Skip relay server and connect directly over LAN or Tailscale mesh",
   "connect.directGo": "Direct connect",
-  "connect.scanLan": "Scan LAN",
-  "connect.scanningLan": "Scanning LAN…",
-  "connect.noLanHosts": "No online hosts found on local network",
+  "connect.scanLan": "Scan devices",
+  "connect.scanningLan": "Scanning LAN & Tailscale…",
+  "connect.noLanHosts": "No online hosts found on LAN or Tailscale",
   "hostCard.directAddrs": "Direct addresses",
 
   "devices.title": "My devices",

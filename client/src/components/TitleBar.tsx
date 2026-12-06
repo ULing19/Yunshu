@@ -47,14 +47,14 @@ export function TitleBar() {
   return (
     <header
       className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""} ${minimalChrome ? "is-workbench" : ""}`}
-      data-tauri-drag-region="deep"
+      data-tauri-drag-region
     >
       {!NATIVE_WINDOW_BUTTONS && !minimalChrome && (
-        <div className="brand" aria-hidden>
+        <div className="brand" aria-hidden data-tauri-drag-region>
           <Logo size={18} />
         </div>
       )}
-      {minimalChrome ? <div className="title-drag-spacer" /> : <TabStrip />}
+      {minimalChrome ? <div className="title-drag-spacer" data-tauri-drag-region /> : <TabStrip />}
       <div className="title-actions">
         <HostConnectedIndicator />
         {!minimalChrome && (
@@ -153,7 +153,7 @@ function TabStrip() {
   };
 
   return (
-    <div className="tabstrip" ref={strip} role="tablist">
+    <div className="tabstrip" ref={strip} role="tablist" data-tauri-drag-region>
       {grid && (
         <div
           role="tab"

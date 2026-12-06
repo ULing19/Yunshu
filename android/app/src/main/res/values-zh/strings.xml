@@ -343,13 +343,13 @@
     <string name="hud_path_p2p">P2P UDP</string>
     <string name="hud_path_relayed">中转 UDP</string>
     <string name="connect_mode_relay">控制码连接</string>
-    <string name="connect_mode_direct">局域网 / Tailscale 直连</string>
+    <string name="connect_mode_direct">局域网 / TS</string>
     <string name="connect_direct_addr">目标地址（ip[:port] 或 *.ts.net）</string>
     <string name="connect_direct_hint">无需中转服务器，直接走局域网或 Tailscale Mesh 加密通道</string>
     <string name="connect_direct_go">发起直连</string>
-    <string name="connect_scan_lan">扫描局域网</string>
+    <string name="connect_scan_lan">扫描设备</string>
     <string name="connect_scanning_lan">正在扫描…</string>
-    <string name="connect_no_lan_hosts">局域网内未发现可直连的在线设备</string>
+    <string name="connect_no_lan_hosts">局域网与 Tailscale 内未发现可直连的在线设备</string>
     <string name="hud_codec">编码格式</string>
     <string name="hud_fps">帧率</string>
     <string name="hud_resolution">分辨率</string>
@@ -852,8 +852,8 @@
     <string name="transfer_enable_clip_file_sync_desc">关闭时电脑端 Ctrl+C 复制文件与图片直接源头拦截，仅拖入电脑悬浮窗的文件会下载到平板本地</string>
     <string name="transfer_enable_text_link_send">文字 / 链接发送</string>
     <string name="transfer_enable_text_link_send_desc">关闭时隐藏文字和链接发送入口并拦截发送事件</string>
-    <string name="transfer_enable_clip_sync">剪贴板文本同步</string>
-    <string name="transfer_enable_clip_sync_desc">关闭时源头停止剪贴板文本同步与推送，并隐藏发剪贴板按钮</string>
+    <string name="transfer_enable_clip_sync">自动同步剪贴板</string>
+    <string name="transfer_enable_clip_sync_desc">开启后远控期间自动双向同步复制的文本；关闭后停止自动同步</string>
     <string name="transfer_notif_channel">通知栏快捷传文件</string>
     <string name="transfer_notif_channel_desc">常驻通知栏快捷按钮，支持远程控制期间一键发送文件、图片与剪贴板</string>
     <string name="transfer_notif_title">Airhand 快捷传文件</string>

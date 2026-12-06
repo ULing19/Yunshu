@@ -490,6 +490,8 @@ export type Command =
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */
   | { cmd: "clipboardSync"; sid: number; enabled: boolean }
+  /** 下发剪贴板同步策略给被控端（源头拦截普通剪贴板文本/文件推送） */
+  | { cmd: "clipboardPolicy"; sid: number; text: boolean; files: boolean }
   /** 这里的剪贴板换成了文件以外的东西：之前公告的文件不再是最新的（网页版） */
   | { cmd: "clipboardCleared"; sid: number }
   /** 收到了第 seq 帧画面（累积确认；控制台的 Worker 收到画面时自己发，走二进制，见 ack.ts） */

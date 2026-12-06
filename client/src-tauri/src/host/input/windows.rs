@@ -108,6 +108,7 @@ pub struct WinInjector {
     batch: Vec<INPUT>,
     last_follow: Instant,
     vscreen: Option<(Instant, (i32, i32, u32, u32), (i32, i32, i32, i32))>,
+    last_abs: Option<(i32, i32)>,
 }
 
 impl Default for WinInjector {
@@ -120,6 +121,7 @@ impl Default for WinInjector {
                 .checked_sub(Duration::from_secs(1))
                 .unwrap_or_else(Instant::now),
             vscreen: None,
+            last_abs: None,
         }
     }
 }
@@ -242,6 +244,7 @@ impl WinInjector {
             match ev {
                 InputEvent::MouseMove { x, y, .. } => {
                     let (nx, ny) = self.to_absolute(display, *x, *y);
+                    self.last_abs = Some((nx, ny));
                     self.batch.push(mouse(
                         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                         nx,
@@ -252,6 +255,7 @@ impl WinInjector {
                 // 相对移动：和真鼠标一样注入（游戏读原始输入或者光标的位移都对得上），
                 // 光标的移动按系统的指针速度 / 加速设置走
                 InputEvent::MouseDelta { dx, dy } => {
+                    self.last_abs = None;
                     self.batch.push(mouse(MOUSEEVENTF_MOVE, *dx, *dy, 0));
                 }
                 InputEvent::MouseButton { button, down } => {
@@ -265,7 +269,18 @@ impl WinInjector {
                         self.buttons.remove(button);
                     }
                     let (f, data) = button_flags(*button, *down);
-                    self.batch.push(mouse(f, 0, 0, data));
+                    // WebView2 / DirectComposition 无边框窗口在单纯 (0,0) 按键注入时若前序绝对移动被合并或同帧命中测试尚未同步，
+                    // 可能把点击落到旧窗口或穿透；附带最近一次绝对虚拟桌面坐标可确保命中测试 100% 锁定当前指针位置。
+                    if let Some((nx, ny)) = self.last_abs {
+                        self.batch.push(mouse(
+                            f | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                            nx,
+                            ny,
+                            data,
+                        ));
+                    } else {
+                        self.batch.push(mouse(f, 0, 0, data));
+                    }
                 }
                 InputEvent::Wheel { dx, dy } => {
                     if *dy != 0 {
@@ -349,11 +364,13 @@ impl WinInjector {
         let sent = crate::host::dpi_aware(|| unsafe {
             SendInput(&self.batch, std::mem::size_of::<INPUT>() as i32)
         });
-        if sent == 0 {
+        if (sent as usize) < self.batch.len() {
             crate::host::desktop::follow();
             self.last_follow = Instant::now();
+            let done = sent as usize;
+            let rest = &self.batch[done..];
             crate::host::dpi_aware(|| unsafe {
-                SendInput(&self.batch, std::mem::size_of::<INPUT>() as i32);
+                SendInput(rest, std::mem::size_of::<INPUT>() as i32);
             });
         }
     }

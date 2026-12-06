@@ -122,6 +122,51 @@ private data class PairingPrompt(
 )
 
 /**
+ * 规范化局域网 / Tailscale 直连地址：
+ * `DiscoveredHost.addrs` 已包含 `ip:port` 或 `[ipv6]:port`，绝不能对已带端口的 IPv4 再次加方括号或二次拼接 `:4434`。
+ */
+internal fun formatDirectEndpoint(rawAddr: String, defaultPort: Int = 4434): String {
+    var s = rawAddr.trim()
+    if (s.isEmpty()) return ""
+    // 自愈旧版误生成的 `[192.168.3.59:4434]:4434`
+    if (s.startsWith("[") && s.contains("]:")) {
+        val closeIdx = s.indexOf("]:")
+        val inside = s.substring(1, closeIdx)
+        if (inside.count { it == ':' } == 1) {
+            s = inside
+        } else {
+            return s
+        }
+    }
+    // 自愈手动/缓存的 `192.168.3.59:4434:4434`
+    while (true) {
+        val lastColon = s.lastIndexOf(':')
+        if (lastColon <= 0) break
+        val lastPort = s.substring(lastColon + 1).toIntOrNull() ?: break
+        if (lastPort !in 1..65535) break
+        val head = s.substring(0, lastColon)
+        val prevColon = head.lastIndexOf(':')
+        if (prevColon > 0 && !head.startsWith("[") && head.substring(0, prevColon).none { it == ':' }) {
+            val firstPort = head.substring(prevColon + 1).toIntOrNull()
+            if (firstPort != null && firstPort in 1..65535) {
+                s = head
+                continue
+            }
+        }
+        break
+    }
+    if (s.startsWith("[")) {
+        return if (s.contains("]:")) s else "$s:$defaultPort"
+    }
+    val colons = s.count { it == ':' }
+    return when {
+        colons == 0 -> "$s:$defaultPort"
+        colons == 1 -> s // 已经是 `ipv4_or_host:port`
+        else -> "[$s]:$defaultPort" // 裸 IPv6 字面量
+    }
+}
+
+/**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
  *
  * 连接的过程留在这一页（按钮 / 设备上转圈），连上了才进入远程画面；连不上就在原地说明原因。
@@ -224,8 +269,11 @@ fun ConnectTab(
     }
 
     fun connectDirect(addr: String, hostKey: String? = null, monitorMode: Boolean = false, hostOs: OsKind? = null) {
-        val trimmed = addr.trim()
+        val trimmed = formatDirectEndpoint(addr)
         if (trimmed.isEmpty()) return
+        if (directAddr.trim() != trimmed && directAddr.isNotBlank()) {
+            directAddr = trimmed
+        }
         val cur = app.session.value
         if (cur != null && cur.directAddr == trimmed && cur.monitorMode == monitorMode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
         error = null
@@ -340,31 +388,31 @@ fun ConnectTab(
                                 onClick = { directMode = false },
                                 enabled = busyCode == null,
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1) }
+                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             OutlinedButton(
                                 onClick = { directMode = true },
                                 enabled = busyCode == null,
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1) }
+                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         } else {
                             OutlinedButton(
                                 onClick = { directMode = false },
                                 enabled = busyCode == null,
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1) }
+                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             Button(
                                 onClick = { directMode = true },
                                 enabled = busyCode == null,
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1) }
+                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -456,9 +504,7 @@ fun ConnectTab(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 lanHosts.forEach { h ->
                                     val primary = h.addrs.firstOrNull()
-                                    val endpoint = primary?.let {
-                                        if (it.contains(":") && !it.startsWith("[")) "[$it]:${h.directPort}" else "$it:${h.directPort}"
-                                    }.orEmpty()
+                                    val endpoint = primary?.let { formatDirectEndpoint(it, h.directPort) }.orEmpty()
                                     val kindRes = when (h.pathKind) {
                                         PathKind.TAILSCALE -> R.string.path_tailscale
                                         PathKind.LAN -> R.string.path_lan

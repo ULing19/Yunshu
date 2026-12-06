@@ -299,4 +299,14 @@ class Clipboard(context: Context) {
     fun write(text: String, label: String = "Airhand") {
         runCatching { cm.setPrimaryClip(ClipData.newPlainText(label, text)) }
     }
+
+    fun observeChanges(onChanged: () -> Unit): ClipboardManager.OnPrimaryClipChangedListener {
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { onChanged() }
+        runCatching { cm.addPrimaryClipChangedListener(listener) }
+        return listener
+    }
+
+    fun removeObserver(listener: ClipboardManager.OnPrimaryClipChangedListener) {
+        runCatching { cm.removePrimaryClipChangedListener(listener) }
+    }
 }

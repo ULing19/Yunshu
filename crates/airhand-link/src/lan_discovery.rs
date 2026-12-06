@@ -69,8 +69,8 @@ impl LanResponder {
                 return None;
             }
         };
-        #[cfg(target_os = "android")]
-        crate::udp::bind_socket_to_android_physical(&sock);
+        // 注意：应答器监听 0.0.0.0:4435，绝不能在 Android 上绑定单一物理网络，
+        // 否则经 Tailscale VPN 隧道发来的单播探测包会被内核拒之门外。
         let _ = sock.set_reuse_address(true);
         let _ = sock.set_broadcast(true);
         if let Err(e) = sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, bind_port)).into()) {
@@ -103,6 +103,14 @@ impl LanResponder {
                     continue;
                 };
                 let mut addrs = local_direct_addrs(direct_port);
+                // 若探测来自 Tailscale 对端，优先把本机 Tailscale 隧道 IP 排在首位，避免跨异地组网误连对方内网同名私有段
+                if is_tailscale_ip(src.ip()) {
+                    addrs.sort_by_key(|s| {
+                        s.parse::<SocketAddr>()
+                            .ok()
+                            .map_or(2u8, |a| if is_tailscale_ip(a.ip()) { 0 } else { 1 })
+                    });
+                }
                 let src_addr = canonical(SocketAddr::new(src.ip(), direct_port));
                 if (src_addr.ip().is_loopback() || addrs.is_empty())
                     && !addrs.contains(&src_addr.to_string())
@@ -122,41 +130,177 @@ pub async fn discover_lan(timeout: Duration) -> Vec<DiscoveredHost> {
     discover_lan_on(DISCOVERY_PORT, Vec::new(), timeout).await
 }
 
+fn open_scan_udp(#[cfg_attr(not(target_os = "android"), allow(unused_variables))] physical_only: bool) -> Option<UdpSocket> {
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    #[cfg(target_os = "android")]
+    if physical_only {
+        crate::udp::bind_socket_to_android_physical(&sock);
+    }
+    let _ = sock.set_broadcast(true);
+    sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into()).ok()?;
+    let std_sock: std::net::UdpSocket = sock.into();
+    std_sock.set_nonblocking(true).ok()?;
+    UdpSocket::from_std(std_sock).ok()
+}
+
+/// 从任意文本（如 Tailscale LocalAPI `/localapi/v0/status` 响应或 `tailscale status --json` 输出）中提取合法的 Tailscale 对端 IPv4。
+pub(crate) fn extract_tailscale_v4s(text: &str, self_ts_ip: Option<Ipv4Addr>) -> BTreeSet<Ipv4Addr> {
+    const QUAD100: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 100);
+    let mut out = BTreeSet::new();
+    for token in text.split(|c: char| !c.is_ascii_digit() && c != '.') {
+        if !token.starts_with("100.") || token.len() < 9 || token.len() > 15 {
+            continue;
+        }
+        if let Ok(ip) = token.parse::<Ipv4Addr>()
+            && is_tailscale_ip(IpAddr::V4(ip))
+            && ip != QUAD100
+            && self_ts_ip != Some(ip)
+        {
+            out.insert(ip);
+        }
+    }
+    out
+}
+
+/// 自动探测当前 Tailscale 组网内的所有对端节点 IPv4（全平台零配置：Quad100 LocalAPI + 桌面端 CLI 兜底）。
+async fn discover_tailscale_peer_ips() -> Vec<Ipv4Addr> {
+    let self_ts_ip = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .ok()
+        .and_then(|s| {
+            s.connect(crate::direct::TAILSCALE_V4).ok()?;
+            match s.local_addr().ok()?.ip() {
+                IpAddr::V4(v4) if is_tailscale_ip(IpAddr::V4(v4)) => Some(v4),
+                _ => None,
+            }
+        });
+
+    let mut peers = BTreeSet::new();
+
+    // 1. 全平台通用（含无 Root 的 Android Tailscale VPN、Windows、macOS、Linux）：
+    // 通过走系统默认路由的 TCP 请求 Tailscale 内置 Quad100 LocalAPI (`100.100.100.100:80/localapi/v0/status`)
+    let quad100 = SocketAddr::from((Ipv4Addr::new(100, 100, 100, 100), 80));
+    let api_probe = async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(quad100).await.ok()?;
+        let _ = stream.set_nodelay(true);
+        let req = concat!(
+            "GET /localapi/v0/status HTTP/1.1\r\n",
+            "Host: local-tailscaled.sock\r\n",
+            "Sec-Tailscale: localapi\r\n",
+            "Connection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.ok()?;
+        let mut resp = Vec::with_capacity(16 * 1024);
+        let mut limited = stream.take(512 * 1024);
+        let _ = limited.read_to_end(&mut resp).await;
+        if resp.is_empty() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&resp).into_owned())
+    };
+    if let Ok(Some(body)) = tokio::time::timeout(Duration::from_millis(320), api_probe).await {
+        peers.extend(extract_tailscale_v4s(&body, self_ts_ip));
+    }
+
+    // 2. 桌面端兜底：若 LocalAPI 因权限限制未返回节点列表，尝试调用本机 `tailscale status --json`
+    #[cfg(not(target_os = "android"))]
+    if peers.is_empty() {
+        let cli_probe = tokio::task::spawn_blocking(move || {
+            let candidates: &[&str] = if cfg!(windows) {
+                &[
+                    "tailscale",
+                    r"C:\Program Files\Tailscale\tailscale.exe",
+                    r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+                ]
+            } else if cfg!(target_os = "macos") {
+                &[
+                    "tailscale",
+                    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                    "/usr/local/bin/tailscale",
+                    "/opt/homebrew/bin/tailscale",
+                ]
+            } else {
+                &["tailscale", "/usr/bin/tailscale", "/usr/local/bin/tailscale"]
+            };
+            for bin in candidates {
+                let mut cmd = std::process::Command::new(bin);
+                cmd.args(["status", "--json"]);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                if let Ok(out) = cmd.output()
+                    && out.status.success()
+                    && !out.stdout.is_empty()
+                {
+                    let txt = String::from_utf8_lossy(&out.stdout);
+                    let found = extract_tailscale_v4s(&txt, self_ts_ip);
+                    if !found.is_empty() {
+                        return found;
+                    }
+                }
+            }
+            BTreeSet::new()
+        });
+        if let Ok(Ok(cli_ips)) = tokio::time::timeout(Duration::from_millis(380), cli_probe).await {
+            peers.extend(cli_ips);
+        }
+    }
+
+    // 3. Windows 系统邻居表（ARP 缓存）补充：即使 CLI/LocalAPI 不可用也能捞出最近通信过的 100.64.0.0/10 节点
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            FreeMibTable, GetIpNetTable2, MIB_IPNET_TABLE2,
+        };
+        use windows_sys::Win32::Networking::WinSock::AF_INET;
+        unsafe {
+            let mut table: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
+            if GetIpNetTable2(AF_INET, &mut table) == 0 && !table.is_null() {
+                let count = (*table).NumEntries as usize;
+                let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+                for row in rows {
+                    let ip = Ipv4Addr::from(u32::from_be(row.Address.Ipv4.sin_addr.S_un.S_addr));
+                    if is_tailscale_ip(IpAddr::V4(ip))
+                        && ip != Ipv4Addr::new(100, 100, 100, 100)
+                        && self_ts_ip != Some(ip)
+                    {
+                        peers.insert(ip);
+                    }
+                }
+                FreeMibTable(table.cast());
+            }
+        }
+    }
+
+    peers.into_iter().take(128).collect()
+}
+
 pub(crate) async fn discover_lan_on(
     port: u16,
     extra_targets: Vec<SocketAddr>,
     timeout: Duration,
 ) -> Vec<DiscoveredHost> {
-    let sock = match Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)) {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("couldn't open LAN scan UDP socket: {e}");
-            return Vec::new();
-        }
-    };
-    #[cfg(target_os = "android")]
-    crate::udp::bind_socket_to_android_physical(&sock);
-    let _ = sock.set_broadcast(true);
-    if let Err(e) = sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into()) {
-        warn!("couldn't bind LAN scan UDP socket: {e}");
-        return Vec::new();
-    }
-    let std_sock: std::net::UdpSocket = sock.into();
-    if std_sock.set_nonblocking(true).is_err() {
-        return Vec::new();
-    }
-    let Ok(udp) = UdpSocket::from_std(std_sock) else {
+    let Some(lan_udp) = open_scan_udp(true) else {
+        warn!("couldn't open LAN scan UDP socket");
         return Vec::new();
     };
+    // 第二条系统默认路由 socket：用于发送单播探测到 Tailscale 100.64.0.0/10 隧道节点（Android 上不绑死物理网卡，确保走 Tailscale VpnService）
+    let ts_udp = open_scan_udp(false);
 
     let nonce: u32 = rand::random();
     let query = encode_query(nonce);
-    let mut targets = BTreeSet::new();
+    let mut lan_targets = BTreeSet::new();
+    let mut ts_targets = BTreeSet::new();
     for a in extra_targets {
-        targets.insert(a);
+        if is_tailscale_ip(a.ip()) || a.ip().is_loopback() {
+            ts_targets.insert(a);
+        }
+        lan_targets.insert(a);
     }
-    targets.insert(SocketAddr::from((Ipv4Addr::BROADCAST, port)));
-    targets.insert(SocketAddr::from((MULTICAST_V4, port)));
+    lan_targets.insert(SocketAddr::from((Ipv4Addr::BROADCAST, port)));
+    lan_targets.insert(SocketAddr::from((MULTICAST_V4, port)));
     if let Ok(ifaces) = if_addrs::get_if_addrs() {
         for iface in ifaces.into_iter().filter(|i| i.is_oper_up()) {
             if let if_addrs::IfAddr::V4(v4) = iface.addr
@@ -166,14 +310,25 @@ pub(crate) async fn discover_lan_on(
                 let mask = u32::from(v4.netmask);
                 if mask >= 0xFFFF_0000 && mask < 0xFFFF_FFFF {
                     let bcast = Ipv4Addr::from(u32::from(v4.ip) | !mask);
-                    targets.insert(SocketAddr::from((bcast, port)));
+                    lan_targets.insert(SocketAddr::from((bcast, port)));
                 }
             }
         }
     }
 
-    for &t in &targets {
-        let _ = udp.send_to(&query, t).await;
+    // 先立即发出第一轮局域网广播/组播探测（0ms 起步），同时并发枚举 Tailscale 组网对端单播探测
+    for &t in &lan_targets {
+        let _ = lan_udp.send_to(&query, t).await;
+    }
+
+    if port == DISCOVERY_PORT {
+        for ts_ip in discover_tailscale_peer_ips().await {
+            ts_targets.insert(SocketAddr::from((ts_ip, port)));
+        }
+    }
+    let route_sock = ts_udp.as_ref().unwrap_or(&lan_udp);
+    for &t in &ts_targets {
+        let _ = route_sock.send_to(&query, t).await;
     }
 
     let total = timeout.clamp(Duration::from_millis(80), Duration::from_secs(5));
@@ -181,7 +336,21 @@ pub(crate) async fn discover_lan_on(
     let second_burst = Instant::now() + total.min(Duration::from_millis(250));
     let mut second_sent = false;
     let mut found: BTreeMap<String, DiscoveredHost> = BTreeMap::new();
-    let mut buf = [0u8; MAX_PACKET];
+    let mut lan_buf = [0u8; MAX_PACKET];
+    let mut ts_buf = [0u8; MAX_PACKET];
+
+    let mut record_packet = |pkt: &[u8], src: SocketAddr| {
+        if let Some((reply_nonce, host_name, os, host_key, direct_port, addrs)) = decode_reply(pkt) {
+            if reply_nonce != nonce || direct_port == 0 {
+                return;
+            }
+            let host = normalize_discovered(host_name, os, host_key, direct_port, addrs, src.ip());
+            found
+                .entry(host.host_key.clone())
+                .and_modify(|prev| merge_discovered(prev, &host))
+                .or_insert(host);
+        }
+    };
 
     loop {
         let now = Instant::now();
@@ -193,27 +362,34 @@ pub(crate) async fn discover_lan_on(
         } else {
             deadline.saturating_duration_since(now)
         };
-        match tokio::time::timeout(step, udp.recv_from(&mut buf)).await {
-            Ok(Ok((n, src))) => {
-                if let Some((reply_nonce, host_name, os, host_key, direct_port, addrs)) =
-                    decode_reply(&buf[..n])
-                {
-                    if reply_nonce != nonce || direct_port == 0 {
-                        continue;
-                    }
-                    let host = normalize_discovered(host_name, os, host_key, direct_port, addrs, src.ip());
-                    found
-                        .entry(host.host_key.clone())
-                        .and_modify(|prev| merge_discovered(prev, &host))
-                        .or_insert(host);
+        let sleep_step = tokio::time::sleep(step);
+        tokio::pin!(sleep_step);
+        tokio::select! {
+            res = lan_udp.recv_from(&mut lan_buf) => {
+                match res {
+                    Ok((n, src)) => record_packet(&lan_buf[..n], src),
+                    Err(_) => break,
                 }
             }
-            Ok(Err(_)) => break,
-            Err(_) => {
+            Some(res) = async {
+                match &ts_udp {
+                    Some(u) => Some(u.recv_from(&mut ts_buf).await),
+                    None => None,
+                }
+            } => {
+                if let Ok((n, src)) = res {
+                    record_packet(&ts_buf[..n], src);
+                }
+            }
+            () = &mut sleep_step => {
                 if !second_sent {
                     second_sent = true;
-                    for &t in &targets {
-                        let _ = udp.send_to(&query, t).await;
+                    for &t in &lan_targets {
+                        let _ = lan_udp.send_to(&query, t).await;
+                    }
+                    let route_sock = ts_udp.as_ref().unwrap_or(&lan_udp);
+                    for &t in &ts_targets {
+                        let _ = route_sock.send_to(&query, t).await;
                     }
                 }
             }
@@ -240,15 +416,23 @@ fn normalize_discovered(
         .filter(|a| a.port() != 0)
         .collect();
     let src_sock = canonical(SocketAddr::new(src_ip, direct_port));
-    if !addrs.contains(&src_sock) && (is_lan_ip(src_sock.ip()) || is_tailscale_ip(src_sock.ip()) || src_sock.ip().is_loopback()) {
-        // Put verified UDP source address at front when no LAN IP came from inside payload
-        if src_sock.ip().is_loopback() || addrs.is_empty() || !is_lan_ip(addrs[0].ip()) {
-            addrs.insert(0, src_sock);
-        } else {
-            addrs.push(src_sock);
+    if is_tailscale_ip(src_sock.ip()) {
+        // 对端经由 Tailscale 隧道回包：该对端私有 LAN IP（如家庭 192.168.x.x）在异地通常不可达甚至与本机网段冲突，
+        // 必须将验证连通的 Tailscale 源地址排在首位，确保点击即走 Tailscale 秒连。
+        addrs.retain(|a| *a != src_sock);
+        addrs.insert(0, src_sock);
+    } else {
+        if !addrs.contains(&src_sock)
+            && (is_lan_ip(src_sock.ip()) || src_sock.ip().is_loopback())
+        {
+            if src_sock.ip().is_loopback() || addrs.is_empty() || !is_lan_ip(addrs[0].ip()) {
+                addrs.insert(0, src_sock);
+            } else {
+                addrs.push(src_sock);
+            }
         }
+        addrs.sort_by_key(|a| path_rank(classify_peer(*a)));
     }
-    addrs.sort_by_key(|a| path_rank(classify_peer(*a)));
     addrs.dedup();
     let path_kind = addrs
         .first()
@@ -395,5 +579,46 @@ mod tests {
         assert_eq!(host.host_key, "ab".repeat(32));
         assert_eq!(host.direct_port, 4434);
         assert!(!host.addrs.is_empty());
+        assert!(host.addrs[0].ends_with(":4434"));
+    }
+
+    #[test]
+    fn extracts_tailscale_peer_ips_and_skips_self_and_quad100() {
+        let sample = r#"
+        HTTP/1.1 200 OK
+        Content-Type: application/json
+
+        {
+          "Self": { "TailscaleIPs": ["100.88.1.10", "fd7a:115c:a1e0::1"] },
+          "MagicDNSSuffix": "tail123.ts.net",
+          "Peer": {
+            "nodekey:aaa": { "HostName": "office-pc", "TailscaleIPs": ["100.101.42.7", "fd7a:115c:a1e0::2"] },
+            "nodekey:bbb": { "HostName": "nas", "TailscaleIPs": ["100.64.0.9", "100.100.100.100", "192.168.1.5"] }
+          }
+        }
+        "#;
+        let self_ip: Ipv4Addr = "100.88.1.10".parse().unwrap();
+        let peers = extract_tailscale_v4s(sample, Some(self_ip));
+        let expected: BTreeSet<Ipv4Addr> = [
+            "100.64.0.9".parse().unwrap(),
+            "100.101.42.7".parse().unwrap(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(peers, expected);
+    }
+
+    #[test]
+    fn tailscale_source_reply_prioritizes_tailscale_addr_over_unreachable_lan_subnet() {
+        let host = normalize_discovered(
+            "RemotePC".into(),
+            "windows".into(),
+            "cd".repeat(32),
+            4434,
+            vec!["192.168.3.59:4434".into(), "100.92.15.8:4434".into()],
+            IpAddr::V4("100.92.15.8".parse().unwrap()),
+        );
+        assert_eq!(host.path_kind, PathKind::Tailscale);
+        assert_eq!(host.addrs[0], "100.92.15.8:4434");
     }
 }

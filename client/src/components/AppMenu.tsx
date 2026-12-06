@@ -381,9 +381,11 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const t = useT();
   const app = useStore((s) => s.app);
   const tray = useStore((s) => s.tray);
+  const autoClipboardSync = useStore((s) => s.autoClipboardSync);
   const web = api.kind === "web";
   const autoStartId = useId();
   const floatId = useId();
+  const clipSyncId = useId();
 
   return (
     <div className="st-stack">
@@ -406,6 +408,19 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
           <div className="st-row">
             <span className="st-row-label">{t("menu.language")}</span>
             <LangSwitch />
+          </div>
+          <div className="st-row">
+            <label className="st-row-main" htmlFor={clipSyncId}>
+              <span className="st-row-title">{t("session.clipSync")}</span>
+              <span className="st-row-hint">{t(web ? "session.clipSyncHintWeb" : "session.clipSyncHint")}</span>
+            </label>
+            <input
+              id={clipSyncId}
+              type="checkbox"
+              className="switch"
+              checked={autoClipboardSync}
+              onChange={(e) => store.setAutoClipboardSync(e.target.checked)}
+            />
           </div>
         </div>
       </section>

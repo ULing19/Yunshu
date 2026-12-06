@@ -43,6 +43,44 @@ function osKey(os?: string): "win" | "mac" | "linux" | "android" | "ios" | "othe
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
 const QUICK_PRESETS: PresetId[] = ["saver", "balanced", "smooth", "native"];
 
+/** 规范化局域网 / Tailscale 直连地址（兼容已带端口的 `ip:port`、裸 IP、IPv6 及自愈重复端口） */
+export function formatDirectEndpoint(rawAddr: string, defaultPort = 4434): string {
+  let s = rawAddr.trim();
+  if (!s) return "";
+  if (s.startsWith("[") && s.includes("]:")) {
+    const closeIdx = s.indexOf("]:");
+    const inside = s.slice(1, closeIdx);
+    if (inside.split(":").length - 1 === 1) {
+      s = inside;
+    } else {
+      return s;
+    }
+  }
+  while (true) {
+    const lastColon = s.lastIndexOf(":");
+    if (lastColon <= 0) break;
+    const lastPort = Number(s.slice(lastColon + 1));
+    if (!Number.isInteger(lastPort) || lastPort < 1 || lastPort > 65535) break;
+    const head = s.slice(0, lastColon);
+    const prevColon = head.lastIndexOf(":");
+    if (prevColon > 0 && !head.startsWith("[") && !head.slice(0, prevColon).includes(":")) {
+      const firstPort = Number(head.slice(prevColon + 1));
+      if (Number.isInteger(firstPort) && firstPort >= 1 && firstPort <= 65535) {
+        s = head;
+        continue;
+      }
+    }
+    break;
+  }
+  if (s.startsWith("[")) {
+    return s.includes("]:") ? s : `${s}:${defaultPort}`;
+  }
+  const colons = s.split(":").length - 1;
+  if (colons === 0) return `${s}:${defaultPort}`;
+  if (colons === 1) return s;
+  return `[${s}]:${defaultPort}`;
+}
+
 export function ConnectView() {
   const t = useT();
   const app = useStore((s) => s.app);
@@ -144,8 +182,11 @@ export function ConnectView() {
   };
 
   const connectDirectHost = (targetAddr: string, hostKey?: string) => {
-    const addr = targetAddr.trim();
+    const addr = formatDirectEndpoint(targetAddr);
     if (!addr || busy) return;
+    if (directAddr.trim() && directAddr.trim() !== addr) {
+      setDirectAddr(addr);
+    }
     void openDirectSession(addr, presetSettings(preset, codec), {
       pairing: pairingReady ? pairing : null,
       ...(hostKey ? { hostKey } : {}),
@@ -437,11 +478,7 @@ export function ConnectView() {
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
                   {lanHosts.map((h) => {
                     const primary = h.addrs[0];
-                    const target = primary
-                      ? primary.includes(":") && !primary.startsWith("[")
-                        ? `[${primary}]:${h.directPort}`
-                        : `${primary}:${h.directPort}`
-                      : "";
+                    const target = primary ? formatDirectEndpoint(primary, h.directPort) : "";
                     const kindLabel =
                       h.pathKind === "tailscale"
                         ? t("session.pathTailscale")

@@ -385,20 +385,59 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
 }
 
 fn bind_direct_socket(port: u16) -> std::io::Result<std::net::UdpSocket> {
+    // 监听 socket 走系统默认路由（Android 上不强制绑死单一物理网卡），
+    // 确保同时接收物理局域网 Wi-Fi/以太网与 Tailscale VPN 隧道连入的直连握手包。
     if port != 0 {
-        if let Ok(s) = udp::bind((Ipv6Addr::UNSPECIFIED, port).into(), true) {
+        if let Ok(s) = udp::bind_system_route((Ipv6Addr::UNSPECIFIED, port).into(), true) {
             return Ok(s);
         }
-        if let Ok(s) = udp::bind((Ipv4Addr::UNSPECIFIED, port).into(), false) {
+        if let Ok(s) = udp::bind_system_route((Ipv4Addr::UNSPECIFIED, port).into(), false) {
             return Ok(s);
         }
     }
-    udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-        .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false))
+    udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+        .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))
+}
+
+/// 清理直连输入地址中的首尾空白及意外重复拼接的端口后缀（例如 `[192.168.3.59:4434]:4434` 或 `192.168.3.59:4434:4434`）。
+pub fn sanitize_direct_target(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.is_empty() {
+        return s;
+    }
+    // 修复 `[ipv4_or_host:port]:port2`（旧版界面误把已带端口的 IPv4 当作裸 IPv6 加方括号并二次拼接端口）
+    if let Some(rest) = s.strip_prefix('[')
+        && let Some((inside, tail)) = rest.split_once(']')
+        && inside.matches(':').count() == 1
+        && tail.starts_with(':')
+    {
+        if inside.parse::<SocketAddr>().is_ok() {
+            return inside.to_string();
+        }
+        s = inside.to_string();
+    }
+    // 修复 `host_or_ipv4:port1:port2` 重复端口拼接（仅当首段不含冒号且末尾连续两段均为合法端口号时剥离冗余端口）
+    while let Some((head, last_port)) = s.rsplit_once(':') {
+        if last_port.parse::<u16>().is_err() {
+            break;
+        }
+        if let Some((host_part, first_port)) = head.rsplit_once(':')
+            && !host_part.is_empty()
+            && !host_part.contains(':')
+            && !host_part.starts_with('[')
+            && first_port.parse::<u16>().is_ok()
+        {
+            s = head.to_string();
+        } else {
+            break;
+        }
+    }
+    s
 }
 
 async fn resolve_target_addrs(raw: &str) -> Result<Vec<SocketAddr>> {
-    let trimmed = raw.trim();
+    let sanitized = sanitize_direct_target(raw);
+    let trimmed = sanitized.trim();
     if trimmed.is_empty() {
         bail!("empty target address");
     }
@@ -597,5 +636,24 @@ mod tests {
         }
         assert!(verified);
         assert!(done_rx.await.unwrap(), "single_crypto should activate after round-0 cert binding");
+    }
+
+    #[tokio::test]
+    async fn resolve_target_addrs_heals_duplicate_ports_and_bracketed_ipv4() {
+        let expected: SocketAddr = "192.168.3.59:4434".parse().unwrap();
+        for raw in [
+            "192.168.3.59",
+            "192.168.3.59:4434",
+            "[192.168.3.59:4434]:4434",
+            "192.168.3.59:4434:4434",
+            "  192.168.3.59:4434:4434  ",
+        ] {
+            let addrs = resolve_target_addrs(raw).await.expect(raw);
+            assert_eq!(addrs, vec![expected], "failed on input: {raw}");
+        }
+        let v6_bare = resolve_target_addrs("fe80::1").await.unwrap();
+        assert_eq!(v6_bare[0].port(), DEFAULT_DIRECT_PORT);
+        let v6_with_port = resolve_target_addrs("[fe80::1]:4434").await.unwrap();
+        assert_eq!(v6_with_port[0].port(), 4434);
     }
 }

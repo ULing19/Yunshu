@@ -187,7 +187,7 @@ export class RemoteSession {
   /** 本地放大收到的画面；不改变被控端的编码分辨率 */
   zoom = 1;
   /** 双向同步剪贴板文本 */
-  clipboardSync = true;
+  clipboardSync = store.get().autoClipboardSync;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
   /** 静音被控端本机扬声器（仅在控制端播放声音） */
@@ -546,6 +546,7 @@ export class RemoteSession {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
+    this.command({ cmd: "clipboardPolicy", sid: info.sid, text: this.clipboardSync, files: this.clipboardSync });
     this.emit();
     this.onConnected?.(this);
   }
@@ -1694,8 +1695,17 @@ export class RemoteSession {
   }
 
   setClipboardSync(v: boolean) {
+    this.applyAutoClipboardSync(v);
+    store.setAutoClipboardSync(v);
+  }
+
+  applyAutoClipboardSync(v: boolean) {
+    if (this.clipboardSync === v && this.sid === null) return;
     this.clipboardSync = v;
-    if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
+    if (this.sid !== null) {
+      this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
+      this.command({ cmd: "clipboardPolicy", sid: this.sid, text: v, files: v });
+    }
     this.emit();
   }
 

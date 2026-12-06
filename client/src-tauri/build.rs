@@ -2,6 +2,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=AIRHAND_UPDATE_REPO");
     println!("cargo:rerun-if-env-changed=AIRHAND_SERVER");
     println!("cargo:rerun-if-env-changed=AIRHAND_SERVER_FP");
+    println!("cargo:rerun-if-env-changed=AIRHAND_SCANDROP_URL");
+    println!("cargo:rerun-if-env-changed=AIRHAND_LOCK_SERVERS");
     // Media Foundation 延迟加载：Windows N/KN 版（未装媒体功能包）没有 mfplat.dll，
     // 延迟加载后程序仍能启动，并自动回退到软件编码。
     let target = std::env::var("TARGET").unwrap_or_default();

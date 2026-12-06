@@ -354,9 +354,9 @@
     <string name="connect_direct_addr">Host address (ip[:port] or *.ts.net)</string>
     <string name="connect_direct_hint">Skip relay server and connect directly over LAN or Tailscale mesh</string>
     <string name="connect_direct_go">Direct connect</string>
-    <string name="connect_scan_lan">Scan LAN</string>
+    <string name="connect_scan_lan">Scan</string>
     <string name="connect_scanning_lan">Scanning…</string>
-    <string name="connect_no_lan_hosts">No online hosts found on LAN</string>
+    <string name="connect_no_lan_hosts">No online hosts found on LAN or Tailscale</string>
     <string name="hud_codec">Codec</string>
     <string name="hud_fps">FPS</string>
     <string name="hud_resolution">Resolution</string>
@@ -859,8 +859,8 @@
     <string name="transfer_enable_clip_file_sync_desc">Off: PC Ctrl+C copies are blocked at the source; only files dragged into the PC floating drop window download locally</string>
     <string name="transfer_enable_text_link_send">Text &amp; link sending</string>
     <string name="transfer_enable_text_link_send_desc">Off: hide text/link send inputs and block text/link send actions</string>
-    <string name="transfer_enable_clip_sync">Clipboard text sync</string>
-    <string name="transfer_enable_clip_sync_desc">Off: stop clipboard text sync at the source and hide the send clipboard button</string>
+    <string name="transfer_enable_clip_sync">Auto-sync clipboard</string>
+    <string name="transfer_enable_clip_sync_desc">Automatically sync copied text both ways during remote sessions; turn off to disable auto-sync</string>
     <string name="transfer_notif_channel">Quick file transfer</string>
     <string name="transfer_notif_channel_desc">Pinned notification bar shortcuts for sending files, images, and clipboard during remote control</string>
     <string name="transfer_notif_title">Airhand Quick Transfer</string>

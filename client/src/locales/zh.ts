@@ -197,9 +197,9 @@ export default {
   "connect.directPlaceholder": "192.168.1.10 或 host.ts.net（默认端口 4434）",
   "connect.directHint": "无需中转服务器，直接走局域网或 Tailscale Mesh 加密通道",
   "connect.directGo": "发起直连",
-  "connect.scanLan": "扫描局域网",
-  "connect.scanningLan": "正在扫描局域网…",
-  "connect.noLanHosts": "未发现同一局域网内的在线被控端",
+  "connect.scanLan": "扫描设备",
+  "connect.scanningLan": "正在扫描局域网与 Tailscale…",
+  "connect.noLanHosts": "未发现同一局域网或 Tailscale 内的在线被控端",
   "hostCard.directAddrs": "直连地址",
 
   // 我的设备（新建连接页）

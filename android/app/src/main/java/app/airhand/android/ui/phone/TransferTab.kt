@@ -324,7 +324,7 @@ fun TransferTab(
                         }
                     }
 
-                    // 统一发送按钮行：发文件 / 发图片 / 发剪贴板
+                    // 统一发送按钮行：发文件 / 发图片 / 发剪贴板（手动发送始终保留，与自动同步开关解耦）
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
@@ -354,37 +354,34 @@ fun TransferTab(
                             Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.transfer_notif_action_image), maxLines = 1)
                         }
-                        if (settings.enableClipboardSync) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (!app.settings.value.enableClipboardSync) return@OutlinedButton
-                                    val clip = app.clipboard.read()
-                                    if (clip.isNullOrBlank()) {
-                                        Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
-                                    } else if (remoteReady && liveSession != null) {
-                                        liveSession.sendClipboard(clip)
-                                        TransferHistory.record(
-                                            kind = TransferHistory.Kind.TEXT,
-                                            outgoing = true,
-                                            title = ctx.getString(R.string.transfer_hist_clipboard),
-                                            preview = clip.replace('\n', ' ').take(120),
-                                            source = TransferHistory.Source.REMOTE,
-                                            fullText = clip,
-                                        )
-                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                    } else if (app.scandrop.sendText(clip)) {
-                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                enabled = canSend,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
-                            }
+                        OutlinedButton(
+                            onClick = {
+                                val clip = app.clipboard.read()
+                                if (clip.isNullOrBlank()) {
+                                    Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
+                                } else if (remoteReady && liveSession != null) {
+                                    liveSession.sendClipboard(clip)
+                                    TransferHistory.record(
+                                        kind = TransferHistory.Kind.TEXT,
+                                        outgoing = true,
+                                        title = ctx.getString(R.string.transfer_hist_clipboard),
+                                        preview = clip.replace('\n', ' ').take(120),
+                                        source = TransferHistory.Source.REMOTE,
+                                        fullText = clip,
+                                    )
+                                    Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                } else if (app.scandrop.sendText(clip)) {
+                                    Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = canSend,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
                         }
                     }
 

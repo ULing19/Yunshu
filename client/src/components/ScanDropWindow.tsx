@@ -85,6 +85,39 @@ function QrSvg({ text, size = 180 }: { text: string; size?: number }) {
   );
 }
 
+const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
+  configured: false,
+  scandropUrl: "",
+  scandropUrlLocked: false,
+  scandropHotkey: "",
+  scandropFloatEnabled: true,
+  dropTempDays: 7,
+  roomId: "",
+  selfClientId: null,
+  qrUrl: "",
+  wsConnected: false,
+  peerCount: 0,
+  peerIds: [],
+  peerName: null,
+  remotePeerCount: 0,
+  remotePeerName: null,
+  p2pConnected: false,
+  p2pRoute: null,
+  statusText: "",
+  errorText: null,
+  clipPreview: {
+    kind: "none",
+    summary: "—",
+    text: null,
+    imageWidth: null,
+    imageHeight: null,
+  },
+  autoSendOnJoin: false,
+  records: [],
+};
+
+let cachedDropSnap: ScanDropSnapshot | null = null;
+
 /**
  * 内嵌在主窗口「文件快传」页中的设置中心风格面板：
  * - mode="transfer"（默认平时态）：专注文件拖拽/选择、剪贴板与文字发送，以及一行一行的最近传输记录；
@@ -98,7 +131,8 @@ export function EmbeddedDropPanel({
   onSwitchMode?: (m: "transfer" | "pair" | "settings") => void;
 } = {}) {
   const t = useT();
-  const [snap, setSnap] = useState<ScanDropSnapshot | null>(null);
+  const [snap, setSnap] = useState<ScanDropSnapshot>(() => cachedDropSnap ?? DEFAULT_EMBEDDED_SNAP);
+  const [ready, setReady] = useState<boolean>(() => cachedDropSnap !== null);
   const [pairQrKind, setPairQrKind] = useState<"room" | "server">("room");
   const [textDraft, setTextDraft] = useState("");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
@@ -114,27 +148,51 @@ export function EmbeddedDropPanel({
   };
 
   useEffect(() => {
+    let alive = true;
     const rtc = new ScanDropRtcBridge();
     void rtc.start();
-    void invoke("scandrop_ensure_room").catch(() => {});
-    void invoke<ScanDropSnapshot>("scandrop_state").then((s) => {
+
+    const applySnap = (s: ScanDropSnapshot) => {
+      cachedDropSnap = s;
+      if (!alive) return;
       setSnap(s);
+      setReady(true);
       rtc.reconcile(s);
-    });
+    };
+
     const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
-      setSnap(ev.payload);
-      rtc.reconcile(ev.payload);
+      applySnap(ev.payload);
     });
+
+    // 单次原子命令确保房间创建并返回包含 roomId / qrUrl 的完整快照，消除先拿空快照又漏掉早期事件导致的空白或无二维码
+    void invoke<ScanDropSnapshot>("scandrop_ensure_room")
+      .then((s) => applySnap(s))
+      .catch(() =>
+        invoke<ScanDropSnapshot>("scandrop_state")
+          .then((s) => applySnap(s))
+          .catch(() => {
+            if (alive) setReady(true);
+          }),
+      );
+
     return () => {
+      alive = false;
       window.clearTimeout(toastTimerRef.current);
       rtc.dispose();
       void unlistenState.then((fn) => fn());
     };
   }, []);
 
-  if (!snap) {
-    return <div className="muted small">{t("sd.loading")}</div>;
-  }
+  useEffect(() => {
+    if (mode === "pair" && ready && snap.configured && !snap.qrUrl) {
+      void invoke<ScanDropSnapshot>("scandrop_ensure_room")
+        .then((s) => {
+          cachedDropSnap = s;
+          setSnap(s);
+        })
+        .catch(() => {});
+    }
+  }, [mode, ready, snap.configured, snap.qrUrl]);
 
   const hasScanDrop = snap.peerCount > 0;
   const hasRemote = (snap.remotePeerCount ?? 0) > 0;
@@ -235,7 +293,13 @@ export function EmbeddedDropPanel({
                   </div>
                 )}
                 <div className="sd-qr-wrap">
-                  <QrSvg text={activeQrUri} size={186} />
+                  {activeQrUri ? (
+                    <QrSvg text={activeQrUri} size={186} />
+                  ) : (
+                    <div style={{ width: 186, height: 186, display: "grid", placeItems: "center" }} className="muted small">
+                      {t("sd.loading")}
+                    </div>
+                  )}
                 </div>
                 <div className="sd-room-meta small muted">
                   {pairQrKind === "room" ? (
@@ -268,7 +332,14 @@ export function EmbeddedDropPanel({
                       type="button"
                       className="btn btn-sm"
                       style={{ flex: 1 }}
-                      onClick={() => void invoke("scandrop_refresh")}
+                      onClick={() =>
+                        void invoke<ScanDropSnapshot>("scandrop_refresh")
+                          .then((s) => {
+                            cachedDropSnap = s;
+                            setSnap(s);
+                          })
+                          .catch(() => {})
+                      }
                     >
                       <IconRefresh size={13} />
                       <span>{t("sd.newRoom")}</span>
@@ -525,31 +596,16 @@ export function ScanDropWindow() {
   };
 
   useEffect(() => {
+    let alive = true;
     const rtc = new ScanDropRtcBridge();
     void rtc.start();
 
     const unlistenLang = listen<Lang>("lang-changed", (ev) => setLang(ev.payload));
 
-    void invoke<ScanDropSnapshot>("scandrop_state").then((s) => {
-      const totalPeers = s.peerCount + (s.remotePeerCount ?? 0);
-      setSnap(s);
-      rtc.reconcile(s);
-      prevPeersRef.current = totalPeers;
-      setUrlInput(s.scandropUrl);
-      setHotkeyInput(s.scandropHotkey);
-      setFloatEnabledInput(s.scandropFloatEnabled !== false);
-      setTempDaysInput(String(s.dropTempDays));
-      if (totalPeers > 0) {
-        setTab("transfer");
-      } else if (s.configured) {
-        setTab("pair");
-      } else {
-        setTab("transfer");
-      }
-    });
-
     const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
       const next = ev.payload;
+      cachedDropSnap = next;
+      if (!alive) return;
       const prevPeers = prevPeersRef.current;
       const nextPeers = next.peerCount + (next.remotePeerCount ?? 0);
       prevPeersRef.current = nextPeers;
@@ -560,6 +616,28 @@ export function ScanDropWindow() {
         setTab("transfer");
       }
     });
+
+    void invoke<ScanDropSnapshot>("scandrop_ensure_room")
+      .catch(() => invoke<ScanDropSnapshot>("scandrop_state"))
+      .then((s) => {
+        cachedDropSnap = s;
+        if (!alive) return;
+        const totalPeers = s.peerCount + (s.remotePeerCount ?? 0);
+        setSnap(s);
+        rtc.reconcile(s);
+        prevPeersRef.current = totalPeers;
+        setUrlInput(s.scandropUrl);
+        setHotkeyInput(s.scandropHotkey);
+        setFloatEnabledInput(s.scandropFloatEnabled !== false);
+        setTempDaysInput(String(s.dropTempDays));
+        if (totalPeers > 0) {
+          setTab("transfer");
+        } else if (s.configured) {
+          setTab("pair");
+        } else {
+          setTab("transfer");
+        }
+      });
 
     const win = getCurrentWebviewWindow();
     const unlistenDrop = win.onDragDropEvent(async (ev) => {
@@ -601,6 +679,7 @@ export function ScanDropWindow() {
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      alive = false;
       window.clearTimeout(toastTimerRef.current);
       rtc.dispose();
       window.removeEventListener("keydown", onKeyDown);
@@ -608,7 +687,7 @@ export function ScanDropWindow() {
       void unlistenState.then((fn) => fn());
       void unlistenDrop.then((fn) => fn());
     };
-  }, [t]);
+  }, []);
 
   if (!snap) {
     return <div className="sd-shell sd-loading">{t("sd.loading")}</div>;
@@ -759,7 +838,7 @@ export function ScanDropWindow() {
     return (
       <div
         className={`sd-ball-shell ${dragActive ? "dragging" : ""}`}
-        data-tauri-drag-region="deep"
+        data-tauri-drag-region
         title={headerStatus}
         onDoubleClick={() => void toggleBallMode(false)}
       >
@@ -780,9 +859,9 @@ export function ScanDropWindow() {
     <div className={`sd-shell ${dragActive ? "dragging" : ""}`}>
       {/* 顶部拖拽标题栏 */}
       <header className="sd-header">
-        <div className="sd-drag" data-tauri-drag-region="deep">
-          <span className={`sd-dot ${dotKind}`} />
-          <span className="sd-status-text">{headerStatus}</span>
+        <div className="sd-drag" data-tauri-drag-region>
+          <span className={`sd-dot ${dotKind}`} data-tauri-drag-region />
+          <span className="sd-status-text" data-tauri-drag-region>{headerStatus}</span>
         </div>
         <div className="sd-header-actions">
           <button
@@ -952,7 +1031,13 @@ export function ScanDropWindow() {
                 )}
 
                 <div className="sd-qr-wrap">
-                  <QrSvg text={activeQrUri} />
+                  {activeQrUri ? (
+                    <QrSvg text={activeQrUri} />
+                  ) : (
+                    <div style={{ width: 180, height: 180, display: "grid", placeItems: "center" }} className="muted small">
+                      {t("sd.loading")}
+                    </div>
+                  )}
                 </div>
 
                 <div className="sd-room-meta small muted">
@@ -987,7 +1072,14 @@ export function ScanDropWindow() {
                       type="button"
                       className="btn btn-sm"
                       style={{ flex: 1 }}
-                      onClick={() => void invoke("scandrop_refresh")}
+                      onClick={() =>
+                        void invoke<ScanDropSnapshot>("scandrop_refresh")
+                          .then((s) => {
+                            cachedDropSnap = s;
+                            setSnap(s);
+                          })
+                          .catch(() => {})
+                      }
                     >
                       <IconRefresh size={13} />
                       <span>{t("sd.newRoom")}</span>

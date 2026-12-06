@@ -36,7 +36,6 @@ const P2P_FRAME_TEXT: u8 = 1;
 const P2P_FRAME_BINARY: u8 = 2;
 const DATA_CHANNEL_CAP: usize = 16;
 const MAX_OOS_CHUNKS: usize = 64;
-const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
 
 static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
@@ -702,13 +701,13 @@ pub fn current_snapshot() -> ScanDropSnapshot {
     }
 }
 
-/// 确保后端已启动 ScanDrop 房间（供主窗口内嵌的「文件快传」页使用，无需打开独立悬浮窗）
-pub fn ensure_room_active() {
+/// 确保后端已启动 ScanDrop 房间并返回最新快照（供主窗口内嵌页与独立浮窗单次异步调用，不阻塞主线程）
+pub fn ensure_room_and_snapshot() -> ScanDropSnapshot {
     let needs_start = {
         let mut guard = active_room().lock().unwrap();
         if let Some(r) = guard.as_mut() {
             r.last_activity = Instant::now();
-            false
+            r.qr_url.is_empty() && !crate::config::drop_settings().scandrop_url.trim().is_empty()
         } else {
             true
         }
@@ -716,9 +715,9 @@ pub fn ensure_room_active() {
     if needs_start {
         start_or_refresh_room();
     } else {
-        emit_snapshot();
         spawn_clipboard_preview_refresh();
     }
+    current_snapshot()
 }
 
 /// 在全屏/游戏窗口前台运行时智能隐藏悬浮球/悬浮窗，退出全屏后自动恢复
@@ -1140,15 +1139,55 @@ pub fn toggle_window(app: &AppHandle) -> Result<()> {
     open_or_focus(app)
 }
 
-pub fn spawn_clipboard_preview_refresh() {
+fn spawn_clipboard_preview_refresh() {
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    if REFRESHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     tauri::async_runtime::spawn(async {
-        if let Ok(preview) = tokio::task::spawn_blocking(read_clipboard_preview_once).await {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                REFRESHING.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard;
+        if let Ok(Ok(preview)) = tokio::time::timeout(
+            Duration::from_millis(900),
+            tokio::task::spawn_blocking(read_clipboard_preview_once),
+        )
+        .await
+        {
             let updated = {
                 let mut guard = active_room().lock().unwrap();
                 if let Some(r) = guard.as_mut() {
                     r.clip_preview = preview;
                     r.last_activity = Instant::now();
                     true
+                } else {
+                    false
+                }
+            };
+            if updated {
+                emit_snapshot();
+            }
+        } else {
+            // 剪贴板被其他应用占用或延迟渲染卡住时立即回退提示，绝不一直停留在「正在读取剪贴板…」
+            let updated = {
+                let mut guard = active_room().lock().unwrap();
+                if let Some(r) = guard.as_mut() {
+                    if r.clip_preview.summary.contains("正在读取") {
+                        r.clip_preview = ClipboardPreview {
+                            kind: "none".into(),
+                            summary: "剪贴板繁忙，可点击右侧刷新".into(),
+                            text: None,
+                            image_width: None,
+                            image_height: None,
+                        };
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }
@@ -1640,7 +1679,7 @@ async fn stream_disk_file_to_room(
     Ok(())
 }
 
-/// 通过绑定到物理网卡的直连 TCP 建立 ScanDrop WebSocket 连接，彻底绕过 Clash / Mihomo 全局代理、系统代理与 Fake-IP 劫持
+/// 通过绑定到物理网卡的直连 TCP 建立 ScanDrop WebSocket 连接；若物理绑定在部分虚拟网关/企业专网环境无法握手，自动无缝回退系统默认直连路由。
 async fn connect_ws_direct(
     ws_url: &str,
 ) -> Result<(
@@ -1657,8 +1696,38 @@ async fn connect_ws_direct(
         80
     };
     let port = parsed.port().unwrap_or(default_port);
-    let tcp = airhand_link::nic::connect_tcp_direct(host, port, RELAY_CONNECT_TIMEOUT).await?;
-    let (stream, resp) = tokio_tungstenite::client_async_tls(ws_url, tcp).await?;
+
+    if let Ok(Ok(tcp)) = tokio::time::timeout(
+        Duration::from_millis(3200),
+        airhand_link::nic::connect_tcp_direct(host, port, Duration::from_millis(2800)),
+    )
+    .await
+    {
+        if let Ok(ok) = tokio::time::timeout(
+            Duration::from_millis(3500),
+            tokio_tungstenite::client_async_tls(ws_url, tcp),
+        )
+        .await
+            && let Ok(pair) = ok
+        {
+            return Ok(pair);
+        }
+    }
+
+    // 兜底：使用系统默认路由连接并完成 TLS + WebSocket 握手（仍不走 HTTP_PROXY 环境变量）
+    let tcp = tokio::time::timeout(
+        Duration::from_millis(3200),
+        tokio::net::TcpStream::connect((host, port)),
+    )
+    .await
+    .context("ScanDrop TCP connect timed out")??;
+    let _ = tcp.set_nodelay(true);
+    let (stream, resp) = tokio::time::timeout(
+        Duration::from_millis(3800),
+        tokio_tungstenite::client_async_tls(ws_url, tcp),
+    )
+    .await
+    .context("ScanDrop TLS/WS handshake timed out")??;
     Ok((stream, resp))
 }
 
@@ -1668,7 +1737,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
         let connection = tokio::select! {
             biased;
             _ = wake.notified() => break,
-            result = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, connect_ws_direct(&ws_url)) => result,
+            result = tokio::time::timeout(Duration::from_secs(9), connect_ws_direct(&ws_url)) => result,
         };
         let connect_error = match connection {
             Ok(Ok((ws_stream, _))) => {
