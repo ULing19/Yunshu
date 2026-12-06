@@ -612,6 +612,13 @@ fn spawn_physical_sync(target: Option<ClientDisplayPref>) {
         });
 }
 
+/// 是否正处于防窥模式（用于决定窗口/采集唤醒策略，避免误点亮本应黑屏的物理显示器）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn is_privacy_active() -> bool {
+    let w = HUB.wants.lock().unwrap();
+    w.on || w.privacy(Instant::now())
+}
+
 impl Drop for Lease {
     fn drop(&mut self) {
         let now = Instant::now();

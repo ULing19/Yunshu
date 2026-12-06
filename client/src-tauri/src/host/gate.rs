@@ -91,6 +91,17 @@ impl DesktopGate {
 
     /// 会话已经通过认证并开始：只显示加密握手中确认过的名称。服务器的 Incoming 不发布到列表。
     pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted) {
+        self.admitted_with_mode(session_id, ip, a, false);
+    }
+
+    /// 记录会话认证结果，支持标记仅为后台文件传输模式。
+    pub fn admitted_with_mode(
+        &self,
+        session_id: u64,
+        ip: std::net::IpAddr,
+        a: &Admitted,
+        transfer_only: bool,
+    ) {
         self.hub.send_modify(|s| {
             s.host.controllers.push(crate::status::Controller {
                 session_id,
@@ -99,6 +110,7 @@ impl DesktopGate {
                     ip,
                 },
                 safety: Some(a.safety.clone()),
+                transfer_only,
             });
         });
     }

@@ -156,6 +156,11 @@ impl Files {
         self.0.pending.borrow().is_some()
     }
 
+    /// 是否有正在发送、等待确认或正在接收的文件传输任务（用于后台快传防误断线）
+    pub fn is_busy(&self) -> bool {
+        serve::serving(&self.0) > 0 || self.awaiting_ready() || fetch::active_fetches(&self.0) > 0
+    }
+
     /// 对方的剪贴板换成了文字：它之前的公告不再是最新的（[`RemoteOffer::is_current`]；正在读的照样读得完）
     pub fn remote_cleared(&self) {
         fetch::cleared(&self.0);

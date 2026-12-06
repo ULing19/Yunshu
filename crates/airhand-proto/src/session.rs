@@ -600,6 +600,7 @@ pub const CAP_HDR10: u32 = 1 << 2;
 pub const CAP_CONTENT_ADAPTIVE: u32 = 1 << 3;
 pub const CAP_HIGH_RES_WHEEL: u32 = 1 << 4;
 pub const CAP_DIRECT_SINGLE_CRYPTO: u32 = 1 << 5;
+pub const CAP_TRANSFER_ONLY: u32 = 1 << 6;
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0

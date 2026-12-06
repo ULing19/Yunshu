@@ -158,6 +158,8 @@ pub enum Cmd {
         #[serde(default)]
         drop_hint: Option<airhand_proto::files::DropHint>,
     },
+    /// 查询该会话当前是否有正在进行中的文件传输或等待对端放好文件
+    FilesBusy { sid: u32 },
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -293,6 +295,9 @@ impl Ctl {
                 } else {
                     self.svc.offer_files(sid, Arc::new(provider))
                 }
+            }
+            Cmd::FilesBusy { sid } => {
+                return json!({ "ok": self.svc.files_busy(sid) }).to_string();
             }
             Cmd::Session(c) => {
                 if let Command::Disconnect { sid } = c
@@ -483,5 +488,16 @@ mod tests {
         let c3: Cmd =
             serde_json::from_str(r#"{"cmd":"discoverLan","timeoutMs":450}"#).unwrap();
         assert!(matches!(c3, Cmd::DiscoverLan { timeout_ms: 450 }));
+
+        let c4: Cmd = serde_json::from_str(r#"{"cmd":"filesBusy","sid":7}"#).unwrap();
+        assert!(matches!(c4, Cmd::FilesBusy { sid: 7 }));
+
+        let c5: Cmd =
+            serde_json::from_str(r#"{"cmd":"connect","code":"123456","transferOnly":true}"#)
+                .unwrap();
+        assert!(matches!(
+            c5,
+            Cmd::Connect { opts, .. } if opts.transfer_only
+        ));
     }
 }

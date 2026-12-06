@@ -386,3 +386,33 @@ async fn blocking_reads_from_a_platform_thread() {
         .unwrap();
     assert!(got == data);
 }
+
+#[tokio::test]
+async fn files_is_busy_tracks_pending_and_active_transfers() {
+    let t = Temp::new("busy");
+    let data = content(WINDOW as usize + 512, 3);
+    std::fs::write(t.0.join("item"), &data).unwrap();
+    let mut pair = pair(None).await;
+    assert!(!pair.giver.is_busy());
+    assert!(!pair.taker.is_busy());
+
+    pair.giver.offer(Arc::new(LocalFs::new(&[t.0.join("item")])));
+    assert!(pair.giver.is_busy(), "awaiting Ready should report busy");
+
+    let offer = next_offer(&mut pair).await;
+    offer.ready();
+    for _ in 0..50 {
+        if !pair.giver.is_busy() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!pair.giver.is_busy());
+
+    let item = offer.items()[0].clone();
+    let mut f = offer.open(item.path, item.size, item.mtime);
+    let mut head = [0u8; 64];
+    assert_eq!(f.read(&mut head).await.unwrap(), 64);
+    assert!(pair.taker.is_busy(), "active fetch slot should report busy");
+    assert_eq!(read_all(&mut f).await.unwrap().len(), item.size as usize - 64);
+}

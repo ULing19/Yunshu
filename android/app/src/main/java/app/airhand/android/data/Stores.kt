@@ -186,6 +186,10 @@ data class Settings(
     val transferFloatMenu: Boolean = true,
     /** 是否在 Android 通知栏 / 任务栏固定快捷传文件入口 */
     val transferNotificationPinned: Boolean = false,
+    /** 是否开启未远控时的后台仅传文件轻连接通道（自动连接已配对电脑，不抓屏、不亮屏、断开不锁屏） */
+    val quickTransferBackground: Boolean = false,
+    /** 未远控快捷传文件默认目标设备控制码（空字符串表示自动选择最近连过的桌面电脑） */
+    val quickTransferTargetCode: String = "",
     /** 复制文件/图片自动快传：关闭时电脑端 Ctrl+C 复制文件/图片源头拦截，仅电脑悬浮窗拖拽会下载到本地 */
     val enableClipboardFileSync: Boolean = false,
     /** 文字/链接发送：关闭时隐藏入口并拦截文字/链接发送事件 */
@@ -277,6 +281,8 @@ data class Settings(
         .put("dropAutoPaste", dropAutoPaste)
         .put("transferFloatMenu", transferFloatMenu)
         .put("transferNotificationPinned", transferNotificationPinned)
+        .put("quickTransferBackground", quickTransferBackground)
+        .put("quickTransferTargetCode", quickTransferTargetCode)
         .put("enableClipboardFileSync", enableClipboardFileSync)
         .put("enableTextLinkSend", enableTextLinkSend)
         .put("enableClipboardSync", enableClipboardSync)
@@ -375,6 +381,8 @@ data class Settings(
                 dropAutoPaste = o.optBoolean("dropAutoPaste", d.dropAutoPaste),
                 transferFloatMenu = o.optBoolean("transferFloatMenu", d.transferFloatMenu),
                 transferNotificationPinned = o.optBoolean("transferNotificationPinned", d.transferNotificationPinned),
+                quickTransferBackground = o.optBoolean("quickTransferBackground", d.quickTransferBackground),
+                quickTransferTargetCode = o.optString("quickTransferTargetCode", d.quickTransferTargetCode),
                 enableClipboardFileSync = o.optBoolean("enableClipboardFileSync", d.enableClipboardFileSync),
                 enableTextLinkSend = o.optBoolean("enableTextLinkSend", d.enableTextLinkSend),
                 enableClipboardSync = o.optBoolean("enableClipboardSync", d.enableClipboardSync),

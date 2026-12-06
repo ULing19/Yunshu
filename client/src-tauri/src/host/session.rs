@@ -23,8 +23,9 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     CAP_CONTENT_ADAPTIVE, CAP_DIRECT_SINGLE_CRYPTO, CAP_HDR10, CAP_HIGH_RES_WHEEL,
-    CAP_INPUT_DATAGRAM, CAP_VIDEO_FEC, DisplayInfo, ExtendState, HostHello, HostMsg, MicState,
-    Notice, PrivacyState, QualitySettings, StreamView, VirtualDisplaySpec, stricter_short,
+    CAP_INPUT_DATAGRAM, CAP_TRANSFER_ONLY, CAP_VIDEO_FEC, DisplayInfo, ExtendState, HostHello,
+    HostMsg, MicState, Notice, PrivacyState, QualitySettings, StreamView, VirtualDisplaySpec,
+    stricter_short,
 };
 
 const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
@@ -32,7 +33,8 @@ const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
     | CAP_HDR10
     | CAP_CONTENT_ADAPTIVE
     | CAP_HIGH_RES_WHEEL
-    | CAP_DIRECT_SINGLE_CRYPTO;
+    | CAP_DIRECT_SINGLE_CRYPTO
+    | CAP_TRANSFER_ONLY;
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -69,7 +71,7 @@ const PERMISSION_CHECK: Duration = Duration::from_secs(2);
 const DISPLAY_CHECK: Duration = Duration::from_secs(2);
 /// 没有虚拟麦克风（或者打不开）时隔多久再找一次，例如对方刚装好 Steam
 const MIC_CHECK: Duration = Duration::from_secs(5);
-/// macOS：会话开始时列不出显示器（睡着了）的话，叫醒它之后最多等这么久
+/// macOS / Windows（无虚拟屏补屏时）：会话开始时列不出显示器（睡着了）的话，叫醒它之后最多等这么久
 const WAKE_WAIT: Duration = Duration::from_secs(3);
 /// macOS：多久看一次是不是走 Wi-Fi、AWDL 开着（第一次在会话开始这么久之后：打开了暂停的话，先等它暂停上）
 const AWDL_CHECK: Duration = Duration::from_secs(5);
@@ -142,6 +144,16 @@ async fn deadline_due(deadline: Option<tokio::time::Instant>) {
 async fn mic_changed(mic: &mut Option<MicLease>) -> mic::Status {
     match mic {
         Some(m) => m.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// 等待可选 watch 状态通道变化；仅传文件模式下未订阅时挂起
+async fn watch_changed<T>(rx: &mut Option<watch::Receiver<T>>) {
+    match rx {
+        Some(r) => {
+            let _ = r.changed().await;
+        }
         None => std::future::pending().await,
     }
 }
@@ -260,12 +272,14 @@ struct Desktop {
     /// 缺少的系统权限（macOS），见 [`super::missing_permissions`]
     missing: (bool, bool),
     mic: Mic,
-    /// 虚拟显示器：补屏、防窥、扩展副屏（见 [`virtual_display`]）
-    screens: Lease,
+    /// 虚拟显示器：补屏、防窥、扩展副屏（见 [`virtual_display`]；仅传文件模式下为 `None`）
+    screens: Option<Lease>,
     /// 防窥模式、扩展虚拟显示器的状态变了、改过显示设置
-    privacy_changes: watch::Receiver<Privacy>,
-    extend_changes: watch::Receiver<ExtendStatus>,
-    display_changes: watch::Receiver<u64>,
+    privacy_changes: Option<watch::Receiver<Privacy>>,
+    extend_changes: Option<watch::Receiver<ExtendStatus>>,
+    display_changes: Option<watch::Receiver<u64>>,
+    /// 轻量后台仅传文件模式：只保留文件与剪贴板通道，跳过采集/音频/醒屏/锁屏
+    transfer_only: bool,
     /// 告诉过控制端的防窥 / 扩展状态（一样的不再发）
     privacy_sent: Option<Privacy>,
     extend_sent: Option<ExtendStatus>,
@@ -392,7 +406,6 @@ impl Desktop {
         presence: ending::Slot,
         nic: Option<String>,
     ) -> Self {
-        let screens = virtual_display::join(session_id);
         let injector = InjectorThread::new();
         #[cfg(windows)]
         let click_rx = injector.click_receiver();
@@ -428,10 +441,11 @@ impl Desktop {
                 owner: mic::owner_changed(),
                 tick: ticker(MIC_CHECK),
             },
-            privacy_changes: screens.privacy_changes(),
-            extend_changes: screens.extend_changes(),
-            display_changes: screens.display_changes(),
-            screens,
+            privacy_changes: None,
+            extend_changes: None,
+            display_changes: None,
+            screens: None,
+            transfer_only: false,
             privacy_sent: None,
             extend_sent: None,
             privacy_at_start: false,
@@ -488,7 +502,7 @@ impl Desktop {
 
     /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
     fn send_privacy(&mut self) -> Result<()> {
-        let Some(p) = self.screens.privacy() else {
+        let Some(p) = self.screens.as_ref().and_then(|s| s.privacy()) else {
             return Ok(());
         };
         if self.privacy_sent.as_ref() == Some(&p) {
@@ -504,7 +518,7 @@ impl Desktop {
 
     /// 告诉控制端扩展虚拟显示器现在怎么样（和上次说的一样就不说了；这个平台不支持就不说）
     fn send_extend(&mut self) -> Result<()> {
-        let Some(mut e) = self.screens.extend() else {
+        let Some(mut e) = self.screens.as_ref().and_then(|s| s.extend()) else {
             return Ok(());
         };
         if self.extend_at_start.is_some()
@@ -543,7 +557,7 @@ impl Desktop {
         if !self.extend_auto_switch && !self.extend_only {
             return Ok(());
         }
-        let Some(status) = self.screens.extend() else {
+        let Some(status) = self.screens.as_ref().and_then(|s| s.extend()) else {
             self.extend_auto_switch = false;
             if self.extend_only {
                 if self.apply_view(Vec::new()).await {
@@ -789,7 +803,11 @@ impl Desktop {
         if self.pending_privacy_view.is_none() {
             return Ok(());
         }
-        let state = self.screens.privacy().map(|p| p.state);
+        let state = self
+            .screens
+            .as_ref()
+            .and_then(|s| s.privacy())
+            .map(|p| p.state);
         let ready = force
             || matches!(
                 state,
@@ -851,6 +869,36 @@ impl Platform for Desktop {
     }
 
     async fn start(&mut self, start: Start) -> Result<()> {
+        self.transfer_only = start.caps & CAP_TRANSFER_ONLY != 0;
+        let (hostname, os) = crate::sysinfo::host_identity();
+        if self.transfer_only {
+            info!(
+                session_id = self.session_id,
+                "desktop transfer-only session starting"
+            );
+            self.out.send(&HostMsg::Hello(HostHello {
+                hostname,
+                os,
+                version: config::VERSION.to_string(),
+                displays: Vec::new(),
+                current_display: 0,
+                codecs: Vec::new(),
+                platform: PLATFORM,
+                touch: false,
+                actions: Vec::new(),
+                shown: Vec::new(),
+                streams: 0,
+                caps: HOST_CAPS,
+            }))?;
+            return Ok(());
+        }
+
+        let screens = virtual_display::join(self.session_id);
+        self.privacy_changes = Some(screens.privacy_changes());
+        self.extend_changes = Some(screens.extend_changes());
+        self.display_changes = Some(screens.display_changes());
+        self.screens = Some(screens);
+
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
@@ -858,9 +906,11 @@ impl Platform for Desktop {
         self.extend_at_start = start.extend;
         self.display_pref_at_start = start.display;
         self.hdr_allowed = start.caps & CAP_HDR10 != 0;
-        if let Some(pref) = start.display {
+        if let Some(pref) = start.display
+            && let Some(screens) = &self.screens
+        {
             // 握手确认前仅更新目标分辨率缓存，不主动切换显示器拓扑（confirmed() 时再生效 match_client）
-            self.screens.set_preferred_display(pref, false);
+            screens.set_preferred_display(pref, false);
         }
         let dark = start.privacy && cfg!(windows);
         if !dark {
@@ -876,15 +926,15 @@ impl Platform for Desktop {
         })
         .await
         .unwrap_or_default();
-        if displays.is_empty() && self.screens.can_fill_in() {
+        if displays.is_empty() && self.screens.as_ref().is_some_and(|s| s.can_fill_in()) {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the virtual display"
             );
             displays = wait_for_displays(virtual_display::APPEAR_WAIT).await;
-        } else if displays.is_empty() && cfg!(target_os = "macos") {
-            // macOS：睡着的显示器可能列不出来（锁屏之后常见），上面刚叫醒它：等它亮起来，同样不先说"没有显示器"
+        } else if displays.is_empty() && (cfg!(target_os = "macos") || (cfg!(windows) && !dark)) {
+            // macOS / Windows：睡着的显示器可能暂时列不出来，上面刚唤醒它：等它亮起来，不先报"没有显示器"
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the display to wake up"
@@ -900,7 +950,6 @@ impl Platform for Desktop {
         } else {
             resolve_view(&start.view, self.displays.len(), MAX_STREAMS)
         };
-        let (hostname, os) = crate::sysinfo::host_identity();
         info!(
             session_id = self.session_id,
             displays = self.displays.len(),
@@ -943,8 +992,16 @@ impl Platform for Desktop {
         // 保证发出的第一帧即最终分辨率 IDR，消除首帧闪烁与拉伸跳变。
         self.settings = start.settings;
         let defer_for_privacy = start.privacy
-            && self.screens.will_isolate_for_privacy()
-            && self.screens.privacy().map(|p| p.state) != Some(PrivacyState::On);
+            && self
+                .screens
+                .as_ref()
+                .is_some_and(|s| s.will_isolate_for_privacy())
+            && self
+                .screens
+                .as_ref()
+                .and_then(|s| s.privacy())
+                .map(|p| p.state)
+                != Some(PrivacyState::On);
         if defer_for_privacy {
             info!(
                 session_id = self.session_id,
@@ -978,19 +1035,30 @@ impl Platform for Desktop {
     /// 打开它在握手里要的防窥模式（断线重连时接着开着，见 [`virtual_display`]）
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
-            gate.admitted(self.session_id, ip, &admitted);
+            gate.admitted_with_mode(self.session_id, ip, &admitted, self.transfer_only);
+        }
+        if self.transfer_only {
+            return;
         }
         self.presence.confirmed(self.session_id);
-        if let Some(pref) = self.display_pref_at_start {
-            self.screens.set_preferred_display(pref, true);
+        if let Some(pref) = self.display_pref_at_start
+            && let Some(screens) = &self.screens
+        {
+            screens.set_preferred_display(pref, true);
         }
-        if self.privacy_at_start {
-            self.screens.set_privacy(true);
+        if self.privacy_at_start
+            && let Some(screens) = &self.screens
+        {
+            screens.set_privacy(true);
         }
-        if let Some(spec) = self.extend_at_start.take() {
+        if let Some(spec) = self.extend_at_start.take()
+            && let Some(screens) = &self.screens
+        {
             self.extend_auto_switch = true;
-            self.screens.set_extend(Some(spec));
-            self.extend_changes.mark_changed();
+            screens.set_extend(Some(spec));
+            if let Some(rx) = &mut self.extend_changes {
+                rx.mark_changed();
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -999,6 +1067,42 @@ impl Platform for Desktop {
     }
 
     async fn request(&mut self, req: Request) -> Result<()> {
+        if self.transfer_only {
+            match req {
+                Request::Clipboard(text) => self.clip.apply(text),
+                Request::ClipboardFiles(offer) => {
+                    if let Some(hint) = offer.drop_hint().cloned() {
+                        offer.ready();
+                        #[cfg(windows)]
+                        if crate::winsvc::is_agent() {
+                            crate::winsvc::clip::place_drop(offer, hint);
+                        } else {
+                            crate::drop_sink::ingest_remote_offer(offer, hint);
+                        }
+                        #[cfg(not(windows))]
+                        crate::drop_sink::ingest_remote_offer(offer, hint);
+                    } else {
+                        self.clip.apply_files(offer);
+                    }
+                }
+                Request::ClipboardPolicy { text, files } => {
+                    self.sync_clip_text = text;
+                    self.sync_clip_files = files;
+                }
+                Request::OpenScanDrop => {
+                    #[cfg(windows)]
+                    if crate::winsvc::is_agent() {
+                        crate::winsvc::clip::open_scandrop();
+                    } else {
+                        crate::scandrop::open_from_remote();
+                    }
+                    #[cfg(not(windows))]
+                    crate::scandrop::open_from_remote();
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         match req {
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
@@ -1072,7 +1176,9 @@ impl Platform for Desktop {
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
                 self.privacy_at_start = false;
-                self.screens.set_privacy(on);
+                if let Some(screens) = &self.screens {
+                    screens.set_privacy(on);
+                }
                 if !on {
                     self.maybe_start_deferred_view(true).await?;
                 }
@@ -1081,7 +1187,9 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id);
                 self.extend_at_start = None;
                 self.extend_auto_switch = spec.is_some();
-                self.screens.set_extend(spec);
+                if let Some(screens) = &self.screens {
+                    screens.set_extend(spec);
+                }
                 // 即使有效状态未变（例如重复请求同规格、防窥期间、非 owner 关掉），也强制回一条状态避免控制端 UI 卡在 Starting
                 self.extend_sent = None;
                 self.send_extend()?;
@@ -1093,7 +1201,9 @@ impl Platform for Desktop {
             }
             Request::DisplayPref(pref) => {
                 self.presence.confirmed(self.session_id);
-                self.screens.set_preferred_display(pref, true);
+                if let Some(screens) = &self.screens {
+                    screens.set_preferred_display(pref, true);
+                }
             }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
@@ -1157,6 +1267,10 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
+        if self.transfer_only {
+            return Tick::HostPush(recv_host_push(&mut self.push_rx).await);
+        }
+
         #[cfg(windows)]
         let lock_fut = self.lock_tick.tick();
         #[cfg(not(windows))]
@@ -1181,11 +1295,11 @@ impl Platform for Desktop {
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed() => Tick::Privacy,
-            _ = self.extend_changes.changed() => Tick::Extend,
+            _ = watch_changed(&mut self.privacy_changes) => Tick::Privacy,
+            _ = watch_changed(&mut self.extend_changes) => Tick::Extend,
             () = deadline_due(self.privacy_defer_deadline) => Tick::PrivacyDeferTimeout,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
-            _ = self.display_changes.changed() => Tick::Displays,
+            _ = watch_changed(&mut self.display_changes) => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
             _ = lock_fut => {
                 #[cfg(windows)]
@@ -1255,7 +1369,7 @@ impl Platform for Desktop {
                 None => {}
             },
             Tick::HostPush(super::HostPush::Text(text)) => {
-                if !self.sync_clip_text {
+                if !self.transfer_only && !self.sync_clip_text {
                     return Ok(());
                 }
                 if let Err(e) = self.out.send(&HostMsg::Clipboard { text }) {
@@ -1307,7 +1421,7 @@ impl Platform for Desktop {
                         self.maybe_start_deferred_view(false).await?;
                     } else {
                         let mut next = if self.extend_only {
-                            if let Some(status) = self.screens.extend()
+                            if let Some(status) = self.screens.as_ref().and_then(|s| s.extend())
                                 && status.state == ExtendState::On
                                 && let Some(target_name) = status.display
                                 && let Some(idx) = now.iter().position(|d| d.name == target_name)
@@ -1332,7 +1446,7 @@ impl Platform for Desktop {
                         };
                         if !self.extend_only
                             && self.extend_auto_switch
-                            && let Some(status) = self.screens.extend()
+                            && let Some(status) = self.screens.as_ref().and_then(|s| s.extend())
                             && status.state == ExtendState::On
                             && let Some(target_name) = status.display
                             && let Some(idx) = now.iter().position(|d| d.name == target_name)

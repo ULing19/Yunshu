@@ -312,30 +312,51 @@ fn host_top_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::R
     }
     if !st.host.controllers.is_empty() {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
-        menu.append(&label(
-            app,
-            format!("⚠ {}", controlled_by(st.host.controllers.len())),
-        )?)?;
+        let remote_count = st
+            .host
+            .controllers
+            .iter()
+            .filter(|c| !c.transfer_only)
+            .count();
+        let total_count = st.host.controllers.len();
+        let header = if remote_count > 0 {
+            format!("⚠ {}", controlled_by(remote_count))
+        } else {
+            tr!(
+                "文件快传连接（{total_count}）",
+                "Quick transfer connected ({total_count})"
+            )
+        };
+        menu.append(&label(app, header)?)?;
         for c in st.host.controllers.iter().take(5) {
             let name = if c.peer.name.is_empty() {
                 tr!("未知设备", "Unknown device")
             } else {
                 c.peer.name.clone()
             };
+            let mode_tag = if c.transfer_only {
+                tr!(" · 仅传文件", " · transfer only")
+            } else {
+                String::new()
+            };
             let line = match &c.safety {
                 Some(s) => tr!(
-                    "    {name} ({ip}) · 安全码 {s}",
-                    "    {name} ({ip}) · safety code {s}",
+                    "    {name} ({ip}) · 安全码 {s}{mode_tag}",
+                    "    {name} ({ip}) · safety code {s}{mode_tag}",
                     ip = c.peer.ip
                 ),
-                None => format!("    {name} ({})", c.peer.ip),
+                None => format!("    {name} ({}){mode_tag}", c.peer.ip),
             };
             menu.append(&label(app, line)?)?;
         }
         menu.append(&item(
             app,
             "kick_all",
-            tr!("断开所有控制端", "Disconnect all controllers"),
+            if remote_count > 0 {
+                tr!("断开所有控制端", "Disconnect all controllers")
+            } else {
+                tr!("断开所有文件传输连接", "Disconnect all transfer sessions")
+            },
         )?)?;
     }
     Ok(())
@@ -899,7 +920,13 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     } else {
         (Mode::Controller, &st.controller, None)
     };
-    let controllers = st.host.controllers.len();
+    let total_controllers = st.host.controllers.len();
+    let remote_controllers = st
+        .host
+        .controllers
+        .iter()
+        .filter(|c| !c.transfer_only)
+        .count();
     let tip = match (shown, server, code) {
         (Mode::Host, _, _) if !host_known => match st.service {
             Some(s) if s.running => tr!("Airhand · 被控端", "Airhand · Host"),
@@ -908,10 +935,20 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
                 "Airhand · Host service not running"
             ),
         },
-        (Mode::Host, ServerState::Connected, Some(code)) if controllers > 0 => {
+        (Mode::Host, ServerState::Connected, Some(code)) if remote_controllers > 0 => {
             format!(
                 "Airhand · {}\n{}",
-                controlled_by(controllers),
+                controlled_by(remote_controllers),
+                code_line(code)
+            )
+        }
+        (Mode::Host, ServerState::Connected, Some(code)) if total_controllers > 0 => {
+            format!(
+                "Airhand · {}\n{}",
+                tr!(
+                    "文件快传已连接（{total_controllers}）",
+                    "Quick transfer connected ({total_controllers})"
+                ),
                 code_line(code)
             )
         }

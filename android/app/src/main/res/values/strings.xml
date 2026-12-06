@@ -960,5 +960,18 @@
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="scandrop_pair_entry">Pair / Room QR</string>
+    <string name="quick_transfer_bg_title">Quick transfer when not remote-controlling</string>
+    <string name="quick_transfer_bg_desc">Keep a lightweight encrypted transfer link to your paired PC while Airhand is open or sharing, without waking screens or locking Windows</string>
+    <string name="quick_transfer_target_title">Quick transfer target PC</string>
+    <string name="quick_transfer_target_auto">Auto (last used desktop)</string>
+    <string name="quick_transfer_target_none">No paired computer yet</string>
+    <string name="quick_transfer_ready">Quick transfer ready · %1$s</string>
+    <string name="quick_transfer_connecting">Connecting to %1$s for transfer…</string>
+    <string name="quick_transfer_waiting_host">Waiting for %1$s to come online…</string>
+    <string name="quick_transfer_standby">Standby · connects automatically on send (%1$s)</string>
+    <string name="quick_transfer_connect_failed">Could not connect to target computer</string>
+    <string name="transfer_notif_bg_connected">Transfer ready · %1$s (screenless)</string>
+    <string name="transfer_notif_bg_standby">Standby for transfer · %1$s</string>
+    <string name="drop_channel_bg_transfer">PC quick transfer</string>
 </resources>
 

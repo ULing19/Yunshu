@@ -176,6 +176,10 @@ pub(super) fn close(inner: &Inner) {
     r.permits.close();
 }
 
+pub(super) fn active_fetches(inner: &Inner) -> usize {
+    inner.remote.lock().unwrap().slots.len()
+}
+
 impl RemoteOffer {
     /// 公告的编号
     pub fn clip(&self) -> u32 {

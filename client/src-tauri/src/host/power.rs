@@ -64,20 +64,31 @@ const POWER_CHECK: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 mod imp {
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     use tracing::{info, warn};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM};
     use windows::Win32::System::Power::{
-        ES_DISPLAY_REQUIRED, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
-        PowerRequestSystemRequired, PowerSetRequest, SetThreadExecutionState,
+        ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, PowerClearRequest, PowerCreateRequest,
+        PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
+        SetThreadExecutionState,
     };
     use windows::Win32::System::Threading::{
         POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SC_MONITORPOWER, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SYSCOMMAND,
     };
     use windows::core::{PWSTR, w};
 
     /// 有几个 [`super::Awake`]，电源请求的句柄（`HANDLE` 不能跨线程，存它的值）
     static STATE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+    /// 后台唤醒线程的节流时间戳，避免短时间内重复刷出唤醒线程
+    static LAST_WAKE: Mutex<Option<Instant>> = Mutex::new(None);
+    const WAKE_MIN_INTERVAL: Duration = Duration::from_millis(400);
 
     const REQUESTS: [windows::Win32::System::Power::POWER_REQUEST_TYPE; 2] =
         [PowerRequestSystemRequired, PowerRequestDisplayRequired];
@@ -129,9 +140,72 @@ mod imp {
         info!("the display may turn off again");
     }
 
+    fn send_wake_mouse() {
+        // 零位移鼠标移动不会改变指针位置，携带 INJECTED 标记避免防窥 Hook 误判为本机人工操作
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    time: 0,
+                    dwExtraInfo: crate::host::input::INJECTED,
+                },
+            },
+        };
+        unsafe {
+            let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    fn send_monitor_on() {
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SYSCOMMAND,
+                WPARAM(SC_MONITORPOWER as usize),
+                LPARAM(-1),
+                SMTO_ABORTIFHUNG,
+                200,
+                None,
+            );
+        }
+    }
+
+    /// 在已跟随输入桌面的线程（如 DXGI 采集线程）上就地轻推显示器与输入空闲计时。
+    pub fn nudge_on_current_thread(wake_monitor_power: bool) {
+        unsafe {
+            SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        }
+        send_wake_mouse();
+        if wake_monitor_power {
+            send_monitor_on();
+        }
+    }
+
     pub fn wake_display() {
-        // 不带 ES_CONTINUOUS：只是当作有人碰了一下，熄了的屏幕亮起来、显示器的空闲计时从头开始
-        unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) };
+        // 现代待机 / 熄屏状态下仅 SetThreadExecutionState 可能不足以点亮显示器与唤醒 DWM 合成：
+        // 先刷新当前线程电源请求，再在独立线程跟随输入桌面补一记零位移鼠标输入与 SC_MONITORPOWER(-1)。
+        unsafe {
+            SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        }
+        {
+            let mut last = LAST_WAKE.lock().unwrap();
+            let now = Instant::now();
+            if last.is_some_and(|t| now.saturating_duration_since(t) < WAKE_MIN_INTERVAL) {
+                return;
+            }
+            *last = Some(now);
+        }
+        let _ = std::thread::Builder::new()
+            .name("airhand-wake-display".into())
+            .spawn(|| {
+                let _ = crate::host::desktop::follow();
+                send_wake_mouse();
+                send_monitor_on();
+            });
     }
 }
 
@@ -430,6 +504,15 @@ pub fn on_ac() -> bool {
 pub fn wake_display() {
     #[cfg(any(windows, target_os = "macos"))]
     imp::wake_display();
+}
+
+/// 在当前已绑定输入桌面的线程上轻推显示器与空闲计时（供 DXGI 首帧等待超时时调用）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn nudge_display_on_current_thread(wake_monitor_power: bool) {
+    #[cfg(windows)]
+    imp::nudge_on_current_thread(wake_monitor_power);
+    #[cfg(not(windows))]
+    let _ = wake_monitor_power;
 }
 
 /// "不自动睡眠"：启动时按 config.toml 的 `prevent_sleep`，托盘菜单里切换的马上生效（[`set_prevent_sleep`]）

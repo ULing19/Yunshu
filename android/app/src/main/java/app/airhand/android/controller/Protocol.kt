@@ -251,7 +251,8 @@ object Commands {
         display: JSONObject? = null,
         muteHostAudio: Boolean = false,
         extend: VirtualDisplaySpec? = null,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend).put("cmd", "connect").put("code", code)
+        transferOnly: Boolean = false,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend, transferOnly).put("cmd", "connect").put("code", code)
 
     fun connectDirect(
         addr: String,
@@ -264,7 +265,8 @@ object Commands {
         display: JSONObject? = null,
         muteHostAudio: Boolean = false,
         extend: VirtualDisplaySpec? = null,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend).put("cmd", "connectDirect").put("addr", addr)
+        transferOnly: Boolean = false,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend, transferOnly).put("cmd", "connectDirect").put("addr", addr)
 
     fun discoverLan(timeoutMs: Int = 800): JSONObject =
         JSONObject().put("cmd", "discoverLan").put("timeoutMs", timeoutMs)
@@ -280,6 +282,7 @@ object Commands {
         display: JSONObject? = null,
         muteHostAudio: Boolean = false,
         extend: VirtualDisplaySpec? = null,
+        transferOnly: Boolean = false,
     ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
@@ -292,6 +295,7 @@ object Commands {
                 if (display != null) put("display", display)
                 if (muteHostAudio) put("muteHostAudio", true)
                 if (extend != null) put("extend", extend.toJson())
+                if (transferOnly) put("transferOnly", true)
             }
 
     /** 客户端显示参数（像素、DPI、刷新率、是否匹配控制端全屏），随握手预协商或运行中旋转/分屏重协商发送 */
@@ -325,6 +329,7 @@ object Commands {
     fun unlock(sid: Int, secret: String, submit: Boolean = true, method: String = "auto"): JSONObject =
         cmd("unlock", sid).put("secret", secret).put("submit", submit).put("method", method)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
+    fun filesBusy(sid: Int): JSONObject = cmd("filesBusy", sid)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 }
 

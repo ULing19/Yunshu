@@ -69,7 +69,12 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1,
     IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
 };
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, InvalidateRect, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
+    InvalidateRect, MONITORINFO, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+    ReleaseDC, SRCCOPY, SelectObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSOR_SUPPRESSED, CURSORINFO, GetCursorInfo,
 };
@@ -473,6 +478,185 @@ fn duplicate_output_error(e: windows::core::Error) -> anyhow::Error {
     anyhow::Error::from(e).context("DuplicateOutput")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstFrameAction {
+    Wait,
+    NudgeSoft,
+    NudgeWake,
+    TryFallbackOrGdi,
+    Reopen,
+    ForceEmitAny,
+}
+
+fn first_frame_action(
+    elapsed_ms: u64,
+    nudge_stage: u8,
+    gdi_attempts: u8,
+    reopen_attempt: u8,
+) -> FirstFrameAction {
+    if elapsed_ms >= 2400 {
+        return if reopen_attempt < 2 {
+            FirstFrameAction::Reopen
+        } else {
+            FirstFrameAction::ForceEmitAny
+        };
+    }
+    if (elapsed_ms >= 900 && gdi_attempts == 0) || (elapsed_ms >= 1600 && gdi_attempts == 1) {
+        return FirstFrameAction::TryFallbackOrGdi;
+    }
+    if elapsed_ms >= 450 && nudge_stage < 2 {
+        return FirstFrameAction::NudgeWake;
+    }
+    if elapsed_ms >= 120 && nudge_stage == 0 {
+        return FirstFrameAction::NudgeSoft;
+    }
+    FirstFrameAction::Wait
+}
+
+/// 快速抽样判断一帧紧密排列的 BGRA 是否接近全黑（显示器尚未点亮或 DWM 尚未完成首次合成）
+fn bgra_is_mostly_black(pixels: &[u8]) -> bool {
+    let pixel_count = pixels.len() / 4;
+    if pixel_count == 0 {
+        return true;
+    }
+    let step = (pixel_count / 256).max(1);
+    for i in (0..pixel_count).step_by(step) {
+        let off = i * 4;
+        if pixels[off] > 2 || pixels[off + 1] > 2 || pixels[off + 2] > 2 {
+            return false;
+        }
+    }
+    true
+}
+
+fn nudge_dwm_redraw() {
+    unsafe {
+        let _ = InvalidateRect(None, None, false);
+        let _ = RedrawWindow(
+            None,
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
+}
+
+struct GdiCleanup {
+    screen_dc: Option<HDC>,
+    mem_dc: Option<HDC>,
+    old_obj: Option<HGDIOBJ>,
+    hbmp: Option<HBITMAP>,
+}
+
+impl Drop for GdiCleanup {
+    fn drop(&mut self) {
+        unsafe {
+            if let (Some(mem_dc), Some(old_obj)) = (self.mem_dc, self.old_obj) {
+                let _ = SelectObject(mem_dc, old_obj);
+            }
+            if let Some(hbmp) = self.hbmp
+                && !hbmp.is_invalid()
+            {
+                let _ = DeleteObject(hbmp.into());
+            }
+            if let Some(mem_dc) = self.mem_dc
+                && !mem_dc.is_invalid()
+            {
+                let _ = DeleteDC(mem_dc);
+            }
+            if let Some(screen_dc) = self.screen_dc
+                && !screen_dc.is_invalid()
+            {
+                let _ = ReleaseDC(None, screen_dc);
+            }
+        }
+    }
+}
+
+fn capture_gdi_frame(desktop: &RECT, pool: &mut FramePool) -> Result<Arc<Frame>> {
+    let w_i32 = desktop.right - desktop.left;
+    let h_i32 = desktop.bottom - desktop.top;
+    if w_i32 <= 0 || h_i32 <= 0 {
+        bail!("invalid monitor desktop bounds: {w_i32}x{h_i32}");
+    }
+    let w = w_i32 as u32;
+    let h = h_i32 as u32;
+    let byte_len = w as usize * h as usize * 4;
+
+    let mut cleanup = GdiCleanup {
+        screen_dc: None,
+        mem_dc: None,
+        old_obj: None,
+        hbmp: None,
+    };
+
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            bail!("GetDC(None) failed");
+        }
+        cleanup.screen_dc = Some(screen_dc);
+
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            bail!("CreateCompatibleDC failed");
+        }
+        cleanup.mem_dc = Some(mem_dc);
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w_i32,
+                biHeight: -h_i32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hbmp = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            .context("CreateDIBSection")?;
+        if hbmp.is_invalid() || bits.is_null() {
+            if !hbmp.is_invalid() {
+                let _ = DeleteObject(hbmp.into());
+            }
+            bail!("CreateDIBSection returned invalid bitmap");
+        }
+        cleanup.hbmp = Some(hbmp);
+
+        let old = SelectObject(mem_dc, hbmp.into());
+        if old.is_invalid() {
+            bail!("SelectObject failed");
+        }
+        cleanup.old_obj = Some(old);
+
+        BitBlt(
+            mem_dc,
+            0,
+            0,
+            w_i32,
+            h_i32,
+            Some(screen_dc),
+            desktop.left,
+            desktop.top,
+            SRCCOPY | CAPTUREBLT,
+        )
+        .context("BitBlt")?;
+
+        let src = std::slice::from_raw_parts(bits as *const u8, byte_len);
+        let mut frame = pool.checkout(w, h);
+        let f = Arc::get_mut(&mut frame).expect("unique frame");
+        let dst = f.pixels_mut();
+        dst.copy_from_slice(src);
+        for px in dst.chunks_exact_mut(4) {
+            px[3] = 0xFF;
+        }
+        Ok(frame)
+    }
+}
+
 pub struct DxgiCapturer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -482,13 +666,19 @@ pub struct DxgiCapturer {
     gpu: Option<Arc<D3dSource>>,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     first: bool,
-    /// 打开桌面复制的时刻：新接入的虚拟显示器（如 MttVDD）刚开始可能只返回 LastPresentTime==0 的纯鼠标更新或超时，
-    /// 等 DWM 真正合成第一帧（必要时轻推一次重绘），绝不把全黑的未初始化表面当作第一帧发出
+    /// 打开桌面复制的时刻：新接入的虚拟显示器（如 MttVDD）或刚唤醒的显示器刚开始可能超时，
+    /// 通过分级唤醒、GDI 快照与自动重开确保首帧绝不永久挂死
     opened_at: Instant,
-    /// 是否已经向 DWM 轻推过一次桌面重绘（InvalidateRect）
-    nudged: bool,
+    /// 首帧等待阶段已触发的重绘/唤醒阶梯（0: 未轻推, 1: 120ms 轻推, 2: 450ms 深度唤醒）
+    nudge_stage: u8,
+    /// 首帧等待期间 GDI 快照尝试次数
+    gdi_attempts: u8,
+    /// 本轮开启桌面复制属于第几次因首帧超时而重开
+    reopen_attempt: u8,
     /// 首次采集在 1.5s 等待真正 Present 期间保留的兜底帧：若后续一直超时（桌面完全静止），超过 1.5s 后发出去避免永远黑屏
     fallback_first: Option<Arc<Frame>>,
+    /// Monitor 尚在唤醒时 GDI 采到的黑屏候选帧：仅当重开多次仍无有效画面时最终兜底发射
+    black_fallback: Option<Arc<Frame>>,
     shape_buf: Vec<u8>,
     /// 桌面复制上一次报告的硬件光标是否可见（不可见时每一帧都用 [`software_cursor`] 再看一次）
     hw_cursor: bool,
@@ -542,6 +732,10 @@ unsafe impl Send for DxgiCapturer {}
 
 impl DxgiCapturer {
     pub fn open(index: u8) -> Result<Self> {
+        Self::open_with_attempt(index, 0)
+    }
+
+    pub fn open_with_attempt(index: u8, reopen_attempt: u8) -> Result<Self> {
         // 没有权限打开安全桌面时（不是以 SYSTEM 运行）留在原来的桌面上，DuplicateOutput 会报 E_ACCESSDENIED
         crate::host::desktop::follow();
         let outs = outputs()?;
@@ -598,8 +792,11 @@ impl DxgiCapturer {
                 staging: None,
                 first: true,
                 opened_at: Instant::now(),
-                nudged: false,
+                nudge_stage: 0,
+                gdi_attempts: 0,
+                reopen_attempt,
                 fallback_first: None,
+                black_fallback: None,
                 shape_buf: Vec::new(),
                 hw_cursor: true,
                 desktop: o.desc.DesktopCoordinates,
@@ -610,6 +807,26 @@ impl DxgiCapturer {
                 pointer_staging: PointerStaging::default(),
             })
         }
+    }
+
+    fn finish_first_frame(
+        &mut self,
+        frame: Arc<Frame>,
+        pool: &mut FramePool,
+        draw: bool,
+        mut update: CaptureUpdate,
+    ) -> Result<CaptureUpdate> {
+        self.first = false;
+        self.fallback_first = None;
+        self.black_fallback = None;
+        pool.keep(&frame);
+        self.last = Some(frame.clone());
+        if draw {
+            update.drawn = Some(self.draw_pointer(&frame, frame.captured, pool)?);
+            self.drawn_fresh = true;
+        }
+        update.frame = Some(frame);
+        Ok(update)
     }
 
     fn staging(&mut self, w: u32, h: u32) -> Result<ID3D11Texture2D> {
@@ -685,10 +902,11 @@ impl Capturer for DxgiCapturer {
                 ..Default::default()
             });
         }
-        if self.first && !self.nudged && self.opened_at.elapsed() >= Duration::from_millis(120) {
-            self.nudged = true;
-            // 新接入的虚拟副屏（MttVDD）若桌面静止，DWM 可能迟迟不触发首次 Present：轻推一次桌面合成
-            let _ = unsafe { InvalidateRect(None, None, false) };
+        if self.first && self.nudge_stage == 0 && self.opened_at.elapsed() >= Duration::from_millis(120)
+        {
+            self.nudge_stage = 1;
+            nudge_dwm_redraw();
+            crate::host::power::nudge_display_on_current_thread(false);
         }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
@@ -696,29 +914,108 @@ impl Capturer for DxgiCapturer {
         let driver_wait = if poll { 0 } else { timeout.as_millis() as u32 };
         if let Err(e) = unsafe { self.dup.AcquireNextFrame(driver_wait, &mut info, &mut res) } {
             if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                if self.first
-                    && !self.nudged
-                    && self.opened_at.elapsed() >= Duration::from_millis(120)
-                {
-                    self.nudged = true;
-                    let _ = unsafe { InvalidateRect(None, None, false) };
-                }
-                // 静止桌面超过 1.5s 仍未收到新的 Present：放出先前缓存的首帧兜底，避免客户端一直黑屏
-                if self.first
-                    && self.opened_at.elapsed() >= Duration::from_millis(1500)
-                    && let Some(frame) = self.fallback_first.take()
-                {
-                    self.first = false;
-                    self.last = Some(frame.clone());
-                    let mut update = CaptureUpdate {
-                        frame: Some(frame.clone()),
-                        ..Default::default()
-                    };
-                    if draw {
-                        update.drawn = Some(self.draw_pointer(&frame, Instant::now(), pool)?);
-                        self.drawn_fresh = true;
+                if self.first {
+                    let elapsed_ms = self.opened_at.elapsed().as_millis() as u64;
+                    match first_frame_action(
+                        elapsed_ms,
+                        self.nudge_stage,
+                        self.gdi_attempts,
+                        self.reopen_attempt,
+                    ) {
+                        FirstFrameAction::Wait => {}
+                        FirstFrameAction::NudgeSoft => {
+                            self.nudge_stage = 1;
+                            nudge_dwm_redraw();
+                            crate::host::power::nudge_display_on_current_thread(false);
+                        }
+                        FirstFrameAction::NudgeWake => {
+                            self.nudge_stage = 2;
+                            if !crate::host::desktop::on_input_desktop() {
+                                return Err(anyhow!(
+                                    "input desktop changed while waiting for first frame"
+                                ));
+                            }
+                            let wake_power = !crate::host::virtual_display::is_privacy_active();
+                            crate::host::power::nudge_display_on_current_thread(wake_power);
+                            nudge_dwm_redraw();
+                        }
+                        FirstFrameAction::TryFallbackOrGdi => {
+                            self.gdi_attempts = self.gdi_attempts.saturating_add(1);
+                            if !crate::host::desktop::on_input_desktop() {
+                                return Err(anyhow!(
+                                    "input desktop changed while waiting for first frame"
+                                ));
+                            }
+                            let candidate = if let Some(frame) = self.fallback_first.take() {
+                                let black = elapsed_ms < 1800
+                                    && frame.pixels().map(bgra_is_mostly_black).unwrap_or(false);
+                                if black {
+                                    self.fallback_first = Some(frame);
+                                    None
+                                } else {
+                                    Some(frame)
+                                }
+                            } else {
+                                None
+                            };
+                            let picked = if let Some(frame) = candidate {
+                                Some(frame)
+                            } else {
+                                match capture_gdi_frame(&self.desktop, pool) {
+                                    Ok(gdi_frame) => {
+                                        let black = gdi_frame
+                                            .pixels()
+                                            .map(bgra_is_mostly_black)
+                                            .unwrap_or(false);
+                                        if black && elapsed_ms < 2000 {
+                                            self.black_fallback = Some(gdi_frame);
+                                            None
+                                        } else {
+                                            Some(gdi_frame)
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::debug!("GDI first-frame snapshot failed: {err:#}");
+                                        None
+                                    }
+                                }
+                            };
+                            if let Some(frame) = picked {
+                                return self.finish_first_frame(
+                                    frame,
+                                    pool,
+                                    draw,
+                                    CaptureUpdate::default(),
+                                );
+                            }
+                        }
+                        FirstFrameAction::Reopen => {
+                            if !crate::host::virtual_display::is_privacy_active() {
+                                crate::host::power::wake_display();
+                            }
+                            return Err(anyhow!(
+                                "first frame wait timed out; reopening desktop duplication"
+                            ));
+                        }
+                        FirstFrameAction::ForceEmitAny => {
+                            let frame = self
+                                .fallback_first
+                                .take()
+                                .or_else(|| self.black_fallback.take())
+                                .or_else(|| capture_gdi_frame(&self.desktop, pool).ok());
+                            if let Some(frame) = frame {
+                                return self.finish_first_frame(
+                                    frame,
+                                    pool,
+                                    draw,
+                                    CaptureUpdate::default(),
+                                );
+                            }
+                            return Err(anyhow!(
+                                "first frame unavailable after reopen attempts; reopening"
+                            ));
+                        }
                     }
-                    return Ok(update);
                 }
                 if poll && !timeout.is_zero() {
                     std::thread::sleep(timeout);
@@ -763,7 +1060,7 @@ impl Capturer for DxgiCapturer {
 
         // 仅鼠标移动（画面未变）时 LastPresentTime 为 0：
         // 首次采集时若 LastPresentTime == 0，DXGI 表面可能尚未由 DWM 填充（全黑），先等待真正的 Present（最多 1.5s 兜底），
-        // 同时把这一帧缓存在 fallback_first 里，防止桌面完全静止后续一直超时导致永远不出图
+        // 若已知 CPU 帧非全黑则立即放行，否则缓存在 fallback_first 里等待真实 Present 或超时兜底
         let wait_first_present =
             self.first && self.opened_at.elapsed() < Duration::from_millis(1500);
         let cache_fallback = info.LastPresentTime == 0 && wait_first_present;
@@ -811,24 +1108,18 @@ impl Capturer for DxgiCapturer {
             }
         };
         if cache_fallback {
+            if frame.gpu.is_none() && !frame.pixels().map(bgra_is_mostly_black).unwrap_or(true) {
+                return self.finish_first_frame(frame, pool, draw, update);
+            }
             self.fallback_first = Some(frame);
             return Ok(update);
         }
-        self.first = false;
-        self.fallback_first = None;
         // 采集时间用画面真正呈现的时刻（LastPresentTime），比"复制完成的时刻"更准，
         // 声音包也用同一个时钟（QPC），音画同步就靠这两个时间戳对齐
         if let Some(t) = crate::host::clock::from_qpc(info.LastPresentTime) {
             Arc::get_mut(&mut frame).expect("unique frame").captured = t;
         }
-        pool.keep(&frame);
-        self.last = Some(frame.clone());
-        if draw {
-            update.drawn = Some(self.draw_pointer(&frame, frame.captured, pool)?);
-            self.drawn_fresh = true;
-        }
-        update.frame = Some(frame);
-        Ok(update)
+        self.finish_first_frame(frame, pool, draw, update)
     }
 }
 
@@ -1506,5 +1797,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn first_frame_escalation_stages() {
+        assert_eq!(first_frame_action(50, 0, 0, 0), FirstFrameAction::Wait);
+        assert_eq!(first_frame_action(120, 0, 0, 0), FirstFrameAction::NudgeSoft);
+        assert_eq!(first_frame_action(200, 1, 0, 0), FirstFrameAction::Wait);
+        assert_eq!(first_frame_action(450, 1, 0, 0), FirstFrameAction::NudgeWake);
+        assert_eq!(first_frame_action(500, 0, 0, 0), FirstFrameAction::NudgeWake);
+        assert_eq!(first_frame_action(899, 2, 0, 0), FirstFrameAction::Wait);
+        assert_eq!(
+            first_frame_action(900, 2, 0, 0),
+            FirstFrameAction::TryFallbackOrGdi
+        );
+        assert_eq!(first_frame_action(1200, 2, 1, 0), FirstFrameAction::Wait);
+        assert_eq!(
+            first_frame_action(1600, 2, 1, 0),
+            FirstFrameAction::TryFallbackOrGdi
+        );
+        assert_eq!(first_frame_action(2000, 2, 2, 0), FirstFrameAction::Wait);
+        assert_eq!(first_frame_action(2400, 2, 2, 0), FirstFrameAction::Reopen);
+        assert_eq!(first_frame_action(2400, 2, 2, 1), FirstFrameAction::Reopen);
+        assert_eq!(
+            first_frame_action(2400, 2, 2, 2),
+            FirstFrameAction::ForceEmitAny
+        );
+    }
+
+    #[test]
+    fn black_frame_sampling() {
+        assert!(bgra_is_mostly_black(&[]));
+        let all_black = vec![0u8; 64 * 64 * 4];
+        assert!(bgra_is_mostly_black(&all_black));
+        let mut lit = all_black.clone();
+        lit[2] = 128; // B=0, G=0, R=128 at pixel 0
+        assert!(!bgra_is_mostly_black(&lit));
     }
 }

@@ -322,4 +322,23 @@ class ProtocolTest {
         assertEquals(false, noSubmit.getBoolean("submit"))
         assertEquals("pin", noSubmit.getString("method"))
     }
+
+    @Test
+    fun transferOnlyAndFilesBusyCommand() {
+        val q = Quality(60, 8000, 1080, true, Codec.H265)
+        val defaultOpts = Commands.options(null, q, null, null, audio = false, privacy = false)
+        assertTrue(!defaultOpts.has("transferOnly"))
+
+        val transferOpts = Commands.options(null, q, null, null, audio = false, privacy = false, transferOnly = true)
+        assertEquals(true, transferOpts.getBoolean("transferOnly"))
+
+        val transferConn = Commands.connect("123456", null, q, transferOnly = true)
+        assertEquals("connect", transferConn.getString("cmd"))
+        assertEquals("123456", transferConn.getString("code"))
+        assertEquals(true, transferConn.getBoolean("transferOnly"))
+
+        val busyCmd = Commands.filesBusy(7)
+        assertEquals("filesBusy", busyCmd.getString("cmd"))
+        assertEquals(7, busyCmd.getInt("sid"))
+    }
 }

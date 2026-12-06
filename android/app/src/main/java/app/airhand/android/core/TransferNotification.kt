@@ -36,6 +36,8 @@ object TransferNotification {
         val liveSession = session?.takeIf { it.phase.value is RemoteSession.Phase.Live }
         val host = HostState.flow.value
         val hostConnected = host.running && host.viewers.isNotEmpty()
+        val bgLive = app.backgroundTransfer.liveSession()
+        val bgTarget = app.backgroundTransfer.resolveTarget()
         val dropState = app.scandrop.state.value
 
         val title = context.getString(R.string.transfer_notif_title)
@@ -45,6 +47,14 @@ object TransferNotification {
                 context.getString(R.string.transfer_notif_connected, target)
             }
             hostConnected -> context.getString(R.string.transfer_notif_host_connected, host.viewers.size)
+            bgLive != null -> {
+                val target = bgLive.hostName.value.ifBlank { Code.format(bgLive.code) }
+                context.getString(R.string.transfer_notif_bg_connected, target)
+            }
+            app.settings.value.quickTransferBackground && bgTarget != null -> {
+                val target = bgTarget.title().ifBlank { Code.format(bgTarget.code) }
+                context.getString(R.string.transfer_notif_bg_standby, target)
+            }
             dropState.connected -> context.getString(
                 R.string.transfer_notif_connected,
                 dropState.peerName ?: "ScanDrop",

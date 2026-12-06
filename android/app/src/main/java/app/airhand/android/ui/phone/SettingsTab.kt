@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AspectRatio
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -424,6 +426,28 @@ fun SettingsTab(
                             s.transferNotificationPinned,
                         ) { v ->
                             app.updateSettings { it.copy(transferNotificationPinned = v) }
+                        }
+                        Toggle(
+                            Icons.AutoMirrored.Outlined.Send,
+                            stringResource(R.string.quick_transfer_bg_title),
+                            stringResource(R.string.quick_transfer_bg_desc),
+                            s.quickTransferBackground,
+                        ) { v ->
+                            app.updateSettings { it.copy(quickTransferBackground = v) }
+                        }
+                        if (s.quickTransferBackground) {
+                            val selectedDev = devices.firstOrNull { it.code == s.quickTransferTargetCode }
+                            val resolved = app.backgroundTransfer.resolveTarget(s, devices)
+                            val targetDesc = when {
+                                selectedDev != null -> "${selectedDev.title().ifBlank { Code.format(selectedDev.code) }} (${Code.format(selectedDev.code)})"
+                                resolved != null -> "${stringResource(R.string.quick_transfer_target_auto)} · ${resolved.title().ifBlank { Code.format(resolved.code) }}"
+                                else -> stringResource(R.string.quick_transfer_target_none)
+                            }
+                            Item(
+                                Icons.Outlined.Computer,
+                                stringResource(R.string.quick_transfer_target_title),
+                                targetDesc,
+                            ) { dialog = "quickTransferTarget" }
                         }
                         Toggle(
                             Icons.Outlined.PhotoLibrary,
@@ -1127,6 +1151,29 @@ fun SettingsTab(
             },
             onDismiss = { dialog = null },
         )
+        "quickTransferTarget" -> {
+            val options = listOf("") + devices.map { it.code }
+            val selected = if (devices.any { it.code == s.quickTransferTargetCode }) s.quickTransferTargetCode else ""
+            ChoiceDialog(
+                title = stringResource(R.string.quick_transfer_target_title),
+                options = options,
+                selected = selected,
+                label = { code ->
+                    if (code.isEmpty()) {
+                        Text(stringResource(R.string.quick_transfer_target_auto))
+                    } else {
+                        val dev = devices.firstOrNull { it.code == code }
+                        val name = dev?.title()?.ifBlank { Code.format(code) } ?: Code.format(code)
+                        Text("$name (${Code.format(code)})")
+                    }
+                },
+                onDismiss = { dialog = null },
+                onSelect = { code ->
+                    dialog = null
+                    app.updateSettings { it.copy(quickTransferTargetCode = code) }
+                },
+            )
+        }
         "webdavSource" -> {
             val options = buildList<Pair<String, String>> {
                 add(WebDavSync.SOURCE_ALL to stringResource(R.string.webdav_source_all))

@@ -358,6 +358,9 @@ pub struct ConnectOptions {
     /// 开始时要不要扩展虚拟显示器（无线副屏）：重连时带上当前规格
     #[serde(default)]
     pub extend: Option<airhand_proto::session::VirtualDisplaySpec>,
+    /// 仅文件快传静默通道（不采集/编码画面声音、不唤醒显示器、不触发防窥或断开锁屏）
+    #[serde(default)]
+    pub transfer_only: bool,
 }
 
 #[derive(Clone)]
@@ -441,6 +444,42 @@ pub struct SessionInfo {
     pub safety: String,
 }
 
+fn intro_for_options(
+    name: &str,
+    os: &str,
+    opts: &ConnectOptions,
+) -> airhand_proto::handshake::ControllerIntro {
+    let mut intro = if opts.transfer_only {
+        secure::controller_intro_full(
+            name,
+            os,
+            QualitySettings::default(),
+            false,
+            Vec::new(),
+            false,
+            None,
+            false,
+            None,
+        )
+    } else {
+        secure::controller_intro_full(
+            name,
+            os,
+            opts.settings,
+            opts.audio,
+            opts.view.clone(),
+            opts.privacy,
+            opts.display,
+            opts.mute_host_audio,
+            opts.extend,
+        )
+    };
+    if opts.transfer_only {
+        intro.caps |= airhand_proto::session::CAP_TRANSFER_ONLY;
+    }
+    intro
+}
+
 impl ControllerService {
     /// 在 `rt` 上启动服务：连接服务器并在掉线后自动重连，连接状态的变化通过 `report` 通知，
     /// 在等的被控端上线了通过 `host_online` 通知。`identity` 是本机的身份（平台保存，见模块说明的"端到端加密"）。
@@ -488,17 +527,7 @@ impl ControllerService {
         };
         // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
         // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
-        let intro = secure::controller_intro_full(
-            &self.inner.cfg.name,
-            &self.inner.cfg.os,
-            opts.settings,
-            opts.audio,
-            opts.view,
-            opts.privacy,
-            opts.display,
-            opts.mute_host_audio,
-            opts.extend,
-        );
+        let intro = intro_for_options(&self.inner.cfg.name, &self.inner.cfg.os, &opts);
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
@@ -707,17 +736,7 @@ impl ControllerService {
                 Some(secure::unhex32(k).ok_or_else(|| Problem::failed("invalid saved host key"))?)
             }
         };
-        let intro = secure::controller_intro_full(
-            &self.inner.cfg.name,
-            &self.inner.cfg.os,
-            opts.settings,
-            opts.audio,
-            opts.view,
-            opts.privacy,
-            opts.display,
-            opts.mute_host_audio,
-            opts.extend,
-        );
+        let intro = intro_for_options(&self.inner.cfg.name, &self.inner.cfg.os, &opts);
         let (initiator, init) = secure::initiate(InitiatorParams {
             code: airhand_proto::DIRECT_PAIRING_CODE,
             me: &self.inner.identity,
@@ -1132,6 +1151,16 @@ impl ControllerService {
         Ok(())
     }
 
+    /// 是否有正在进行的上传、等待确认或下载文件传输
+    pub fn files_busy(&self, sid: u32) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&sid)
+            .is_some_and(|s| s.files.is_busy())
+    }
+
     /// 断开会话（[`Command::Disconnect`]）
     pub fn disconnect(&self, sid: u32) {
         if let Some(s) = self.inner.sessions.lock().unwrap().remove(&sid) {
@@ -1257,5 +1286,40 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         r = reader => r,
         r = writer => r,
         e = sig.conn.closed() => Err(anyhow!(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use airhand_proto::session::CAP_TRANSFER_ONLY;
+
+    #[test]
+    fn connect_options_transfer_only_defaults_false_and_deserializes() {
+        let bare: ConnectOptions = serde_json::from_str("{}").unwrap();
+        assert!(!bare.transfer_only);
+
+        let flagged: ConnectOptions = serde_json::from_str(r#"{"transferOnly":true}"#).unwrap();
+        assert!(flagged.transfer_only);
+    }
+
+    #[test]
+    fn transfer_only_intro_strips_media_and_sets_cap_bit() {
+        let opts = ConnectOptions {
+            audio: true,
+            privacy: true,
+            mute_host_audio: true,
+            view: vec![StreamView::display(1)],
+            transfer_only: true,
+            ..Default::default()
+        };
+        let intro = intro_for_options("Phone", "Android 15", &opts);
+        assert!(!intro.audio);
+        assert!(!intro.privacy);
+        assert!(!intro.mute_host_audio);
+        assert!(intro.view.is_empty());
+        assert!(intro.display.is_none());
+        assert!(intro.extend.is_none());
+        assert_ne!(intro.caps & CAP_TRANSFER_ONLY, 0);
     }
 }

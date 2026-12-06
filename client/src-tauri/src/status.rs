@@ -136,6 +136,9 @@ pub struct Controller {
     /// 端到端握手之后才有：安全码（控制端显示的是同一个，见 `airhand_proto::handshake`）
     #[serde(default)]
     pub safety: Option<String>,
+    /// 是否仅为后台快捷文件传输静默连接（未开启远程桌面画面与控制）
+    #[serde(default)]
+    pub transfer_only: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;

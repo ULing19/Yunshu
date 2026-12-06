@@ -570,12 +570,20 @@ fn capture_loop(shared: Arc<CaptureShared>) {
     let mut pool = FramePool::default();
     let mut cap: Option<Box<dyn Capturer>> = None;
     let mut failures = 0u32;
+    let mut got_first_frame = false;
+    let mut no_frame_reopens = 0u8;
     let mut fps = shared.max_fps();
     let mut pacer = Pacer::new(fps);
     while !shared.stop.load(Ordering::Acquire) {
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match open(index, shared.max_fps(), max_short, system_cursor) {
+            None => match open(
+                index,
+                shared.max_fps(),
+                max_short,
+                system_cursor,
+                no_frame_reopens,
+            ) {
                 Ok(c) => {
                     failures = 0;
                     fps = shared.max_fps();
@@ -617,6 +625,10 @@ fn capture_loop(shared: Arc<CaptureShared>) {
         }
         match c.next(Duration::from_millis(100), &mut pool, draw) {
             Ok(u) => {
+                if u.frame.is_some() {
+                    got_first_frame = true;
+                    no_frame_reopens = 0;
+                }
                 // 只有光标动了（带光标的画面）也算一帧：鼠标一动就是每秒几百次更新，也要按帧率来
                 if let Some(f) = u.frame.as_ref().or(u.drawn.as_ref()) {
                     pacer.done(f.captured);
@@ -633,6 +645,9 @@ fn capture_loop(shared: Arc<CaptureShared>) {
             Err(e) => {
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
                 info!(screen = index, "capture interrupted, reopening: {e:#}");
+                if !got_first_frame {
+                    no_frame_reopens = no_frame_reopens.saturating_add(1);
+                }
                 cap = None;
                 // 池里的纹理属于旧的设备，重新打开之后用不上了（会话还拿着的帧不受影响）
                 pool = FramePool::default();
@@ -670,24 +685,51 @@ pub(crate) fn wire_detail(e: &anyhow::Error) -> String {
 
 /// `cursor`：让系统把光标画进采集到的画面里（macOS，见模块说明）；别的平台总是 false
 #[cfg(windows)]
-fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
-    Ok(Box::new(dxgi::DxgiCapturer::open(index)?))
+fn open(
+    index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    reopen_attempt: u8,
+) -> anyhow::Result<Box<dyn Capturer>> {
+    Ok(Box::new(dxgi::DxgiCapturer::open_with_attempt(
+        index,
+        reopen_attempt,
+    )?))
 }
 
 #[cfg(target_os = "linux")]
-fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    _reopen_attempt: u8,
+) -> anyhow::Result<Box<dyn Capturer>> {
     Ok(Box::new(x11::X11Capturer::open(index)?))
 }
 
 #[cfg(target_os = "macos")]
-fn open(index: u8, fps: u8, max_short: u16, cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    fps: u8,
+    max_short: u16,
+    cursor: bool,
+    _reopen_attempt: u8,
+) -> anyhow::Result<Box<dyn Capturer>> {
     Ok(Box::new(sck::SckCapturer::open(
         index, fps, max_short, cursor,
     )?))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    _index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    _reopen_attempt: u8,
+) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::bail!("screen capture isn't supported on this platform yet")
 }
 

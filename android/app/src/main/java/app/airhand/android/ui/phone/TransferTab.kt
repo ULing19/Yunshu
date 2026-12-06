@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -51,6 +53,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +78,7 @@ import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.QrInvite
 import app.airhand.android.core.TransferHistory
+import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PageHeader
@@ -93,7 +97,7 @@ private enum class TransferChannel { REMOTE, SCANDROP }
 /**
  * 独立的「传文件」主页签：
  * * 原生 ScanDrop 扫码快传（扫码直接接入手机端，不再跳转浏览器，并自动写入服务地址）；
- * * 远控直连状态条（有活跃远控会话时一键免配对直传）；
+ * * 远控直连状态条（有活跃远控会话时一键免配对直传，或按开关使用免远控轻量后台通道）；
  * * 持久化收发记录（支持按全部/已接收/已发送筛选、一键保存/打开文件、复制完整文本、打开下载目录、清理记录）。
  */
 @Composable
@@ -107,10 +111,14 @@ fun TransferTab(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by app.settings.flow.collectAsState()
+    val devices by app.devices.flow.collectAsState()
     val dropState by app.scandrop.state.collectAsState()
+    val bgState by app.backgroundTransfer.state.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     val liveSession = session?.takeIf { phase is RemoteSession.Phase.Live }
+    val bgTarget = bgState.target ?: app.backgroundTransfer.resolveTarget(settings, devices)
+    val bgEnabledAndReady = settings.quickTransferBackground && bgTarget != null
     val history by TransferHistory.items.collectAsState()
 
     var textDraft by remember { mutableStateOf("") }
@@ -118,12 +126,17 @@ fun TransferTab(
     var showRoomQr by remember { mutableStateOf(false) }
     var showPasteDialog by remember { mutableStateOf(false) }
     var showPairModal by remember { mutableStateOf(false) }
-    var channel by remember(liveSession != null, dropState.active) {
+    var showBgTargetDialog by remember { mutableStateOf(false) }
+    var channel by remember(liveSession != null, bgEnabledAndReady, dropState.active) {
         mutableStateOf(
-            if (liveSession != null && !dropState.active) TransferChannel.REMOTE else TransferChannel.SCANDROP,
+            if (liveSession != null || (bgEnabledAndReady && !dropState.active)) {
+                TransferChannel.REMOTE
+            } else {
+                TransferChannel.SCANDROP
+            },
         )
     }
-    val activeChannel = if (liveSession == null) TransferChannel.SCANDROP else channel
+    val activeChannel = if (liveSession == null && !bgEnabledAndReady) TransferChannel.SCANDROP else channel
 
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
@@ -159,35 +172,83 @@ fun TransferTab(
     }
 
     val pickRemoteFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val s = liveSession ?: return@rememberLauncherForActivityResult
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val active = liveSession
+        if (active == null && !app.backgroundTransfer.canAutoTransfer()) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            val ok = ClipFiles.offerAnyDropUris(
-                context = ctx,
-                uris = uris,
-                originalQuality = settings.dropOriginalQuality,
-                autoPaste = settings.dropAutoPaste,
-                batchDir = null,
-            ) { files, hint -> s.offerFiles(files, hint) }
+            var connectFailed = false
+            val targetSession = active ?: run {
+                if (app.backgroundTransfer.liveSession() == null && bgTarget != null) {
+                    val label = bgTarget.title().ifBlank { Code.format(bgTarget.code) }
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(ctx, ctx.getString(R.string.quick_transfer_connecting, label), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                app.backgroundTransfer.awaitLiveSession(10_000L).also {
+                    if (it == null) connectFailed = true
+                }
+            }
+            val ok = if (targetSession != null) {
+                ClipFiles.offerAnyDropUris(
+                    context = ctx,
+                    uris = uris,
+                    originalQuality = settings.dropOriginalQuality,
+                    autoPaste = active != null && settings.dropAutoPaste,
+                    batchDir = null,
+                ) { files, hint -> targetSession.offerFiles(files, hint) }.also {
+                    if (active == null) app.backgroundTransfer.markActivity()
+                }
+            } else {
+                false
+            }
             withContext(Dispatchers.Main) {
-                Toast.makeText(ctx, if (ok) R.string.drop_sent else R.string.clip_files_no_target, Toast.LENGTH_SHORT).show()
+                val msg = when {
+                    ok -> R.string.drop_sent
+                    connectFailed -> R.string.quick_transfer_connect_failed
+                    else -> R.string.clip_files_no_target
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     val pickRemoteImages = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        val s = liveSession ?: return@rememberLauncherForActivityResult
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val active = liveSession
+        if (active == null && !app.backgroundTransfer.canAutoTransfer()) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            val ok = ClipFiles.offerAnyDropUris(
-                context = ctx,
-                uris = uris,
-                originalQuality = settings.dropOriginalQuality,
-                autoPaste = settings.dropAutoPaste,
-                batchDir = null,
-            ) { files, hint -> s.offerFiles(files, hint) }
+            var connectFailed = false
+            val targetSession = active ?: run {
+                if (app.backgroundTransfer.liveSession() == null && bgTarget != null) {
+                    val label = bgTarget.title().ifBlank { Code.format(bgTarget.code) }
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(ctx, ctx.getString(R.string.quick_transfer_connecting, label), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                app.backgroundTransfer.awaitLiveSession(10_000L).also {
+                    if (it == null) connectFailed = true
+                }
+            }
+            val ok = if (targetSession != null) {
+                ClipFiles.offerAnyDropUris(
+                    context = ctx,
+                    uris = uris,
+                    originalQuality = settings.dropOriginalQuality,
+                    autoPaste = active != null && settings.dropAutoPaste,
+                    batchDir = null,
+                ) { files, hint -> targetSession.offerFiles(files, hint) }.also {
+                    if (active == null) app.backgroundTransfer.markActivity()
+                }
+            } else {
+                false
+            }
             withContext(Dispatchers.Main) {
-                Toast.makeText(ctx, if (ok) R.string.drop_sent else R.string.clip_files_no_target, Toast.LENGTH_SHORT).show()
+                val msg = when {
+                    ok -> R.string.drop_sent
+                    connectFailed -> R.string.quick_transfer_connect_failed
+                    else -> R.string.clip_files_no_target
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -231,19 +292,28 @@ fun TransferTab(
             )
         }
 
-        // 模块 1：主传输工作台（平时纯粹负责发文件、发图片、发剪贴板、发文字；配对与二维码归入独立入口）
+        // 模块 1：主传输工作台（支持活跃远控会话、未远控轻量后台通道、与 ScanDrop 房间；配对与二维码归入独立入口）
         item {
-            val remoteReady = activeChannel == TransferChannel.REMOTE && liveSession != null
-            val canSend = if (remoteReady) true else dropState.wsConnected
+            val activeRemote = liveSession?.takeIf { activeChannel == TransferChannel.REMOTE }
+            val activeBgTarget = bgTarget?.takeIf {
+                activeChannel == TransferChannel.REMOTE && activeRemote == null && settings.quickTransferBackground
+            }
+            val canSend = activeRemote != null || activeBgTarget != null || dropState.wsConnected
 
             SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (liveSession != null) {
+                    if (liveSession != null || bgEnabledAndReady) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = activeChannel == TransferChannel.REMOTE,
                                 onClick = { channel = TransferChannel.REMOTE },
-                                label = { Text(stringResource(R.string.drop_channel_remote)) },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            if (liveSession != null) R.string.drop_channel_remote else R.string.drop_channel_bg_transfer,
+                                        ),
+                                    )
+                                },
                             )
                             FilterChip(
                                 selected = activeChannel == TransferChannel.SCANDROP,
@@ -256,15 +326,20 @@ fun TransferTab(
                     // 单行连接状态栏
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         val dotColor = when {
-                            remoteReady || dropState.connected -> Brand.good
+                            activeRemote != null -> Brand.good
+                            activeBgTarget != null && bgState.phase is RemoteSession.Phase.Live -> Brand.good
+                            activeBgTarget != null && (bgState.phase is RemoteSession.Phase.Connecting || bgState.phase is RemoteSession.Phase.Reconnecting) ->
+                                MaterialTheme.colorScheme.primary
+                            activeBgTarget != null -> MaterialTheme.colorScheme.outline
+                            dropState.connected -> Brand.good
                             dropState.wsConnected -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.outline
                         }
                         Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
                         Spacer(Modifier.width(8.dp))
-                        if (remoteReady && liveSession != null) {
-                            val hostName by liveSession.hostName.collectAsState()
-                            val label = hostName.ifBlank { Code.format(liveSession.code) }
+                        if (activeRemote != null) {
+                            val hostName by activeRemote.hostName.collectAsState()
+                            val label = hostName.ifBlank { Code.format(activeRemote.code) }
                             Text(
                                 stringResource(R.string.transfer_remote_ready, label),
                                 style = MaterialTheme.typography.bodyMedium,
@@ -272,6 +347,35 @@ fun TransferTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        } else if (activeBgTarget != null) {
+                            val targetLabel = activeBgTarget.title().ifBlank { Code.format(activeBgTarget.code) }
+                            val bgText = when (bgState.phase) {
+                                is RemoteSession.Phase.Live -> stringResource(R.string.quick_transfer_ready, targetLabel)
+                                is RemoteSession.Phase.Connecting, is RemoteSession.Phase.Reconnecting ->
+                                    stringResource(R.string.quick_transfer_connecting, targetLabel)
+                                is RemoteSession.Phase.WaitingHost ->
+                                    stringResource(R.string.quick_transfer_waiting_host, targetLabel)
+                                else -> stringResource(R.string.quick_transfer_standby, targetLabel)
+                            }
+                            Text(
+                                bgText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (bgState.phase !is RemoteSession.Phase.Live) {
+                                IconButton(
+                                    onClick = { app.backgroundTransfer.warmUp() },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Refresh,
+                                        stringResource(R.string.retry),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         } else if (dropState.active) {
                             val statusText = when {
                                 dropState.connected -> stringResource(
@@ -312,7 +416,7 @@ fun TransferTab(
                         }
                     }
 
-                    if (!remoteReady) {
+                    if (activeRemote == null && activeBgTarget == null) {
                         dropState.error?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
@@ -328,8 +432,12 @@ fun TransferTab(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                if (remoteReady) pickRemoteFiles.launch(arrayOf("*/*"))
-                                else pickDropFiles.launch(arrayOf("*/*"))
+                                if (activeRemote != null || activeBgTarget != null) {
+                                    if (activeBgTarget != null) app.backgroundTransfer.warmUp()
+                                    pickRemoteFiles.launch(arrayOf("*/*"))
+                                } else {
+                                    pickDropFiles.launch(arrayOf("*/*"))
+                                }
                             },
                             enabled = canSend,
                             shape = RoundedCornerShape(12.dp),
@@ -342,8 +450,12 @@ fun TransferTab(
                         }
                         FilledTonalButton(
                             onClick = {
-                                if (remoteReady) pickRemoteImages.launch("image/*")
-                                else pickDropImages.launch("image/*")
+                                if (activeRemote != null || activeBgTarget != null) {
+                                    if (activeBgTarget != null) app.backgroundTransfer.warmUp()
+                                    pickRemoteImages.launch("image/*")
+                                } else {
+                                    pickDropImages.launch("image/*")
+                                }
                             },
                             enabled = canSend,
                             shape = RoundedCornerShape(12.dp),
@@ -359,8 +471,8 @@ fun TransferTab(
                                 val clip = app.clipboard.read()
                                 if (clip.isNullOrBlank()) {
                                     Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
-                                } else if (remoteReady && liveSession != null) {
-                                    liveSession.sendClipboard(clip)
+                                } else if (activeRemote != null) {
+                                    activeRemote.sendClipboard(clip)
                                     TransferHistory.record(
                                         kind = TransferHistory.Kind.TEXT,
                                         outgoing = true,
@@ -370,6 +482,35 @@ fun TransferTab(
                                         fullText = clip,
                                     )
                                     Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                } else if (activeBgTarget != null) {
+                                    val label = activeBgTarget.title().ifBlank { Code.format(activeBgTarget.code) }
+                                    scope.launch(Dispatchers.IO) {
+                                        if (app.backgroundTransfer.liveSession() == null) {
+                                            withContext(Dispatchers.Main) {
+                                                Toast.makeText(ctx, ctx.getString(R.string.quick_transfer_connecting, label), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        val bg = app.backgroundTransfer.awaitLiveSession(10_000L)
+                                        if (bg != null) {
+                                            bg.sendClipboard(clip)
+                                            TransferHistory.record(
+                                                kind = TransferHistory.Kind.TEXT,
+                                                outgoing = true,
+                                                title = ctx.getString(R.string.transfer_hist_clipboard),
+                                                preview = clip.replace('\n', ' ').take(120),
+                                                source = TransferHistory.Source.REMOTE,
+                                                fullText = clip,
+                                            )
+                                            app.backgroundTransfer.markActivity()
+                                            withContext(Dispatchers.Main) {
+                                                Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                            }
+                                        } else {
+                                            withContext(Dispatchers.Main) {
+                                                Toast.makeText(ctx, R.string.quick_transfer_connect_failed, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
                                 } else if (app.scandrop.sendText(clip)) {
                                     Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
                                 }
@@ -406,8 +547,8 @@ fun TransferTab(
                                     if (!app.settings.value.enableTextLinkSend) return@Button
                                     val msg = textDraft.trim()
                                     if (msg.isNotEmpty()) {
-                                        if (remoteReady && liveSession != null) {
-                                            liveSession.sendClipboard(msg)
+                                        if (activeRemote != null) {
+                                            activeRemote.sendClipboard(msg)
                                             val isUrl = TransferHistory.isPureUrl(msg)
                                             TransferHistory.record(
                                                 kind = TransferHistory.Kind.TEXT,
@@ -419,6 +560,37 @@ fun TransferTab(
                                             )
                                             textDraft = ""
                                             Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                        } else if (activeBgTarget != null) {
+                                            val label = activeBgTarget.title().ifBlank { Code.format(activeBgTarget.code) }
+                                            scope.launch(Dispatchers.IO) {
+                                                if (app.backgroundTransfer.liveSession() == null) {
+                                                    withContext(Dispatchers.Main) {
+                                                        Toast.makeText(ctx, ctx.getString(R.string.quick_transfer_connecting, label), Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                                val bg = app.backgroundTransfer.awaitLiveSession(10_000L)
+                                                if (bg != null) {
+                                                    bg.sendClipboard(msg)
+                                                    val isUrl = TransferHistory.isPureUrl(msg)
+                                                    TransferHistory.record(
+                                                        kind = TransferHistory.Kind.TEXT,
+                                                        outgoing = true,
+                                                        title = ctx.getString(if (isUrl) R.string.transfer_hist_url else R.string.transfer_hist_text),
+                                                        preview = msg.replace('\n', ' ').take(120),
+                                                        source = TransferHistory.Source.REMOTE,
+                                                        fullText = msg,
+                                                    )
+                                                    app.backgroundTransfer.markActivity()
+                                                    withContext(Dispatchers.Main) {
+                                                        textDraft = ""
+                                                        Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } else {
+                                                    withContext(Dispatchers.Main) {
+                                                        Toast.makeText(ctx, R.string.quick_transfer_connect_failed, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
                                         } else if (app.scandrop.sendText(msg)) {
                                             textDraft = ""
                                             Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
@@ -430,6 +602,52 @@ fun TransferTab(
                                 Text(stringResource(R.string.transfer_send_text))
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Computer,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .clickable(enabled = devices.isNotEmpty()) { showBgTargetDialog = true },
+                        ) {
+                            Text(
+                                stringResource(R.string.quick_transfer_bg_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            val targetSummary = when {
+                                bgTarget != null -> {
+                                    val label = bgTarget.title().ifBlank { Code.format(bgTarget.code) }
+                                    if (settings.quickTransferTargetCode.isBlank()) {
+                                        "${stringResource(R.string.quick_transfer_target_auto)} · $label"
+                                    } else {
+                                        "$label (${Code.format(bgTarget.code)})"
+                                    }
+                                }
+                                else -> stringResource(R.string.quick_transfer_target_none)
+                            }
+                            Text(
+                                targetSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Switch(
+                            checked = settings.quickTransferBackground,
+                            onCheckedChange = { v -> app.updateSettings { it.copy(quickTransferBackground = v) } },
+                        )
                     }
                 }
             }
@@ -626,6 +844,30 @@ fun TransferTab(
                 onScannedInvite(inv)
             },
             onDismiss = { showPasteDialog = false },
+        )
+    }
+
+    if (showBgTargetDialog) {
+        val options = listOf("") + devices.map { it.code }
+        val selected = if (devices.any { it.code == settings.quickTransferTargetCode }) settings.quickTransferTargetCode else ""
+        ChoiceDialog(
+            title = stringResource(R.string.quick_transfer_target_title),
+            options = options,
+            selected = selected,
+            label = { code ->
+                if (code.isEmpty()) {
+                    Text(stringResource(R.string.quick_transfer_target_auto))
+                } else {
+                    val dev = devices.firstOrNull { it.code == code }
+                    val name = dev?.title()?.ifBlank { Code.format(code) } ?: Code.format(code)
+                    Text("$name (${Code.format(code)})")
+                }
+            },
+            onDismiss = { showBgTargetDialog = false },
+            onSelect = { code ->
+                showBgTargetDialog = false
+                app.updateSettings { it.copy(quickTransferTargetCode = code) }
+            },
         )
     }
 }

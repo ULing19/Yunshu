@@ -91,6 +91,8 @@ class RemoteSession(
     initialExtend: VirtualDisplaySpec? = null,
     /** 零中转直连地址（ip[:port] 或 *.ts.net）：非空时走无中转直连握手 */
     val directAddr: String? = null,
+    /** 轻量后台仅传文件通道：仅建立 E2EE 控制/文件流，不启用视频解码、音频与唤醒 */
+    val transferOnly: Boolean = false,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -363,27 +365,29 @@ class RemoteSession(
         scope.launch {
             client.hostOnline.collect { if (it == code) signal() }
         }
-        scope.launch {
-            var lastText = app.settings.value.enableClipboardSync
-            var lastFiles = app.settings.value.enableClipboardFileSync
-            if (lastText) {
-                // 记录会话启动前本机已有剪贴板，避免刚连上就把旧剪贴板覆盖到电脑上；仅同步会话期间的新复制内容
-                lastSyncedClipText = app.clipboard.read()
-            }
-            app.settings.flow.collect { s ->
-                if (s.enableClipboardSync != lastText || s.enableClipboardFileSync != lastFiles) {
-                    if (!lastText && s.enableClipboardSync) {
-                        lastSyncedClipText = app.clipboard.read()
+        if (!transferOnly) {
+            scope.launch {
+                var lastText = app.settings.value.enableClipboardSync
+                var lastFiles = app.settings.value.enableClipboardFileSync
+                if (lastText) {
+                    // 记录会话启动前本机已有剪贴板，避免刚连上就把旧剪贴板覆盖到电脑上；仅同步会话期间的新复制内容
+                    lastSyncedClipText = app.clipboard.read()
+                }
+                app.settings.flow.collect { s ->
+                    if (s.enableClipboardSync != lastText || s.enableClipboardFileSync != lastFiles) {
+                        if (!lastText && s.enableClipboardSync) {
+                            lastSyncedClipText = app.clipboard.read()
+                        }
+                        lastText = s.enableClipboardSync
+                        lastFiles = s.enableClipboardFileSync
+                        syncClipboardPolicy(text = lastText, files = lastFiles)
                     }
-                    lastText = s.enableClipboardSync
-                    lastFiles = s.enableClipboardFileSync
-                    syncClipboardPolicy(text = lastText, files = lastFiles)
                 }
             }
-        }
-        if (!viewOnly && !monitorMode) {
-            clipListener = app.clipboard.observeChanges {
-                maybePushLocalClipboard()
+            if (!viewOnly && !monitorMode) {
+                clipListener = app.clipboard.observeChanges {
+                    maybePushLocalClipboard()
+                }
             }
         }
         scope.launch {
@@ -436,7 +440,7 @@ class RemoteSession(
                 _connectStage.value = ConnectStage.CONNECTING
                 // 按协商的画质与本机显示参数建编码器/虚拟屏，避免声音采集与首帧争用资源，并让第 1 帧直接按最终分辨率出帧。
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val clipSyncWanted = !viewOnly && !monitorMode && app.settings.value.enableClipboardSync
+                val clipSyncWanted = !viewOnly && !monitorMode && !transferOnly && app.settings.value.enableClipboardSync
                 val cmd = if (directTarget != null) {
                     Commands.connectDirect(
                         directTarget,
@@ -444,11 +448,12 @@ class RemoteSession(
                         settings,
                         hostKey,
                         pairing,
-                        clipSyncWanted,
-                        privacyWanted,
-                        if (monitorMode) null else currentDisplayPrefJson(),
-                        !viewOnly && muteHostAudioOn.value,
-                        extendWanted,
+                        if (transferOnly) false else clipSyncWanted,
+                        if (transferOnly) false else privacyWanted,
+                        if (monitorMode || transferOnly) null else currentDisplayPrefJson(),
+                        !viewOnly && !transferOnly && muteHostAudioOn.value,
+                        if (transferOnly) null else extendWanted,
+                        transferOnly = transferOnly,
                     )
                 } else {
                     Commands.connect(
@@ -457,11 +462,12 @@ class RemoteSession(
                         settings,
                         hostKey,
                         pairing,
-                        clipSyncWanted,
-                        privacyWanted,
-                        if (monitorMode) null else currentDisplayPrefJson(),
-                        !viewOnly && muteHostAudioOn.value,
-                        extendWanted,
+                        if (transferOnly) false else clipSyncWanted,
+                        if (transferOnly) false else privacyWanted,
+                        if (monitorMode || transferOnly) null else currentDisplayPrefJson(),
+                        !viewOnly && !transferOnly && muteHostAudioOn.value,
+                        if (transferOnly) null else extendWanted,
+                        transferOnly = transferOnly,
                     )
                 }
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
@@ -592,6 +598,10 @@ class RemoteSession(
             app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
         }
         connectedOnce = true
+        if (transferOnly) {
+            _phase.value = Phase.Live
+            return
+        }
         if (!firstFrameDecoded) {
             _connectStage.value = if (privacyWanted || privacyState.value == PrivacyState.STARTING) {
                 ConnectStage.PREPARING_DISPLAY
@@ -911,6 +921,10 @@ class RemoteSession(
                         ?.let { videoSize.value = it.width to it.height }
                 }
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
+                if (transferOnly) {
+                    onHello()
+                    return
+                }
                 // macOS 虚拟显示器固定 60 Hz：修正初始扩展规格与目标帧率，避免显示/请求不可达的高刷
                 if (h.platform == OsKind.MAC) {
                     if (extendSpec.value.hz > 60) extendSpec.value = extendSpec.value.copy(hz = 60)
@@ -1051,7 +1065,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
-                if (monitorMode || !app.settings.value.enableClipboardSync) return
+                if (monitorMode || (!transferOnly && !app.settings.value.enableClipboardSync)) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     lastSyncedClipText = text
@@ -1232,6 +1246,15 @@ class RemoteSession(
             cmd.put("dropHint", dropHint)
         }
         return !Native.ctlCall(h, cmd.toString()).contains("\"err\"")
+    }
+
+    /** 检查当前会话是否仍在发送或接收文件，供后台轻连接空闲超时回收判定。 */
+    fun isFilesBusy(): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        val r = runCatching { JSONObject(Native.ctlCall(h, Commands.filesBusy(s).toString())) }.getOrNull()
+        return r?.optBoolean("ok", false) == true
     }
 
     fun openScanDrop(): Boolean {
@@ -1622,7 +1645,7 @@ class RemoteSession(
         text: Boolean = app.settings.value.enableClipboardSync,
         files: Boolean = app.settings.value.enableClipboardFileSync,
     ) {
-        if (monitorMode) return
+        if (monitorMode || transferOnly) return
         scope.launch(Dispatchers.IO) {
             command { Commands.clipboardPolicy(it, text = text, files = files) }
         }
@@ -1640,7 +1663,7 @@ class RemoteSession(
      * 自动将本机新复制的文本推送给远端电脑，并用 `lastSyncedClipText` 严格去重防回环。
      */
     fun maybePushLocalClipboard() {
-        if (viewOnly || monitorMode || closed || background || _phase.value != Phase.Live || sid < 0) return
+        if (transferOnly || viewOnly || monitorMode || closed || background || _phase.value != Phase.Live || sid < 0) return
         if (!app.settings.value.enableClipboardSync) return
         val text = app.clipboard.read()
         if (text.isNullOrEmpty() || text == lastSyncedClipText) return
@@ -1666,6 +1689,7 @@ class RemoteSession(
     }
 
     private fun applyBackground() {
+        if (transferOnly) return
         decoder.setTargetFps(if (background) 0 else quality.value.fps)
         sendSettings()
         if (background) {

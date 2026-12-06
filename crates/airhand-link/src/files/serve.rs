@@ -339,8 +339,7 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
     }
 }
 
-/// 正在给的有几个（测试用）
-#[cfg(test)]
+/// 正在给的有几个
 pub(super) fn serving(inner: &Inner) -> usize {
     inner.local.lock().unwrap().serving.len()
 }

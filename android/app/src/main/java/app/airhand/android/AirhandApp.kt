@@ -64,6 +64,10 @@ class AirhandApp : Application() {
     lateinit var scandrop: app.airhand.android.core.ScanDropClient
         private set
 
+    /** 未远控时的轻量后台传文件管理器（按开关连接已配对电脑，不抓屏、不醒屏、断开不锁屏） */
+    lateinit var backgroundTransfer: app.airhand.android.core.BackgroundTransferManager
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
@@ -85,9 +89,18 @@ class AirhandApp : Application() {
         unlockVault = UnlockVault(this)
         devices = DeviceStore(
             this,
-            onRemoved = { unlockVault.remove(it) },
-            onCleared = { unlockVault.clear() },
-            onChanged = { scheduleWebDavAutoSync() },
+            onRemoved = {
+                unlockVault.remove(it)
+                if (::backgroundTransfer.isInitialized) backgroundTransfer.refresh()
+            },
+            onCleared = {
+                unlockVault.clear()
+                if (::backgroundTransfer.isInitialized) backgroundTransfer.refresh()
+            },
+            onChanged = {
+                scheduleWebDavAutoSync()
+                if (::backgroundTransfer.isInitialized) backgroundTransfer.refresh()
+            },
         )
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
@@ -97,12 +110,20 @@ class AirhandApp : Application() {
         updater = Updater(this, settings)
         app.airhand.android.core.TransferHistory.init(this)
         scandrop = app.airhand.android.core.ScanDropClient(this)
+        backgroundTransfer = app.airhand.android.core.BackgroundTransferManager(this)
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
-            override fun onStop(owner: LifecycleOwner) = controller.setForeground(false)
+            override fun onStart(owner: LifecycleOwner) {
+                controller.setForeground(true)
+                backgroundTransfer.setForeground(true)
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                controller.setForeground(false)
+                backgroundTransfer.setForeground(false)
+            }
         })
         if (settings.value.webdavAutoSync && settings.value.webdavUrl.isNotBlank()) {
             scheduleWebDavAutoSync(delayMs = 1500L)
@@ -172,6 +193,7 @@ class AirhandApp : Application() {
             "airhand",
             "connecting to $code${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
         )
+        backgroundTransfer.onRemoteSessionStarted()
         _session.value?.close()
         val saved = devices.get(code)
         val s = RemoteSession(
@@ -209,6 +231,7 @@ class AirhandApp : Application() {
             "airhand",
             "direct connecting to $addr${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
         )
+        backgroundTransfer.onRemoteSessionStarted()
         _session.value?.close()
         val s = RemoteSession(
             this,
@@ -236,6 +259,7 @@ class AirhandApp : Application() {
         if (s != null && _session.value === s) {
             _session.value = null
             app.airhand.android.core.TransferNotification.refresh(this)
+            backgroundTransfer.refresh()
         }
     }
 
@@ -256,8 +280,15 @@ class AirhandApp : Application() {
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()
+            backgroundTransfer.disconnect()
             controller.restart()
             HostService.restartIfRunning(this)
+            backgroundTransfer.refresh()
+        } else if (old.quickTransferBackground != now.quickTransferBackground ||
+            old.quickTransferTargetCode != now.quickTransferTargetCode
+        ) {
+            backgroundTransfer.refresh()
+            app.airhand.android.core.TransferNotification.refresh(this)
         }
         if (old.transferNotificationPinned != now.transferNotificationPinned) {
             app.airhand.android.core.TransferNotification.refresh(this)

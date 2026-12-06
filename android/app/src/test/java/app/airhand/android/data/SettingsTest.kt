@@ -121,14 +121,20 @@ class SettingsTest {
         assertFalse(Settings().enableClipboardFileSync)
         assertFalse(Settings().enableTextLinkSend)
         assertFalse(Settings().enableClipboardSync)
+        assertFalse(Settings().quickTransferBackground)
+        assertEquals("", Settings().quickTransferTargetCode)
         val transferToggles = Settings(
             enableClipboardFileSync = true,
             enableTextLinkSend = true,
             enableClipboardSync = true,
+            quickTransferBackground = true,
+            quickTransferTargetCode = "123456",
         )
         val parsedToggles = Settings.parse(transferToggles.toJson())
         assertTrue(parsedToggles.enableClipboardFileSync)
         assertTrue(parsedToggles.enableTextLinkSend)
         assertTrue(parsedToggles.enableClipboardSync)
+        assertTrue(parsedToggles.quickTransferBackground)
+        assertEquals("123456", parsedToggles.quickTransferTargetCode)
     }
 }

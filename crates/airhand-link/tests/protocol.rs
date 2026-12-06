@@ -205,6 +205,7 @@ fn connect_options() -> (Value, ConnectOptions) {
                 hz: 60,
                 hidpi: false,
             }),
+            transfer_only: false,
         },
     )
 }
