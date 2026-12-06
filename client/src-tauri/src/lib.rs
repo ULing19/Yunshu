@@ -1447,17 +1447,28 @@ pub(crate) fn tauri_window_theme(mode: &str) -> Option<tauri::Theme> {
 }
 
 #[tauri::command]
-async fn set_theme_mode(app: AppHandle, mode: String) {
+async fn set_theme_mode(app: AppHandle, window: tauri::WebviewWindow, mode: String) {
     let normalized = match mode.trim() {
         "light" => "light",
         "dark" => "dark",
         _ => "auto",
     }
     .to_string();
-    {
+    let changed = {
         let cell = THEME_MODE.get_or_init(|| Mutex::new("auto".to_string()));
-        *cell.lock().unwrap() = normalized.clone();
+        let mut guard = cell.lock().unwrap();
+        if *guard == normalized {
+            false
+        } else {
+            *guard = normalized.clone();
+            true
+        }
+    };
+    // 主题未变化时立即返回，彻底杜绝跨窗口 theme-changed 事件回环风暴
+    if !changed {
+        return;
     }
+    let sender = window.label().to_string();
     let wt = tauri_window_theme(&normalized);
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.set_theme(wt);
@@ -1465,8 +1476,12 @@ async fn set_theme_mode(app: AppHandle, mode: String) {
     if let Some(w) = app.get_webview_window(scandrop::WINDOW_LABEL) {
         let _ = w.set_theme(wt);
     }
-    let _ = app.emit_to(CONSOLE, "theme-changed", &normalized);
-    let _ = app.emit_to(scandrop::WINDOW_LABEL, "theme-changed", &normalized);
+    if sender != CONSOLE {
+        let _ = app.emit_to(CONSOLE, "theme-changed", &normalized);
+    }
+    if sender != scandrop::WINDOW_LABEL {
+        let _ = app.emit_to(scandrop::WINDOW_LABEL, "theme-changed", &normalized);
+    }
 }
 
 #[tauri::command]

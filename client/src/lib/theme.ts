@@ -54,7 +54,11 @@ export function broadcastThemeToNative(mode: ThemeMode): void {
 export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: ThemeMode) => void): () => void {
   const initial = getMode();
   applyThemeDom(initial);
-  broadcastThemeToNative(initial);
+  const injected = typeof window !== "undefined" ? window.__AIRHAND_THEME__ : undefined;
+  if (initial !== injected) {
+    if (typeof window !== "undefined") window.__AIRHAND_THEME__ = initial;
+    broadcastThemeToNative(initial);
+  }
 
   const mq = typeof globalThis.matchMedia === "function" ? globalThis.matchMedia("(prefers-color-scheme: light)") : null;
   const onMediaChange = () => {
@@ -66,6 +70,7 @@ export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: 
   const onStorage = (ev: StorageEvent) => {
     if (ev.key === THEME_STORAGE_KEY) {
       const next = loadThemeMode();
+      if (next === getMode()) return;
       applyThemeDom(next);
       onExternalMode?.(next);
     }
@@ -83,6 +88,7 @@ export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: 
           if (disposed) return;
           const next = THEME_MODES.find((m) => m === ev.payload);
           if (!next) return;
+          if (next === getMode() && document.documentElement.dataset.themeMode === next) return;
           try {
             globalThis.localStorage?.setItem(THEME_STORAGE_KEY, next);
           } catch {

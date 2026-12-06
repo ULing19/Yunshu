@@ -11,7 +11,7 @@ const isScanDrop = new URLSearchParams(window.location.search).get("scandrop") =
 initThemeSync(
   () => (isScanDrop ? loadThemeMode() : store.get().themeMode),
   (next) => {
-    if (!isScanDrop) store.setThemeMode(next);
+    if (!isScanDrop) store.setThemeMode(next, false);
   },
 );
 

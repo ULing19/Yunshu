@@ -296,11 +296,8 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Windows Anti-Freeze & IPC Storm Fix**: Eliminates a severe ScanDrop P2P state IPC feedback loop (`scandropRtc.ts` ↔ `scandrop.rs`) that caused unbounded WebView2 memory growth and UI freezes (sluggish buttons, stuck window drag/close), and offloads ScanDrop P2P & theme IPC commands off the Windows UI thread.
-          - **Windows Theme Sync & Light-Mode Session Toolbar Fix**: Synchronizes light/dark/auto theme across the main console window and the floating ScanDrop window via native Tauri window theming and cross-window events, fixes light-mode contrast in ScanDrop controls, and replaces the hardcoded dark session toolbar background with a theme-aware surface.
-          - **LAN Direct Dial Reliability & Android Network Priority**: Adds same-subnet physical interface routing and automatic system-route fallback for LAN direct QUIC connections, promotes the verified reply source IP first in LAN discovery results, and prioritizes Wi-Fi/Ethernet over cellular on Android even when Wi-Fi lacks Google connectivity validation.
-          - **Android Host LAN/Tailscale Discovery & Cross-Platform Self-Exclusion**: Enables `DirectListener` (UDP 4434) and `LanResponder` (UDP 4435) on Android hosts so Android devices sharing their screen are automatically discoverable and directly connectable over both LAN and Tailscale, while automatically excluding the local device from LAN and Tailscale discovery results on both Windows and Android.
-          - **Android Translucent Floating HUD in Light & Dark Modes**: Balances frosted glass translucency across floating handles, pills, stats HUD, keyboard bars, and floating menus in both light and dark modes while maintaining high-contrast readability.
+          - **Hotfix — Eliminate Windows Theme Sync IPC Feedback Loop**: Fixes a critical IPC echo loop introduced in `v0.8.4` (`initThemeSync` → `set_theme_mode` → `theme-changed` → `store.setThemeMode` → `set_theme_mode`) that flooded WebView2 with thousands of IPC requests per second and locked window dragging/closing; adds 4-layer deduplication across Rust (`set_theme_mode` state dedup + exclude sender window) and TypeScript (`broadcast=false` on external sync, `theme.ts` no-op guard, `store.ts` change check).
+          - **Includes all `v0.8.4` fixes**: ScanDrop P2P IPC loop fix, main/floating window theme sync & light-mode toolbar contrast, LAN same-subnet routing & system-route fallback, Android Wi-Fi physical network priority, Android host LAN/Tailscale discovery with cross-platform self-exclusion, and translucent Android floating HUD in light & dark modes.
 
           ### Downloads
           | Platform | File |

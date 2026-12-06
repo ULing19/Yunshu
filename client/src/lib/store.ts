@@ -334,12 +334,13 @@ export const store = {
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
   },
-  /** 外观主题：自动 / 浅色 / 深色，立即更新 DOM、localStorage 与原生跨窗口广播 */
-  setThemeMode: (themeMode: ThemeMode) => {
+  /** 外观主题：自动 / 浅色 / 深色，立即更新 DOM、localStorage 与原生跨窗口广播（来自外部同步事件时传 broadcast=false 防止回环） */
+  setThemeMode: (themeMode: ThemeMode, broadcast = true) => {
+    const changed = themeMode !== state.themeMode;
     saveLocal(THEME_STORAGE_KEY, themeMode);
     applyThemeDom(themeMode);
-    broadcastThemeToNative(themeMode);
-    if (themeMode !== state.themeMode) set({ themeMode });
+    if (changed) set({ themeMode });
+    if (broadcast && changed) broadcastThemeToNative(themeMode);
   },
   /** 静音被控端本机扬声器（仅控制端播放）：记下来供新会话复用 */
   setMuteHostAudio: (muteHostAudio: boolean) => {
