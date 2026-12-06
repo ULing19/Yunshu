@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -111,6 +112,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -220,6 +222,9 @@ fun SettingsTab(
     var proTouchExpanded by remember { mutableStateOf(false) }
     var showChangePassword by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var loggedSessions by remember { mutableStateOf<List<AccountManager.LoggedInSession>>(emptyList()) }
+    var sessionsBusy by remember { mutableStateOf(false) }
+    var kickingSessionId by remember { mutableStateOf<String?>(null) }
     val pcQrScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
@@ -234,6 +239,12 @@ fun SettingsTab(
     }
     BackHandler(enabled = category != null) { category = null }
     LaunchedEffect(category, webdavExpanded) {
+        if (category == SettingsCategory.TRANSFER_SYNC && accountMode && account.loggedIn) {
+            sessionsBusy = true
+            withContext(Dispatchers.IO) { app.account.listSessions() }
+                .onSuccess { loggedSessions = it }
+            sessionsBusy = false
+        }
         if (category == SettingsCategory.TRANSFER_SYNC && (accountMode || (webdavExpanded && s.webdavUrl.isNotBlank())) && webdavProfiles.isEmpty()) {
             withContext(Dispatchers.IO) {
                 WebDavSync.ensureProfileId(app)
@@ -586,6 +597,153 @@ fun SettingsTab(
                                 stringResource(R.string.account_logout_btn),
                                 stringResource(R.string.account_logout_desc),
                             ) { showLogoutConfirm = true }
+                        }
+
+                        SectionTitle(
+                            if (loggedSessions.isNotEmpty()) {
+                                "${stringResource(R.string.account_sessions_title)} · ${loggedSessions.size}"
+                            } else {
+                                stringResource(R.string.account_sessions_title)
+                            },
+                        )
+                        SettingsGroupCard {
+                            if (loggedSessions.isEmpty()) {
+                                Item(
+                                    Icons.Outlined.Devices,
+                                    stringResource(if (sessionsBusy) R.string.connecting else R.string.account_sessions_empty),
+                                    stringResource(R.string.account_sessions_desc),
+                                ) {
+                                    if (!sessionsBusy) {
+                                        scope.launch {
+                                            sessionsBusy = true
+                                            withContext(Dispatchers.IO) { app.account.listSessions() }
+                                                .onSuccess { loggedSessions = it }
+                                                .onFailure { e ->
+                                                    snackbar.showSnackbar(AccountManager.formatError(ctx, e.message))
+                                                }
+                                            sessionsBusy = false
+                                        }
+                                    }
+                                }
+                            } else {
+                                loggedSessions.forEach { sess ->
+                                    val plat = when (sess.platform.lowercase()) {
+                                        "windows" -> "Windows"
+                                        "android" -> "Android"
+                                        "macos" -> "macOS"
+                                        "ios" -> "iOS"
+                                        "linux" -> "Linux"
+                                        else -> sess.platform.ifBlank { "Device" }
+                                    }
+                                    val timeDesc = if (sess.lastSeenAt > 0L) {
+                                        stringResource(R.string.account_sessions_last_active, Messages.ago(ctx, sess.lastSeenAt * 1000L))
+                                    } else ""
+                                    val sub = buildList {
+                                        add(plat)
+                                        if (sess.isCurrent) add(stringResource(R.string.account_sessions_current))
+                                        if (sess.ip.isNotBlank()) add(sess.ip)
+                                        if (timeDesc.isNotBlank()) add(timeDesc)
+                                    }.joinToString(" · ")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Devices,
+                                            contentDescription = null,
+                                            tint = if (sess.isCurrent) Brand.good else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                sess.deviceName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                sub,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (!sess.isCurrent) {
+                                            Spacer(Modifier.width(8.dp))
+                                            TextButton(
+                                                enabled = kickingSessionId == null,
+                                                onClick = {
+                                                    scope.launch {
+                                                        kickingSessionId = sess.id
+                                                        withContext(Dispatchers.IO) { app.account.revokeSession(sess.id) }
+                                                            .onSuccess { updated ->
+                                                                loggedSessions = updated
+                                                                snackbar.showSnackbar(ctx.getString(R.string.account_sessions_kicked))
+                                                            }
+                                                            .onFailure { e ->
+                                                                snackbar.showSnackbar(AccountManager.formatError(ctx, e.message))
+                                                            }
+                                                        kickingSessionId = null
+                                                    }
+                                                },
+                                            ) {
+                                                Text(
+                                                    stringResource(
+                                                        if (kickingSessionId == sess.id) R.string.connecting
+                                                        else R.string.account_sessions_kick,
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
+                            }
+                            if (loggedSessions.any { !it.isCurrent }) {
+                                Item(
+                                    Icons.Outlined.DeleteSweep,
+                                    stringResource(R.string.account_sessions_kick_all_others),
+                                    stringResource(R.string.account_sessions_desc),
+                                ) {
+                                    if (kickingSessionId == null) {
+                                        val count = loggedSessions.count { !it.isCurrent }
+                                        scope.launch {
+                                            kickingSessionId = "__all__"
+                                            withContext(Dispatchers.IO) { app.account.revokeOtherSessions() }
+                                                .onSuccess { updated ->
+                                                    loggedSessions = updated
+                                                    snackbar.showSnackbar(ctx.getString(R.string.account_sessions_kicked_others, count))
+                                                }
+                                                .onFailure { e ->
+                                                    snackbar.showSnackbar(AccountManager.formatError(ctx, e.message))
+                                                }
+                                            kickingSessionId = null
+                                        }
+                                    }
+                                }
+                            }
+                            Item(
+                                Icons.Outlined.Refresh,
+                                stringResource(R.string.account_sessions_refresh),
+                                stringResource(R.string.account_sessions_desc),
+                            ) {
+                                if (!sessionsBusy) {
+                                    scope.launch {
+                                        sessionsBusy = true
+                                        withContext(Dispatchers.IO) { app.account.listSessions() }
+                                            .onSuccess { loggedSessions = it }
+                                            .onFailure { e ->
+                                                snackbar.showSnackbar(AccountManager.formatError(ctx, e.message))
+                                            }
+                                        sessionsBusy = false
+                                    }
+                                }
+                            }
                         }
 
                         SectionTitle(stringResource(R.string.account_sync_title))

@@ -89,7 +89,11 @@ class AirhandApp : Application() {
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         app.airhand.android.core.DirectNetwork.install(this)
         settings = SettingsStore(this)
-        account = AccountManager(this, onAuthRevoked = { onAccountLoggedOut() })
+        account = AccountManager(
+            this,
+            onAuthRevoked = { onAccountLoggedOut() },
+            deviceNameProvider = { settings.deviceName() },
+        )
         unlockVault = UnlockVault(this)
         devices = DeviceStore(
             this,
@@ -118,18 +122,28 @@ class AirhandApp : Application() {
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
 
+        var sessionPollJob: Job? = null
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 if (account.isAuthenticatedLocal()) {
                     controller.setForeground(true)
                     backgroundTransfer.setForeground(true)
                     if (account.enabled) {
-                        appScope.launch { account.verifySession() }
+                        sessionPollJob?.cancel()
+                        sessionPollJob = appScope.launch {
+                            while (true) {
+                                if (!account.isAuthenticatedLocal()) break
+                                account.verifySession()
+                                delay(60_000L)
+                            }
+                        }
                     }
                 }
             }
 
             override fun onStop(owner: LifecycleOwner) {
+                sessionPollJob?.cancel()
+                sessionPollJob = null
                 controller.setForeground(false)
                 backgroundTransfer.setForeground(false)
             }

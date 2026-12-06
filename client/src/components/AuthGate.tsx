@@ -35,6 +35,8 @@ export function formatAuthError(raw: unknown, t: ReturnType<typeof useT>): strin
       return t("auth.err.notAllowed");
     case "user_disabled":
       return t("auth.err.userDisabled");
+    case "session_revoked":
+      return t("auth.err.sessionRevoked");
     case "unauthorized":
       return t("auth.err.unauthorized");
     case "invalid_phone":

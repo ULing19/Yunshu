@@ -576,17 +576,70 @@ class DeviceStore(
     @Synchronized
     fun deletedMap(): Map<String, Long> = HashMap(deleted)
 
+    private fun isSixDigitCode(c: String): Boolean =
+        c.length == 6 && c.all { it.isDigit() } && !c.startsWith('0')
+
+    private fun isSameDevice(a: SavedDevice, code: String, hostKey: String?): Boolean {
+        if (a.code == code) return true
+        val ak = a.hostKey?.trim()?.lowercase().orEmpty()
+        val bk = hostKey?.trim()?.lowercase().orEmpty()
+        return ak.isNotEmpty() && ak == bk
+    }
+
+    private fun mergeDevices(newest: SavedDevice, older: SavedDevice): SavedDevice {
+        val keepCode = when {
+            isSixDigitCode(newest.code) -> newest.code
+            isSixDigitCode(older.code) -> older.code
+            else -> newest.code
+        }
+        val keepResume = when {
+            isSixDigitCode(newest.code) -> newest.resume?.takeIf { it.isNotBlank() } ?: older.resume
+            isSixDigitCode(older.code) -> older.resume?.takeIf { it.isNotBlank() } ?: newest.resume
+            else -> newest.resume?.takeIf { it.isNotBlank() } ?: older.resume
+        }
+        return newest.copy(
+            code = keepCode,
+            alias = newest.alias?.takeIf { it.isNotBlank() } ?: older.alias,
+            hostName = newest.hostName.ifBlank { older.hostName },
+            hostOs = newest.hostOs.ifBlank { older.hostOs },
+            resume = keepResume,
+            lastUsed = maxOf(newest.lastUsed, older.lastUsed),
+            hostKey = newest.hostKey?.takeIf { it.isNotBlank() } ?: older.hostKey,
+            swapCtrlCommand = newest.swapCtrlCommand || older.swapCtrlCommand,
+            autoUnlock = newest.autoUnlock || older.autoUnlock,
+            unlockAutoSubmit = newest.unlockAutoSubmit,
+            unlockMethod = if (newest.autoUnlock) newest.unlockMethod else older.unlockMethod,
+        )
+    }
+
+    /** 按 code 与端到端公钥 hostKey 自动合并配对中转、局域网、Tailscale 指向同一台设备的重复条目 */
+    private fun dedup(list: List<SavedDevice>): List<SavedDevice> {
+        val sorted = list.sortedByDescending { it.lastUsed }
+        val out = ArrayList<SavedDevice>(sorted.size)
+        for (item in sorted) {
+            val idx = out.indexOfFirst { isSameDevice(it, item.code, item.hostKey) }
+            if (idx < 0) {
+                out.add(item)
+            } else {
+                out[idx] = mergeDevices(out[idx], item)
+            }
+        }
+        return out.sortedByDescending { it.lastUsed }.take(MAX)
+    }
+
     private fun load(): List<SavedDevice> {
         val text = JsonFile.read(file) ?: return emptyList()
-        return runCatching {
-            val a = JSONArray(text)
-            (0 until a.length()).mapNotNull { runCatching { SavedDevice.parse(a.getJSONObject(it)) }.getOrNull() }
-        }.getOrDefault(emptyList()).sortedByDescending { it.lastUsed }
+        return dedup(
+            runCatching {
+                val a = JSONArray(text)
+                (0 until a.length()).mapNotNull { runCatching { SavedDevice.parse(a.getJSONObject(it)) }.getOrNull() }
+            }.getOrDefault(emptyList()),
+        )
     }
 
     @Synchronized
     private fun set(list: List<SavedDevice>, notifyChange: Boolean = true) {
-        val sorted = list.sortedByDescending { it.lastUsed }.take(MAX)
+        val sorted = dedup(list)
         _flow.value = sorted
         JsonFile.write(file, JSONArray(sorted.map { it.toJson() }).toString())
         if (notifyChange) onChanged()
@@ -595,26 +648,41 @@ class DeviceStore(
     /** WebDAV 同步/恢复批量替换设备列表（不触发自动同步回环，不误删已有解锁凭据） */
     @Synchronized
     fun replaceAll(list: List<SavedDevice>) {
-        list.forEach { deleted.remove(it.code) }
+        val clean = dedup(list)
+        clean.forEach { deleted.remove(it.code) }
         saveDeleted()
-        set(list, notifyChange = false)
+        set(clean, notifyChange = false)
     }
 
     fun get(code: String): SavedDevice? = _flow.value.firstOrNull { it.code == code }
 
-    /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
+    fun findByHostKey(hostKey: String?): SavedDevice? {
+        val k = hostKey?.trim()?.lowercase().orEmpty()
+        if (k.isEmpty()) return null
+        return _flow.value.firstOrNull { it.hostKey?.trim()?.lowercase() == k }
+    }
+
+    /** 连上了：记下（或者更新）这台设备；自动按 code 与 hostKey 去重（中转配对 / 局域网 / Tailscale 不产生重复设备） */
     @Synchronized
     fun connected(code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
-        if (deleted.remove(code) != null) saveDeleted()
-        val old = get(code)
-        val d = (old ?: SavedDevice(code)).copy(
+        val normKey = hostKey?.takeIf { it.isNotBlank() }
+        val matches = _flow.value.filter { isSameDevice(it, code, normKey) }
+        val old = matches.reduceOrNull { acc, cur -> mergeDevices(acc, cur) }
+        val keepCode = when {
+            isSixDigitCode(code) -> code
+            old != null && isSixDigitCode(old.code) -> old.code
+            else -> code
+        }
+        if (deleted.remove(code) != null || deleted.remove(keepCode) != null) saveDeleted()
+        val d = (old ?: SavedDevice(keepCode)).copy(
+            code = keepCode,
             hostName = hostName.ifBlank { old?.hostName ?: "" },
             hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
-            resume = resume,
+            resume = resume.takeIf { it.isNotBlank() } ?: old?.resume,
             lastUsed = System.currentTimeMillis(),
-            hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
+            hostKey = normKey ?: old?.hostKey,
         )
-        set(_flow.value.filter { it.code != code } + d)
+        set(_flow.value.filterNot { isSameDevice(it, code, normKey) || it.code == keepCode } + d)
     }
 
     @Synchronized

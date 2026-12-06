@@ -1023,6 +1023,7 @@
     <string name="auth_login_required_toast">Please sign in to Airhand first</string>
     <string name="auth_err_not_allowed">This phone number is not on the invite allowlist</string>
     <string name="auth_err_user_disabled">This account has been disabled</string>
+    <string name="auth_err_session_revoked">This device was signed out remotely — please sign in again</string>
     <string name="auth_err_unauthorized">Session expired — please sign in again</string>
     <string name="auth_err_invalid_phone">Please enter a valid 11-digit Mainland China phone number</string>
     <string name="auth_err_invalid_credentials">Invalid phone or password (or no password set yet)</string>
@@ -1064,6 +1065,16 @@
     <string name="account_password_updated">Account password updated</string>
     <string name="account_logout_btn">Sign Out</string>
     <string name="account_logout_desc">Signing out stops remote control and file transfer until you sign in again</string>
+    <string name="account_sessions_title">Signed-In Devices</string>
+    <string name="account_sessions_desc">View all devices signed into this account and kick others offline</string>
+    <string name="account_sessions_current">This device</string>
+    <string name="account_sessions_kick">Kick offline</string>
+    <string name="account_sessions_kick_all_others">Kick all other devices</string>
+    <string name="account_sessions_kicked">Device signed out remotely</string>
+    <string name="account_sessions_kicked_others">Signed out %1$d other device(s)</string>
+    <string name="account_sessions_empty">No signed-in devices found</string>
+    <string name="account_sessions_last_active">Last active %1$s</string>
+    <string name="account_sessions_refresh">Refresh signed-in devices</string>
     <string name="account_sync_title">Account Cloud Sync</string>
     <string name="account_sync_single_file_desc">One unified cloud profile per account, automatically shared across all your Windows and Android devices</string>
     <string name="account_sync_upload_overwrite">Upload &amp; Overwrite</string>

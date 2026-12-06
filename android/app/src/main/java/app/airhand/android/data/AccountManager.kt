@@ -31,6 +31,7 @@ import javax.crypto.spec.GCMParameterSpec
 class AccountManager(
     context: Context,
     private val onAuthRevoked: () -> Unit = {},
+    private val deviceNameProvider: () -> String = { "Android" },
 ) {
     data class AccountState(
         val enabled: Boolean = BuildConfig.AUTH_URL.isNotBlank(),
@@ -73,6 +74,17 @@ class AccountManager(
         val bgPng: String,
         val piecePng: String,
         val expiresIn: Int,
+    )
+
+    data class LoggedInSession(
+        val id: String,
+        val deviceName: String,
+        val platform: String,
+        val ip: String,
+        val createdAt: Long,
+        val lastSeenAt: Long,
+        val expiresAt: Long,
+        val isCurrent: Boolean,
     )
 
     private data class StoredSession(
@@ -214,6 +226,14 @@ class AccountManager(
     }
 
     fun logout() {
+        val tok = currentToken()
+        if (!tok.isNullOrBlank() && enabled) {
+            Thread {
+                runCatching {
+                    requestJson("POST", "/v1/auth/logout", bearer = tok, body = JSONObject())
+                }
+            }.apply { isDaemon = true; start() }
+        }
         synchronized(lock) { clearSessionLocked(null) }
         onAuthRevoked()
     }
@@ -236,6 +256,11 @@ class AccountManager(
         val url = URL("$baseUrl$path")
         val payload = body?.toString()?.toByteArray(Charsets.UTF_8)
 
+        val devName = runCatching { deviceNameProvider().trim().ifBlank { "Android" }.take(64) }
+            .getOrDefault("Android")
+        val devNameEncoded = runCatching { URLEncoder.encode(devName, "UTF-8").replace("+", "%20") }
+            .getOrDefault("Android")
+
         fun execute(direct: Boolean): Pair<Int, String> {
             val conn = if (direct) {
                 DirectNetwork.openConnection(url)
@@ -246,6 +271,8 @@ class AccountManager(
             conn.connectTimeout = 9_000
             conn.readTimeout = 9_000
             conn.instanceFollowRedirects = true
+            conn.setRequestProperty("X-Airhand-Device", devNameEncoded)
+            conn.setRequestProperty("X-Airhand-Platform", "android")
             bearer?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
             if (payload != null) {
                 conn.doOutput = true
@@ -354,10 +381,13 @@ class AccountManager(
         password: String? = null,
         captchaToken: String,
     ): Result<AccountState> = runCatching {
+        val devName = runCatching { deviceNameProvider().trim().ifBlank { "Android" }.take(64) }.getOrDefault("Android")
         val req = JSONObject()
             .put("phone", phone.trim())
             .put("code", smsCode.trim())
             .put("captcha_token", captchaToken.trim())
+            .put("device_name", devName)
+            .put("platform", "android")
         if (!password.isNullOrEmpty()) req.put("password", password)
         val (code, res) = requestJson("POST", "/v1/auth/sms/verify", body = req)
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
@@ -365,10 +395,13 @@ class AccountManager(
     }
 
     fun loginPassword(phone: String, password: String, captchaToken: String): Result<AccountState> = runCatching {
+        val devName = runCatching { deviceNameProvider().trim().ifBlank { "Android" }.take(64) }.getOrDefault("Android")
         val req = JSONObject()
             .put("phone", phone.trim())
             .put("password", password)
             .put("captcha_token", captchaToken.trim())
+            .put("device_name", devName)
+            .put("platform", "android")
         val (code, res) = requestJson("POST", "/v1/auth/password/login", body = req)
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
         parseAndStoreSession(res)
@@ -380,11 +413,14 @@ class AccountManager(
         password: String,
         captchaToken: String,
     ): Result<AccountState> = runCatching {
+        val devName = runCatching { deviceNameProvider().trim().ifBlank { "Android" }.take(64) }.getOrDefault("Android")
         val req = JSONObject()
             .put("phone", phone.trim())
             .put("code", smsCode.trim())
             .put("password", password)
             .put("captcha_token", captchaToken.trim())
+            .put("device_name", devName)
+            .put("platform", "android")
         val (code, res) = requestJson("POST", "/v1/auth/password/reset", body = req)
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
         parseAndStoreSession(res)
@@ -500,6 +536,81 @@ class AccountManager(
         res.optString("device_name", "Windows PC") to res.optString("platform", "windows")
     }
 
+    private fun parseSessionList(res: JSONObject): List<LoggedInSession> {
+        val arr = res.optJSONArray("sessions") ?: return emptyList()
+        val out = ArrayList<LoggedInSession>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id", "").trim()
+            if (id.isEmpty()) continue
+            out.add(
+                LoggedInSession(
+                    id = id,
+                    deviceName = o.optString("device_name", "AirHand").ifBlank { "AirHand" },
+                    platform = o.optString("platform", "unknown").ifBlank { "unknown" },
+                    ip = o.optString("ip", ""),
+                    createdAt = o.optLong("created_at", 0L),
+                    lastSeenAt = o.optLong("last_seen_at", 0L),
+                    expiresAt = o.optLong("expires_at", 0L),
+                    isCurrent = o.optBoolean("is_current", false),
+                ),
+            )
+        }
+        return out
+    }
+
+    /** 拉取当前账号在所有终端（Windows / Android 等）的已登录会话列表 */
+    fun listSessions(): Result<List<LoggedInSession>> = runCatching {
+        val sess = loadSession() ?: error("AUTH:unauthorized")
+        val (code, res) = requestJson("GET", "/v1/auth/sessions", bearer = sess.accessToken)
+        if (code == 401 || code == 403) {
+            val tag = mapApiError(code, res)
+            synchronized(lock) { clearSessionLocked(tag) }
+            onAuthRevoked()
+            error(tag)
+        }
+        if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
+        parseSessionList(res)
+    }
+
+    /** 将指定会话（其他已登录设备）强制踢下线 */
+    fun revokeSession(sessionId: String): Result<List<LoggedInSession>> = runCatching {
+        val sess = loadSession() ?: error("AUTH:unauthorized")
+        val (code, res) = requestJson(
+            "POST",
+            "/v1/auth/sessions/revoke",
+            bearer = sess.accessToken,
+            body = JSONObject().put("session_id", sessionId.trim()),
+        )
+        if (code == 401 || code == 403) {
+            val tag = mapApiError(code, res)
+            synchronized(lock) { clearSessionLocked(tag) }
+            onAuthRevoked()
+            error(tag)
+        }
+        if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
+        parseSessionList(res)
+    }
+
+    /** 将除当前设备外的全部其他已登录设备强制踢下线 */
+    fun revokeOtherSessions(): Result<List<LoggedInSession>> = runCatching {
+        val sess = loadSession() ?: error("AUTH:unauthorized")
+        val (code, res) = requestJson(
+            "POST",
+            "/v1/auth/sessions/revoke",
+            bearer = sess.accessToken,
+            body = JSONObject().put("all_others", true),
+        )
+        if (code == 401 || code == 403) {
+            val tag = mapApiError(code, res)
+            synchronized(lock) { clearSessionLocked(tag) }
+            onAuthRevoked()
+            error(tag)
+        }
+        if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
+        parseSessionList(res)
+    }
+
     /** 启动或切回前台时在线校验白名单与令牌 */
     fun verifySession(): AccountState {
         if (!enabled) return AccountState(enabled = false, loggedIn = true)
@@ -584,6 +695,7 @@ class AccountManager(
             return when (code) {
                 "not_allowed" -> "AUTH:not_allowed"
                 "user_disabled" -> "AUTH:user_disabled"
+                "session_revoked" -> "AUTH:session_revoked"
                 "unauthorized" -> "AUTH:unauthorized"
                 "invalid_phone" -> "AUTH:invalid_phone"
                 "invalid_credentials" -> "AUTH:invalid_credentials"
@@ -620,6 +732,7 @@ class AccountManager(
             return when (tag) {
                 "not_allowed" -> ctx.getString(R.string.auth_err_not_allowed)
                 "user_disabled" -> ctx.getString(R.string.auth_err_user_disabled)
+                "session_revoked" -> ctx.getString(R.string.auth_err_session_revoked)
                 "unauthorized" -> ctx.getString(R.string.auth_err_unauthorized)
                 "invalid_phone" -> ctx.getString(R.string.auth_err_invalid_phone)
                 "invalid_credentials" -> ctx.getString(R.string.auth_err_invalid_credentials)

@@ -296,8 +296,9 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Hotfix — Eliminate Windows Theme Sync IPC Feedback Loop**: Fixes a critical IPC echo loop introduced in `v0.8.4` (`initThemeSync` → `set_theme_mode` → `theme-changed` → `store.setThemeMode` → `set_theme_mode`) that flooded WebView2 with thousands of IPC requests per second and locked window dragging/closing; adds 4-layer deduplication across Rust (`set_theme_mode` state dedup + exclude sender window) and TypeScript (`broadcast=false` on external sync, `theme.ts` no-op guard, `store.ts` change check).
-          - **Includes all `v0.8.4` fixes**: ScanDrop P2P IPC loop fix, main/floating window theme sync & light-mode toolbar contrast, LAN same-subnet routing & system-route fallback, Android Wi-Fi physical network priority, Android host LAN/Tailscale discovery with cross-platform self-exclusion, and translucent Android floating HUD in light & dark modes.
+          - **Cross-Platform Signed-In Devices & Remote Kick-Offline**: Both Windows and Android now display all devices signed into your account (with platform badge, IP, and last active time) and allow kicking any other device or all other devices offline immediately; kicked devices are automatically signed out and stopped.
+          - **Automatic Cross-Route Device Deduplication (Relay / LAN / Tailscale)**: Connecting to the same host via 6-digit pairing code, LAN direct, or Tailscale direct now automatically merges by cryptographic hostKey across saved devices and active tabs on both Windows and Android, preserving your 6-digit code, alias, resume token, and preferences without creating duplicates.
+          - **Windows Home Screen UI Polish**: Places Host Pairing QR and Copy side-by-side on the same horizontal row, upgrades direct addresses to sleek LAN / Tailscale / IPv6 copy pills, replaces heavy recessed gray direct/pairing inputs with crisp theme-aware inputs, refines scanned host cards, and adds a 1-click Signed-In Devices entry.
 
           ### Downloads
           | Platform | File |

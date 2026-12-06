@@ -156,6 +156,46 @@ pub struct QrPollResult {
     pub account: Option<AccountState>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoggedInSession {
+    pub id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub ip: String,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    pub expires_at: i64,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListResult {
+    pub current_session_id: Option<String>,
+    pub sessions: Vec<LoggedInSession>,
+}
+
+fn current_platform_str() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+fn current_device_name() -> String {
+    let name = crate::sysinfo::host_identity().0;
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        current_platform_str().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn session_path() -> Option<PathBuf> {
     let dir = dirs::config_dir()?;
     Some(dir.join("airhand").join("account.json"))
@@ -280,10 +320,15 @@ pub(crate) fn request_json(
     let url = format!("{base}{path}");
     let payload = body.map(|v| serde_json::to_string(v)).transpose()?;
 
+    let dev_name_hdr = url_encode_component(&current_device_name());
+    let platform_hdr = current_platform_str();
     let send_once = |agent: &ureq::Agent| -> Result<(u16, String)> {
         let mut resp = match method {
             "GET" => {
-                let mut r = agent.get(&url);
+                let mut r = agent
+                    .get(&url)
+                    .header("X-Airhand-Device", &dev_name_hdr)
+                    .header("X-Airhand-Platform", platform_hdr);
                 if let Some(tok) = bearer {
                     r = r.header("Authorization", &format!("Bearer {tok}"));
                 }
@@ -292,7 +337,9 @@ pub(crate) fn request_json(
             "POST" => {
                 let mut r = agent
                     .post(&url)
-                    .header("Content-Type", "application/json; charset=utf-8");
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .header("X-Airhand-Device", &dev_name_hdr)
+                    .header("X-Airhand-Platform", platform_hdr);
                 if let Some(tok) = bearer {
                     r = r.header("Authorization", &format!("Bearer {tok}"));
                 }
@@ -324,6 +371,7 @@ pub fn map_api_error(status: u16, val: &Value) -> String {
     match code {
         "not_allowed" => "AUTH:not_allowed".to_string(),
         "user_disabled" => "AUTH:user_disabled".to_string(),
+        "session_revoked" => "AUTH:session_revoked".to_string(),
         "unauthorized" => "AUTH:unauthorized".to_string(),
         "invalid_phone" => "AUTH:invalid_phone".to_string(),
         "invalid_credentials" => "AUTH:invalid_credentials".to_string(),
@@ -482,6 +530,8 @@ pub fn verify_sms(
         "phone": phone.trim(),
         "code": code.trim(),
         "captcha_token": captcha_token.trim(),
+        "device_name": current_device_name(),
+        "platform": current_platform_str(),
     });
     if let Some(pw) = password.filter(|s| !s.is_empty()) {
         body["password"] = Value::String(pw.to_string());
@@ -498,6 +548,8 @@ pub fn login_password(phone: &str, password: &str, captcha_token: &str) -> Resul
         "phone": phone.trim(),
         "password": password,
         "captcha_token": captcha_token.trim(),
+        "device_name": current_device_name(),
+        "platform": current_platform_str(),
     });
     let (status, val) = request_json("POST", "/v1/auth/password/login", None, Some(&body))?;
     if status != 200 || val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
@@ -517,6 +569,8 @@ pub fn reset_password(
         "code": code.trim(),
         "password": password,
         "captcha_token": captcha_token.trim(),
+        "device_name": current_device_name(),
+        "platform": current_platform_str(),
     });
     let (status, val) = request_json("POST", "/v1/auth/password/reset", None, Some(&body))?;
     if status != 200 || val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
@@ -669,7 +723,108 @@ pub fn verify_session() -> AccountState {
     }
 }
 
+fn parse_session_list(val: &Value) -> SessionListResult {
+    let current_session_id = val
+        .get("current_session_id")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let sessions = val
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?.to_string();
+                    Some(LoggedInSession {
+                        id,
+                        device_name: item
+                            .get("device_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("AirHand")
+                            .to_string(),
+                        platform: item
+                            .get("platform")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown")
+                            .to_string(),
+                        ip: item
+                            .get("ip")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        created_at: item.get("created_at").and_then(|v| v.as_i64()).unwrap_or(0),
+                        last_seen_at: item.get("last_seen_at").and_then(|v| v.as_i64()).unwrap_or(0),
+                        expires_at: item.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0),
+                        is_current: item
+                            .get("is_current")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    SessionListResult {
+        current_session_id,
+        sessions,
+    }
+}
+
+pub fn list_sessions() -> Result<SessionListResult> {
+    let session = load_session().ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+    let (status, val) = request_json("GET", "/v1/auth/sessions", Some(&session.access_token), None)?;
+    if status == 401 || status == 403 {
+        clear_session();
+        bail!("{}", map_api_error(status, &val));
+    }
+    if status != 200 || val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        bail!("{}", map_api_error(status, &val));
+    }
+    Ok(parse_session_list(&val))
+}
+
+pub fn revoke_session(session_id: &str) -> Result<SessionListResult> {
+    let session = load_session().ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+    let body = json!({ "session_id": session_id.trim() });
+    let (status, val) = request_json(
+        "POST",
+        "/v1/auth/sessions/revoke",
+        Some(&session.access_token),
+        Some(&body),
+    )?;
+    if status == 401 || status == 403 {
+        clear_session();
+        bail!("{}", map_api_error(status, &val));
+    }
+    if status != 200 || val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        bail!("{}", map_api_error(status, &val));
+    }
+    Ok(parse_session_list(&val))
+}
+
+pub fn revoke_other_sessions() -> Result<SessionListResult> {
+    let session = load_session().ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+    let body = json!({ "all_others": true });
+    let (status, val) = request_json(
+        "POST",
+        "/v1/auth/sessions/revoke",
+        Some(&session.access_token),
+        Some(&body),
+    )?;
+    if status == 401 || status == 403 {
+        clear_session();
+        bail!("{}", map_api_error(status, &val));
+    }
+    if status != 200 || val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        bail!("{}", map_api_error(status, &val));
+    }
+    Ok(parse_session_list(&val))
+}
+
 pub fn logout() -> AccountState {
+    if let Some(session) = load_session() {
+        let _ = request_json("POST", "/v1/auth/logout", Some(&session.access_token), Some(&json!({})));
+    }
     clear_session();
     AccountState::logged_out(None)
 }

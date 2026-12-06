@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import {
   api,
   toProblem,
+  type LoggedInSession,
   type RemoteProfileSummary,
   type WebDavConfig,
 } from "../lib/api";
@@ -12,7 +13,7 @@ import { problemText } from "../lib/messages";
 import { exportFrontendPrefs, store, useStore } from "../lib/store";
 import { formatAuthError, validatePasswordLocal } from "./AuthGate";
 import { CaptchaModal } from "./CaptchaModal";
-import { IconCheck, IconCloud, IconRefresh, IconShield, IconWarn } from "./Icons";
+import { IconCheck, IconCloud, IconMonitor, IconRefresh, IconShield, IconWarn } from "./Icons";
 
 const DEFAULT_ACCOUNT_SYNC: WebDavConfig = {
   url: "",
@@ -71,10 +72,81 @@ export function AccountSettingsTab() {
   const [pwBusy, setPwBusy] = useState(false);
   const [pwNotice, setPwNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [sessions, setSessions] = useState<LoggedInSession[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [kickingId, setKickingId] = useState<string | null>(null);
+  const [sessionsNotice, setSessionsNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [captchaReq, setCaptchaReq] = useState<{
     purpose: "sms" | "reset";
     onToken: (token: string) => Promise<void>;
   } | null>(null);
+
+  const loadSessions = async () => {
+    if (!authApi || !account?.loggedIn) return;
+    setSessionsLoading(true);
+    try {
+      const res = await authApi.sessions();
+      setSessions(res.sessions ?? []);
+    } catch (e) {
+      setSessionsNotice({ ok: false, text: formatAuthError(e, t) });
+    } finally {
+      setSessionsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!authApi || !account?.loggedIn) return;
+    void loadSessions();
+  }, [authApi, account?.loggedIn]);
+
+  const handleKickSession = async (sessionId: string) => {
+    if (!authApi || kickingId) return;
+    setKickingId(sessionId);
+    setSessionsNotice(null);
+    try {
+      const res = await authApi.revokeSession(sessionId);
+      setSessions(res.sessions ?? []);
+      setSessionsNotice({ ok: true, text: t("account.sessions.kicked") });
+    } catch (e) {
+      setSessionsNotice({ ok: false, text: formatAuthError(e, t) });
+    } finally {
+      setKickingId(null);
+    }
+  };
+
+  const handleKickOthers = async () => {
+    if (!authApi || kickingId) return;
+    const otherCount = sessions.filter((s) => !s.isCurrent).length;
+    if (otherCount <= 0) return;
+    setKickingId("__all__");
+    setSessionsNotice(null);
+    try {
+      const res = await authApi.revokeOtherSessions();
+      setSessions(res.sessions ?? []);
+      setSessionsNotice({ ok: true, text: t("account.sessions.kickedOthers", { count: otherCount }) });
+    } catch (e) {
+      setSessionsNotice({ ok: false, text: formatAuthError(e, t) });
+    } finally {
+      setKickingId(null);
+    }
+  };
+
+  const platformBadge = (p: string) => {
+    switch (p.toLowerCase()) {
+      case "windows":
+        return "Windows";
+      case "android":
+        return "Android";
+      case "macos":
+        return "macOS";
+      case "ios":
+        return "iOS";
+      case "linux":
+        return "Linux";
+      default:
+        return p || "Device";
+    }
+  };
 
   useEffect(() => {
     if (!syncApi) return;
@@ -429,6 +501,95 @@ export function AccountSettingsTab() {
           )}
         </div>
       </section>
+
+      {/* 分组 1.5：已登录设备管理（支持跨端查看并踢其他设备下线） */}
+      {authApi && account?.loggedIn && (
+        <section className="st-section">
+          <div className="st-section-head">
+            <div className="st-section-title">
+              {t("account.sessions.title")}
+              {sessions.length > 0 ? ` · ${sessions.length}` : ""}
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              {sessions.some((s) => !s.isCurrent) && (
+                <button
+                  type="button"
+                  className="chip-btn danger"
+                  disabled={!!kickingId}
+                  onClick={() => void handleKickOthers()}
+                >
+                  {t("account.sessions.kickAllOthers")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="chip-btn"
+                disabled={sessionsLoading}
+                onClick={() => void loadSessions()}
+              >
+                <IconRefresh size={12} />
+                <span>{t("account.sessions.refresh")}</span>
+              </button>
+            </div>
+          </div>
+          <div className="st-card account-sessions-card">
+            <div className="st-row">
+              <div className="st-row-desc">{t("account.sessions.desc")}</div>
+            </div>
+            {sessions.length === 0 ? (
+              <div className="st-row">
+                <span className="muted small">
+                  {sessionsLoading ? t("common.connecting") : t("account.sessions.empty")}
+                </span>
+              </div>
+            ) : (
+              sessions.map((s) => (
+                <div key={s.id} className="st-row account-session-row">
+                  <div className="account-session-left">
+                    <span className={`account-session-icon ${s.isCurrent ? "current" : ""}`}>
+                      <IconMonitor size={15} />
+                    </span>
+                    <div className="st-row-text">
+                      <div className="account-session-name-line">
+                        <span className="st-row-title">{s.deviceName}</span>
+                        <span className="account-platform-tag">{platformBadge(s.platform)}</span>
+                        {s.isCurrent && (
+                          <span className="account-badge">
+                            <IconCheck size={10} />
+                            <span>{t("account.sessions.current")}</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="st-row-desc">
+                        {s.ip ? `${s.ip} · ` : ""}
+                        {t("account.sessions.lastActive", { time: formatSyncTime(s.lastSeenAt * 1000) })}
+                      </div>
+                    </div>
+                  </div>
+                  {!s.isCurrent && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger-soft"
+                      disabled={kickingId === s.id || kickingId === "__all__"}
+                      onClick={() => void handleKickSession(s.id)}
+                    >
+                      {kickingId === s.id ? t("common.connecting") : t("account.sessions.kick")}
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+            {sessionsNotice && (
+              <div className="st-row">
+                <div className={`auth-alert ${sessionsNotice.ok ? "ok" : "err"}`} style={{ width: "100%" }}>
+                  {sessionsNotice.ok ? <IconCheck size={14} /> : <IconWarn size={14} />}
+                  <span>{sessionsNotice.text}</span>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* 分组 2：账号单份云同步（全设备共享复用） */}
       {syncApi && (

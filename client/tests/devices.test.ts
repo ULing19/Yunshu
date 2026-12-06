@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { SavedDevice } from "../src/lib/api.ts";
 import {
   MAX_DEVICES,
+  dedupDevices,
   deviceTitle,
   forgetDevice,
   matchDevice,
@@ -112,4 +113,30 @@ test("多久以前", () => {
   assert.equal(relativeTime(now - 26 * 3600_000, now, "en"), "yesterday");
   assert.equal(relativeTime(now - 3 * 86400_000, now, "zh-CN"), "3天前");
   assert.equal(relativeTime(0, now, "en"), "");
+});
+
+test("配对中转、局域网、Tailscale 连接到同一 hostKey 设备自动去重合并并保留 6 位控制码", () => {
+  const key = "ab".repeat(32);
+  let list: SavedDevice[] = [];
+  list = remember(list, { ...seen("632971", "LEOVO"), hostKey: key }, 1000);
+  list = renameDevice(list, "632971", "我的台式机");
+  // 通过局域网直连同一台主机：不产生重复条目，保留 6 位控制码与别名
+  list = remember(list, { ...seen("192.168.3.59:4434", "LEOVO"), resume: null, hostKey: key }, 2000);
+  // 通过 Tailscale 直连同一台主机：同样合并为唯一一条
+  list = remember(list, { ...seen("100.82.202.18:4434", "LEOVO"), resume: null, hostKey: key }, 3000);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].code, "632971");
+  assert.equal(list[0].alias, "我的台式机");
+  assert.deepEqual(list[0].resume, [1, 2, 3]);
+  assert.equal(list[0].lastUsed, 3000);
+
+  // 反向顺序：先直连再 6 位码配对，也能自动合并升级
+  const merged = dedupDevices([
+    { ...seen("192.168.3.59:4434", "LEOVO"), alias: null, lastUsed: 1000, hostKey: key },
+    { ...seen("100.82.202.18:4434", "LEOVO"), alias: null, lastUsed: 2000, hostKey: key },
+    { ...seen("632971", "LEOVO"), alias: null, lastUsed: 1500, hostKey: key },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].code, "632971");
+  assert.equal(merged[0].lastUsed, 2000);
 });

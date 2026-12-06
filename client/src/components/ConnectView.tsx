@@ -357,7 +357,9 @@ export function ConnectView() {
             </span>
             <div>
               <h2 className="uu-panel-title">{t("connect.title")}</h2>
-              <p className="uu-panel-sub">{t("connect.shortHint")}</p>
+              <p className="uu-panel-sub">
+                {t(connectMode === "direct" ? "connect.directShortHint" : "connect.shortHint")}
+              </p>
             </div>
           </div>
           {!app?.addressesLocked && !app?.authRequired && (
@@ -479,8 +481,7 @@ export function ConnectView() {
                 </button>
               </div>
               <input
-                className={`pairing-input ${error ? "invalid" : ""}`}
-                style={{ letterSpacing: "normal", textAlign: "left" }}
+                className={`uu-direct-input ${error ? "invalid" : ""}`}
                 value={directAddr}
                 autoComplete="off"
                 placeholder={t("connect.directPlaceholder")}
@@ -496,7 +497,7 @@ export function ConnectView() {
               />
               <div className="preset-desc muted small">{t("connect.directHint")}</div>
               {lanHosts.length > 0 && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                <div className="uu-scan-list">
                   {lanHosts.map((h) => {
                     const primary = h.addrs[0];
                     const target = primary ? formatDirectEndpoint(primary, h.directPort) : "";
@@ -516,8 +517,7 @@ export function ConnectView() {
                       <button
                         key={h.hostKey}
                         type="button"
-                        className="chip-btn"
-                        style={{ justifyContent: "space-between", width: "100%", padding: "8px 10px" }}
+                        className="uu-scan-host"
                         disabled={busy || !target}
                         onClick={() => {
                           if (!target) return;
@@ -525,10 +525,11 @@ export function ConnectView() {
                           connectDirectHost(target, h.hostKey);
                         }}
                       >
-                        <span style={{ fontWeight: 600 }}>{h.hostName}</span>
-                        <span className="muted small">
-                          {target} · {kindLabel}
+                        <span className="uu-scan-host-main">
+                          <span className="uu-scan-host-name">{h.hostName}</span>
+                          <code className="uu-scan-host-addr">{target}</code>
                         </span>
+                        <span className={`uu-addr-tag ${effectiveKind}`}>{kindLabel}</span>
                       </button>
                     );
                   })}
@@ -685,10 +686,25 @@ export function ConnectView() {
   );
 }
 
+function classifyDirectAddrTag(addr: string): { kind: "lan" | "tailscale" | "v6"; label: string } {
+  const lower = addr.toLowerCase();
+  if (lower.includes("fd7a:115c:a1e0:")) return { kind: "tailscale", label: "Tailscale v6" };
+  if (addr.startsWith("[")) return { kind: "v6", label: "IPv6" };
+  const host = addr.split(":")[0];
+  const parts = host.split(".");
+  if (parts.length === 4) {
+    const a = Number(parts[0]);
+    const b = Number(parts[1]);
+    if (a === 100 && b >= 64 && b <= 127) return { kind: "tailscale", label: "Tailscale" };
+  }
+  return { kind: "lan", label: "LAN" };
+}
+
 /** 左面板：允许控制本机（设置中心同款卡片行结构，与右侧远程连接卡片等高铺满） */
 function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
   const t = useT();
   const app = useStore((s) => s.app);
+  const account = useStore((s) => s.account);
   const tray = useStore((s) => s.tray);
   const [revealPairing, setRevealPairing] = useState(false);
   const lockSwitchId = useId();
@@ -747,33 +763,35 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
       ) : (
         <div className="uu-panel-body">
           <div className="uu-code-block">
-            <div className="uu-code-block-top">
-              <span className="uu-code-label">{t("hostCard.code")}</span>
-              {tray.hostCode !== null && (
-                <button type="button" className="chip-btn" onClick={onShowQr} title={t("qr.hostTitle")}>
-                  <IconQr size={13} />
-                  <span>{t("qr.shareHostBtn")}</span>
-                </button>
-              )}
-            </div>
+            <span className="uu-code-label">{t("hostCard.code")}</span>
             <div className="uu-code-main-row">
               <code className="uu-big-code">{tray.hostCode !== null ? formatCode6(tray.hostCode) : "— — —"}</code>
-              {tray.hostCode !== null && <CopyButton text={String(tray.hostCode).padStart(6, "0")} />}
+              {tray.hostCode !== null && (
+                <div className="uu-code-actions">
+                  <button type="button" className="chip-btn accent" onClick={onShowQr} title={t("qr.hostTitle")}>
+                    <IconQr size={13} />
+                    <span>{t("qr.shareHostBtn")}</span>
+                  </button>
+                  <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
+                </div>
+              )}
             </div>
           </div>
 
           {((tray.directAddrs?.length ?? 0) > 0 || (app?.directAddrs?.length ?? 0) > 0) && (
-            <div className="uu-pairing-box">
-              <div className="uu-pairing-meta" style={{ gap: 6, flexWrap: "wrap" }}>
-                <span className="uu-code-label">{t("hostCard.directAddrs")}</span>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {(tray.directAddrs && tray.directAddrs.length > 0 ? tray.directAddrs : (app?.directAddrs ?? [])).map((addr) => (
-                    <span key={addr} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <code className="uu-sub-code">{addr}</code>
+            <div className="uu-direct-box">
+              <span className="uu-code-label">{t("hostCard.directAddrs")}</span>
+              <div className="uu-addr-list">
+                {(tray.directAddrs && tray.directAddrs.length > 0 ? tray.directAddrs : (app?.directAddrs ?? [])).map((addr) => {
+                  const tag = classifyDirectAddrTag(addr);
+                  return (
+                    <div key={addr} className="uu-addr-pill">
+                      <span className={`uu-addr-tag ${tag.kind}`}>{tag.label}</span>
+                      <code className="uu-addr-text">{addr}</code>
                       <CopyButton text={addr} compact />
-                    </span>
-                  ))}
-                </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -902,11 +920,19 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
         <span className="muted small">
           {app?.addressesLocked ? statusText : `${t("server.title")} · ${app?.server || "—"}`}
         </span>
-        <button type="button" className="text-btn uu-inline-link" onClick={() => store.openSettings("host")}>
-          <IconShield size={13} />
-          <span>{t("hostCard.manage")}</span>
-          <IconArrowRight size={12} />
-        </button>
+        <div className="uu-foot-links">
+          {account?.enabled && account?.loggedIn && (
+            <button type="button" className="text-btn uu-inline-link" onClick={() => store.openSettings("sync")}>
+              <IconMonitor size={13} />
+              <span>{t("account.sessions.manageLink")}</span>
+            </button>
+          )}
+          <button type="button" className="text-btn uu-inline-link" onClick={() => store.openSettings("host")}>
+            <IconShield size={13} />
+            <span>{t("hostCard.manage")}</span>
+            <IconArrowRight size={12} />
+          </button>
+        </div>
       </div>
     </section>
   );

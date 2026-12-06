@@ -97,7 +97,7 @@ fn clip(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
 }
 
-/// 整理控制台发来的列表：去掉无效的、重复的，按最后连接时间排序，最多 [`MAX`] 台
+/// 整理控制台发来的列表：去掉无效的、重复的（按 code 与 host_key 去重合并），按最后连接时间排序，最多 [`MAX`] 台
 pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
     list.retain(|d| valid_code(&d.code));
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
@@ -106,18 +106,51 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
             .server
             .as_deref()
             .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
-    }
-    let mut seen = std::collections::HashSet::new();
-    list.retain(|d| seen.insert((d.server.clone(), d.code.clone())));
-    list.truncate(MAX);
-    for d in &mut list {
         d.name = clip(&d.name);
         d.os = clip(&d.os);
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
         d.host_key = d.host_key.as_deref().and_then(host_key);
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
     }
-    list
+    let mut out: Vec<Device> = Vec::with_capacity(list.len().min(MAX));
+    for d in list {
+        let dup_idx = out.iter().position(|prev| {
+            (prev.server == d.server && prev.code == d.code)
+                || (prev.server == d.server
+                    && prev.host_key.is_some()
+                    && prev.host_key == d.host_key)
+        });
+        if let Some(idx) = dup_idx {
+            let prev = &mut out[idx];
+            if prev.alias.is_none() {
+                prev.alias = d.alias;
+            }
+            if prev.name.is_empty() {
+                prev.name = d.name;
+            }
+            if prev.os.is_empty() {
+                prev.os = d.os;
+            }
+            if prev.resume.is_none() {
+                prev.resume = d.resume;
+            }
+            if prev.quality.is_none() {
+                prev.quality = d.quality;
+            }
+            if prev.mouse.is_none() {
+                prev.mouse = d.mouse;
+            }
+            if prev.host_key.is_none() {
+                prev.host_key = d.host_key;
+            }
+        } else {
+            out.push(d);
+            if out.len() >= MAX {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// 64 位十六进制的公钥（小写）；不像样的不要
@@ -481,15 +514,28 @@ name = "no code"
     #[test]
     fn normalize_dedups_sorts_and_caps() {
         let mut list: Vec<Device> = (0..60)
-            .map(|i| device(&format!("{}", 100_000 + i), i))
+            .map(|i| Device {
+                host_key: Some(format!("{:064x}", 100_000 + i)),
+                ..device(&format!("{}", 100_000 + i), i)
+            })
             .collect();
-        list.push(device("100059", 1_000));
+        list.push(Device {
+            host_key: Some(format!("{:064x}", 100_059)),
+            ..device("100059", 1_000)
+        });
+        // 相同 host_key 不同控制码的同一主机也会自动去重合并
+        list.push(Device {
+            host_key: Some(format!("{:064x}", 100_059)),
+            alias: Some("工作站".into()),
+            ..device("299999", 500)
+        });
         list.push(device("012345", 5));
         list.push(device("12345", 5));
         let out = normalize(list);
         assert_eq!(out.len(), MAX);
         assert_eq!(out[0].code, "100059");
         assert_eq!(out[0].last_used, 1_000);
+        assert_eq!(out[0].alias.as_deref(), Some("工作站"));
         assert!(out.iter().all(|d| valid_code(&d.code)));
     }
 

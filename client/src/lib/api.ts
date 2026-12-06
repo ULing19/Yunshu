@@ -641,6 +641,22 @@ export interface CaptchaVerifyResult {
   expiresIn: number;
 }
 
+export interface LoggedInSession {
+  id: string;
+  deviceName: string;
+  platform: string;
+  ip: string;
+  createdAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  isCurrent: boolean;
+}
+
+export interface SessionListResult {
+  currentSessionId?: string | null;
+  sessions: LoggedInSession[];
+}
+
 export interface AccountApi {
   state(): Promise<AccountState>;
   verify(): Promise<AccountState>;
@@ -659,6 +675,9 @@ export interface AccountApi {
   setPassword(password: string, currentPassword?: string | null): Promise<AccountState>;
   qrCreate(deviceName?: string | null): Promise<QrCreateResult>;
   qrPoll(qrId: string, pollSecret: string): Promise<QrPollResult>;
+  sessions(): Promise<SessionListResult>;
+  revokeSession(sessionId: string): Promise<SessionListResult>;
+  revokeOtherSessions(): Promise<SessionListResult>;
   logout(): Promise<AccountState>;
 }
 

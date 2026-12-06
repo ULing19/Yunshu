@@ -18,15 +18,29 @@ let pending: RemoteSession | null = null;
  */
 export interface OpenOptions {
   pairing?: string | null;
+  hostKey?: string | null;
+}
+
+function sameOpenSession(
+  s: RemoteSession,
+  target: { code?: string; directAddr?: string; hostKey?: string | null },
+): boolean {
+  if (target.code && (s.code === target.code || s.directAddr === target.code)) return true;
+  if (target.directAddr && (s.directAddr === target.directAddr || s.code === target.directAddr)) return true;
+  const k = target.hostKey?.trim().toLowerCase();
+  if (k && s.hostKey?.trim().toLowerCase() === k) return true;
+  return false;
 }
 
 /**
  * 连接控制码为 `code` 的电脑，在新建连接标签里显示进度和错误，连上后这个标签变成会话标签。
- * 已经有这台电脑的标签：切过去（断开了就重新连接）。
+ * 已经有这台电脑的标签（含局域网/Tailscale 同 hostKey 会话）：切过去（断开了就重新连接）。
  */
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
   const st = store.get();
-  const dup = st.sessions.find((s) => s.code === code);
+  const saved = st.devices.find((d) => d.code === code || (opts.hostKey && devices.isSameDevice(d, { code, hostKey: opts.hostKey })));
+  const targetKey = opts.hostKey ?? saved?.hostKey ?? null;
+  const dup = st.sessions.find((s) => sameOpenSession(s, { code, hostKey: targetKey }));
   if (dup) {
     if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
@@ -41,7 +55,6 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   store.patchDraft({ digits: code.split(""), busy: true, error: null });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
-  const saved = st.devices.find((d) => d.code === code);
   const s = new RemoteSession(code, settings, saved, opts.pairing);
   pending = s;
   try {
@@ -65,7 +78,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
 }
 
-/** 通过局域网 IP / Tailscale / MagicDNS 直接发起零中转远程会话 */
+/** 通过局域网 IP / Tailscale / MagicDNS 直接发起零中转远程会话（与已连同 hostKey 设备自动去重） */
 export async function openDirectSession(
   addr: string,
   settings: QualitySettings,
@@ -74,7 +87,9 @@ export async function openDirectSession(
   const cleanAddr = addr.trim();
   if (!cleanAddr) return;
   const st = store.get();
-  const dup = st.sessions.find((s) => s.directAddr === cleanAddr || s.code === cleanAddr);
+  const saved = st.devices.find((d) => devices.isSameDevice(d, { code: cleanAddr, hostKey: opts.hostKey }));
+  const targetKey = opts.hostKey ?? saved?.hostKey ?? null;
+  const dup = st.sessions.find((s) => sameOpenSession(s, { code: cleanAddr, directAddr: cleanAddr, hostKey: targetKey }));
   if (dup) {
     if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
@@ -87,7 +102,6 @@ export async function openDirectSession(
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
   store.patchDraft({ busy: true, error: null });
-  const saved = st.devices.find((d) => d.code === cleanAddr);
   const s = new RemoteSession(cleanAddr, settings, saved, opts.pairing, cleanAddr);
   pending = s;
   try {
@@ -139,11 +153,11 @@ export async function loadDevices() {
     console.warn("can't load the saved devices", e);
     return null;
   });
-  // 读的时候控制台里可能已经记下了新连上的（很少见）：合在一起
+  // 读的时候控制台里可能已经记下了新连上的（很少见）：按 code / hostKey 自动去重合并
   const now = store.get().devices;
-  const merged = list ? devices.sortDevices([...now, ...list.filter((d) => !now.some((x) => x.code === d.code))]) : now;
+  const merged = list ? devices.dedupDevices([...now, ...list]) : devices.dedupDevices(now);
   store.setDevices(merged.slice(0, devices.MAX_DEVICES), list !== null);
-  if (list && now.length > 0) saveDevices();
+  if (list && (now.length > 0 || merged.length !== list.length)) saveDevices();
 }
 
 /** 保存：一次只存一份，存的时候取最新的列表（连续几次变化只存最后一次，也不会旧的盖掉新的） */
@@ -180,7 +194,7 @@ export async function applyWebDavSyncResult(res: SyncActionResult): Promise<void
   suppressAutoSync = true;
   try {
     if (res.appliedDevices) {
-      store.setDevices(res.appliedDevices, store.get().devicesSaved);
+      store.setDevices(devices.dedupDevices(res.appliedDevices), store.get().devicesSaved);
     }
     if (res.appliedShared || res.appliedDesktop) {
       applyFrontendPrefs(res.appliedShared, res.appliedDesktop);
@@ -281,12 +295,12 @@ export function rememberSession(s: RemoteSession) {
 
 /** 画质改了：下次用同样的画质连（只更新已经记下的） */
 function rememberQuality(s: RemoteSession) {
-  setDevices(devices.patchDevice(store.get().devices, s.code, { quality: s.settings }));
+  setDevices(devices.patchDevice(store.get().devices, s.code, { quality: s.settings }, s.hostKey));
 }
 
 /** 输入偏好按设备记住（只更新已经记下的） */
 function rememberInputSettings(s: RemoteSession) {
-  setDevices(devices.patchDevice(store.get().devices, s.code, { mouse: s.mouseMode, swapCtrlCommand: s.swapCtrlCommand }));
+  setDevices(devices.patchDevice(store.get().devices, s.code, { mouse: s.mouseMode, swapCtrlCommand: s.swapCtrlCommand }, s.hostKey));
 }
 
 export const renameDevice = (code: string, name: string) =>

@@ -1792,6 +1792,54 @@ async fn auth_qr_poll(
 }
 
 #[tauri::command]
+async fn auth_sessions(app: AppHandle) -> Result<account::SessionListResult, Problem> {
+    let res = tauri::async_runtime::spawn_blocking(account::list_sessions)
+        .await
+        .map_err(Problem::failed)?;
+    match res {
+        Ok(list) => Ok(list),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            check_sync_auth_revoke(&app, &msg);
+            Err(Problem::failed(msg))
+        }
+    }
+}
+
+#[tauri::command]
+async fn auth_revoke_session(
+    app: AppHandle,
+    session_id: String,
+) -> Result<account::SessionListResult, Problem> {
+    let res = tauri::async_runtime::spawn_blocking(move || account::revoke_session(&session_id))
+        .await
+        .map_err(Problem::failed)?;
+    match res {
+        Ok(list) => Ok(list),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            check_sync_auth_revoke(&app, &msg);
+            Err(Problem::failed(msg))
+        }
+    }
+}
+
+#[tauri::command]
+async fn auth_revoke_other_sessions(app: AppHandle) -> Result<account::SessionListResult, Problem> {
+    let res = tauri::async_runtime::spawn_blocking(account::revoke_other_sessions)
+        .await
+        .map_err(Problem::failed)?;
+    match res {
+        Ok(list) => Ok(list),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            check_sync_auth_revoke(&app, &msg);
+            Err(Problem::failed(msg))
+        }
+    }
+}
+
+#[tauri::command]
 async fn auth_logout(app: AppHandle) -> account::AccountState {
     let st = tauri::async_runtime::spawn_blocking(account::logout)
         .await
@@ -1805,6 +1853,7 @@ async fn auth_logout(app: AppHandle) -> account::AccountState {
 fn check_sync_auth_revoke(app: &AppHandle, err_msg: &str) {
     if err_msg.contains("AUTH:not_allowed")
         || err_msg.contains("AUTH:user_disabled")
+        || err_msg.contains("AUTH:session_revoked")
         || err_msg.contains("AUTH:unauthorized")
     {
         let st = account::AccountState::logged_out(Some(err_msg.to_string()));
@@ -2172,6 +2221,9 @@ pub fn run() {
             auth_set_password,
             auth_qr_create,
             auth_qr_poll,
+            auth_sessions,
+            auth_revoke_session,
+            auth_revoke_other_sessions,
             auth_logout,
             scandrop_set_compact,
             scandrop_open_window,
@@ -2233,18 +2285,28 @@ pub fn run() {
                 if config::auth_required() {
                     let verify_handle = handle.clone();
                     tauri::async_runtime::spawn(async move {
-                        let verified = tauri::async_runtime::spawn_blocking(account::verify_session)
-                            .await
-                            .unwrap_or_else(|_| account::AccountState::logged_out(None));
-                        if verified.enabled && !verified.logged_in {
-                            let vh = verify_handle.clone();
-                            let v_c = verified.clone();
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                deactivate_authenticated_services(&vh, &v_c);
-                            })
-                            .await;
-                        } else {
-                            let _ = verify_handle.emit_to(CONSOLE, "auth-changed", &verified);
+                        let mut first = true;
+                        loop {
+                            if !first {
+                                tokio::time::sleep(Duration::from_secs(60)).await;
+                            }
+                            first = false;
+                            if !account::is_authenticated_local() {
+                                continue;
+                            }
+                            let verified = tauri::async_runtime::spawn_blocking(account::verify_session)
+                                .await
+                                .unwrap_or_else(|_| account::AccountState::logged_out(None));
+                            if verified.enabled && !verified.logged_in {
+                                let vh = verify_handle.clone();
+                                let v_c = verified.clone();
+                                let _ = tauri::async_runtime::spawn_blocking(move || {
+                                    deactivate_authenticated_services(&vh, &v_c);
+                                })
+                                .await;
+                            } else {
+                                let _ = verify_handle.emit_to(CONSOLE, "auth-changed", &verified);
+                            }
                         }
                     });
                 }

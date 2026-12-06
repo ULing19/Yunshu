@@ -22,6 +22,7 @@ import type {
   SavedDevice,
   ScanDropControlApi,
   ServerEntry,
+  SessionListResult,
   ShareConfigApi,
   ShareImportResult,
   SmsSendResult,
@@ -104,6 +105,9 @@ const accountApi: AccountApi = {
     invoke<AccountState>("auth_set_password", { password, currentPassword: currentPassword ?? null }),
   qrCreate: (deviceName?: string | null) => invoke<QrCreateResult>("auth_qr_create", { deviceName: deviceName ?? null }),
   qrPoll: (qrId: string, pollSecret: string) => invoke<QrPollResult>("auth_qr_poll", { qrId, pollSecret }),
+  sessions: () => invoke<SessionListResult>("auth_sessions"),
+  revokeSession: (sessionId: string) => invoke<SessionListResult>("auth_revoke_session", { sessionId }),
+  revokeOtherSessions: () => invoke<SessionListResult>("auth_revoke_other_sessions"),
   logout: () => invoke<AccountState>("auth_logout"),
 };
 
