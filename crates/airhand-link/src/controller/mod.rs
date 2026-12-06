@@ -375,6 +375,8 @@ struct Live {
     nic: Option<String>,
     /// 检测到的全局代理 TUN 信息
     tun_proxy: Option<crate::nic::TunProxyInfo>,
+    /// 预先生成的直连自签名证书（连上服务器即备妥，避免发起会话时临时生成延迟）
+    direct_cert: Option<Arc<direct::tls::Cert>>,
 }
 
 struct SessionHandle {
@@ -511,6 +513,11 @@ impl ControllerService {
             .unwrap()
             .clone()
             .ok_or(Problem::NotConnected)?;
+        direct::spawn_prefetch(
+            live.punch.clone(),
+            live.endpoint.clone(),
+            live.conn.remote_address(),
+        );
         let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
         let (otx, orx) = oneshot::channel();
         {
@@ -588,6 +595,7 @@ impl ControllerService {
             answer: Box::new(move |offer| {
                 let _ = answer.send(ControllerMsg::Direct(offer));
             }),
+            cert: live.direct_cert.as_deref().map(direct::tls::Cert::clone_cert),
             on_diag: Some(Box::new(move |d| {
                 let _ = diag_ui.event(SessionEvent::DirectDiag {
                     round: d.round,
@@ -1006,6 +1014,12 @@ async fn run(inner: Arc<Inner>, report: Report) {
 
 async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let sig = net::connect_signal(&inner.cfg, Role::Controller, None).await?;
+    direct::spawn_prefetch(
+        sig.punch.clone(),
+        sig.endpoint.clone(),
+        sig.conn.remote_address(),
+    );
+    let direct_cert = direct::tls::Cert::generate().ok().map(Arc::new);
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
@@ -1020,6 +1034,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         file_limit: sig.file_limit,
         nic: sig.nic.clone(),
         tun_proxy: sig.tun_proxy.clone(),
+        direct_cert,
     });
     report(ServerState::Connected);
     info!("controller connected to the server");

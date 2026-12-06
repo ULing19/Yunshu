@@ -327,6 +327,7 @@
     <string name="session_stage_negotiating">Negotiating display &amp; codec…</string>
     <string name="session_stage_preparing_display">Preparing remote display…</string>
     <string name="session_waiting_video">Waiting for first frame…</string>
+    <string name="session_stage_optimizing">Optimizing connection &amp; stream…</string>
     <string name="session_reconnecting">Connection lost, reconnecting…</string>
     <string name="session_waiting_host">%1$s is offline</string>
     <string name="session_waiting_host_detail">It connects again automatically when the device is back online</string>

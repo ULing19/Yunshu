@@ -56,6 +56,8 @@ pub(crate) struct Session {
     pub offers: mpsc::Receiver<DirectOffer>,
     /// 回答被控端（`ControllerMsg::Direct`，排进命令队列）
     pub answer: Box<dyn Fn(DirectOffer) + Send + Sync>,
+    /// 可选：预先生成好的直连自签名证书（避免冷启动建连时同步生成开销）
+    pub cert: Option<Cert>,
     /// 可选：每轮 P2P 诊断快照回调（上报给前端界面用于排障）
     pub on_diag: Option<Box<dyn Fn(DirectDiag) + Send + Sync>>,
 }
@@ -95,14 +97,18 @@ pub(crate) async fn run(s: Session) {
         feed,
         mut offers,
         answer,
+        cert,
         on_diag,
     } = s;
-    let cert = match Cert::generate() {
-        Ok(c) => c,
-        Err(e) => {
-            warn!(session_id, "direct paths are unavailable: {e:#}");
-            return;
-        }
+    let cert = match cert {
+        Some(c) => c,
+        None => match Cert::generate() {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(session_id, "direct paths are unavailable: {e:#}");
+                return;
+            }
+        },
     };
     let mut next: Option<DirectOffer> = None;
     loop {

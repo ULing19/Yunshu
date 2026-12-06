@@ -564,8 +564,14 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
                 let rtt = now_us().saturating_sub(t) as f64 / 1000.0;
-                sel.sample(via, rtt, Instant::now());
-                None
+                let now = Instant::now();
+                sel.sample(via, rtt, now);
+                // 凑够直连第 3 个样本的瞬间立即判定切换，省去等待下一次 tick 的 50–250ms
+                if sel.media() == Via::Relay && sel.rtt(Via::Direct).is_some() {
+                    sel.decide(now)
+                } else {
+                    None
+                }
             }
             r = broken.changed() => {
                 if r.is_err() {

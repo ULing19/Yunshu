@@ -63,6 +63,7 @@ class VideoDecoder(
     private val onStats: (DecoderStats?) -> Unit = {},
     private val onHdrChanged: (Boolean) -> Unit = {},
     private val onFrameReady: (Boolean) -> Unit = {},
+    private val onDecodedFrame: () -> Unit = {},
 ) {
     private val thread = HandlerThread("airhand-decode", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
@@ -770,6 +771,7 @@ class VideoDecoder(
                         nextOutputSyncPresentNs = if (sync.enabled) sync.renderTimeNs(info.presentationTimeUs, now) else now
                         schedulePendingRelease()
                     }
+                    onDecodedFrame()
                 } else {
                     codec.releaseOutputBuffer(index, false)
                 }

@@ -373,6 +373,8 @@ pub enum SessionEvent {
         peer: Option<String>,
         detail: Option<String>,
     },
+    /// 媒体传输路径已切换（直连 / 中转）：首帧到达及路径切换时立即上报，不必等 1 秒的 Stats 周期
+    Path { direct: bool },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
 }
@@ -730,7 +732,7 @@ pub(super) async fn run(
                         "a video packet of stream {} came on stream {stream}",
                         h.stream
                     );
-                    {
+                    let path_event = {
                         let mut s = st.lock().unwrap();
                         s.last_msg = Instant::now();
                         s.frames[stream as usize] += 1;
@@ -744,9 +746,11 @@ pub(super) async fn run(
                                 s.pipeline.record(h.capture_us, timing, recv_complete_us, off);
                             }
                         }
+                        let mut path_event = None;
                         if s.total == 1 {
                             s.direct = direct;
                             s.direct_pending = None;
+                            path_event = Some(direct);
                         } else if direct == s.direct {
                             s.direct_pending = None;
                         } else {
@@ -757,11 +761,16 @@ pub(super) async fn run(
                             if count >= 2 {
                                 s.direct = direct;
                                 s.direct_pending = None;
+                                path_event = Some(direct);
                             } else {
                                 s.direct_pending = Some((direct, count));
                             }
                         }
                         on_direct.store(s.direct, Ordering::Relaxed);
+                        path_event
+                    };
+                    if let Some(direct) = path_event {
+                        let _ = out.event(SessionEvent::Path { direct });
                     }
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
                     out.packet(p).map_err(|_| ui_closed())?;

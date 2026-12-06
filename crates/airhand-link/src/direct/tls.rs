@@ -40,7 +40,11 @@ pub(crate) fn transport() -> TransportConfig {
     ack_freq.max_ack_delay(Some(Duration::from_millis(2)));
     ack_freq.reordering_threshold(VarInt::from_u32(1));
     t.ack_frequency_config(Some(ack_freq));
-    t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    // 默认 10*MTU (~12 KiB) 会让首帧 IDR 与切入直连后的前几帧被迫经历 4-6 个 RTT 慢启动；
+    // 提升至 128 KiB 配合应用层 FlowState Warm-Start (8 Mbps 起步) 既不撑爆路由又消除首帧 CWND 饥饿
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(128 * 1024);
+    t.congestion_controller_factory(Arc::new(bbr));
     t
 }
 

@@ -246,7 +246,10 @@ pub fn transport_config() -> TransportConfig {
     ack_freq.max_ack_delay(Some(Duration::from_millis(2)));
     ack_freq.reordering_threshold(VarInt::from_u32(1));
     t.ack_frequency_config(Some(ack_freq));
-    t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    // 中转路径提升初始窗口至 64 KiB（默认仅 12 KiB），减少首帧关键帧跨越多个 RTT 的冷启动停顿
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(64 * 1024);
+    t.congestion_controller_factory(Arc::new(bbr));
     t
 }
 

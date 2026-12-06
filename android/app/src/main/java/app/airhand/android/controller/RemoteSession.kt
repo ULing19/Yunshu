@@ -1,10 +1,13 @@
 package app.airhand.android.controller
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import android.view.WindowManager
 import app.airhand.android.AirhandApp
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Codec
@@ -45,6 +48,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -93,12 +97,13 @@ class RemoteSession(
         data object Closed : Phase
     }
 
-    /** 首帧前的分阶段连接状态（不透明遮罩层展示：连接中 → 协商参数 → 准备显示器 → 等待首帧） */
+    /** 首帧前的分阶段连接状态（不透明遮罩层展示：连接中 → 协商参数 → 准备显示器 → 等待首帧 → 优化直连与画面） */
     enum class ConnectStage {
         CONNECTING,
         NEGOTIATING,
         PREPARING_DISPLAY,
         WAITING_FIRST_FRAME,
+        OPTIMIZING_STREAM,
     }
 
     private val client = app.controller
@@ -128,6 +133,19 @@ class RemoteSession(
     val frameReady: StateFlow<Boolean> = _frameReady.asStateFlow()
     /** MonitorSession 使用的首帧就绪别名 */
     val frameRendered: StateFlow<Boolean> get() = frameReady
+
+    private val settleLock = Any()
+    @Volatile private var firstFrameDecoded = false
+    @Volatile private var initialSettled = false
+    @Volatile private var mediaOnDirect: Boolean? = null
+    @Volatile private var directConnectedAtMs = 0L
+    @Volatile private var directMediaSinceMs = 0L
+    @Volatile private var firstFrameAtMs = 0L
+    @Volatile private var helloAtMs = 0L
+    @Volatile private var displayChangedAtMs = 0L
+    @Volatile private var expectedCodec: Codec? = null
+    private val warmupFrames = AtomicInteger(0)
+    private var settleJob: Job? = null
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(if (monitorMode) false else app.settings.value.audio)
     val muteHostAudioOn = MutableStateFlow(app.settings.value.muteHostAudio)
@@ -258,6 +276,7 @@ class RemoteSession(
         onStats = { decoderStats.value = it },
         onHdrChanged = { hdrActive.value = it },
         onFrameReady = ::onFrameReady,
+        onDecodedFrame = ::onDecodedFrame,
     )
 
     /** 收到过本机解码器放不下的画面：按画面尺寸算出的短边上限（只对那种格式有效；对方换了屏幕 / 转了屏就作废） */
@@ -404,7 +423,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
-                    _frameReady.value = false
+                    resetWarmupState()
                     resetPrivacy()
                     resetUnlockState()
                     decoder.resetStream()
@@ -494,6 +513,7 @@ class RemoteSession(
     private fun onConnected(h: Long, ok: JSONObject) {
         handle = h
         sid = ok.getInt("sid")
+        resetWarmupState()
         // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
         cursorSlots.clear()
         // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）
@@ -517,7 +537,7 @@ class RemoteSession(
     private fun onHello() {
         app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
         connectedOnce = true
-        if (!_frameReady.value) {
+        if (!firstFrameDecoded) {
             _connectStage.value = if (privacyWanted || privacyState.value == PrivacyState.STARTING) {
                 ConnectStage.PREPARING_DISPLAY
             } else {
@@ -525,14 +545,144 @@ class RemoteSession(
             }
         }
         _phase.value = Phase.Live
-        if (frameReady.value) scheduleAudio()
+        if (firstFrameDecoded) scheduleAudio()
+        checkSettleReady()
     }
 
     private fun onFrameReady(ready: Boolean) {
-        _frameReady.value = ready && sid >= 0 && !closed
-        if (!_frameReady.value) return
-        Log.i(TAG, "video ready after ${SystemClock.elapsedRealtime() - connectStartedAt} ms")
+        if (!ready) {
+            synchronized(settleLock) {
+                firstFrameDecoded = false
+                _frameReady.value = false
+            }
+            return
+        }
+        val settled = synchronized(settleLock) {
+            if (sid < 0 || closed) {
+                _frameReady.value = false
+                return
+            }
+            firstFrameDecoded = true
+            if (firstFrameAtMs == 0L) firstFrameAtMs = SystemClock.elapsedRealtime()
+            if (initialSettled) {
+                _frameReady.value = true
+                true
+            } else {
+                _connectStage.value = ConnectStage.OPTIMIZING_STREAM
+                false
+            }
+        }
+        // 在黑幕遮罩后提前拉起音频与 AvSync 预热，避免揭幕瞬间音画重启卡顿
         scheduleAudio()
+        if (!settled) {
+            ensureSettleLoop()
+            checkSettleReady()
+        }
+    }
+
+    private fun resetWarmupState() {
+        synchronized(settleLock) {
+            firstFrameDecoded = false
+            initialSettled = false
+            mediaOnDirect = null
+            directConnectedAtMs = 0L
+            directMediaSinceMs = 0L
+            firstFrameAtMs = 0L
+            helloAtMs = 0L
+            displayChangedAtMs = 0L
+            expectedCodec = null
+            warmupFrames.set(0)
+            settleJob?.cancel()
+            settleJob = null
+            _frameReady.value = false
+        }
+    }
+
+    private fun onDecodedFrame() {
+        if (initialSettled || !firstFrameDecoded) return
+        val count = warmupFrames.incrementAndGet()
+        if (count >= DIRECT_WARMUP_FRAMES) checkSettleReady()
+    }
+
+    private fun onMediaPath(direct: Boolean) {
+        synchronized(settleLock) {
+            val prev = mediaOnDirect
+            mediaOnDirect = direct
+            if (direct && prev != true) {
+                directMediaSinceMs = SystemClock.elapsedRealtime()
+                warmupFrames.set(0)
+            }
+        }
+        if (!initialSettled) checkSettleReady()
+    }
+
+    private fun ensureSettleLoop() {
+        synchronized(settleLock) {
+            if (initialSettled || closed || settleJob?.isActive == true) return
+            settleJob = scope.launch {
+                while (!closed && !initialSettled) {
+                    delay(SETTLE_POLL_MS)
+                    checkSettleReady()
+                }
+            }
+        }
+    }
+
+    private fun checkSettleReady() {
+        val revealedMs: Long?
+        val onDirect: Boolean?
+        val frames: Int
+        synchronized(settleLock) {
+            if (initialSettled) return
+            val nowMs = SystemClock.elapsedRealtime()
+            if (!evaluateSettleReadyLocked(nowMs)) return
+            initialSettled = true
+            settleJob?.cancel()
+            settleJob = null
+            _frameReady.value = true
+            revealedMs = if (connectStartedAt > 0L) nowMs - connectStartedAt else null
+            onDirect = mediaOnDirect
+            frames = warmupFrames.get()
+        }
+        Log.i(TAG, "stream settled & revealed after ${revealedMs ?: -1} ms (direct=$onDirect, warmupFrames=$frames)")
+    }
+
+    private fun evaluateSettleReadyLocked(nowMs: Long): Boolean {
+        if (!firstFrameDecoded || sid < 0 || closed || _phase.value != Phase.Live) return false
+        if (firstFrameAtMs > 0L && nowMs - firstFrameAtMs >= MAX_SETTLE_AFTER_FIRST_FRAME_MS) return true
+        if (expectedCodec != null && encoder.value?.codec != expectedCodec && helloAtMs > 0L && nowMs - helloAtMs < CODEC_SETTLE_MAX_MS) {
+            return false
+        }
+        if (displayChangedAtMs > 0L && nowMs - displayChangedAtMs < DISPLAY_SETTLE_MS) {
+            return false
+        }
+        val sinceFirst = if (firstFrameAtMs > 0L) nowMs - firstFrameAtMs else 0L
+        val sinceHello = if (helloAtMs > 0L) nowMs - helloAtMs else sinceFirst
+        if (mediaOnDirect == true) {
+            val sinceDirect = if (directMediaSinceMs > 0L) nowMs - directMediaSinceMs else sinceFirst
+            val directReady = warmupFrames.get() >= DIRECT_WARMUP_FRAMES || sinceDirect >= DIRECT_WARMUP_MS
+            val audioReady = !audioOn.value || sinceFirst >= MIN_AUDIO_WARMUP_MS
+            return directReady && audioReady
+        }
+        val stage = directDiag.value?.stage
+        return when (stage) {
+            "failed" -> sinceFirst >= RELAY_WARMUP_MS
+            "connected" -> {
+                val sinceConn = if (directConnectedAtMs > 0L) nowMs - directConnectedAtMs else 0L
+                if (sinceConn < DIRECT_CONNECTED_STATIC_GRACE_MS && sinceHello < DIRECT_CONNECTED_WAIT_MS) {
+                    false
+                } else {
+                    sinceFirst >= RELAY_WARMUP_MS
+                }
+            }
+            else -> {
+                if (sinceHello < DIRECT_PROBING_WAIT_MS) {
+                    false
+                } else {
+                    sinceFirst >= RELAY_WARMUP_MS
+                }
+            }
+        }
     }
 
     private fun scheduleAudio() {
@@ -649,6 +799,12 @@ class RemoteSession(
                 val best = pickCodec(codecs)
                 val curQ = quality.value
                 val targetFps = if (h.platform == OsKind.MAC && monitorMode) minOf(curQ.fps, 60) else curQ.fps
+                synchronized(settleLock) {
+                    helloAtMs = SystemClock.elapsedRealtime()
+                    if (curQ.codec != best) {
+                        expectedCodec = best
+                    }
+                }
                 if (curQ.codec != best || curQ.fps != targetFps) {
                     val preset = Preset.matchClarity(curQ)
                     val nextQ = (preset?.qualityForFps(best, targetFps, curQ.hdr) ?: curQ.copy(codec = best, fps = targetFps))
@@ -660,13 +816,25 @@ class RemoteSession(
                 syncClipboardPolicy()
                 onHello()
             }
-            "encoder" -> encoder.value = EncoderInfo(
-                Codec.fromWire(e.optString("codec")) ?: Codec.H264,
-                e.optString("name"),
-                e.optBoolean("hardware"),
-                e.optInt("width"),
-                e.optInt("height"),
-            )
+            "encoder" -> {
+                val enc = EncoderInfo(
+                    Codec.fromWire(e.optString("codec")) ?: Codec.H264,
+                    e.optString("name"),
+                    e.optBoolean("hardware"),
+                    e.optInt("width"),
+                    e.optInt("height"),
+                )
+                encoder.value = enc
+                synchronized(settleLock) {
+                    if (expectedCodec == enc.codec) {
+                        expectedCodec = null
+                    }
+                    if (displayChangedAtMs != 0L) {
+                        displayChangedAtMs = 0L
+                    }
+                }
+                checkSettleReady()
+            }
             "displays" -> {
                 val prev = currentDisplay.value
                 displays.value = DisplayInfo.parseList(e.optJSONArray("displays"))
@@ -674,10 +842,16 @@ class RemoteSession(
                 if (monitorMode && currentDisplay.value != prev) {
                     decoder.resetStream()
                 }
+                if (!initialSettled && adaptiveResolution.value && firstFrameDecoded) {
+                    synchronized(settleLock) {
+                        displayChangedAtMs = SystemClock.elapsedRealtime()
+                    }
+                }
                 // 转了屏 / 换了屏幕：按新的尺寸重新算解码器放不放得下
                 frameLimit = null
                 refreshSettings()
             }
+            "path" -> onMediaPath(e.optBoolean("direct"))
             "stats" -> {
                 fun parseMetric(o: JSONObject?): StageMetric? = o?.let {
                     StageMetric(it.optDouble("p50").toFloat(), it.optDouble("p95").toFloat())
@@ -692,13 +866,14 @@ class RemoteSession(
                         PipelineStages(cap, enc, snd, net)
                     } else null
                 }
+                val isDirect = e.optBoolean("direct")
                 stats.value = Stats(
                     fps = e.optDouble("fps").toFloat(),
                     kbps = e.optDouble("kbps").toFloat(),
                     rttMs = if (e.isNull("rttMs")) null else e.optDouble("rttMs").toFloat(),
                     width = e.optInt("width"),
                     height = e.optInt("height"),
-                    direct = e.optBoolean("direct"),
+                    direct = isDirect,
                     jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
                     stallPct = e.optDouble("stallPct").toFloat(),
                     fecRecovered = e.optLong("fecRecovered", 0L),
@@ -713,6 +888,7 @@ class RemoteSession(
                     nic = e.optStringOrNull("nic"),
                     hostNic = e.optStringOrNull("hostNic"),
                 )
+                onMediaPath(isDirect)
             }
             "notice" -> {
                 val o = e.optJSONObject("notice") ?: return
@@ -784,7 +960,7 @@ class RemoteSession(
                 privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
-                if (!_frameReady.value) {
+                if (!firstFrameDecoded) {
                     _connectStage.value = if (s == PrivacyState.STARTING) {
                         ConnectStage.PREPARING_DISPLAY
                     } else {
@@ -815,20 +991,33 @@ class RemoteSession(
             "textInputFocus" -> {
                 _textInputFocus.tryEmit(e.optBoolean("active"))
             }
-            "directDiag" -> directDiag.value = DirectDiag(
-                round = e.optInt("round"),
-                stage = e.optString("stage"),
-                oursV6 = e.optInt("oursV6"),
-                oursV4 = e.optInt("oursV4"),
-                theirsV6 = e.optInt("theirsV6"),
-                theirsV4 = e.optInt("theirsV4"),
-                hardNat = e.optBoolean("hardNat"),
-                relayMasked = e.optBoolean("relayMasked"),
-                discoRx = e.optInt("discoRx"),
-                birthday = e.optBoolean("birthday"),
-                peer = e.optStringOrNull("peer"),
-                detail = e.optStringOrNull("detail"),
-            )
+            "directDiag" -> {
+                val diag = DirectDiag(
+                    round = e.optInt("round"),
+                    stage = e.optString("stage"),
+                    oursV6 = e.optInt("oursV6"),
+                    oursV4 = e.optInt("oursV4"),
+                    theirsV6 = e.optInt("theirsV6"),
+                    theirsV4 = e.optInt("theirsV4"),
+                    hardNat = e.optBoolean("hardNat"),
+                    relayMasked = e.optBoolean("relayMasked"),
+                    discoRx = e.optInt("discoRx"),
+                    birthday = e.optBoolean("birthday"),
+                    peer = e.optStringOrNull("peer"),
+                    detail = e.optStringOrNull("detail"),
+                )
+                directDiag.value = diag
+                if (diag.stage == "connected") {
+                    synchronized(settleLock) {
+                        if (directConnectedAtMs == 0L) {
+                            directConnectedAtMs = SystemClock.elapsedRealtime()
+                        }
+                    }
+                }
+                if (diag.stage == "connected" || diag.stage == "failed") {
+                    checkSettleReady()
+                }
+            }
         }
     }
 
@@ -952,7 +1141,7 @@ class RemoteSession(
         refreshSettings()
     }
 
-    /** 读取当前设备屏幕像素、DPI 与刷新率，用于握手前分辨率预协商 */
+    /** 读取当前设备屏幕像素、DPI 与刷新率，用于握手前分辨率预协商（与 SessionActivity 口径一致，消除首帧后二次重协商） */
     private fun currentDisplayPrefJson(): JSONObject {
         val matchClient = !viewOnly && adaptiveResolution.value
         val pref = lastDisplayPref
@@ -960,8 +1149,35 @@ class RemoteSession(
             return Commands.displaySpec(pref[0], pref[1], pref[2], pref[3], matchClient)
         }
         val dm = app.resources.displayMetrics
-        val hz = quality.value.fps.coerceIn(30, 120)
-        return Commands.displaySpec(dm.widthPixels, dm.heightPixels, dm.densityDpi, hz, matchClient)
+        val wm = app.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        val (w, h) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val bounds = wm?.currentWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    bounds.width() to bounds.height()
+                } else {
+                    dm.widthPixels to dm.heightPixels
+                }
+            }.getOrDefault(dm.widthPixels to dm.heightPixels)
+        } else {
+            runCatching {
+                val real = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm?.defaultDisplay?.getRealMetrics(real)
+                if (real.widthPixels > 0 && real.heightPixels > 0) {
+                    real.widthPixels to real.heightPixels
+                } else {
+                    dm.widthPixels to dm.heightPixels
+                }
+            }.getOrDefault(dm.widthPixels to dm.heightPixels)
+        }
+        val rawHz = runCatching {
+            @Suppress("DEPRECATION")
+            wm?.defaultDisplay?.refreshRate?.toInt() ?: quality.value.fps
+        }.getOrDefault(quality.value.fps)
+        val hz = rawHz.coerceIn(30, 120)
+        lastDisplayPref = intArrayOf(w, h, dm.densityDpi, hz)
+        return Commands.displaySpec(w, h, dm.densityDpi, hz, matchClient)
     }
 
     /** 运行中屏幕旋转或分屏尺寸变化时防抖重协商（不销毁 Surface，不中断会话） */
@@ -1215,7 +1431,7 @@ class RemoteSession(
     @Synchronized
     private fun startAudio(forSid: Int) {
         if (closed || background || !audioOn.value || forSid < 0 || forSid != sid ||
-            _phase.value != Phase.Live || !_frameReady.value
+            _phase.value != Phase.Live || !firstFrameDecoded
         ) return
         if (audio != null) return
         audioError.value = null
@@ -1305,6 +1521,10 @@ class RemoteSession(
             }
         }
         stopAudio()
+        synchronized(settleLock) {
+            settleJob?.cancel()
+            settleJob = null
+        }
         decoder.release()
         scope.cancel()
         if (_phase.value !is Phase.Failed) _phase.value = Phase.Closed
@@ -1321,6 +1541,19 @@ class RemoteSession(
         private const val ZOOM_SETTLE_MS = 400L
         /** 单次锁屏解锁注入的最长等待复位时间 */
         private const val UNLOCK_BUSY_TIMEOUT_MS = 3_500L
+
+        /** 首帧解码后的有界稳态预热窗口（确保直连、编码器/分辨率切换、BBR 与音频同步稳定后再揭幕） */
+        private const val MAX_SETTLE_AFTER_FIRST_FRAME_MS = 2_200L
+        private const val DIRECT_PROBING_WAIT_MS = 1_500L
+        private const val DIRECT_CONNECTED_WAIT_MS = 2_000L
+        private const val DIRECT_CONNECTED_STATIC_GRACE_MS = 450L
+        private const val DIRECT_WARMUP_MS = 280L
+        private const val DIRECT_WARMUP_FRAMES = 3
+        private const val MIN_AUDIO_WARMUP_MS = 220L
+        private const val RELAY_WARMUP_MS = 350L
+        private const val CODEC_SETTLE_MAX_MS = 1_200L
+        private const val DISPLAY_SETTLE_MS = 350L
+        private const val SETTLE_POLL_MS = 60L
 
         /** 光标形状：头后面的 RGBA（非预乘）→ Bitmap */
         fun cursorBitmap(b: ByteArray, w: Int, h: Int): Bitmap? {

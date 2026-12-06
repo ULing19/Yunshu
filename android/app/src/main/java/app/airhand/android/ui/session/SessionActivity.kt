@@ -607,6 +607,7 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
         RemoteSession.ConnectStage.NEGOTIATING -> ctx.getString(R.string.session_stage_negotiating)
         RemoteSession.ConnectStage.PREPARING_DISPLAY -> ctx.getString(R.string.session_stage_preparing_display)
         RemoteSession.ConnectStage.WAITING_FIRST_FRAME -> ctx.getString(R.string.session_waiting_video)
+        RemoteSession.ConnectStage.OPTIMIZING_STREAM -> ctx.getString(R.string.session_stage_optimizing)
     }
 
     // 首帧前（仍盖着全黑等待遮罩时）若对方已经上报采集失败 / 无显示器 / 缺少权限，直接展示原因，避免看起来假死

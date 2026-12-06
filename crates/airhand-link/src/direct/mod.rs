@@ -286,6 +286,20 @@ pub(crate) fn usable(theirs: &[SocketAddr], endpoint: &Endpoint) -> Vec<SocketAd
         .collect()
 }
 
+/// 后台异步预热 STUN 与 UPnP 映射缓存（控制端连上中转与发起会话时复用，消除首轮打洞冷启动阻塞）
+pub(crate) fn spawn_prefetch(punch: Punch, endpoint: Endpoint, relay_addr: SocketAddr) {
+    if relay_addr.ip().is_loopback() {
+        return;
+    }
+    if let Ok(local) = endpoint.local_addr()
+        && local.ip().is_unspecified()
+        && local.port() != 0
+    {
+        upnp::spawn_prefetch(local.port());
+    }
+    stun::spawn_prefetch(punch, endpoint, relay_addr);
+}
+
 #[cfg(test)]
 #[path = "tests.rs"]
 mod integration_tests;
