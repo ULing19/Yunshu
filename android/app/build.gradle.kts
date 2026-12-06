@@ -24,10 +24,18 @@ val appVersionCode: Int = run {
     major.toInt() * 1_000_000 + minor.toInt() * 10_000 + patch.toInt() * 100 + suffix
 }
 
-val editionProps = java.util.Properties().apply {
+val editionProps: Map<String, String> = run {
     val f = rootProject.file("edition.properties")
-    if (f.isFile) {
-        f.inputStream().use { load(it) }
+    if (!f.isFile) emptyMap()
+    else buildMap {
+        f.readLines(Charsets.UTF_8).forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEach
+            val idx = line.indexOf('=')
+            if (idx > 0) {
+                put(line.substring(0, idx).trim(), line.substring(idx + 1).trim())
+            }
+        }
     }
 }
 
@@ -35,7 +43,7 @@ val editionProps = java.util.Properties().apply {
 fun setting(prop: String, env: String, editionKey: String? = null): String? =
     (findProperty(prop) as String?)?.takeIf { it.isNotBlank() }
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
-        ?: editionKey?.let { editionProps.getProperty(it)?.trim()?.takeIf { v -> v.isNotEmpty() } }
+        ?: editionKey?.let { key -> editionProps[key]?.takeIf { v -> v.isNotEmpty() } }
 
 fun boolSetting(prop: String, env: String, editionKey: String? = null, default: Boolean = false): Boolean {
     val raw = setting(prop, env, editionKey)?.trim()?.lowercase() ?: return default
@@ -68,7 +76,7 @@ run {
 
 // 自动更新默认指向本项目的 GitHub Releases（learning-kai/airhand，或私有定制版仓库，见 core/Update.kt）。
 // 构建时可用 -Pairhand.updateRepo=... 或 AIRHAND_UPDATE_REPO 覆盖；设为 none/off 时禁用自动更新。
-val defaultUpdateRepo = editionProps.getProperty("airhand.edition.updateRepo")?.trim()?.takeIf { it.isNotEmpty() }
+val defaultUpdateRepo = editionProps["airhand.edition.updateRepo"]?.takeIf { v -> v.isNotEmpty() }
     ?: "learning-kai/airhand"
 val rawUpdateRepo = setting("airhand.updateRepo", "AIRHAND_UPDATE_REPO")?.trim()
 val updateToken = setting("airhand.updateToken", "AIRHAND_UPDATE_TOKEN", "airhand.edition.updateToken")?.trim() ?: ""
