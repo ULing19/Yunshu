@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -274,8 +275,8 @@ class ScanDropClient(private val app: AirhandApp) {
         if (keyBytes == null || keyBytes.size != 32) {
             return app.getString(R.string.scandrop_invalid_key)
         }
-        val baseUrl = if (app.airhand.android.BuildConfig.LOCK_SERVERS && app.airhand.android.BuildConfig.DEFAULT_SCANDROP_URL.isNotBlank()) {
-            runCatching { ScanDropCrypto.normalizeBaseUrl(app.airhand.android.BuildConfig.DEFAULT_SCANDROP_URL) }.getOrNull()
+        val baseUrl = if (BuildConfig.LOCK_SERVERS && BuildConfig.DEFAULT_SCANDROP_URL.isNotBlank()) {
+            runCatching { ScanDropCrypto.normalizeBaseUrl(BuildConfig.DEFAULT_SCANDROP_URL) }.getOrNull()
         } else {
             runCatching { ScanDropCrypto.normalizeBaseUrl(invite.baseUrl.ifBlank { invite.url }) }.getOrNull()
         } ?: return app.getString(R.string.qr_invalid)
@@ -283,7 +284,7 @@ class ScanDropClient(private val app: AirhandApp) {
         if (roomId.isEmpty()) return app.getString(R.string.qr_invalid)
 
         // 自动将扫描到的 ScanDrop 服务地址写入本机设置（私有锁定版本除外）
-        if (!app.airhand.android.BuildConfig.LOCK_SERVERS && app.settings.value.scandropUrl != baseUrl) {
+        if (!BuildConfig.LOCK_SERVERS && app.settings.value.scandropUrl != baseUrl) {
             app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = baseUrl) }
         }
         val keyFp = invite.keyB64.take(8)

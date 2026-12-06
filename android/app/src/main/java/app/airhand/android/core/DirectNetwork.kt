@@ -169,15 +169,17 @@ object DirectNetwork {
     }
 
     /** OkHttp 专用的物理网卡直连 DNS（绕过 Clash VPN Fake-IP 劫持） */
-    val dns: Dns = Dns { hostname ->
-        val net = current()
-        val resolved = if (net != null) {
-            runCatching { net.getAllByName(hostname).toList() }.getOrNull()
-        } else {
-            null
-        } ?: InetAddress.getAllByName(hostname).toList()
-        val filtered = resolved.filterNot(::isFakeIp)
-        filtered.ifEmpty { resolved }
+    val dns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val net = current()
+            val resolved = if (net != null) {
+                runCatching { net.getAllByName(hostname).toList() }.getOrNull()
+            } else {
+                null
+            } ?: InetAddress.getAllByName(hostname).toList()
+            val filtered = resolved.filterNot(::isFakeIp)
+            return filtered.ifEmpty { resolved }
+        }
     }
 
     /** OkHttp 专用的动态物理网络 SocketFactory（随 Wi-Fi / 蜂窝切换实时生效） */

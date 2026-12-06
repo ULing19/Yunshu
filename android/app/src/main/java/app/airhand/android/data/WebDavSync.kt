@@ -4,6 +4,8 @@ import android.os.Build
 import android.util.Base64
 import android.util.Log
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
+import app.airhand.android.core.DirectNetwork
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import org.json.JSONArray
@@ -181,7 +183,7 @@ object WebDavSync {
     }
 
     private fun openConn(urlStr: String, method: String, user: String, pass: String): HttpURLConnection {
-        val conn = app.airhand.android.core.DirectNetwork.openConnection(URL(urlStr))
+        val conn = DirectNetwork.openConnection(URL(urlStr))
         conn.requestMethod = method
         conn.connectTimeout = TIMEOUT_MS
         conn.readTimeout = TIMEOUT_MS
@@ -386,7 +388,7 @@ object WebDavSync {
         deletedDevices: Map<String, Long>,
         nowMs: Long = System.currentTimeMillis(),
     ): JSONObject {
-        val serverObj = if (app.airhand.android.BuildConfig.LOCK_SERVERS) {
+        val serverObj = if (BuildConfig.LOCK_SERVERS) {
             null
         } else {
             JSONObject()
@@ -676,7 +678,7 @@ object WebDavSync {
         val primary = pickProfile()
         var next = current
 
-        if (selection.syncServer && !app.airhand.android.BuildConfig.LOCK_SERVERS) {
+        if (selection.syncServer && !BuildConfig.LOCK_SERVERS) {
             val srv = primary?.optJSONObject("server") ?: pickLatestWith("server")
             if (srv != null) {
                 val addr = srv.optString("server", "").trim()

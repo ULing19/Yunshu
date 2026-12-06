@@ -78,6 +78,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.AirhandInvite
@@ -232,7 +233,7 @@ fun ConnectTab(
                         Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
                     }
                     Spacer(Modifier.width(4.dp))
-                    ServerPill(server, onClick = if (app.airhand.android.BuildConfig.LOCK_SERVERS) null else ({ serverDetails = true }))
+                    ServerPill(server, onClick = if (BuildConfig.LOCK_SERVERS) null else ({ serverDetails = true }))
                 },
             )
         }
@@ -356,7 +357,7 @@ fun ConnectTab(
             item {
                 ServerProblemCard(
                     text = (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
-                    onOpenSettings = if (app.airhand.android.BuildConfig.LOCK_SERVERS) null else onOpenSettings,
+                    onOpenSettings = if (BuildConfig.LOCK_SERVERS) null else onOpenSettings,
                 )
             }
         }
@@ -543,7 +544,7 @@ fun ConnectTab(
     }
     sharingDevice?.let { d ->
         val cfg = app.settings.value
-        val locked = app.airhand.android.BuildConfig.LOCK_SERVERS
+        val locked = BuildConfig.LOCK_SERVERS
         val uri = remember(d.code, d.alias, d.hostName, cfg.server, cfg.fingerprint, locked) {
             QrInvite.formatDevice(
                 code = d.code,

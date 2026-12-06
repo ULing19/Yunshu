@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
@@ -482,7 +483,7 @@ private fun TvKey(
 private fun TvSettings(onBack: () -> Unit) {
     val app = AirhandApp.instance
     val s = app.settings.value
-    val locked = app.airhand.android.BuildConfig.LOCK_SERVERS
+    val locked = BuildConfig.LOCK_SERVERS
     var server by remember { mutableStateOf(s.server) }
     var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }

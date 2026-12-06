@@ -89,6 +89,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.core.Code
 import app.airhand.android.core.QrInvite
@@ -406,7 +407,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     }
     if (showQrDialog && st.code != null) {
         val cfg = app.settings.value
-        val locked = app.airhand.android.BuildConfig.LOCK_SERVERS
+        val locked = BuildConfig.LOCK_SERVERS
         val pairedCount = pairing?.paired?.size ?: 0
         val qrUri = remember(st.code, pairing?.code, pairing?.locked, cfg.server, cfg.fingerprint, locked) {
             QrInvite.formatDevice(

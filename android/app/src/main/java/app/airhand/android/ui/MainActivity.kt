@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.AirhandInvite
@@ -146,7 +147,7 @@ fun applyAirhandInvite(
     val app = AirhandApp.instance
     return when (invite) {
         is AirhandInvite.Server -> {
-            if (app.airhand.android.BuildConfig.LOCK_SERVERS) {
+            if (BuildConfig.LOCK_SERVERS) {
                 return context.getString(R.string.qr_invalid)
             }
             app.updateSettings {
@@ -156,7 +157,7 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.Device -> {
-            if (!app.airhand.android.BuildConfig.LOCK_SERVERS && !invite.server.isNullOrBlank() && invite.server != app.settings.value.server) {
+            if (!BuildConfig.LOCK_SERVERS && !invite.server.isNullOrBlank() && invite.server != app.settings.value.server) {
                 app.updateSettings {
                     it.copy(
                         server = invite.server,
@@ -183,7 +184,7 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.ScanDropServer -> {
-            if (app.airhand.android.BuildConfig.LOCK_SERVERS) {
+            if (BuildConfig.LOCK_SERVERS) {
                 return context.getString(R.string.qr_invalid)
             }
             app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = invite.url) }
