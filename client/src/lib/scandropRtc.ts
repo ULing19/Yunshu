@@ -82,6 +82,7 @@ export class ScanDropRtcBridge {
   private started = false;
   private latestSnap: ScanDropRtcSnapshot | null = null;
   private disposed = false;
+  private lastNotifiedKey = "";
   private readonly textDecoder = new TextDecoder();
 
   async start(): Promise<void> {
@@ -121,7 +122,9 @@ export class ScanDropRtcBridge {
     this.selfClientId = nextSelf;
 
     if (!snap.wsConnected || !nextSelf || peers.length !== 1) {
-      this.teardown("idle", peers.length > 1);
+      if (this.status !== "idle" || this.pc || this.dc || this.peerId) {
+        this.teardown("idle", peers.length > 1);
+      }
       return;
     }
 
@@ -164,6 +167,9 @@ export class ScanDropRtcBridge {
 
   private notifyState(connected: boolean, peerId: string | null, route: string | null): void {
     if (!this.roomId) return;
+    const key = `${this.roomId}|${connected ? 1 : 0}|${peerId ?? ""}|${route ?? ""}`;
+    if (key === this.lastNotifiedKey) return;
+    this.lastNotifiedKey = key;
     void invoke("scandrop_p2p_state", { roomId: this.roomId, connected, peerId, route }).catch(() => {
       // 窗口关闭时静默忽略
     });
@@ -238,7 +244,7 @@ export class ScanDropRtcBridge {
     if (notifyPeer && prevPeer && prevSid) {
       this.sendSignal({ type: "rtc-bye", to: prevPeer, sid: prevSid });
     }
-    if (wasOpen || nextStatus === "idle") {
+    if (wasOpen) {
       this.notifyState(false, null, null);
     }
   }

@@ -5,13 +5,22 @@ export type ResolvedTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "airhand.theme";
 
+declare global {
+  interface Window {
+    __AIRHAND_THEME__?: string;
+  }
+}
+
 export function loadThemeMode(): ThemeMode {
   try {
     const raw = globalThis.localStorage?.getItem(THEME_STORAGE_KEY);
-    return THEME_MODES.find((m) => m === raw) ?? "auto";
+    const saved = THEME_MODES.find((m) => m === raw);
+    if (saved) return saved;
   } catch {
-    return "auto";
+    // ignore
   }
+  const injected = typeof window !== "undefined" ? window.__AIRHAND_THEME__ : undefined;
+  return THEME_MODES.find((m) => m === injected) ?? "auto";
 }
 
 export function resolveTheme(mode: ThemeMode): ResolvedTheme {
@@ -33,9 +42,19 @@ export function applyThemeDom(mode: ThemeMode): ResolvedTheme {
   return resolved;
 }
 
-/** 初始化主题并监听系统深浅色切换及跨窗口（ScanDrop 浮窗）storage 变更 */
+/** 同步主题设置到 Rust 后端（用于主窗口与独立快传浮窗跨进程/临时目录实时一致） */
+export function broadcastThemeToNative(mode: ThemeMode): void {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  void import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke("set_theme_mode", { mode }))
+    .catch(() => {});
+}
+
+/** 初始化主题并监听系统深浅色切换及跨窗口（ScanDrop 浮窗）storage / Tauri 事件变更 */
 export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: ThemeMode) => void): () => void {
-  applyThemeDom(getMode());
+  const initial = getMode();
+  applyThemeDom(initial);
+  broadcastThemeToNative(initial);
 
   const mq = typeof globalThis.matchMedia === "function" ? globalThis.matchMedia("(prefers-color-scheme: light)") : null;
   const onMediaChange = () => {
@@ -55,10 +74,38 @@ export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: 
     window.addEventListener("storage", onStorage);
   }
 
+  let unlistenTauri: (() => void) | null = null;
+  let disposed = false;
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("theme-changed", (ev) => {
+          if (disposed) return;
+          const next = THEME_MODES.find((m) => m === ev.payload);
+          if (!next) return;
+          try {
+            globalThis.localStorage?.setItem(THEME_STORAGE_KEY, next);
+          } catch {
+            // ignore
+          }
+          window.__AIRHAND_THEME__ = next;
+          applyThemeDom(next);
+          onExternalMode?.(next);
+        }),
+      )
+      .then((un) => {
+        if (disposed) un();
+        else unlistenTauri = un;
+      })
+      .catch(() => {});
+  }
+
   return () => {
+    disposed = true;
     mq?.removeEventListener?.("change", onMediaChange);
     if (typeof window !== "undefined") {
       window.removeEventListener("storage", onStorage);
     }
+    unlistenTauri?.();
   };
 }

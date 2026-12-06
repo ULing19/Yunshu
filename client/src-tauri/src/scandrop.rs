@@ -373,9 +373,17 @@ pub fn set_p2p_state(
                     return;
                 }
             }
+            let next_peer = if connected { peer_id } else { None };
+            let next_route = if connected { route } else { None };
+            if r.p2p_connected == connected
+                && r.p2p_peer_id == next_peer
+                && r.p2p_route == next_route
+            {
+                return;
+            }
             r.p2p_connected = connected;
-            r.p2p_peer_id = if connected { peer_id } else { None };
-            r.p2p_route = if connected { route } else { None };
+            r.p2p_peer_id = next_peer;
+            r.p2p_route = next_route;
             r.last_activity = Instant::now();
             update_status_text(r);
             true
@@ -1179,14 +1187,14 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
         let built = builder
             .title("Airhand × ScanDrop")
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?};",
-                crate::i18n::current().code()
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?};",
+                crate::i18n::current().code(),
+                crate::current_theme_mode()
             ))
             .decorations(false)
             .shadow(true)
             .incognito(true)
-            .background_color(tauri::window::Color(9, 11, 16, 255))
-            .theme(Some(tauri::Theme::Dark))
+            .theme(crate::tauri_window_theme(&crate::current_theme_mode()))
             .inner_size(372.0, 536.0)
             .min_inner_size(320.0, 420.0)
             .center()

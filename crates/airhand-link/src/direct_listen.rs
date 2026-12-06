@@ -33,6 +33,7 @@ use crate::wire::{read_frame, write_frame};
 pub const DEFAULT_DIRECT_PORT: u16 = 4434;
 const PREHANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(6);
+const LAN_PRIMARY_DIAL_TIMEOUT: Duration = Duration::from_millis(2500);
 const FIRST_DIRECT_SESSION_ID: u64 = 1u64 << 62;
 
 #[derive(Debug, Clone)]
@@ -253,6 +254,114 @@ where
     Ok(())
 }
 
+enum DialAttempt {
+    Connected(DirectDialed),
+    Rejected(anyhow::Error),
+    Retryable(anyhow::Error),
+}
+
+async fn dial_once(
+    target: SocketAddr,
+    sock: std::net::UdpSocket,
+    cfg: quinn::ClientConfig,
+    runtime: Arc<dyn quinn::Runtime>,
+    local_cert_fp: [u8; 32],
+    init: Vec<u8>,
+    dial_timeout: Duration,
+) -> DialAttempt {
+    let endpoint = match Endpoint::new(EndpointConfig::default(), None, sock, runtime) {
+        Ok(ep) => ep,
+        Err(e) => return DialAttempt::Retryable(anyhow!(e)),
+    };
+    let connect_target = if endpoint.local_addr().is_ok_and(|l| l.is_ipv6()) {
+        match target {
+            SocketAddr::V4(v4) => SocketAddr::new(IpAddr::V6(v4.ip().to_ipv6_mapped()), v4.port()),
+            v6 => v6,
+        }
+    } else {
+        target
+    };
+    let connecting = match endpoint.connect_with(cfg, connect_target, SERVER_NAME) {
+        Ok(c) => c,
+        Err(e) => return DialAttempt::Retryable(anyhow!(e)),
+    };
+    let conn = match tokio::time::timeout(dial_timeout, connecting).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => return DialAttempt::Retryable(anyhow!(e)),
+        Err(_) => return DialAttempt::Retryable(anyhow!("timed out connecting to {target}")),
+    };
+    let Some(remote_cert_fp) = peer_fingerprint(&conn) else {
+        conn.close(0u32.into(), b"no cert");
+        return DialAttempt::Retryable(anyhow!("missing TLS certificate from {target}"));
+    };
+    let (mut send, mut recv) = match tokio::time::timeout(PREHANDSHAKE_TIMEOUT, conn.open_bi()).await {
+        Ok(Ok(bi)) => bi,
+        Ok(Err(e)) => {
+            conn.close(0u32.into(), b"bi");
+            return DialAttempt::Retryable(anyhow!(e));
+        }
+        Err(_) => {
+            conn.close(0u32.into(), b"bi timeout");
+            return DialAttempt::Retryable(anyhow!("timed out opening pre-handshake stream"));
+        }
+    };
+    let req_bytes = encode_req(&DirectConnectReq {
+        version: SESSION_VERSION,
+        init,
+    });
+    if let Err(e) = write_frame(&mut send, &req_bytes).await {
+        conn.close(0u32.into(), b"req");
+        return DialAttempt::Retryable(anyhow!(e));
+    }
+    let _ = send.finish();
+    let mut buf = Vec::new();
+    let got = match tokio::time::timeout(
+        PREHANDSHAKE_TIMEOUT,
+        read_frame(&mut recv, MAX_SIGNAL_MSG, &mut buf),
+    )
+    .await
+    {
+        Ok(Ok(g)) => g,
+        Ok(Err(e)) => {
+            conn.close(0u32.into(), b"resp");
+            return DialAttempt::Retryable(anyhow!(e));
+        }
+        Err(_) => {
+            conn.close(0u32.into(), b"resp timeout");
+            return DialAttempt::Retryable(anyhow!("timed out waiting for DirectConnectResp"));
+        }
+    };
+    if !got {
+        conn.close(0u32.into(), b"eof");
+        return DialAttempt::Retryable(anyhow!("direct handshake closed by peer"));
+    }
+    let resp = match decode_resp(&buf).context("malformed DirectConnectResp") {
+        Ok(r) => r,
+        Err(e) => {
+            conn.close(0u32.into(), b"bad resp");
+            return DialAttempt::Retryable(e);
+        }
+    };
+    if let Some(err) = resp.error {
+        conn.close(0u32.into(), b"rejected");
+        return DialAttempt::Rejected(anyhow!("{err}"));
+    }
+    let path_kind = classify_peer(canonical(conn.remote_address()));
+    let (router, router_task) = Router::start_via(&conn, Via::Direct);
+    DialAttempt::Connected(DirectDialed {
+        endpoint,
+        conn,
+        router,
+        _router_task: router_task,
+        session_id: resp.session_id,
+        host_name: resp.host_name,
+        host_os: resp.host_os,
+        path_kind,
+        local_cert_fp,
+        remote_cert_fp,
+    })
+}
+
 /// 控制端直拨指定 `ip[:port]` 或 Tailscale MagicDNS 域名（未指定端口时默认 `:4434`）。
 pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
     let addrs = resolve_target_addrs(addr).await?;
@@ -267,118 +376,82 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
     let mut last_err = None;
     for target in addrs {
         let kind = classify_peer(target);
-        let cfg = lan_client_config(&cert, kind)?;
-        let sock = if kind == PathKind::Tailscale || target.ip().is_loopback() {
-            udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-                .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))?
-        } else {
-            let route = phys
-                .as_ref()
-                .and_then(|p| if target.is_ipv6() { p.v6 } else { p.v4 });
-            match route.map(udp::bind_interface) {
-                Some(Ok(s)) => s,
-                _ => udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-                    .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false))?,
+        let use_system_only = kind == PathKind::Tailscale || target.ip().is_loopback();
+        if use_system_only {
+            let cfg = lan_client_config(&cert, kind)?;
+            let sock = udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+                .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))?;
+            match dial_once(
+                target,
+                sock,
+                cfg,
+                runtime.clone(),
+                cert.fingerprint,
+                init.clone(),
+                DIAL_TIMEOUT,
+            )
+            .await
+            {
+                DialAttempt::Connected(d) => return Ok(d),
+                DialAttempt::Rejected(e) => return Err(e),
+                DialAttempt::Retryable(e) => last_err = Some(e),
             }
-        };
-        let endpoint = Endpoint::new(EndpointConfig::default(), None, sock, runtime.clone())?;
-        let connect_target = if endpoint.local_addr().is_ok_and(|l| l.is_ipv6()) {
-            match target {
-                SocketAddr::V4(v4) => SocketAddr::new(IpAddr::V6(v4.ip().to_ipv6_mapped()), v4.port()),
-                v6 => v6,
-            }
-        } else {
-            target
-        };
-        let connecting = match endpoint.connect_with(cfg, connect_target, SERVER_NAME) {
-            Ok(c) => c,
-            Err(e) => {
-                last_err = Some(anyhow!(e));
-                continue;
-            }
-        };
-        let conn = match tokio::time::timeout(DIAL_TIMEOUT, connecting).await {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => {
-                last_err = Some(anyhow!(e));
-                continue;
-            }
-            Err(_) => {
-                last_err = Some(anyhow!("timed out connecting to {target}"));
-                continue;
-            }
-        };
-        let Some(remote_cert_fp) = peer_fingerprint(&conn) else {
-            conn.close(0u32.into(), b"no cert");
-            last_err = Some(anyhow!("missing TLS certificate from {target}"));
-            continue;
-        };
-        let (mut send, mut recv) = match tokio::time::timeout(PREHANDSHAKE_TIMEOUT, conn.open_bi()).await {
-            Ok(Ok(bi)) => bi,
-            Ok(Err(e)) => {
-                conn.close(0u32.into(), b"bi");
-                last_err = Some(anyhow!(e));
-                continue;
-            }
-            Err(_) => {
-                conn.close(0u32.into(), b"bi timeout");
-                last_err = Some(anyhow!("timed out opening pre-handshake stream"));
-                continue;
-            }
-        };
-        let req_bytes = encode_req(&DirectConnectReq {
-            version: SESSION_VERSION,
-            init: init.clone(),
-        });
-        if let Err(e) = write_frame(&mut send, &req_bytes).await {
-            conn.close(0u32.into(), b"req");
-            last_err = Some(anyhow!(e));
             continue;
         }
-        let _ = send.finish();
-        let mut buf = Vec::new();
-        let got = match tokio::time::timeout(
-            PREHANDSHAKE_TIMEOUT,
-            read_frame(&mut recv, MAX_SIGNAL_MSG, &mut buf),
-        )
-        .await
+
+        // 局域网直连：优先按同子网物理网卡选路（避免多网卡时默认网关发错口），
+        // 其次默认物理网卡/Android 物理网络；若首轮超时或失败，立即回退系统默认路由兜底。
+        let primary_route = crate::nic::same_subnet_route(target.ip()).or_else(|| {
+            phys.as_ref()
+                .and_then(|p| if target.is_ipv6() { p.v6 } else { p.v4 })
+        });
+        let primary_sock = match primary_route.map(udp::bind_interface) {
+            Some(Ok(s)) => Ok(s),
+            _ => udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+                .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false)),
+        };
+        if let Ok(sock) = primary_sock {
+            let cfg = lan_client_config(&cert, kind)?;
+            match dial_once(
+                target,
+                sock,
+                cfg,
+                runtime.clone(),
+                cert.fingerprint,
+                init.clone(),
+                LAN_PRIMARY_DIAL_TIMEOUT,
+            )
+            .await
+            {
+                DialAttempt::Connected(d) => return Ok(d),
+                DialAttempt::Rejected(e) => return Err(e),
+                DialAttempt::Retryable(e) => {
+                    debug!(%target, err = %e, "LAN primary interface dial failed, retrying via system route");
+                    last_err = Some(e);
+                }
+            }
+        }
+
+        if let Ok(fallback_sock) = udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+            .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))
         {
-            Ok(Ok(g)) => g,
-            Ok(Err(e)) => {
-                conn.close(0u32.into(), b"resp");
-                last_err = Some(anyhow!(e));
-                continue;
+            let cfg = lan_client_config(&cert, kind)?;
+            match dial_once(
+                target,
+                fallback_sock,
+                cfg,
+                runtime.clone(),
+                cert.fingerprint,
+                init.clone(),
+                DIAL_TIMEOUT,
+            )
+            .await
+            {
+                DialAttempt::Connected(d) => return Ok(d),
+                DialAttempt::Rejected(e) => return Err(e),
+                DialAttempt::Retryable(e) => last_err = Some(e),
             }
-            Err(_) => {
-                conn.close(0u32.into(), b"resp timeout");
-                last_err = Some(anyhow!("timed out waiting for DirectConnectResp"));
-                continue;
-            }
-        };
-        if !got {
-            conn.close(0u32.into(), b"eof");
-            last_err = Some(anyhow!("direct handshake closed by peer"));
-            continue;
         }
-        let resp = decode_resp(&buf).context("malformed DirectConnectResp")?;
-        if let Some(err) = resp.error {
-            conn.close(0u32.into(), b"rejected");
-            bail!("{err}");
-        }
-        let path_kind = classify_peer(canonical(conn.remote_address()));
-        let (router, router_task) = Router::start_via(&conn, Via::Direct);
-        return Ok(DirectDialed {
-            endpoint,
-            conn,
-            router,
-            _router_task: router_task,
-            session_id: resp.session_id,
-            host_name: resp.host_name,
-            host_os: resp.host_os,
-            path_kind,
-            local_cert_fp: cert.fingerprint,
-            remote_cert_fp,
-        });
     }
 
     Err(last_err.unwrap_or_else(|| anyhow!("failed to connect directly to {addr}")))

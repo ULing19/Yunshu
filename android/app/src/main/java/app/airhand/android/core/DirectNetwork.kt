@@ -101,14 +101,16 @@ object DirectNetwork {
     }
 
     private fun score(caps: NetworkCapabilities): Int {
-        var s = 0
-        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) s += 100
-        s += when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 40
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 30
+        var s = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 60
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 50
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 20
             else -> 0
         }
+        // VALIDATED 仅作为同传输类型加分项，避免国内网络下 Wi-Fi 未通过谷歌连通性校验时
+        // 误选蜂窝数据导致 192.168.x.x 局域网直连和发现全部超时；若遇认证门户 Wi-Fi 则降权。
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) s += 15
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) s -= 40
         return s
     }
 

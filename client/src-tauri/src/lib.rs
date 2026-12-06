@@ -337,18 +337,18 @@ fn open_console(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // 首屏就用当前语言（之后的切换通过 lang-changed 事件通知）
+            // 首屏就用当前语言与主题（之后的切换通过 lang-changed / theme-changed 事件跨窗口同步）
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?};",
-                i18n::current().code()
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?};",
+                i18n::current().code(),
+                current_theme_mode()
             ))
             .inner_size(1360.0, 860.0)
             .min_inner_size(820.0, 560.0)
             .center()
             .incognito(true)
             .disable_drag_drop_handler()
-            .background_color(tauri::window::Color(9, 11, 16, 255))
-            .theme(Some(tauri::Theme::Dark));
+            .theme(tauri_window_theme(&current_theme_mode()));
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
         // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（垂直居中于 40px 高的标签栏）
         #[cfg(target_os = "macos")]
@@ -1428,6 +1428,47 @@ async fn devices_save(
 }
 
 /// 控制台切换界面语言
+static THEME_MODE: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
+
+pub(crate) fn current_theme_mode() -> String {
+    THEME_MODE
+        .get_or_init(|| Mutex::new("auto".to_string()))
+        .lock()
+        .unwrap()
+        .clone()
+}
+
+pub(crate) fn tauri_window_theme(mode: &str) -> Option<tauri::Theme> {
+    match mode {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+async fn set_theme_mode(app: AppHandle, mode: String) {
+    let normalized = match mode.trim() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "auto",
+    }
+    .to_string();
+    {
+        let cell = THEME_MODE.get_or_init(|| Mutex::new("auto".to_string()));
+        *cell.lock().unwrap() = normalized.clone();
+    }
+    let wt = tauri_window_theme(&normalized);
+    if let Some(w) = app.get_webview_window(CONSOLE) {
+        let _ = w.set_theme(wt);
+    }
+    if let Some(w) = app.get_webview_window(scandrop::WINDOW_LABEL) {
+        let _ = w.set_theme(wt);
+    }
+    let _ = app.emit_to(CONSOLE, "theme-changed", &normalized);
+    let _ = app.emit_to(scandrop::WINDOW_LABEL, "theme-changed", &normalized);
+}
+
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
     set_lang(&app, lang);
@@ -2075,6 +2116,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             set_language,
+            set_theme_mode,
             clipboard_text,
             set_fullscreen,
             window_fullscreen,
@@ -3095,23 +3137,29 @@ async fn scandrop_copy_record(id: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn scandrop_p2p_attach(on_out: tauri::ipc::Channel<tauri::ipc::Response>) {
+async fn scandrop_p2p_attach(on_out: tauri::ipc::Channel<tauri::ipc::Response>) {
     scandrop::attach_p2p_channel(on_out);
 }
 
 #[tauri::command]
-fn scandrop_rtc_signal(raw: String) -> Result<(), String> {
-    scandrop::send_rtc_signal(&raw).map_err(|e| format!("{e:#}"))
+async fn scandrop_rtc_signal(raw: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || scandrop::send_rtc_signal(&raw))
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn scandrop_p2p_state(
+async fn scandrop_p2p_state(
     room_id: String,
     connected: bool,
     peer_id: Option<String>,
     route: Option<String>,
 ) {
-    scandrop::set_p2p_state(&room_id, connected, peer_id, route);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        scandrop::set_p2p_state(&room_id, connected, peer_id, route);
+    })
+    .await;
 }
 
 #[tauri::command]

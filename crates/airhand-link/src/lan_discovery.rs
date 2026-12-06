@@ -115,9 +115,8 @@ impl LanResponder {
                     }
                 }
                 let src_addr = canonical(SocketAddr::new(src.ip(), direct_port));
-                if (src_addr.ip().is_loopback() || addrs.is_empty())
-                    && !addrs.contains(&src_addr.to_string())
-                {
+                // 仅在本机回环单元测试时补入 src_addr；绝不把远端扫描方的 src.ip() 当作本机地址发回给对方
+                if src_addr.ip().is_loopback() && !addrs.contains(&src_addr.to_string()) {
                     addrs.push(src_addr.to_string());
                 }
                 let pkt = encode_reply(nonce, &host_name, &os, &host_key, direct_port, &addrs);
@@ -436,6 +435,54 @@ pub(crate) async fn discover_lan_on(
     discover_lan_on_with_hints(port, extra_targets, Vec::new(), timeout).await
 }
 
+fn collect_local_self_ips() -> BTreeSet<IpAddr> {
+    let mut self_ips = BTreeSet::new();
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for iface in ifaces {
+            let ip = iface.addr.ip().to_canonical();
+            if !ip.is_unspecified() {
+                self_ips.insert(ip);
+            }
+        }
+    }
+    for probe in [
+        crate::direct::TAILSCALE_V4,
+        SocketAddr::from((Ipv4Addr::new(192, 168, 1, 1), 80)),
+        SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 80)),
+    ] {
+        if let Ok(s) = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            && s.connect(probe).is_ok()
+            && let Ok(local) = s.local_addr()
+        {
+            let ip = local.ip().to_canonical();
+            if !ip.is_unspecified() {
+                self_ips.insert(ip);
+            }
+        }
+    }
+    self_ips
+}
+
+fn is_self_reply(src_ip: IpAddr, raw_addrs: &[String], self_ips: &BTreeSet<IpAddr>) -> bool {
+    let src_canon = src_ip.to_canonical();
+    if src_canon.is_loopback() || self_ips.contains(&src_canon) {
+        return true;
+    }
+    let mut parsed_any = false;
+    let mut all_local = true;
+    for raw in raw_addrs {
+        if let Ok(sock) = raw.parse::<SocketAddr>() {
+            let ip = canonical(sock).ip();
+            parsed_any = true;
+            if !ip.is_loopback() && !self_ips.contains(&ip) {
+                all_local = false;
+                break;
+            }
+        }
+    }
+    parsed_any && all_local
+}
+
 pub(crate) async fn discover_lan_on_with_hints(
     port: u16,
     extra_targets: Vec<SocketAddr>,
@@ -446,8 +493,14 @@ pub(crate) async fn discover_lan_on_with_hints(
         warn!("couldn't open LAN scan UDP socket");
         return Vec::new();
     };
-    // 第二条系统默认路由 socket：用于发送单播探测到 Tailscale 100.64.0.0/10 隧道节点（Android 上不绑死物理网卡，确保走 Tailscale VpnService）
+    // 第二条系统默认路由 socket：用于发送单播探测到 Tailscale 100.64.0.0/10 隧道节点，
+    // 同时在局域网广播/单播探测时作为兜底（避免 Android/多网卡下物理路由与系统路由不一致漏扫）。
     let ts_udp = open_scan_udp(false);
+    let self_ips = if port == DISCOVERY_PORT {
+        collect_local_self_ips()
+    } else {
+        BTreeSet::new()
+    };
 
     let nonce: u32 = rand::random();
     let query = encode_query(nonce);
@@ -476,9 +529,12 @@ pub(crate) async fn discover_lan_on_with_hints(
         }
     }
 
-    // 先立即发出第一轮局域网广播/组播探测（0ms 起步），同时并发枚举 Tailscale 组网对端单播探测
+    // 先立即发出第一轮局域网广播/组播探测（0ms 起步），同时在系统默认路由 socket 兜底补发
     for &t in &lan_targets {
         let _ = lan_udp.send_to(&query, t).await;
+        if let Some(ref sys) = ts_udp {
+            let _ = sys.send_to(&query, t).await;
+        }
     }
 
     if port == DISCOVERY_PORT {
@@ -490,6 +546,9 @@ pub(crate) async fn discover_lan_on_with_hints(
             let target = SocketAddr::from((lan_ip, port));
             if lan_targets.insert(target) {
                 let _ = lan_udp.send_to(&query, target).await;
+                if let Some(ref sys) = ts_udp {
+                    let _ = sys.send_to(&query, target).await;
+                }
             }
         }
     }
@@ -509,6 +568,10 @@ pub(crate) async fn discover_lan_on_with_hints(
     let mut record_packet = |pkt: &[u8], src: SocketAddr| {
         if let Some((reply_nonce, host_name, os, host_key, direct_port, addrs)) = decode_reply(pkt) {
             if reply_nonce != nonce || direct_port == 0 {
+                return;
+            }
+            // 真实扫描自动剔除本机自身应答（保留单元测试在非默认端口上的回环自测）
+            if port == DISCOVERY_PORT && is_self_reply(src.ip(), &addrs, &self_ips) {
                 return;
             }
             let host = normalize_discovered(host_name, os, host_key, direct_port, addrs, src.ip());
@@ -553,6 +616,9 @@ pub(crate) async fn discover_lan_on_with_hints(
                     second_sent = true;
                     for &t in &lan_targets {
                         let _ = lan_udp.send_to(&query, t).await;
+                        if let Some(ref sys) = ts_udp {
+                            let _ = sys.send_to(&query, t).await;
+                        }
                     }
                     let route_sock = ts_udp.as_ref().unwrap_or(&lan_udp);
                     for &t in &ts_targets {
@@ -590,16 +656,13 @@ fn normalize_discovered(
         addrs.retain(|a| *a != src_sock);
         addrs.insert(0, src_sock);
     } else {
-        if !addrs.contains(&src_sock)
-            && (is_lan_ip(src_sock.ip()) || src_sock.ip().is_loopback())
-        {
-            if src_sock.ip().is_loopback() || addrs.is_empty() || !is_lan_ip(addrs[0].ip()) {
-                addrs.insert(0, src_sock);
-            } else {
-                addrs.push(src_sock);
-            }
-        }
         addrs.sort_by_key(|a| path_rank(classify_peer(*a)));
+        // 优先把实际回包的已验证局域网源地址置顶，避免被控端存在多网卡/虚拟网段（如 WSL/Hyper-V）时
+        // 列表把不可达内网 IP 排在首位导致点击局域网直连超时。
+        if is_lan_ip(src_sock.ip()) || src_sock.ip().is_loopback() {
+            addrs.retain(|a| *a != src_sock);
+            addrs.insert(0, src_sock);
+        }
     }
     addrs.dedup();
     let path_kind = addrs
@@ -822,5 +885,50 @@ mod tests {
         assert_eq!(host.path_kind, PathKind::Lan);
         assert_eq!(host.addrs[0], "192.168.3.59:4434");
         assert!(host.addrs.contains(&"100.92.15.8:4434".to_string()));
+    }
+
+    #[test]
+    fn lan_reply_promotes_verified_source_ip_ahead_of_other_lan_nics() {
+        let host = normalize_discovered(
+            "DualNicPC".into(),
+            "windows".into(),
+            "ef".repeat(32),
+            4434,
+            vec!["172.24.0.1:4434".into(), "192.168.3.59:4434".into()],
+            IpAddr::V4("192.168.3.59".parse().unwrap()),
+        );
+        assert_eq!(host.path_kind, PathKind::Lan);
+        assert_eq!(host.addrs[0], "192.168.3.59:4434");
+    }
+
+    #[test]
+    fn self_reply_filter_excludes_local_lan_tailscale_and_loopback() {
+        let self_ips: BTreeSet<IpAddr> = [
+            "192.168.3.10".parse().unwrap(),
+            "100.88.1.10".parse().unwrap(),
+        ]
+        .into_iter()
+        .collect();
+        assert!(is_self_reply("127.0.0.1".parse().unwrap(), &[], &self_ips));
+        assert!(is_self_reply(
+            "192.168.3.10".parse().unwrap(),
+            &["192.168.3.10:4434".into()],
+            &self_ips
+        ));
+        assert!(is_self_reply(
+            "100.88.1.10".parse().unwrap(),
+            &["100.88.1.10:4434".into()],
+            &self_ips
+        ));
+        assert!(!is_self_reply(
+            "192.168.3.59".parse().unwrap(),
+            &["192.168.3.59:4434".into()],
+            &self_ips
+        ));
+        assert!(!is_self_reply(
+            "100.92.15.8".parse().unwrap(),
+            &["100.92.15.8:4434".into()],
+            &self_ips
+        ));
     }
 }

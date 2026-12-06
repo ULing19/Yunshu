@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::ServerState;
+use airhand_link::direct_listen::{DEFAULT_DIRECT_PORT, DirectListener};
 use airhand_link::host::{
     Admission, Encoded, Gate, HostCmd, HostEvents, Outbox, Pairing, PairingState, PairingStore,
 };
@@ -232,6 +233,7 @@ impl Gate for Shared {
 pub struct Host {
     shared: Arc<Shared>,
     cmd: mpsc::UnboundedSender<HostCmd>,
+    direct: Option<Arc<DirectListener>>,
     task: JoinHandle<()>,
 }
 
@@ -240,6 +242,7 @@ impl Host {
         let events = Arc::new(Queue::new(1024));
         let link = Arc::new(cfg.link.link(events.clone())?);
         let identity = cfg.link.identity(&events);
+        let identity_hex = hex(identity.public());
         let pairing = Pairing::new(cfg.pairing, KotlinStore(events.clone()));
         // 现在的配对状态给"共享本机"页显示（新生成的配对码上面已经发过一次，再发一次也没关系）
         KotlinStore(events.clone()).changed(&pairing.state());
@@ -267,28 +270,72 @@ impl Host {
             identity,
             files: Mutex::default(),
         });
+        // 启动局域网 / Tailscale 零中转直连监听与发现应答器（UDP 4434 + 4435），
+        // 使 Android 被控端可被局域网与 Tailscale 控制端自动扫描并免中转直连。
+        let direct = {
+            let _rt_guard = rt().enter();
+            let sh_direct = shared.clone();
+            match DirectListener::start(
+                DEFAULT_DIRECT_PORT,
+                identity_hex,
+                cfg.link.name.clone(),
+                cfg.link.os.clone(),
+                true,
+                move |inc| {
+                    let sh = sh_direct.clone();
+                    let sid = inc.session_id;
+                    async move {
+                        let _ = session::run(inc, sh.clone()).await;
+                        sh.ended(sid);
+                    }
+                },
+            ) {
+                Ok(l) => Some(Arc::new(l)),
+                Err(e) => {
+                    tracing::warn!("couldn't start mobile direct LAN listener: {e:#}");
+                    None
+                }
+            }
+        };
         let reclaim = cfg.reclaim.and_then(|s| {
             Some(Reclaim {
                 code: s.code,
                 secret: unhex::<16>(&s.secret)?,
             })
         });
-        let (cmd, rx) = mpsc::unbounded_channel();
+        let (cmd, mut rx) = mpsc::unbounded_channel();
         let sh = shared.clone();
-        let task = rt().spawn(airhand_link::host::run(
-            link,
-            true,
-            reclaim,
-            shared.clone(),
-            move |inc| {
-                let sh = sh.clone();
-                async move {
-                    let _ = session::run(inc, sh).await;
+        let task = if link.server.trim().is_empty() {
+            // 纯局域网 / Tailscale 零中转共享模式：无需连接中转服务器，仍响应重置/踢人命令
+            rt().spawn(async move {
+                sh.server(ServerState::Unconfigured);
+                while let Some(c) = rx.recv().await {
+                    if c == HostCmd::NewCode {
+                        sh.pairing.reset();
+                    }
                 }
-            },
-            rx,
-        ));
-        Ok(Arc::new(Host { shared, cmd, task }))
+            })
+        } else {
+            rt().spawn(airhand_link::host::run(
+                link,
+                true,
+                reclaim,
+                shared.clone(),
+                move |inc| {
+                    let sh = sh.clone();
+                    async move {
+                        let _ = session::run(inc, sh).await;
+                    }
+                },
+                rx,
+            ))
+        };
+        Ok(Arc::new(Host {
+            shared,
+            cmd,
+            direct,
+            task,
+        }))
     }
 
     pub fn poll_event(&self, timeout: Duration) -> Option<String> {
@@ -308,9 +355,15 @@ impl Host {
         let sh = &self.shared;
         match op {
             Op::KickAll => {
+                if let Some(ref d) = self.direct {
+                    d.kick_all(HostCmd::KickAll.reason());
+                }
                 let _ = self.cmd.send(HostCmd::KickAll);
             }
             Op::NewCode => {
+                if let Some(ref d) = self.direct {
+                    d.kick_all(HostCmd::NewCode.reason());
+                }
                 let _ = self.cmd.send(HostCmd::NewCode);
             }
             Op::Displays { displays } => {

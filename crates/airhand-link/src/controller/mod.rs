@@ -882,17 +882,20 @@ impl ControllerService {
         self.discover_lan_with_hints(timeout_ms, Vec::new()).await
     }
 
-    /// 扫描局域网 / Tailscale 在线被控端（支持额外传入已知 Tailscale IP 或主机名提示）
+    /// 扫描局域网 / Tailscale 在线被控端（支持额外传入已知 Tailscale IP 或主机名提示，并自动过滤本机）
     pub async fn discover_lan_with_hints(
         &self,
         timeout_ms: u64,
         hints: Vec<String>,
     ) -> Vec<DiscoveredHost> {
-        crate::lan_discovery::discover_lan_with_hints(
+        let self_key = secure::hex(self.inner.identity.public());
+        let mut hosts = crate::lan_discovery::discover_lan_with_hints(
             Duration::from_millis(timeout_ms.clamp(100, 5000)),
             hints,
         )
-        .await
+        .await;
+        hosts.retain(|h| !h.host_key.eq_ignore_ascii_case(&self_key));
+        hosts
     }
 
     /// 执行界面的命令

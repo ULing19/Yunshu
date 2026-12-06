@@ -47,25 +47,25 @@ object Brand {
     val keyCapBorder = Color(0x28FFFFFF)
 
     fun pillBrush(dark: Boolean): Brush = if (dark) {
-        Brush.linearGradient(listOf(Color(0xEE171C2B), Color(0xEE0E121D)))
+        Brush.linearGradient(listOf(Color(0xC8171C2B), Color(0xC80E121D)))
     } else {
-        Brush.linearGradient(listOf(Color(0xF5FFFFFF), Color(0xF5EEF2FA)))
+        Brush.linearGradient(listOf(Color(0xCCFFFFFF), Color(0xC4EEF2FA)))
     }
-    fun pillBorder(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.24f) else Color(0xFFCBD5E1)
-    fun hudBg(dark: Boolean): Color = if (dark) Color(0xDE0D111C) else Color(0xF2FFFFFF)
-    fun hudBorderColor(dark: Boolean): Color = if (dark) Color(0x3DFFFFFF) else Color(0xFFCBD5E1)
+    fun pillBorder(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.24f) else Color(0x99CBD5E1)
+    fun hudBg(dark: Boolean): Color = if (dark) Color(0xBF0D111C) else Color(0xC4FFFFFF)
+    fun hudBorderColor(dark: Boolean): Color = if (dark) Color(0x3DFFFFFF) else Color(0x99CBD5E1)
     fun hudTextPrimary(dark: Boolean): Color = if (dark) Color.White else Color(0xFF0F172A)
-    fun hudTextSecondary(dark: Boolean): Color = if (dark) Color(0xFFC8D1E6) else Color(0xFF475569)
-    fun hudIconTint(dark: Boolean): Color = if (dark) Color(0xFFE6ECFA) else Color(0xFF1E293B)
-    fun hudIconBg(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.06f)
-    fun sheetGlassColor(dark: Boolean): Color = if (dark) Color(0xF6131724) else Color(0xFAFFFFFF)
-    fun sheetBorderColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.18f) else Color(0xFFCBD5E1)
-    fun keyBarBgColor(dark: Boolean): Color = if (dark) Color(0xF0111521) else Color(0xF7EEF2F9)
+    fun hudTextSecondary(dark: Boolean): Color = if (dark) Color(0xFFC8D1E6) else Color(0xFF334155)
+    fun hudIconTint(dark: Boolean): Color = if (dark) Color(0xFFE6ECFA) else Color(0xFF0F172A)
+    fun hudIconBg(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.10f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+    fun sheetGlassColor(dark: Boolean): Color = if (dark) Color(0xD8131724) else Color(0xD6FFFFFF)
+    fun sheetBorderColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.20f) else Color(0xB3CBD5E1)
+    fun keyBarBgColor(dark: Boolean): Color = if (dark) Color(0xD2111521) else Color(0xD2EEF2F9)
     fun keyBarDividerColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.14f) else Color(0xFFD5DCEB)
-    fun keyCapBgColor(dark: Boolean): Color = if (dark) Color(0xFF242B40) else Color.White
-    fun keyCapBorderColor(dark: Boolean): Color = if (dark) Color(0x30FFFFFF) else Color(0xFFCBD5E1)
+    fun keyCapBgColor(dark: Boolean): Color = if (dark) Color(0xD8242B40) else Color(0xDCFFFFFF)
+    fun keyCapBorderColor(dark: Boolean): Color = if (dark) Color(0x30FFFFFF) else Color(0xB3CBD5E1)
     fun keyCapTextColor(dark: Boolean): Color = if (dark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
-    fun noticeBgColor(dark: Boolean): Color = if (dark) Color(0xEC1C1810) else Color(0xFAFFFBEB)
+    fun noticeBgColor(dark: Boolean): Color = if (dark) Color(0xD61C1810) else Color(0xD8FFFBEB)
     fun noticeTextColor(dark: Boolean): Color = if (dark) Color.White else Color(0xFF78350F)
 }
 

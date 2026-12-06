@@ -708,13 +708,13 @@ private fun PhoneSessionControls(
     if (menu) {
         val isDark = LocalAirhandDark.current
         val menuAlpha = (settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f)
-        // 保证深/浅色悬浮菜单在任意远程画面背景上始终清晰易读
+        // 深/浅色模式均保持半透明磨砂通透感，同时随悬浮窗透明度设置平滑调节并保证文字清晰可读
         val panelAlpha = if (isDark) {
-            (0.76f + menuAlpha * 0.22f).coerceIn(0.78f, 0.98f)
+            (0.46f + menuAlpha * 0.44f).coerceIn(0.56f, 0.90f)
         } else {
-            (0.88f + menuAlpha * 0.11f).coerceIn(0.90f, 0.99f)
+            (0.50f + menuAlpha * 0.40f).coerceIn(0.60f, 0.90f)
         }
-        val scrimAlpha = (menuAlpha * 0.48f).coerceIn(0.14f, 0.48f)
+        val scrimAlpha = (menuAlpha * 0.36f).coerceIn(0.10f, 0.36f)
         if (settings.sessionMenuStyle == SessionMenuStyle.FLOATING) {
             BackHandler {
                 if (page != Page.MAIN) page = Page.MAIN else menu = false
@@ -735,7 +735,7 @@ private fun PhoneSessionControls(
                     shape = RoundedCornerShape(26.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = panelAlpha),
                     border = BorderStroke(1.dp, Brand.sheetBorderColor(isDark)),
-                    shadowElevation = 18.dp,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
                         .widthIn(max = 460.dp)
                         .fillMaxWidth()

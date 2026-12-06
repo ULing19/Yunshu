@@ -19,7 +19,14 @@ import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
-import { THEME_MODES, THEME_STORAGE_KEY, applyThemeDom, loadThemeMode, type ThemeMode } from "./theme";
+import {
+  THEME_MODES,
+  THEME_STORAGE_KEY,
+  applyThemeDom,
+  broadcastThemeToNative,
+  loadThemeMode,
+  type ThemeMode,
+} from "./theme";
 
 /** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
@@ -327,10 +334,11 @@ export const store = {
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
   },
-  /** 外观主题：自动 / 浅色 / 深色，立即更新 DOM 与 localStorage（跨窗口自动同步） */
+  /** 外观主题：自动 / 浅色 / 深色，立即更新 DOM、localStorage 与原生跨窗口广播 */
   setThemeMode: (themeMode: ThemeMode) => {
     saveLocal(THEME_STORAGE_KEY, themeMode);
     applyThemeDom(themeMode);
+    broadcastThemeToNative(themeMode);
     if (themeMode !== state.themeMode) set({ themeMode });
   },
   /** 静音被控端本机扬声器（仅控制端播放）：记下来供新会话复用 */

@@ -50,6 +50,7 @@
   /* 卡片与侧栏表面令牌（深色/浅色主题自动切换） */
   --surface-card: rgba(16, 19, 30, 0.78);
   --surface-sidebar: rgba(10, 12, 20, 0.72);
+  --surface-toolbar: rgba(12, 14, 22, 0.68);
   --surface-foot: rgba(0, 0, 0, 0.16);
   --surface-code: rgba(0, 0, 0, 0.24);
   --surface-subtabs: rgba(0, 0, 0, 0.28);
@@ -94,6 +95,7 @@
   --shadow-soft: 0 6px 20px rgba(15, 23, 42, 0.07);
   --surface-card: #ffffff;
   --surface-sidebar: rgba(248, 250, 253, 0.92);
+  --surface-toolbar: rgba(248, 250, 253, 0.94);
   --surface-foot: #f8fafd;
   --surface-code: #f3f6fc;
   --surface-subtabs: #e9edf6;
@@ -2140,7 +2142,7 @@ select.sp-input option {
   align-items: center;
   gap: 10px;
   padding: 0 8px;
-  background: rgba(12, 14, 22, 0.55);
+  background: var(--surface-toolbar);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   position: relative;
@@ -3926,6 +3928,25 @@ input[type="range"]::-webkit-slider-thumb {
   background:
     radial-gradient(400px 240px at 0% 0%, rgba(99, 102, 241, 0.1), transparent 65%),
     var(--bg);
+}
+:root[data-theme="light"] .sd-header {
+  background: rgba(255, 255, 255, 0.72);
+}
+:root[data-theme="light"] .sd-dropzone {
+  background: rgba(15, 23, 42, 0.025);
+}
+:root[data-theme="light"] .sd-banner.ok {
+  color: #057a55;
+  background: rgba(5, 122, 85, 0.1);
+  border-color: rgba(5, 122, 85, 0.28);
+}
+:root[data-theme="light"] .sd-toast {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+:root[data-theme="light"] .sd-clear-btn {
+  color: #be123c;
 }
 :root[data-theme="light"] .sd-ball-shell {
   background: var(--bg);
