@@ -149,8 +149,8 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
         }
     }
 
-    /** 主动扫描同一局域网在线被控端（应在后台 IO 线程调用） */
-    fun discoverLan(timeoutMs: Int = 800): List<DiscoveredHost> {
+    /** 主动扫描同一局域网及 Tailscale 在线被控端（应在后台 IO 线程调用） */
+    fun discoverLan(timeoutMs: Int = 800, hints: List<String> = emptyList()): List<DiscoveredHost> {
         val h = synchronized(lock) {
             if (handle == 0L) startLocked()
             handle
@@ -159,7 +159,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
         val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val mlock = runCatching { wm?.createMulticastLock("airhand-lan-discovery")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
         try {
-            val raw = Native.ctlCall(h, Commands.discoverLan(timeoutMs).toString())
+            val raw = Native.ctlCall(h, Commands.discoverLan(timeoutMs, hints).toString())
             val ok = JSONObject(raw).optJSONArray("ok") ?: return emptyList()
             val out = ArrayList<DiscoveredHost>(ok.length())
             for (i in 0 until ok.length()) {

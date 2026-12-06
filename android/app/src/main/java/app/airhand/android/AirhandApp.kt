@@ -15,6 +15,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Updater
+import app.airhand.android.data.AccountManager
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
@@ -38,6 +39,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class AirhandApp : Application() {
     lateinit var settings: SettingsStore
+        private set
+    lateinit var account: AccountManager
         private set
     lateinit var devices: DeviceStore
         private set
@@ -86,6 +89,7 @@ class AirhandApp : Application() {
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         app.airhand.android.core.DirectNetwork.install(this)
         settings = SettingsStore(this)
+        account = AccountManager(this, onAuthRevoked = { onAccountLoggedOut() })
         unlockVault = UnlockVault(this)
         devices = DeviceStore(
             this,
@@ -116,8 +120,13 @@ class AirhandApp : Application() {
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                controller.setForeground(true)
-                backgroundTransfer.setForeground(true)
+                if (account.isAuthenticatedLocal()) {
+                    controller.setForeground(true)
+                    backgroundTransfer.setForeground(true)
+                    if (account.enabled) {
+                        appScope.launch { account.verifySession() }
+                    }
+                }
             }
 
             override fun onStop(owner: LifecycleOwner) {
@@ -125,18 +134,56 @@ class AirhandApp : Application() {
                 backgroundTransfer.setForeground(false)
             }
         })
-        if (settings.value.webdavAutoSync && settings.value.webdavUrl.isNotBlank()) {
-            scheduleWebDavAutoSync(delayMs = 1500L)
+        if (account.isAuthenticatedLocal()) {
+            if (account.enabled) {
+                appScope.launch {
+                    val verified = account.verifySession()
+                    if (verified.loggedIn) {
+                        scheduleWebDavAutoSync(delayMs = 800L)
+                    }
+                }
+            } else if (settings.value.webdavAutoSync && settings.value.webdavUrl.isNotBlank()) {
+                scheduleWebDavAutoSync(delayMs = 1500L)
+            }
+            refreshWebDavPeriodicSync()
+        } else {
+            backgroundTransfer.disconnect()
         }
+    }
+
+    /** 私有版登录成功后立即激活所有服务并拉取云端统一配置 */
+    fun onAccountLoggedIn() {
+        controller.setForeground(true)
+        controller.restart()
+        backgroundTransfer.setForeground(true)
+        backgroundTransfer.refresh()
+        app.airhand.android.core.TransferNotification.refresh(this)
+        scheduleWebDavAutoSync(delayMs = 400L)
         refreshWebDavPeriodicSync()
     }
 
-    /** 按当前配置刷新 WebDAV 周期定时同步协程（周期 <= 0 或关闭自动同步时停止） */
+    /** 退出登录或被移出白名单后立即停止所有远程控制、被控共享、后台快传与 ScanDrop 服务 */
+    fun onAccountLoggedOut() {
+        autoSyncJob?.cancel()
+        periodicSyncJob?.cancel()
+        endSession()
+        backgroundTransfer.disconnect()
+        HostService.stop(this)
+        scandrop.disconnect()
+        controller.setForeground(false)
+        app.airhand.android.core.TransferNotification.refresh(this)
+    }
+
+    private fun canCloudSync(s: Settings): Boolean =
+        if (account.enabled) s.webdavAutoSync && account.isAuthenticatedLocal()
+        else s.webdavAutoSync && s.webdavUrl.isNotBlank()
+
+    /** 按当前配置刷新周期定时同步协程（周期 <= 0 或关闭自动同步时停止） */
     fun refreshWebDavPeriodicSync() {
         periodicSyncJob?.cancel()
         periodicSyncJob = null
         val s = settings.value
-        if (!s.webdavAutoSync || s.webdavUrl.isBlank() || s.webdavAutoSyncIntervalMin <= 0) return
+        if (!canCloudSync(s) || s.webdavAutoSyncIntervalMin <= 0) return
         val intervalMs = s.webdavAutoSyncIntervalMin.coerceAtLeast(1) * 60_000L
         periodicSyncJob = appScope.launch {
             while (isActive) {
@@ -148,15 +195,15 @@ class AirhandApp : Application() {
 
     private fun runWebDavAutoSyncNow(pushLocalSettings: Boolean = false) {
         val cur = settings.value
-        if (!cur.webdavAutoSync || cur.webdavUrl.isBlank()) return
+        if (!canCloudSync(cur)) return
         if (!autoSyncInFlight.compareAndSet(false, true)) return
         try {
             WebDavSync.pullOrSync(
                 app = this@AirhandApp,
                 selection = WebDavSync.Selection(
-                    sourceProfile = cur.webdavSourceProfile,
+                    sourceProfile = if (account.enabled) WebDavSync.SOURCE_ALL else cur.webdavSourceProfile,
                     syncDevices = cur.webdavSyncDevices,
-                    syncServer = cur.webdavSyncServer,
+                    syncServer = if (account.enabled || BuildConfig.LOCK_SERVERS) false else cur.webdavSyncServer,
                     syncSettings = cur.webdavSyncSettings,
                 ),
                 uploadAfterMerge = true,
@@ -167,10 +214,10 @@ class AirhandApp : Application() {
         }
     }
 
-    /** 开启 WebDAV 自动同步后，在启动或配置/设备列表变更时防抖合并同步 */
+    /** 开启自动同步后，在启动或配置/设备列表变更时防抖合并同步 */
     fun scheduleWebDavAutoSync(delayMs: Long = 3500L, pushLocalSettings: Boolean = false) {
         val s = settings.value
-        if (!s.webdavAutoSync || s.webdavUrl.isBlank()) return
+        if (!canCloudSync(s)) return
         autoSyncJob?.cancel()
         autoSyncJob = appScope.launch {
             delay(delayMs)
@@ -299,9 +346,12 @@ class AirhandApp : Application() {
         ) {
             refreshWebDavPeriodicSync()
         }
-        if (!skipAutoSync && old != now && now.webdavAutoSync && now.webdavUrl.isNotBlank()) {
-            // 仅更新时间/密码字段变更不重复触发同步；本地修改设置后以本地新值为准推送，绝不用云端旧设置回滚
-            val onlySyncMeta = old.copy(webdavLastSyncAt = now.webdavLastSyncAt) == now
+        if (!skipAutoSync && old != now && canCloudSync(now)) {
+            // 仅更新时间/缓存字段变更不重复触发同步；本地修改设置后以本地新值为准推送，绝不用云端旧设置回滚
+            val onlySyncMeta = old.copy(
+                webdavLastSyncAt = now.webdavLastSyncAt,
+                cachedPeerDirectAddrs = now.cachedPeerDirectAddrs,
+            ) == now
             if (!onlySyncMeta) scheduleWebDavAutoSync(pushLocalSettings = true)
         }
     }

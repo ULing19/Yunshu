@@ -37,6 +37,12 @@ class ShareFilesActivity : Activity() {
             ?.getStringExtra(Intent.EXTRA_TEXT)
             ?.takeIf { it.isNotBlank() }
         val app = application as AirhandApp
+        if (!app.account.isAuthenticatedLocal()) {
+            Toast.makeText(this, R.string.auth_login_required_toast, Toast.LENGTH_SHORT).show()
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            finish()
+            return
+        }
         // 先定下交给谁：文件描述符交出去一次就不归这里了（见 ClipFiles.offer），不能失败了再换一个
         val session = app.session.value?.takeIf { it.canOfferFiles() }
         if (uris.isEmpty() && sharedText != null) {

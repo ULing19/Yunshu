@@ -28,6 +28,7 @@ import { OS } from "../lib/platform";
 import { formatScanDropServerInvite, formatWebDavInvite, parseAnyInvite } from "../lib/qrInvite";
 import { exportFrontendPrefs, serverStatus, store, useStore, type SettingsTab } from "../lib/store";
 import { THEME_MODES, type ThemeMode } from "../lib/theme";
+import { AccountSettingsTab } from "./AccountSettingsTab";
 import {
   IconCheck,
   IconChevron,
@@ -951,7 +952,11 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
 export function SyncSettingsTab() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const account = useStore((s) => s.account);
   const locked = !!app?.addressesLocked;
+  if (app?.authRequired || account?.enabled) {
+    return <AccountSettingsTab />;
+  }
   return (
     <div className="st-stack">
       {api.webdav && (

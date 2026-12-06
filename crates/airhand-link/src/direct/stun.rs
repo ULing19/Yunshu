@@ -698,22 +698,22 @@ mod tests {
         assert!(!is_usable_stun_target("198.18.12.95:3478".parse().unwrap()));
         assert!(!is_usable_stun_target("198.19.0.1:3478".parse().unwrap()));
         assert!(!is_usable_stun_target("192.168.3.1:3478".parse().unwrap()));
-        assert!(!is_usable_stun_target("100.112.145.42:3478".parse().unwrap()));
-        assert!(is_usable_stun_target("47.97.241.252:3478".parse().unwrap()));
-        assert!(is_usable_stun_target("111.8.3.78:3478".parse().unwrap()));
+        assert!(!is_usable_stun_target("100.64.0.1:3478".parse().unwrap()));
+        assert!(is_usable_stun_target("203.0.113.10:3478".parse().unwrap()));
+        assert!(is_usable_stun_target("198.51.100.20:3478".parse().unwrap()));
         assert!(is_usable_stun_target(
-            "[2408:8441:608:3eb6::1]:3478".parse().unwrap()
+            "[2001:db8:1::1]:3478".parse().unwrap()
         ));
 
         // 识别对端随机对称型 NAT4 候选（同公网 IPv4 端口跳跃 > 16），单端口 Cone / 顺序递增不误报
         assert!(looks_hard_symmetric(&[
-            "211.90.237.92:44816".parse().unwrap(),
-            "211.90.237.92:31287".parse().unwrap(),
-            "211.90.237.92:51077".parse().unwrap(),
+            "198.51.100.40:44816".parse().unwrap(),
+            "198.51.100.40:31287".parse().unwrap(),
+            "198.51.100.40:51077".parse().unwrap(),
             "10.111.82.27:48761".parse().unwrap(),
         ]));
         assert!(!looks_hard_symmetric(&[
-            "48.45.164.108:22653".parse().unwrap(),
+            "203.0.113.40:22653".parse().unwrap(),
             "192.168.3.59:63499".parse().unwrap(),
         ]));
         assert!(!looks_hard_symmetric(&[

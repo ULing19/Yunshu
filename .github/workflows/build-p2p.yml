@@ -1,7 +1,8 @@
 # Custom P2P-Enhanced Build (Windows x64 + Android APK)
-# Triggered manually via workflow_dispatch; does NOT hardcode any personal server IP/fingerprint.
+# Triggered manually via workflow_dispatch; does NOT hardcode any personal server IP/domain/fingerprint.
 # Users configure their relay server via config.toml (Windows) or Settings (Android),
-# or optionally set AIRHAND_SERVER / AIRHAND_SERVER_FP in repository variables.
+# or optionally inject AIRHAND_SERVER / AIRHAND_SCANDROP_URL / AIRHAND_AUTH_URL / AIRHAND_LOCK_SERVERS
+# via repository secrets (preferred, masked in logs) or repository variables.
 name: Build P2P Edition (Windows & Android)
 
 on:
@@ -80,10 +81,11 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      OPT_SERVER: ${{ vars.AIRHAND_SERVER }}
-      OPT_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
-      OPT_SCANDROP_URL: ${{ vars.AIRHAND_SCANDROP_URL }}
-      OPT_LOCK_SERVERS: ${{ vars.AIRHAND_LOCK_SERVERS }}
+      OPT_SERVER: ${{ secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER }}
+      OPT_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP }}
+      OPT_SCANDROP_URL: ${{ secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL }}
+      OPT_AUTH_URL: ${{ secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL }}
+      OPT_LOCK_SERVERS: ${{ secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS }}
       OPT_UPDATE_TOKEN: ${{ secrets.AIRHAND_UPDATE_TOKEN }}
     steps:
       - uses: actions/checkout@v6
@@ -98,6 +100,9 @@ jobs:
           fi
           if [ -n "$OPT_SCANDROP_URL" ]; then
             echo "AIRHAND_SCANDROP_URL=$OPT_SCANDROP_URL" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_AUTH_URL" ]; then
+            echo "AIRHAND_AUTH_URL=$OPT_AUTH_URL" >> "$GITHUB_ENV"
           fi
           if [ -n "$OPT_LOCK_SERVERS" ]; then
             echo "AIRHAND_LOCK_SERVERS=$OPT_LOCK_SERVERS" >> "$GITHUB_ENV"
@@ -154,10 +159,11 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       AIRHAND_ABIS: ${{ inputs.android_abis }}
-      OPT_SERVER: ${{ vars.AIRHAND_SERVER }}
-      OPT_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
-      OPT_SCANDROP_URL: ${{ vars.AIRHAND_SCANDROP_URL }}
-      OPT_LOCK_SERVERS: ${{ vars.AIRHAND_LOCK_SERVERS }}
+      OPT_SERVER: ${{ secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER }}
+      OPT_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP }}
+      OPT_SCANDROP_URL: ${{ secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL }}
+      OPT_AUTH_URL: ${{ secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL }}
+      OPT_LOCK_SERVERS: ${{ secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS }}
       OPT_UPDATE_TOKEN: ${{ secrets.AIRHAND_UPDATE_TOKEN }}
     steps:
       - uses: actions/checkout@v6
@@ -172,6 +178,9 @@ jobs:
           fi
           if [ -n "$OPT_SCANDROP_URL" ]; then
             echo "AIRHAND_SCANDROP_URL=$OPT_SCANDROP_URL" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$OPT_AUTH_URL" ]; then
+            echo "AIRHAND_AUTH_URL=$OPT_AUTH_URL" >> "$GITHUB_ENV"
           fi
           if [ -n "$OPT_LOCK_SERVERS" ]; then
             echo "AIRHAND_LOCK_SERVERS=$OPT_LOCK_SERVERS" >> "$GITHUB_ENV"
@@ -287,21 +296,11 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **WebDAV Multi-Device Config Reuse, Retention, Snapshot Restore & Scheduled Auto-Sync**: Back up and reuse saved remote device lists, relay server settings, and cross-platform preferences across Windows / macOS / Linux / Android via WebDAV (\`airhand-sync.json\`). Choose a source device profile (or **All devices combined**), check/uncheck what to sync (**Saved remote devices** / **Relay server** / **Settings**), configure **Retained backup copies (1–50)** with automatic timestamped snapshot archiving, oldest-copy pruning via HTTP \`DELETE\`, and per-version restore, and configure **Auto-sync interval** (on changes only, 5m, 15m, 30m, 1h, 6h, or daily). Local settings edits are never reverted by older cloud snapshots; credentials are stored locally with Windows DPAPI encryption and never uploaded.
-          - **Android Orientation Lock & Windows Hello Face Auto-Unlock Safety Fixes**: Turning off **Auto-rotate screen** now locks orientation without sensor-based 180° flipping (\`LOCKED\` / \`LANDSCAPE\` / \`PORTRAIT\` instead of \`SENSOR_*\`) and can no longer be overwritten back on by WebDAV auto-sync; Windows lock-screen unlock now polls Win11 XAML \`LogonUI\` controls (including child \`Text\` / \`AutomationId\` and coordinate clicks) to reliably escape Windows Hello Face into PIN, and aborts cleanly without typing or counting against the lockout breaker if no matching input box appears.
-          - **Auto-Pop Mobile Soft Keyboard on PC Text Input Focus**: Detects text input fields on the controlled Windows PC (UI Automation \`Edit\`/\`ComboBox\`/\`Document\` + Win32 caret fallback) and automatically pops open the Android soft keyboard when clicking an input box (skips automatically when an external physical keyboard controls the remote, and auto-dismisses when clicking outside).
-          - **Optional Mute Remote PC Speakers (Play Only on Controller)**: Toggle **Mute remote PC speakers** in the Desktop toolbar audio menu or Android Audio settings to silence the controlled Windows 10 2004+ host's local speakers while continuing to stream audio to the controller via WASAPI Process Loopback (no virtual audio driver required; speaker mute state restores automatically on toggle-off or disconnect).
-          - **UI Icon Diversity & Menu Polish**: Added distinct semantic icons across Desktop and Android settings/session menus, dedicated **WebDAV Cloud Sync** panels, and cleaner scrollable settings layout.
-          - **Windows Lock-Screen Auto Sign-In Option Selection (PIN / Password)**: Uses Windows UI Automation (\`IUIAutomation\`) on the \`Winlogon\` secure desktop to detect the active credential provider, automatically open **Sign-in options** when on Face/Fingerprint or the opposite field, switch to **PIN** or **Password**, and focus the input box before typing (configurable per device on Android as **Auto / PIN / Password**).
-          - **Desktop Relay Server Settings (No Restart / No Manual TOML)**: Edit relay server address (\`host:port\`) and optional certificate SHA-256 fingerprint directly from the Console top-bar server popover or tray menu (**Relay server settings…**), saving via the Windows SYSTEM service pipe without UAC prompts and hot-reconnecting both host and console immediately.
-          - **Windows Lock-Screen Remote Unlock & Auto-Unlock**: Pre-save a Windows PIN or login password per device on Android (hardware-backed \`AndroidKeyStore\` AES-256-GCM bound to the host's encryption key via AAD), toggle **Auto-unlock on connect** or tap the floating **Unlock PC** pill when Windows is locked, with exact \`WTS_SESSIONSTATE_LOCK\` detection (never triggers on UAC prompts), automatic skip of \`Enter\` when Windows Hello PIN auto-submits, and clearer lock-screen capture diagnostics.
-          - **Per-Stage Latency HUD (T0)**: Tracks frame-level timestamps (`capture → encode → send → recv → decode → present`) with RTT/2 clock calibration, P50/P95 breakdown, target vs actual bitrate/fps, drop reasons, and active NIC on Desktop, Web, and Android.
-          - **Display Topology Transaction (T5)**: Atomically persists physical display layout before privacy/virtual-display switches and restores via an idempotent transaction (physical primary → verify active → disable virtual display → close curtain) with Extend/Clone fallback, panic hook, Drop guard, startup self-check, and 95s watchdog.
-          - **TUN / Global Proxy Bypass (T3)**: Auto-detects TUN/Wintun/`198.18.0.0/15` Fake-IP proxies, binds UDP sockets to the default-gateway physical NIC (`IP_UNICAST_IF` / `IP_BOUND_IF`), performs direct DNS resolution over the physical NIC when Fake-IP is returned, and surfaces DIRECT rule hints in the HUD.
-          - **Pre-Negotiated First Frame (T4)**: Exchanges client screen pixel size/DPI/refresh rate in handshake, defers initial capture until Windows privacy virtual display stabilizes so frame 1 is final-resolution IDR, shows a 4-stage 100% opaque cover on Android, and supports runtime rotation/split-screen renegotiation without destroying the Surface.
-          - **Unified RateController & Fixed Bitrate (T2)**: Consolidates bitrate/fps control into a single `RateController` source of truth, fixes `FlowState::window_bytes()` throttling fixed-bitrate mode, removes unconditional per-frame FEC sleep stalls on clean LAN links, and tightens NVENC/MF/OpenH264 runtime bitrate & VBV control.
-          - **End-to-End Latency Compression (T6)**: Marks UDP sockets with DSCP EF (`0xB8`), disables NVENC lookahead explicitly, prefers Android `FEATURE_LowLatency` hardware decoders, tightens low-latency decoder queue budget to ≤ 2 frames, locks max screen refresh rate, and lowers AudioTrack buffer floor with `USAGE_GAME`.
-          - **macOS-Aligned Trackpad Gestures (T1)**: Adds 40ms finger-count stabilization, committed gesture locking against stray finger brushes, and 16dp left/right bezel palm rejection on top of the 3-segment S-curve pointer acceleration and multi-finger gestures.
+          - **Invited-User Account System, Mandatory Login Gate & Slider Human Verification**: Replaces WebDAV with built-in account authentication (phone SMS OTP login/register, password login, SMS password reset, and in-app password set/change) backed by an invite-only allowlist and server-verified interactive slider puzzle CAPTCHA on SMS sending and login/reset; all remote control, hosting, and quick-transfer services require an authenticated session.
+          - **Android QR-Code Login for Windows**: Scan the Windows desktop login QR (\`airhand://auth?id=...\`) from Android to approve sign-in with one tap (including pre-login QR handoff that prompts confirmation immediately after Android signs in).
+          - **Single-File Cross-Device Cloud Sync with Auto Self-Exclusion**: Automatically stores and reuses a single shared account profile (\`airhand-sync.json\`) across all Windows and Android devices under the same account, automatically excluding the current Windows or Android machine from its own synced device list.
+          - **Unified Device Pairing + ScanDrop QR & Strict QR Scope**: Consolidates remote device pairing and ScanDrop room connection into one QR code so a single scan pairs remote control and connects ScanDrop simultaneously; disables all config-code import/export UI and restricts QR scanning strictly to ScanDrop rooms, device pairing, and device login.
+          - **Light/Dark Theme Readability, Tailscale Direct Discovery & Upstream v0.7.8 Merge**: Fixes light/dark contrast across buttons, switches, selects, alerts, and status labels on Windows and Android; enhances Tailscale peer discovery; merges upstream v0.7.8 fixes and improves Windows frameless dragging and UI responsiveness.
 
           ### Downloads
           | Platform | File |

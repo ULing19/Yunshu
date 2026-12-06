@@ -158,4 +158,58 @@ class WebDavSyncTest {
             ),
         )
     }
+
+    @Test
+    fun syncExcludesSelfUsingCloudSelfProfileHostCodeEvenWhenLiveCodeIsNull() {
+        val doc = JSONObject().put(
+            "profiles",
+            JSONObject()
+                .put(
+                    "android-self",
+                    WebDavSync.buildLocalProfile(
+                        profileId = "android-self",
+                        deviceName = "MyPhone",
+                        hostCode = "333333",
+                        s = Settings(),
+                        localDevices = listOf(
+                            SavedDevice(code = "333333", hostName = "MyPhone", lastUsed = 4000L),
+                            SavedDevice(code = "111111", hostName = "WinPC", lastUsed = 3000L),
+                        ),
+                        deletedDevices = emptyMap(),
+                        nowMs = 5000L,
+                    ),
+                )
+                .put(
+                    "win-pc",
+                    WebDavSync.buildLocalProfile(
+                        profileId = "win-pc",
+                        deviceName = "WinPC",
+                        hostCode = "111111",
+                        s = Settings(),
+                        localDevices = listOf(
+                            SavedDevice(code = "333333", hostName = "MyPhone", lastUsed = 4500L),
+                        ),
+                        deletedDevices = emptyMap(),
+                        nowMs = 5500L,
+                    ),
+                ),
+        )
+        // buildLocalProfile must strip self host code from its own uploaded device list
+        val selfArr = doc.getJSONObject("profiles").getJSONObject("android-self").getJSONArray("devices")
+        assertEquals(1, selfArr.length())
+        assertEquals("111111", selfArr.getJSONObject(0).getString("code"))
+
+        // Even when live selfHostCode is null (host not running), selectDevices excludes 333333 via selfProfileId's hostCode
+        val picked = WebDavSync.selectDevices(
+            doc = doc,
+            sourceProfile = WebDavSync.SOURCE_ALL,
+            selfProfileId = "android-self",
+            selfHostCode = null,
+            localDevices = listOf(SavedDevice(code = "333333", hostName = "StaleSelf", lastUsed = 4000L)),
+            localDeleted = emptyMap(),
+            mergeWithLocal = true,
+            nowMs = 6000L,
+        )
+        assertEquals(setOf("111111"), picked.map { it.code }.toSet())
+    }
 }

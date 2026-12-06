@@ -62,6 +62,29 @@ class QrCodeTest {
             ),
             room,
         )
+
+        val sdKey = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
+        val unifiedUri = QrInvite.formatDevice(
+            code = "234567",
+            pairing = "891011",
+            name = "Work PC",
+            sdRoom = "ab12cd34",
+            sdKey = sdKey,
+        )
+        assertEquals(
+            AirhandInvite.Device(
+                code = "234567",
+                pairing = "891011",
+                name = "Work PC",
+                sdRoom = "ab12cd34",
+                sdKey = sdKey,
+            ),
+            QrInvite.parse(unifiedUri),
+        )
+
+        val authInv = QrInvite.parse("airhand://auth?id=qr_AbCdEf1234567890_xyz")
+        assertEquals(AirhandInvite.AuthQr("qr_AbCdEf1234567890_xyz"), authInv)
+        assertEquals(null, QrInvite.parse("airhand://auth?id=short"))
     }
 
     @Test
@@ -97,6 +120,14 @@ class QrCodeTest {
             QrInvite.formatWebDav("https://dav.example.com/airhand/", "alice", "p@ss&1", "sync.json"),
             QrInvite.formatScanDropServer("https://drop.example.com/"),
             "https://drop.example.com/?room=abcd1234#k=secret_key_99",
+            QrInvite.formatDevice(
+                code = "234567",
+                pairing = "891011",
+                name = "办公室电脑",
+                sdRoom = "ab12cd34",
+                sdKey = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_",
+            ),
+            "airhand://auth?id=qr_AbCdEf1234567890_xyz",
         )
         for (uri in samples) {
             val matrix = QrCode.encodeMatrix(uri)

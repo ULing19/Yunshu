@@ -3,6 +3,7 @@
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import type {
+  AccountState,
   AppInfo,
   Codec,
   FrontendPrefs,
@@ -78,6 +79,8 @@ interface State {
    */
   serverProblem: Problem | null;
   app: AppInfo | null;
+  /** 私有版账号登录状态（null 表示仍在启动加载中） */
+  account: AccountState | null;
   /** 托盘同源状态（桌面版由 App 统一订阅，供标题栏、主页本机卡片与设置中心共享） */
   tray: TraySnapshot | null;
   /** 左侧主导航当前页面（仅在非远程会话视图时生效） */
@@ -202,6 +205,7 @@ let state: State = {
   server: { state: "connecting" },
   serverProblem: null,
   app: null,
+  account: null,
   tray: null,
   navPage: "remote",
   settingsSection: "general",
@@ -273,6 +277,7 @@ export const store = {
     for (const s of state.sessions) s.hostOnline(code);
   },
   setApp: (app: AppInfo) => set({ app }),
+  setAccount: (account: AccountState | null) => set({ account }),
   setTray: (tray: TraySnapshot | null) => set({ tray }),
   setNavPage: (navPage: NavPage) => set({ navPage, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
   setSettingsSection: (settingsSection: SettingsSection) =>

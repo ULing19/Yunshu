@@ -268,8 +268,10 @@ object Commands {
         transferOnly: Boolean = false,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, display, muteHostAudio, extend, transferOnly).put("cmd", "connectDirect").put("addr", addr)
 
-    fun discoverLan(timeoutMs: Int = 800): JSONObject =
-        JSONObject().put("cmd", "discoverLan").put("timeoutMs", timeoutMs)
+    fun discoverLan(timeoutMs: Int = 800, hints: List<String> = emptyList()): JSONObject =
+        JSONObject().put("cmd", "discoverLan").put("timeoutMs", timeoutMs).apply {
+            if (hints.isNotEmpty()) put("hints", JSONArray(hints))
+        }
 
     /** 连接选项（`ConnectOptions`） */
     fun options(

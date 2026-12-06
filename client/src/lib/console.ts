@@ -456,8 +456,11 @@ export class ConsoleLink {
     }
   }
 
-  async discoverLan(timeoutMs = 1200): Promise<import("./api").DiscoveredHost[]> {
-    return await this.call<import("./api").DiscoveredHost[]>("discoverLan", { timeoutMs });
+  async discoverLan(timeoutMs = 1200, hints?: string[]): Promise<import("./api").DiscoveredHost[]> {
+    return await this.call<import("./api").DiscoveredHost[]>("discoverLan", {
+      timeoutMs,
+      ...(hints && hints.length > 0 ? { hints } : {}),
+    });
   }
 
   // ───────────────────────── 剪贴板里的文件（见 files.ts） ─────────────────────────

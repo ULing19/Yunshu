@@ -75,7 +75,9 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.AccountManager
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.ui.AuthScreen
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
@@ -101,11 +103,23 @@ class TvActivity : ComponentActivity() {
         // 自动检查更新（打开了的话，最多 6 小时一次）：找到了的话设置按钮上写着，设置里更新
         AirhandApp.instance.updater.autoCheck()
         setContent {
+            val account by AirhandApp.instance.account.state.collectAsState()
             AirhandTheme(dark = true) {
                 var settings by remember { mutableStateOf(false) }
                 // Surface 提供文字的默认颜色（深色背景上的浅色字）
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-                    if (settings) TvSettings(onBack = { settings = false }) else TvHome(onSettings = { settings = true })
+                    if (account.enabled && !account.loggedIn) {
+                        AuthScreen(
+                            pendingAuthQrId = null,
+                            onPendingAuthQrScanned = {},
+                            onAuthenticated = {},
+                            showQrScanButton = false,
+                        )
+                    } else if (settings) {
+                        TvSettings(onBack = { settings = false })
+                    } else {
+                        TvHome(onSettings = { settings = true })
+                    }
                 }
             }
         }
@@ -555,6 +569,23 @@ private fun TvSettings(onBack: () -> Unit) {
             TvKey(stringResource(R.string.cancel), wide = true) { onBack() }
         }
         if (app.updater.enabled) TvUpdate()
+        val accountState by app.account.state.collectAsState()
+        if (accountState.enabled && accountState.loggedIn) {
+            Spacer(Modifier.height(24.dp))
+            Text(stringResource(R.string.account_section_title), style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                AccountManager.maskPhone(accountState.phone),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvKey(stringResource(R.string.account_logout_btn), wide = true) {
+                    app.account.logout()
+                    onBack()
+                }
+            }
+        }
         Spacer(Modifier.height(24.dp))
         Text(stringResource(R.string.data_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(

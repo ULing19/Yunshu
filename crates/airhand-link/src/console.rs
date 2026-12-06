@@ -205,10 +205,12 @@ pub enum Call {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
-    /// 主动扫描局域网（UDP 4435 广播 + 组播）在线被控端
+    /// 主动扫描局域网（UDP 4435 广播 + 组播）及 Tailscale 在线被控端
     DiscoverLan {
         #[serde(default)]
         timeout_ms: Option<u64>,
+        #[serde(default)]
+        hints: Vec<String>,
     },
     /// 测量控制台到这里的往返时间
     Ping,
@@ -795,11 +797,13 @@ impl Console {
                 });
                 return;
             }
-            Call::DiscoverLan { timeout_ms } => {
+            Call::DiscoverLan { timeout_ms, hints } => {
                 while self.tasks.try_join_next().is_some() {}
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 self.tasks.spawn(async move {
-                    let list = svc.discover_lan(timeout_ms.unwrap_or(1200)).await;
+                    let list = svc
+                        .discover_lan_with_hints(timeout_ms.unwrap_or(1200), hints)
+                        .await;
                     out.reply(
                         req.id,
                         serde_json::to_value(list).map_err(Problem::failed),

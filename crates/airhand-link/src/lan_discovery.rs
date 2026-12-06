@@ -127,7 +127,12 @@ impl LanResponder {
 
 /// 主动扫描局域网（及同一账号/网格路由可达节点）内运行 Airhand 的被控端。
 pub async fn discover_lan(timeout: Duration) -> Vec<DiscoveredHost> {
-    discover_lan_on(DISCOVERY_PORT, Vec::new(), timeout).await
+    discover_lan_with_hints(timeout, Vec::new()).await
+}
+
+/// 主动扫描局域网与 Tailscale 在线被控端，并额外探测提示列表中的 IP / 主机名（如云同步记录的 Tailscale 地址与已保存设备名）。
+pub async fn discover_lan_with_hints(timeout: Duration, hints: Vec<String>) -> Vec<DiscoveredHost> {
+    discover_lan_on_with_hints(DISCOVERY_PORT, Vec::new(), hints, timeout).await
 }
 
 fn open_scan_udp(#[cfg_attr(not(target_os = "android"), allow(unused_variables))] physical_only: bool) -> Option<UdpSocket> {
@@ -162,8 +167,55 @@ pub(crate) fn extract_tailscale_v4s(text: &str, self_ts_ip: Option<Ipv4Addr>) ->
     out
 }
 
-/// 自动探测当前 Tailscale 组网内的所有对端节点 IPv4（全平台零配置：Quad100 LocalAPI + 桌面端 CLI 兜底）。
-async fn discover_tailscale_peer_ips() -> Vec<Ipv4Addr> {
+/// 从 Tailscale Quad100 `/api/data` JSON 中提取 `TailnetName`（如 `tail000000.ts.net`）。
+pub(crate) fn extract_tailnet_name(text: &str) -> Option<String> {
+    let key = "\"TailnetName\"";
+    let pos = text.find(key)?;
+    let rest = &text[pos + key.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let quoted = after.strip_prefix('"')?;
+    let end = quoted.find('"')?;
+    let domain = quoted[..end].trim().trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() || !domain.contains('.') {
+        return None;
+    }
+    if domain
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        Some(domain)
+    } else {
+        None
+    }
+}
+
+fn sanitize_dns_label(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if s.is_empty() || s.len() > 120 {
+        return None;
+    }
+    if s.contains('.') {
+        let valid = s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+        return valid.then_some(s);
+    }
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect();
+    let trimmed = clean.trim_matches('-').to_string();
+    if trimmed.is_empty() || trimmed.len() > 63 {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// 自动探测当前 Tailscale 组网内的所有对端节点 IPv4（全平台并行：桌面端 CLI + Quad100 MagicDNS + 账号/设备提示 + Windows ARP 表）。
+async fn discover_tailscale_peer_ips(hints: &[String]) -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
+    const QUAD100: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 100);
     let self_ts_ip = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .ok()
         .and_then(|s| {
@@ -174,38 +226,62 @@ async fn discover_tailscale_peer_ips() -> Vec<Ipv4Addr> {
             }
         });
 
-    let mut peers = BTreeSet::new();
+    let mut ts_peers = BTreeSet::new();
+    let mut lan_peers = BTreeSet::new();
+    let mut host_hints: BTreeSet<String> = BTreeSet::new();
 
-    // 1. 全平台通用（含无 Root 的 Android Tailscale VPN、Windows、macOS、Linux）：
-    // 通过走系统默认路由的 TCP 请求 Tailscale 内置 Quad100 LocalAPI (`100.100.100.100:80/localapi/v0/status`)
-    let quad100 = SocketAddr::from((Ipv4Addr::new(100, 100, 100, 100), 80));
-    let api_probe = async {
+    for raw in hints {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let parsed_ip = s
+            .parse::<SocketAddr>()
+            .ok()
+            .map(|a| a.ip())
+            .or_else(|| s.parse::<IpAddr>().ok())
+            .or_else(|| {
+                s.rsplit_once(':')
+                    .and_then(|(h, _)| h.trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>().ok())
+            });
+        if let Some(IpAddr::V4(v4)) = parsed_ip {
+            if is_tailscale_ip(IpAddr::V4(v4)) && v4 != QUAD100 && self_ts_ip != Some(v4) {
+                ts_peers.insert(v4);
+            } else if v4.is_private() && !v4.is_loopback() {
+                lan_peers.insert(v4);
+            }
+            continue;
+        }
+        let host_part = s.split(':').next().unwrap_or(s);
+        if let Some(label) = sanitize_dns_label(host_part) {
+            host_hints.insert(label);
+        }
+    }
+
+    // 1. 并发探测 Quad100 `/api/data`（获取 TailnetName 用于 MagicDNS，跨平台含无 Root Android）与桌面端 `tailscale status --json`
+    let quad100 = SocketAddr::from((QUAD100, 80));
+    let quad_probe = async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(quad100).await.ok()?;
         let _ = stream.set_nodelay(true);
         let req = concat!(
-            "GET /localapi/v0/status HTTP/1.1\r\n",
-            "Host: local-tailscaled.sock\r\n",
-            "Sec-Tailscale: localapi\r\n",
+            "GET /api/data HTTP/1.1\r\n",
+            "Host: 100.100.100.100\r\n",
             "Connection: close\r\n\r\n"
         );
         stream.write_all(req.as_bytes()).await.ok()?;
-        let mut resp = Vec::with_capacity(16 * 1024);
-        let mut limited = stream.take(512 * 1024);
+        let mut resp = Vec::with_capacity(4096);
+        let mut limited = stream.take(64 * 1024);
         let _ = limited.read_to_end(&mut resp).await;
         if resp.is_empty() {
             return None;
         }
         Some(String::from_utf8_lossy(&resp).into_owned())
     };
-    if let Ok(Some(body)) = tokio::time::timeout(Duration::from_millis(320), api_probe).await {
-        peers.extend(extract_tailscale_v4s(&body, self_ts_ip));
-    }
 
-    // 2. 桌面端兜底：若 LocalAPI 因权限限制未返回节点列表，尝试调用本机 `tailscale status --json`
     #[cfg(not(target_os = "android"))]
-    if peers.is_empty() {
-        let cli_probe = tokio::task::spawn_blocking(move || {
+    let cli_probe = async move {
+        let task = tokio::task::spawn_blocking(move || {
             let candidates: &[&str] = if cfg!(windows) {
                 &[
                     "tailscale",
@@ -243,9 +319,77 @@ async fn discover_tailscale_peer_ips() -> Vec<Ipv4Addr> {
             }
             BTreeSet::new()
         });
-        if let Ok(Ok(cli_ips)) = tokio::time::timeout(Duration::from_millis(380), cli_probe).await {
-            peers.extend(cli_ips);
+        tokio::time::timeout(Duration::from_millis(550), task)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    };
+
+    #[cfg(target_os = "android")]
+    let cli_probe = async { BTreeSet::<Ipv4Addr>::new() };
+
+    let (quad_body, cli_ips) = tokio::join!(
+        tokio::time::timeout(Duration::from_millis(240), quad_probe),
+        cli_probe,
+    );
+    ts_peers.extend(cli_ips);
+
+    let tailnet_domain = quad_body
+        .ok()
+        .flatten()
+        .and_then(|body| {
+            ts_peers.extend(extract_tailscale_v4s(&body, self_ts_ip));
+            extract_tailnet_name(&body)
+        });
+
+    // 2. 通过 Tailscale MagicDNS 解析已知设备主机名（`<name>.<tailnet>` 与 `<name>`），在无 Root Android 上也能自动发现 Tailscale 节点
+    if !host_hints.is_empty() {
+        let mut dns_names = BTreeSet::new();
+        for h in host_hints.into_iter().take(12) {
+            if h.contains('.') {
+                dns_names.insert(h);
+            } else {
+                if let Some(ref domain) = tailnet_domain {
+                    dns_names.insert(format!("{h}.{domain}"));
+                }
+                dns_names.insert(h);
+            }
         }
+        let mut set = tokio::task::JoinSet::new();
+        for name in dns_names.into_iter().take(16) {
+            set.spawn(async move {
+                let mut resolved = Vec::new();
+                if let Ok(Ok(iter)) = tokio::time::timeout(
+                    Duration::from_millis(260),
+                    tokio::net::lookup_host((name.as_str(), DISCOVERY_PORT)),
+                )
+                .await
+                {
+                    for a in iter {
+                        if let IpAddr::V4(v4) = a.ip() {
+                            resolved.push(v4);
+                        }
+                    }
+                }
+                resolved
+            });
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(320), async {
+            while let Some(res) = set.join_next().await {
+                if let Ok(ips) = res {
+                    for v4 in ips {
+                        if is_tailscale_ip(IpAddr::V4(v4))
+                            && v4 != QUAD100
+                            && self_ts_ip != Some(v4)
+                        {
+                            ts_peers.insert(v4);
+                        }
+                    }
+                }
+            }
+        })
+        .await;
     }
 
     // 3. Windows 系统邻居表（ARP 缓存）补充：即使 CLI/LocalAPI 不可用也能捞出最近通信过的 100.64.0.0/10 节点
@@ -263,10 +407,10 @@ async fn discover_tailscale_peer_ips() -> Vec<Ipv4Addr> {
                 for row in rows {
                     let ip = Ipv4Addr::from(u32::from_be(row.Address.Ipv4.sin_addr.S_un.S_addr));
                     if is_tailscale_ip(IpAddr::V4(ip))
-                        && ip != Ipv4Addr::new(100, 100, 100, 100)
+                        && ip != QUAD100
                         && self_ts_ip != Some(ip)
                     {
-                        peers.insert(ip);
+                        ts_peers.insert(ip);
                     }
                 }
                 FreeMibTable(table.cast());
@@ -274,12 +418,25 @@ async fn discover_tailscale_peer_ips() -> Vec<Ipv4Addr> {
         }
     }
 
-    peers.into_iter().take(128).collect()
+    (
+        ts_peers.into_iter().take(128).collect(),
+        lan_peers.into_iter().take(64).collect(),
+    )
 }
 
+#[cfg(test)]
 pub(crate) async fn discover_lan_on(
     port: u16,
     extra_targets: Vec<SocketAddr>,
+    timeout: Duration,
+) -> Vec<DiscoveredHost> {
+    discover_lan_on_with_hints(port, extra_targets, Vec::new(), timeout).await
+}
+
+pub(crate) async fn discover_lan_on_with_hints(
+    port: u16,
+    extra_targets: Vec<SocketAddr>,
+    hints: Vec<String>,
     timeout: Duration,
 ) -> Vec<DiscoveredHost> {
     let Some(lan_udp) = open_scan_udp(true) else {
@@ -322,8 +479,15 @@ pub(crate) async fn discover_lan_on(
     }
 
     if port == DISCOVERY_PORT {
-        for ts_ip in discover_tailscale_peer_ips().await {
+        let (ts_ips, hint_lan_ips) = discover_tailscale_peer_ips(&hints).await;
+        for ts_ip in ts_ips {
             ts_targets.insert(SocketAddr::from((ts_ip, port)));
+        }
+        for lan_ip in hint_lan_ips {
+            let target = SocketAddr::from((lan_ip, port));
+            if lan_targets.insert(target) {
+                let _ = lan_udp.send_to(&query, target).await;
+            }
         }
     }
     let route_sock = ts_udp.as_ref().unwrap_or(&lan_udp);

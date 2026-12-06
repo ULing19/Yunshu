@@ -409,21 +409,29 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         val cfg = app.settings.value
         val locked = BuildConfig.LOCK_SERVERS
         val pairedCount = pairing?.paired?.size ?: 0
-        val qrUri = remember(st.code, pairing?.code, pairing?.locked, cfg.server, cfg.fingerprint, locked) {
+        val sdCreds = remember(showQrDialog, cfg.scandropUrl, locked) {
+            if (cfg.scandropUrl.isNotBlank() || BuildConfig.DEFAULT_SCANDROP_URL.isNotBlank()) {
+                app.scandrop.ensureRoomCredentials()
+            } else null
+        }
+        val qrUri = remember(st.code, pairing?.code, pairing?.locked, cfg.server, cfg.fingerprint, locked, sdCreds) {
             QrInvite.formatDevice(
                 code = st.code!!,
                 pairing = pairing?.takeIf { !it.locked }?.code,
                 name = app.settings.deviceName(),
                 server = if (locked) null else cfg.server.takeIf { it.isNotBlank() },
                 fp = if (locked) null else cfg.fingerprint.ifBlank { cfg.learnedFp.orEmpty() }.takeIf { it.isNotBlank() },
+                sdRoom = sdCreds?.first,
+                sdKey = sdCreds?.second,
             )
         }
         QrShareDialog(
             title = stringResource(R.string.qr_host_title),
-            subtitle = if (pairedCount > 0) {
-                stringResource(R.string.qr_host_paired_subtitle, pairedCount)
-            } else {
-                stringResource(R.string.qr_host_subtitle)
+            subtitle = when {
+                sdCreds != null && pairedCount > 0 -> stringResource(R.string.qr_host_unified_paired_subtitle, pairedCount)
+                sdCreds != null -> stringResource(R.string.qr_host_unified_subtitle)
+                pairedCount > 0 -> stringResource(R.string.qr_host_paired_subtitle, pairedCount)
+                else -> stringResource(R.string.qr_host_subtitle)
             },
             uri = qrUri,
             onDismiss = { showQrDialog = false },
@@ -623,11 +631,22 @@ private fun PermissionRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.warn) }
+            problem?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Brand.warnText(MaterialTheme.colorScheme.background.red < 0.5f),
+                )
+            }
         }
         Spacer(Modifier.width(8.dp))
         if (granted) {
-            Icon(Icons.Outlined.CheckCircle, stringResource(R.string.granted), tint = Brand.good, modifier = Modifier.padding(12.dp))
+            Icon(
+                Icons.Outlined.CheckCircle,
+                stringResource(R.string.granted),
+                tint = Brand.goodText(MaterialTheme.colorScheme.background.red < 0.5f),
+                modifier = Modifier.padding(12.dp),
+            )
         } else {
             FilledTonalButton(onClick = onAction) { Text(action) }
         }

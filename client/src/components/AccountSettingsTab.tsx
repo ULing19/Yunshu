@@ -1,0 +1,565 @@
+// 私有版「账号与云同步」设置页：彻底替代 WebDAV 与配置码导入导出，同一账号仅维护唯一一份云端配置供多端复用。
+import { useEffect, useState } from "react";
+import {
+  api,
+  toProblem,
+  type RemoteProfileSummary,
+  type WebDavConfig,
+} from "../lib/api";
+import { applyWebDavSyncResult, refreshWebDavPeriodicSync } from "../lib/actions";
+import { useT } from "../lib/i18n";
+import { problemText } from "../lib/messages";
+import { exportFrontendPrefs, store, useStore } from "../lib/store";
+import { formatAuthError, validatePasswordLocal } from "./AuthGate";
+import { CaptchaModal } from "./CaptchaModal";
+import { IconCheck, IconCloud, IconRefresh, IconShield, IconWarn } from "./Icons";
+
+const DEFAULT_ACCOUNT_SYNC: WebDavConfig = {
+  url: "",
+  username: "",
+  password: "",
+  remoteFile: "airhand-sync.json",
+  profileId: "",
+  autoSync: true,
+  autoSyncIntervalMin: 30,
+  backupRetention: 1,
+  syncDevices: true,
+  syncServer: false,
+  syncSettings: true,
+  sourceProfile: "__all__",
+  lastSyncAt: 0,
+  lastSyncStatus: "",
+  deletedDevices: {},
+};
+
+const INTERVAL_OPTIONS = [0, 5, 15, 30, 60, 360, 1440];
+
+function maskPhoneDisplay(phone: string): string {
+  const s = phone.trim();
+  if (/^\+861\d{10}$/.test(s)) return `+86 ${s.slice(3, 6)} ${s.slice(6, 10)} ${s.slice(10)}`;
+  return s || "—";
+}
+
+function formatSyncTime(ts: number): string {
+  if (!ts || ts <= 0) return "—";
+  try {
+    return new Date(ts).toLocaleString();
+  } catch {
+    return "—";
+  }
+}
+
+export function AccountSettingsTab() {
+  const t = useT();
+  const account = useStore((s) => s.account);
+  const authApi = api.account;
+  const syncApi = api.webdav;
+
+  const [cfg, setCfg] = useState<WebDavConfig>(DEFAULT_ACCOUNT_SYNC);
+  const [profiles, setProfiles] = useState<RemoteProfileSummary[]>([]);
+  const [busySync, setBusySync] = useState<null | "sync" | "backup" | "restore">(null);
+  const [syncNotice, setSyncNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // 修改 / 设置密码
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwUseSms, setPwUseSms] = useState(false);
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [smsCode, setSmsCode] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwNotice, setPwNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [captchaReq, setCaptchaReq] = useState<{
+    purpose: "sms" | "reset";
+    onToken: (token: string) => Promise<void>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!syncApi) return;
+    let alive = true;
+    void syncApi
+      .loadConfig()
+      .then((c) => {
+        if (!alive) return;
+        setCfg({
+          ...c,
+          remoteFile: "airhand-sync.json",
+          sourceProfile: "__all__",
+          backupRetention: 1,
+          syncServer: false,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [syncApi]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = window.setInterval(() => setCooldown((c) => (c <= 1 ? 0 : c - 1)), 1000);
+    return () => window.clearInterval(id);
+  }, [cooldown]);
+
+  const patchSync = (p: Partial<WebDavConfig>) => {
+    const next: WebDavConfig = {
+      ...cfg,
+      ...p,
+      remoteFile: "airhand-sync.json",
+      sourceProfile: "__all__",
+      backupRetention: 1,
+      syncServer: false,
+    };
+    setCfg(next);
+    if (syncApi) {
+      void syncApi
+        .saveConfig(next)
+        .then((saved) => {
+          setCfg(saved);
+          void refreshWebDavPeriodicSync(saved);
+        })
+        .catch(() => {});
+    }
+  };
+
+  const intervalLabel = (min: number) => {
+    switch (min) {
+      case 0:
+        return t("webdav.interval.changeOnly");
+      case 5:
+        return t("webdav.interval.5m");
+      case 15:
+        return t("webdav.interval.15m");
+      case 30:
+        return t("webdav.interval.30m");
+      case 60:
+        return t("webdav.interval.1h");
+      case 360:
+        return t("webdav.interval.6h");
+      case 1440:
+        return t("webdav.interval.24h");
+      default:
+        return t("webdav.interval.customMin", { min });
+    }
+  };
+
+  const runSyncAction = async (kind: "sync" | "backup" | "restore") => {
+    if (!syncApi || busySync) return;
+    setBusySync(kind);
+    setSyncNotice(null);
+    try {
+      const sel = {
+        sourceProfile: "__all__",
+        syncDevices: cfg.syncDevices,
+        syncServer: false,
+        syncSettings: cfg.syncSettings,
+        backupFile: null,
+      };
+      const prefs = exportFrontendPrefs();
+      const res =
+        kind === "backup"
+          ? await syncApi.backup(prefs)
+          : kind === "restore"
+            ? await syncApi.restore(sel, prefs)
+            : await syncApi.sync(sel, prefs);
+      if (kind !== "backup") {
+        await applyWebDavSyncResult(res);
+      }
+      setProfiles(res.profiles ?? []);
+      setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
+      setSyncNotice({
+        ok: true,
+        text:
+          kind === "backup"
+            ? t("account.sync.backupOk")
+            : kind === "restore"
+              ? t("account.sync.restoreOk")
+              : t("account.sync.syncOk"),
+      });
+    } catch (e) {
+      const prob = toProblem(e);
+      const detail = prob.kind === "failed" ? prob.detail : "";
+      setSyncNotice({
+        ok: false,
+        text: detail.includes("AUTH:") ? formatAuthError(e, t) : problemText(prob),
+      });
+    } finally {
+      setBusySync(null);
+    }
+  };
+
+  const sendResetCode = () => {
+    if (!authApi || !account?.phone || cooldown > 0) return;
+    setPwNotice(null);
+    const phone = account.phone;
+    setCaptchaReq({
+      purpose: "sms",
+      onToken: async (captchaToken) => {
+        try {
+          await authApi.sendSms(phone, captchaToken);
+          setCooldown(60);
+          setPwNotice({ ok: true, text: t("auth.smsSent") });
+        } catch (e) {
+          setPwNotice({ ok: false, text: formatAuthError(e, t) });
+        }
+      },
+    });
+  };
+
+  const submitPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authApi || pwBusy) return;
+    setPwNotice(null);
+    if (!validatePasswordLocal(newPw)) {
+      return setPwNotice({ ok: false, text: t("auth.err.passwordRule") });
+    }
+    if (newPw !== confirmPw) {
+      return setPwNotice({ ok: false, text: t("auth.err.passwordMismatch") });
+    }
+    if (pwUseSms && account?.phone) {
+      if (!/^\d{4,8}$/.test(smsCode.trim())) {
+        return setPwNotice({ ok: false, text: t("auth.err.otpInvalid") });
+      }
+      const phone = account.phone;
+      const code = smsCode.trim();
+      const pw = newPw;
+      setCaptchaReq({
+        purpose: "reset",
+        onToken: async (captchaToken) => {
+          setPwBusy(true);
+          try {
+            const nextState = await authApi.resetPassword(phone, code, pw, captchaToken);
+            store.setAccount(nextState);
+            setCurPw("");
+            setNewPw("");
+            setConfirmPw("");
+            setSmsCode("");
+            setPwOpen(false);
+            setPwNotice({ ok: true, text: t("account.passwordUpdated") });
+          } catch (err) {
+            setPwNotice({ ok: false, text: formatAuthError(err, t) });
+          } finally {
+            setPwBusy(false);
+          }
+        },
+      });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const nextState = await authApi.setPassword(newPw, account?.passwordSet && curPw ? curPw : null);
+      store.setAccount(nextState);
+      setCurPw("");
+      setNewPw("");
+      setConfirmPw("");
+      setSmsCode("");
+      setPwOpen(false);
+      setPwNotice({ ok: true, text: t("account.passwordUpdated") });
+    } catch (err) {
+      setPwNotice({ ok: false, text: formatAuthError(err, t) });
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (!authApi || loggingOut) return;
+    setLoggingOut(true);
+    try {
+      const st = await authApi.logout();
+      store.setAccount(st);
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  return (
+    <div className="st-stack">
+      {/* 分组 1：受邀账号与密码管理 */}
+      <section className="st-section">
+        <div className="st-section-title">{t("account.sectionTitle")}</div>
+        <div className="st-card">
+          <div className="st-row">
+            <div className="st-row-text">
+              <div className="st-row-title">{maskPhoneDisplay(account?.phone ?? "")}</div>
+              <div className="st-row-desc">
+                {account?.offlineGrace ? t("account.statusOfflineGrace") : t("account.statusVerified")}
+              </div>
+            </div>
+            <span className="account-badge">
+              <IconShield size={13} />
+              <span>{t("auth.inviteOnlyShort")}</span>
+            </span>
+          </div>
+
+          <div className="st-row">
+            <div className="st-row-text">
+              <div className="st-row-title">{t("account.passwordTitle")}</div>
+              <div className="st-row-desc">
+                {account?.passwordSet ? t("account.passwordSetDesc") : t("account.passwordUnsetDesc")}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setPwOpen((v) => !v);
+                setPwNotice(null);
+              }}
+            >
+              {account?.passwordSet ? t("account.changePassword") : t("account.setPassword")}
+            </button>
+          </div>
+
+          {pwOpen && (
+            <form className="st-row st-row-col account-pw-form" onSubmit={submitPasswordChange}>
+              {account?.passwordSet && (
+                <div className="account-pw-mode">
+                  <button
+                    type="button"
+                    className={`text-btn ${!pwUseSms ? "active-link" : ""}`}
+                    onClick={() => setPwUseSms(false)}
+                  >
+                    {t("account.byCurrentPassword")}
+                  </button>
+                  <span className="muted">·</span>
+                  <button
+                    type="button"
+                    className={`text-btn ${pwUseSms ? "active-link" : ""}`}
+                    onClick={() => setPwUseSms(true)}
+                  >
+                    {t("account.bySmsVerify")}
+                  </button>
+                </div>
+              )}
+
+              {account?.passwordSet && !pwUseSms && (
+                <input
+                  className="sp-input"
+                  type="password"
+                  placeholder={t("account.currentPasswordPlaceholder")}
+                  value={curPw}
+                  onChange={(e) => setCurPw(e.target.value)}
+                  disabled={pwBusy}
+                />
+              )}
+
+              {pwUseSms && (
+                <div className="auth-code-row">
+                  <input
+                    className="sp-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={8}
+                    placeholder={t("auth.smsCodePlaceholder")}
+                    value={smsCode}
+                    onChange={(e) => setSmsCode(e.target.value.replace(/\D/g, ""))}
+                    disabled={pwBusy}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={cooldown > 0}
+                    onClick={() => void sendResetCode()}
+                  >
+                    {cooldown > 0 ? t("auth.resendAfter", { sec: cooldown }) : t("auth.sendCode")}
+                  </button>
+                </div>
+              )}
+
+              <input
+                className="sp-input"
+                type="password"
+                autoComplete="new-password"
+                placeholder={t("auth.passwordRuleHint")}
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                disabled={pwBusy}
+              />
+              <input
+                className="sp-input"
+                type="password"
+                autoComplete="new-password"
+                placeholder={t("auth.confirmPasswordPlaceholder")}
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+                disabled={pwBusy}
+              />
+              <div className="row" style={{ gap: 8 }}>
+                <button type="submit" className="btn btn-sm btn-primary" disabled={pwBusy}>
+                  {pwBusy ? t("server.saving") : t("account.savePassword")}
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setPwOpen(false)} disabled={pwBusy}>
+                  {t("confirm.cancel")}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {pwNotice && (
+            <div className="st-row">
+              <div className={`auth-alert ${pwNotice.ok ? "ok" : "err"}`} style={{ width: "100%" }}>
+                {pwNotice.ok ? <IconCheck size={14} /> : <IconWarn size={14} />}
+                <span>{pwNotice.text}</span>
+              </div>
+            </div>
+          )}
+
+          <div className="st-row">
+            <div className="st-row-text">
+              <div className="st-row-title">{t("account.logoutTitle")}</div>
+              <div className="st-row-desc">{t("account.logoutDesc")}</div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={loggingOut}
+              onClick={() => void handleLogout()}
+            >
+              {loggingOut ? t("common.connecting") : t("account.logoutBtn")}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 分组 2：账号单份云同步（全设备共享复用） */}
+      {syncApi && (
+        <section className="st-section">
+          <div className="st-section-title">{t("account.sync.title")}</div>
+          <div className="st-card">
+            <div className="st-row">
+              <div className="st-row-text">
+                <div className="st-row-title">{t("account.sync.singleFileTitle")}</div>
+                <div className="st-row-desc">{t("account.sync.singleFileDesc")}</div>
+              </div>
+              <IconCloud size={18} className="muted" />
+            </div>
+
+            <div className="st-row">
+              <div className="st-row-text">
+                <div className="st-row-title">{t("webdav.autoSync")}</div>
+                <div className="st-row-desc">{t("webdav.autoSyncHint")}</div>
+              </div>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={cfg.autoSync}
+                onChange={(e) => patchSync({ autoSync: e.target.checked })}
+              />
+            </div>
+
+            {cfg.autoSync && (
+              <div className="st-row">
+                <div className="st-row-text">
+                  <div className="st-row-title">{t("webdav.autoSyncInterval")}</div>
+                </div>
+                <select
+                  className="sp-input wd-select"
+                  style={{ width: "auto", minWidth: 148 }}
+                  value={cfg.autoSyncIntervalMin}
+                  onChange={(e) => patchSync({ autoSyncIntervalMin: Number(e.target.value) })}
+                >
+                  {INTERVAL_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {intervalLabel(m)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="st-row">
+              <div className="st-row-text">
+                <div className="st-row-title">{t("webdav.scopeDevices")}</div>
+              </div>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={cfg.syncDevices}
+                onChange={(e) => patchSync({ syncDevices: e.target.checked })}
+              />
+            </div>
+
+            <div className="st-row">
+              <div className="st-row-text">
+                <div className="st-row-title">{t("webdav.scopeSettings")}</div>
+              </div>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={cfg.syncSettings}
+                onChange={(e) => patchSync({ syncSettings: e.target.checked })}
+              />
+            </div>
+
+            <div className="st-row st-row-col">
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={busySync !== null}
+                  onClick={() => void runSyncAction("sync")}
+                >
+                  <IconRefresh size={13} />
+                  <span>{busySync === "sync" ? t("account.sync.working") : t("account.sync.syncNow")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busySync !== null}
+                  onClick={() => void runSyncAction("backup")}
+                >
+                  {busySync === "backup" ? t("account.sync.working") : t("account.sync.uploadOverwrite")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busySync !== null}
+                  onClick={() => void runSyncAction("restore")}
+                >
+                  {busySync === "restore" ? t("account.sync.working") : t("account.sync.restoreCloud")}
+                </button>
+              </div>
+              <div className="muted small">
+                {t("account.sync.lastSync", { time: formatSyncTime(cfg.lastSyncAt) })}
+              </div>
+              {syncNotice && (
+                <div className={`auth-alert ${syncNotice.ok ? "ok" : "err"}`}>
+                  {syncNotice.ok ? <IconCheck size={14} /> : <IconWarn size={14} />}
+                  <span>{syncNotice.text}</span>
+                </div>
+              )}
+              {profiles.length > 0 && (
+                <div className="account-sync-devices">
+                  <div className="small muted">{t("account.sync.sharedDevices", { count: profiles.length })}</div>
+                  <div className="account-device-chips">
+                    {profiles.map((p) => (
+                      <span key={p.profileId} className="account-device-chip">
+                        {p.deviceName}
+                        {p.isSelf ? ` (${t("webdav.profileSelf")})` : ""} · {p.platform}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {captchaReq && (
+        <CaptchaModal
+          purpose={captchaReq.purpose}
+          onClose={() => setCaptchaReq(null)}
+          onVerified={(token) => {
+            const action = captchaReq;
+            setCaptchaReq(null);
+            void action.onToken(token);
+          }}
+        />
+      )}
+    </div>
+  );
+}

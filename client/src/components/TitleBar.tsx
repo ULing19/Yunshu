@@ -29,9 +29,11 @@ export function TitleBar() {
   const sessionsCount = useStore((s) => s.sessions.length);
   const view = useStore((s) => s.view);
   const app = useStore((s) => s.app);
+  const account = useStore((s) => s.account);
+  const authLocked = api.kind === "desktop" && !!api.account && (!account || (account.enabled && !account.loggedIn));
   const inOnboarding = api.kind === "desktop" && !!app && app.configured === false && !app.addressesLocked;
-  // 没有任何活跃远控会话且停留在工作台时，收起冗余的浏览器式标签栏与重复顶栏按钮
-  const minimalChrome = !inOnboarding && sessionsCount === 0 && view === "new";
+  // 没有任何活跃远控会话且停留在工作台或登录门禁时，收起冗余的浏览器式标签栏与重复顶栏按钮，保持纯净可拖拽标题栏
+  const minimalChrome = authLocked || (!inOnboarding && sessionsCount === 0 && view === "new");
 
   useEffect(() => {
     const openServerSettings = () => {
@@ -44,10 +46,24 @@ export function TitleBar() {
     return api.onOpenServerPanel?.(openServerSettings);
   }, []);
 
+  const onHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0 || !api.frame) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select, [role='tab'], .win-buttons, .title-actions")) {
+      return;
+    }
+    if (e.detail === 2) {
+      void api.frame.toggleMaximize();
+    } else {
+      void api.frame.startDragging?.();
+    }
+  };
+
   return (
     <header
       className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""} ${minimalChrome ? "is-workbench" : ""}`}
       data-tauri-drag-region
+      onMouseDown={onHeaderMouseDown}
     >
       {!NATIVE_WINDOW_BUTTONS && !minimalChrome && (
         <div className="brand" aria-hidden data-tauri-drag-region>
@@ -56,7 +72,7 @@ export function TitleBar() {
       )}
       {minimalChrome ? <div className="title-drag-spacer" data-tauri-drag-region /> : <TabStrip />}
       <div className="title-actions">
-        <HostConnectedIndicator />
+        {!authLocked && <HostConnectedIndicator />}
         {!minimalChrome && (
           <>
             <QuickDropButton />

@@ -57,6 +57,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="airhand" android:host="server" />
                 <data android:scheme="airhand" android:host="device" />
+                <data android:scheme="airhand" android:host="auth" />
                 <data android:scheme="airhand" android:host="webdav" />
                 <data android:scheme="airhand" android:host="scandrop" />
             </intent-filter>

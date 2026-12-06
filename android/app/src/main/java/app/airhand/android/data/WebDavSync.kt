@@ -8,6 +8,7 @@ import app.airhand.android.BuildConfig
 import app.airhand.android.core.DirectNetwork
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
+import app.airhand.android.host.HostState
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -182,13 +183,34 @@ object WebDavSync {
         return "Basic $token"
     }
 
-    private fun openConn(urlStr: String, method: String, user: String, pass: String): HttpURLConnection {
-        val conn = DirectNetwork.openConnection(URL(urlStr))
+    private fun accountSyncMode(): Boolean = BuildConfig.AUTH_URL.isNotBlank()
+
+    private fun accountRepoUrl(): String {
+        val base = BuildConfig.AUTH_URL.trimEnd('/')
+        require(base.isNotEmpty()) { "AUTH:not_configured" }
+        return "$base/v1/repo/$DEFAULT_REMOTE_FILE"
+    }
+
+    private fun resolveMainUrl(s: Settings): String =
+        if (accountSyncMode()) accountRepoUrl() else remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
+
+    private fun resolveAuthHeader(s: Settings): String? {
+        if (accountSyncMode()) {
+            val token = AirhandApp.instance.account.currentToken()
+                ?: error("AUTH:unauthorized")
+            return "Bearer $token"
+        }
+        return authHeader(s.webdavUser, s.webdavPassword)
+    }
+
+    private fun openConn(urlStr: String, method: String, auth: String?, direct: Boolean = true): HttpURLConnection {
+        val url = URL(urlStr)
+        val conn = if (direct) DirectNetwork.openConnection(url) else (url.openConnection() as HttpURLConnection)
         conn.requestMethod = method
         conn.connectTimeout = TIMEOUT_MS
         conn.readTimeout = TIMEOUT_MS
         conn.instanceFollowRedirects = true
-        authHeader(user, pass)?.let { conn.setRequestProperty("Authorization", it) }
+        auth?.let { conn.setRequestProperty("Authorization", it) }
         return conn
     }
 
@@ -197,90 +219,125 @@ object WebDavSync {
         return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
     }
 
-    fun testConnection(s: Settings): Result<TestResult> = runCatching {
-        val fileUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
-        val conn = openConn(fileUrl, "GET", s.webdavUser, s.webdavPassword)
+    private fun <T> withDirectFallback(block: (Boolean) -> T): T =
         try {
-            when (val code = conn.responseCode) {
-                200 -> {
-                    val doc = JSONObject(readBody(conn))
-                    TestResult(
-                        profiles = listProfiles(doc, s.webdavProfileId),
-                        backups = listBackups(doc),
-                    )
-                }
-                404 -> {
-                    parentCollectionUrl(fileUrl)?.let { parent ->
-                        val opt = openConn(parent, "OPTIONS", s.webdavUser, s.webdavPassword)
-                        try {
-                            val st = opt.responseCode
-                            if (st == 401 || st == 403) error("HTTP $st")
-                        } finally {
-                            opt.disconnect()
-                        }
-                    }
-                    TestResult()
-                }
-                401, 403 -> error("HTTP $code")
-                else -> error("HTTP $code")
+            block(true)
+        } catch (first: Exception) {
+            if (!accountSyncMode()) throw first
+            try {
+                block(false)
+            } catch (_: Exception) {
+                throw first
             }
-        } finally {
-            conn.disconnect()
+        }
+
+    private fun failHttp(code: Int, body: String): Nothing {
+        if (accountSyncMode() && (code == 401 || code == 403)) {
+            AirhandApp.instance.account.revokeFromApiError(code, body)
+            val o = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
+            error(AccountManager.mapApiError(code, o))
+        }
+        error("Cloud sync failed (HTTP $code)")
+    }
+
+    fun testConnection(s: Settings): Result<TestResult> = runCatching {
+        val fileUrl = resolveMainUrl(s)
+        val auth = resolveAuthHeader(s)
+        withDirectFallback { direct ->
+            val conn = openConn(fileUrl, "GET", auth, direct)
+            try {
+                when (val code = conn.responseCode) {
+                    200 -> {
+                        val doc = JSONObject(readBody(conn))
+                        TestResult(
+                            profiles = listProfiles(doc, s.webdavProfileId),
+                            backups = if (accountSyncMode()) emptyList() else listBackups(doc),
+                        )
+                    }
+                    404 -> {
+                        if (!accountSyncMode()) {
+                            parentCollectionUrl(fileUrl)?.let { parent ->
+                                val opt = openConn(parent, "OPTIONS", auth, direct)
+                                try {
+                                    val st = opt.responseCode
+                                    if (st == 401 || st == 403) error("HTTP $st")
+                                } finally {
+                                    opt.disconnect()
+                                }
+                            }
+                        }
+                        TestResult()
+                    }
+                    401, 403 -> failHttp(code, readBody(conn))
+                    else -> failHttp(code, readBody(conn))
+                }
+            } finally {
+                conn.disconnect()
+            }
         }
     }
 
     private fun downloadDocAt(s: Settings, fileUrl: String): JSONObject? {
-        val conn = openConn(fileUrl, "GET", s.webdavUser, s.webdavPassword)
-        try {
-            return when (val code = conn.responseCode) {
-                200 -> JSONObject(readBody(conn))
-                404 -> null
-                401, 403 -> error("WebDAV auth failed (HTTP $code)")
-                else -> error("WebDAV GET failed (HTTP $code)")
+        val auth = resolveAuthHeader(s)
+        return withDirectFallback { direct ->
+            val conn = openConn(fileUrl, "GET", auth, direct)
+            try {
+                when (val code = conn.responseCode) {
+                    200 -> JSONObject(readBody(conn))
+                    404 -> null
+                    401, 403 -> failHttp(code, readBody(conn))
+                    else -> failHttp(code, readBody(conn))
+                }
+            } finally {
+                conn.disconnect()
             }
-        } finally {
-            conn.disconnect()
         }
     }
 
     private fun uploadDocAt(s: Settings, fileUrl: String, doc: JSONObject) {
         val payload = doc.toString(2).toByteArray(Charsets.UTF_8)
+        val auth = resolveAuthHeader(s)
 
-        fun doPut(): Int {
-            val conn = openConn(fileUrl, "PUT", s.webdavUser, s.webdavPassword)
+        fun doPut(): Pair<Int, String> = withDirectFallback { direct ->
+            val conn = openConn(fileUrl, "PUT", auth, direct)
             try {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.setFixedLengthStreamingMode(payload.size)
                 conn.outputStream.use { it.write(payload) }
-                return conn.responseCode
+                val code = conn.responseCode
+                val body = if (code !in 200..299) readBody(conn) else ""
+                code to body
             } finally {
                 conn.disconnect()
             }
         }
 
-        var status = doPut()
-        if (status == 404 || status == 409) {
+        var (status, respBody) = doPut()
+        if (!accountSyncMode() && (status == 404 || status == 409)) {
             parentCollectionUrl(fileUrl)?.let { parent ->
                 runCatching {
-                    val mk = openConn(parent, "MKCOL", s.webdavUser, s.webdavPassword)
+                    val mk = openConn(parent, "MKCOL", auth, direct = true)
                     try {
                         mk.responseCode
                     } finally {
                         mk.disconnect()
                     }
                 }
-                status = doPut()
+                val res = doPut()
+                status = res.first
+                respBody = res.second
             }
         }
         if (status !in 200..299) {
-            error("WebDAV PUT failed (HTTP $status)")
+            failHttp(status, respBody)
         }
     }
 
     private fun deleteRemoteUrl(s: Settings, fileUrl: String) {
         runCatching {
-            val conn = openConn(fileUrl, "DELETE", s.webdavUser, s.webdavPassword)
+            val auth = resolveAuthHeader(s)
+            val conn = openConn(fileUrl, "DELETE", auth, direct = true)
             try {
                 conn.responseCode
             } finally {
@@ -289,7 +346,7 @@ object WebDavSync {
         }
     }
 
-    /** 覆盖主文件前按 `webdavBackupRetention` 留存上一版快照并自动删除超额最旧副本 */
+    /** 覆盖主文件前按 `webdavBackupRetention` 留存上一版快照并自动删除超额最旧副本（私有账号版严格只留唯一一份） */
     private fun archiveAndPrune(
         s: Settings,
         mainUrl: String,
@@ -297,6 +354,11 @@ object WebDavSync {
         nextDoc: JSONObject,
         createSnapshot: Boolean,
     ): List<BackupEntry> {
+        if (accountSyncMode()) {
+            nextDoc.put("backups", JSONArray())
+            uploadDocAt(s, mainUrl, nextDoc)
+            return emptyList()
+        }
         val keepHistory = (s.webdavBackupRetention.coerceIn(MIN_BACKUP_RETENTION, MAX_BACKUP_RETENTION) - 1).coerceAtLeast(0)
         val backups = (prevDoc?.let { listBackups(it) } ?: emptyList()).toMutableList()
 
@@ -443,6 +505,7 @@ object WebDavSync {
 
         val devArr = JSONArray()
         for (d in localDevices) {
+            if (!hostCode.isNullOrBlank() && d.code == hostCode) continue
             devArr.put(
                 JSONObject()
                     .put("code", d.code)
@@ -461,6 +524,8 @@ object WebDavSync {
         val delObj = JSONObject()
         deletedDevices.forEach { (k, v) -> delObj.put(k, v) }
 
+        val localDirectAddrs = collectLocalDirectAddrs()
+
         return JSONObject()
             .put("profileId", profileId)
             .put("deviceName", deviceName)
@@ -473,6 +538,48 @@ object WebDavSync {
             .put("android", androidObj)
             .put("devices", devArr)
             .put("deletedDevices", delObj)
+            .put("directAddrs", JSONArray(localDirectAddrs))
+    }
+
+    private fun collectLocalDirectAddrs(): List<String> = runCatching {
+        val out = LinkedHashSet<String>()
+        val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return@runCatching emptyList()
+        while (ifaces.hasMoreElements()) {
+            val nif = ifaces.nextElement()
+            if (!nif.isUp || nif.isLoopback) continue
+            val addrs = nif.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is java.net.Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                    val ip = addr.hostAddress ?: continue
+                    val b = addr.address
+                    val b0 = b[0].toInt() and 0xFF
+                    val b1 = b[1].toInt() and 0xFF
+                    val isTs = b0 == 100 && (b1 in 64..127)
+                    val isPrivate = addr.isSiteLocalAddress
+                    if (isTs || isPrivate) out += "$ip:4434"
+                }
+            }
+        }
+        out.toList()
+    }.getOrDefault(emptyList())
+
+    fun collectPeerDirectAddrs(doc: JSONObject, selfProfileId: String): List<String> {
+        val profiles = doc.optJSONObject("profiles") ?: return emptyList()
+        val out = LinkedHashSet<String>()
+        val keys = profiles.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            val p = profiles.optJSONObject(id) ?: continue
+            val pid = p.optString("profileId", id).ifBlank { id }
+            if (pid == selfProfileId) continue
+            val arr = p.optJSONArray("directAddrs") ?: continue
+            for (i in 0 until arr.length()) {
+                val a = arr.optString(i, "").trim()
+                if (a.isNotEmpty()) out += a
+            }
+        }
+        return out.take(64)
     }
 
     private fun isValidCode(code: String): Boolean =
@@ -515,9 +622,15 @@ object WebDavSync {
         val allDeleted = HashMap<String, Long>()
         if (mergeWithLocal) allDeleted.putAll(localDeleted)
 
+        val selfCodes = HashSet<String>()
+        selfHostCode?.takeIf { isValidCode(it) }?.let { selfCodes.add(it) }
+        profilesObj.optJSONObject(selfProfileId)?.optStringOrNull("hostCode")
+            ?.takeIf { isValidCode(it) }
+            ?.let { selfCodes.add(it) }
+
         val candidates = HashMap<String, SavedDevice>()
         fun putCandidate(cand: SavedDevice) {
-            if (!isValidCode(cand.code) || cand.code == selfHostCode) return
+            if (!isValidCode(cand.code) || cand.code in selfCodes) return
             val existing = candidates[cand.code]
             if (existing == null) {
                 candidates[cand.code] = cand
@@ -574,7 +687,7 @@ object WebDavSync {
             }
             val pid = prof.optString("profileId", "")
             val hc = prof.optStringOrNull("hostCode")
-            if (pid != selfProfileId && hc != null && isValidCode(hc) && hc != selfHostCode) {
+            if (pid != selfProfileId && hc != null && isValidCode(hc) && hc !in selfCodes) {
                 val localDev = localMap[hc]
                 putCandidate(
                     SavedDevice(
@@ -597,7 +710,7 @@ object WebDavSync {
         val out = HashMap<String, SavedDevice>()
         if (mergeWithLocal) {
             for (d in localDevices) {
-                if (d.code == selfHostCode) continue
+                if (d.code in selfCodes) continue
                 val delTs = allDeleted[d.code]
                 if (delTs != null && delTs > d.lastUsed) continue
                 out[d.code] = d
@@ -764,12 +877,14 @@ object WebDavSync {
     fun backup(app: AirhandApp): Result<SyncResult> = runCatching {
         val pid = ensureProfileId(app)
         val s = app.settings.value
-        val mainUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
+        val mainUrl = resolveMainUrl(s)
         val prevDoc = downloadDocAt(s, mainUrl)
         val doc = prevDoc?.let { JSONObject(it.toString()) } ?: JSONObject()
         val profiles = doc.optJSONObject("profiles") ?: JSONObject().also { doc.put("profiles", it) }
         val now = System.currentTimeMillis()
-        val hostCode = app.hostCodes.load()?.code?.let { "%06d".format(it) }
+        val hostCode = HostState.flow.value.code?.takeIf { isValidCode(it) }
+            ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
+            ?: profiles.optJSONObject(pid)?.optStringOrNull("hostCode")?.takeIf { isValidCode(it) }
         val localProf = buildLocalProfile(
             profileId = pid,
             deviceName = app.settings.deviceName(),
@@ -784,7 +899,8 @@ object WebDavSync {
         doc.put("updatedAt", now)
         doc.put("latestProfileId", pid)
         val backups = archiveAndPrune(s, mainUrl, prevDoc, doc, createSnapshot = true)
-        app.settings.update { it.copy(webdavLastSyncAt = now) }
+        val peerDirects = collectPeerDirectAddrs(doc, pid)
+        app.settings.update { it.copy(webdavLastSyncAt = now, cachedPeerDirectAddrs = peerDirects) }
         SyncResult(
             ok = true,
             message = "backup_ok",
@@ -846,14 +962,14 @@ object WebDavSync {
     ): Result<SyncResult> = runCatching {
         val pid = ensureProfileId(app)
         val s = app.settings.value
-        val mainUrl = remoteFileUrl(s.webdavUrl, s.webdavRemoteFile)
+        val mainUrl = resolveMainUrl(s)
         val prevDoc = downloadDocAt(s, mainUrl)
         if (prevDoc == null) {
             if (uploadAfterMerge) return backup(app)
-            error("no backup found on WebDAV server")
+            error(if (accountSyncMode()) "no cloud backup found for this account yet" else "no backup found on WebDAV server")
         }
 
-        val snapName = selection.backupFile?.trim()?.takeIf { it.isNotEmpty() }
+        val snapName = if (accountSyncMode()) null else selection.backupFile?.trim()?.takeIf { it.isNotEmpty() }
         val sourceDoc = if (!uploadAfterMerge && snapName != null) {
             val snapUrl = siblingFileUrl(mainUrl, snapName)
             downloadDocAt(s, snapUrl) ?: error("selected backup snapshot not found on WebDAV")
@@ -862,7 +978,10 @@ object WebDavSync {
         }
 
         val now = System.currentTimeMillis()
-        val hostCode = app.hostCodes.load()?.code?.let { "%06d".format(it) }
+        val hostCode = HostState.flow.value.code?.takeIf { isValidCode(it) }
+            ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
+            ?: sourceDoc.optJSONObject("profiles")?.optJSONObject(pid)?.optStringOrNull("hostCode")
+                ?.takeIf { isValidCode(it) }
         var appliedCount: Int? = null
         if (selection.syncDevices) {
             val merged = selectDevices(
@@ -913,13 +1032,14 @@ object WebDavSync {
             val shouldArchive = prevUpdated > 0L && (now - prevUpdated) >= AUTO_SYNC_ARCHIVE_COOLDOWN_MS
             backups = archiveAndPrune(latest, mainUrl, prevDoc, doc, createSnapshot = shouldArchive)
         }
-        app.settings.update { it.copy(webdavLastSyncAt = now) }
+        val peerDirects = collectPeerDirectAddrs(doc, pid)
+        app.settings.update { it.copy(webdavLastSyncAt = now, cachedPeerDirectAddrs = peerDirects) }
         SyncResult(
             ok = true,
             message = if (uploadAfterMerge) "sync_ok" else "restore_ok",
             syncedAt = now,
             profiles = listProfiles(doc, pid),
-            backups = backups,
+            backups = if (accountSyncMode()) emptyList() else backups,
             appliedDevices = appliedCount,
         )
     }.onFailure {

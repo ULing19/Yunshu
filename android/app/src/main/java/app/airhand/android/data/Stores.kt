@@ -220,16 +220,18 @@ data class Settings(
     val webdavPassword: String = "",
     val webdavRemoteFile: String = WebDavSync.DEFAULT_REMOTE_FILE,
     val webdavProfileId: String = "",
-    val webdavAutoSync: Boolean = false,
+    val webdavAutoSync: Boolean = BuildConfig.AUTH_URL.isNotBlank(),
     /** 自动同步周期（分钟）：0 = 仅启动/变更触发，>0 = 按周期定时同步 */
     val webdavAutoSyncIntervalMin: Int = WebDavSync.DEFAULT_AUTO_SYNC_INTERVAL_MIN,
-    /** 留存备份总份数（含最新主文件，范围 1..50） */
-    val webdavBackupRetention: Int = WebDavSync.DEFAULT_BACKUP_RETENTION,
+    /** 留存备份总份数（含最新主文件，范围 1..50；私有账号版固定为 1） */
+    val webdavBackupRetention: Int = if (BuildConfig.AUTH_URL.isNotBlank()) 1 else WebDavSync.DEFAULT_BACKUP_RETENTION,
     val webdavSyncDevices: Boolean = true,
-    val webdavSyncServer: Boolean = true,
+    val webdavSyncServer: Boolean = !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank(),
     val webdavSyncSettings: Boolean = true,
     val webdavSourceProfile: String = WebDavSync.SOURCE_ALL,
     val webdavLastSyncAt: Long = 0L,
+    /** 账号云同步缓存的其他设备直连地址（含 Tailscale 100.x IP:port，供无 Root Android 扫描发现） */
+    val cachedPeerDirectAddrs: List<String> = emptyList(),
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -308,6 +310,7 @@ data class Settings(
         .put("webdavSyncSettings", webdavSyncSettings)
         .put("webdavSourceProfile", webdavSourceProfile)
         .put("webdavLastSyncAt", webdavLastSyncAt)
+        .put("cachedPeerDirectAddrs", JSONArray(cachedPeerDirectAddrs))
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -399,17 +402,20 @@ data class Settings(
                 webdavUrl = o.optString("webdavUrl", d.webdavUrl),
                 webdavUser = o.optString("webdavUser", d.webdavUser),
                 webdavPassword = o.optString("webdavPassword", d.webdavPassword),
-                webdavRemoteFile = o.optString("webdavRemoteFile", d.webdavRemoteFile).ifBlank { d.webdavRemoteFile },
+                webdavRemoteFile = if (BuildConfig.AUTH_URL.isNotBlank()) WebDavSync.DEFAULT_REMOTE_FILE else o.optString("webdavRemoteFile", d.webdavRemoteFile).ifBlank { d.webdavRemoteFile },
                 webdavProfileId = o.optString("webdavProfileId", d.webdavProfileId),
                 webdavAutoSync = o.optBoolean("webdavAutoSync", d.webdavAutoSync),
                 webdavAutoSyncIntervalMin = o.optInt("webdavAutoSyncIntervalMin", d.webdavAutoSyncIntervalMin).coerceAtLeast(0),
-                webdavBackupRetention = o.optInt("webdavBackupRetention", d.webdavBackupRetention)
+                webdavBackupRetention = if (BuildConfig.AUTH_URL.isNotBlank()) 1 else o.optInt("webdavBackupRetention", d.webdavBackupRetention)
                     .coerceIn(WebDavSync.MIN_BACKUP_RETENTION, WebDavSync.MAX_BACKUP_RETENTION),
                 webdavSyncDevices = o.optBoolean("webdavSyncDevices", d.webdavSyncDevices),
-                webdavSyncServer = o.optBoolean("webdavSyncServer", d.webdavSyncServer),
+                webdavSyncServer = if (BuildConfig.LOCK_SERVERS || BuildConfig.AUTH_URL.isNotBlank()) false else o.optBoolean("webdavSyncServer", d.webdavSyncServer),
                 webdavSyncSettings = o.optBoolean("webdavSyncSettings", d.webdavSyncSettings),
-                webdavSourceProfile = o.optString("webdavSourceProfile", d.webdavSourceProfile).ifBlank { d.webdavSourceProfile },
+                webdavSourceProfile = if (BuildConfig.AUTH_URL.isNotBlank()) WebDavSync.SOURCE_ALL else o.optString("webdavSourceProfile", d.webdavSourceProfile).ifBlank { d.webdavSourceProfile },
                 webdavLastSyncAt = o.optLong("webdavLastSyncAt", 0L),
+                cachedPeerDirectAddrs = o.optJSONArray("cachedPeerDirectAddrs")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").trim().takeIf { it.isNotEmpty() } }
+                } ?: emptyList(),
             )
         }
     }

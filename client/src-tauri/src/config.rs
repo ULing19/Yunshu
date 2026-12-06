@@ -61,12 +61,28 @@ pub const DEFAULT_SCANDROP_URL: &str = match option_env!("AIRHAND_SCANDROP_URL")
     _ => airhand_link::edition::EDITION_SCANDROP_URL,
 };
 
+/// 编译进程序的默认账号登录与云同步服务地址（公开版为空，私有定制版固定为专属后端）。
+pub const DEFAULT_AUTH_URL: &str = match option_env!("AIRHAND_AUTH_URL") {
+    Some(v) if !v.is_empty() => v,
+    _ => airhand_link::edition::EDITION_AUTH_URL,
+};
+
 /// 是否锁定并隐藏中转服务器与 ScanDrop 服务地址相关设置（公开版为 `false`，私有定制版为 `true`）。
 pub const LOCK_SERVERS: bool = match option_env!("AIRHAND_LOCK_SERVERS") {
     Some(v) if const_is_truthy(v) => true,
     Some(v) if const_is_falsy(v) => false,
     _ => airhand_link::edition::EDITION_LOCK_SERVERS,
 };
+
+pub fn auth_url() -> String {
+    normalize_scandrop_url_default(DEFAULT_AUTH_URL)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+pub fn auth_required() -> bool {
+    !auth_url().is_empty()
+}
 
 const fn const_is_truthy(s: &str) -> bool {
     let b = s.as_bytes();
@@ -1360,6 +1376,45 @@ pub fn code_for_server(server_addr: &str) -> Option<Reclaim> {
     None
 }
 
+/// 读取当前中转服务器已保存的 6 位明文控制码（无需解密 `code_secret`，在 Windows SYSTEM 服务模式下同样可用）
+pub fn saved_host_code_digits() -> Option<String> {
+    let (srv, _) = server_config();
+    let norm = airhand_link::invite::normalize_addr(&srv).ok()?;
+    let text = read_text()?;
+    let doc: DocumentMut = text.parse().ok()?;
+    if let Some(arr) = doc.get("servers").and_then(|v| v.as_array_of_tables()) {
+        for t in arr.iter() {
+            let matches = t
+                .get("addr")
+                .and_then(|v| v.as_str())
+                .and_then(|s| airhand_link::invite::normalize_addr(s).ok())
+                .as_deref()
+                == Some(norm.as_str());
+            if matches
+                && let Some(c) = t.get("code").and_then(|v| v.as_integer())
+                && let Ok(code) = u32::try_from(c)
+                && code < 1_000_000
+            {
+                return Some(format!("{code:06}"));
+            }
+        }
+    }
+    if let Some(t) = doc.get("code").and_then(|v| v.as_table_like())
+        && let Some(c) = t.get("code").and_then(|v| v.as_integer())
+        && let Ok(code) = u32::try_from(c)
+        && code < 1_000_000
+    {
+        let legacy_srv = doc
+            .get("server")
+            .and_then(|v| v.as_str())
+            .and_then(|s| airhand_link::invite::normalize_addr(s).ok());
+        if legacy_srv.is_none() || legacy_srv.as_deref() == Some(norm.as_str()) {
+            return Some(format!("{code:06}"));
+        }
+    }
+    None
+}
+
 /// 按指定 `server_addr` 保存服务器分配的控制码，避免热切换瞬间旧连接回调写串新节点
 pub fn save_code_for_server(server_addr: &str, code: Option<Reclaim>) -> Result<()> {
     let norm = airhand_link::invite::normalize_addr(server_addr).ok();
@@ -2232,7 +2287,11 @@ mod tests {
             Ok(())
         });
         let s = parse(&text).unwrap();
-        assert_eq!(s.server, "relay.example.com:4433");
+        if addresses_locked() {
+            assert_eq!(s.server, DEFAULT_SERVER);
+        } else {
+            assert_eq!(s.server, "relay.example.com:4433");
+        }
         assert_eq!(s.code(), Some(code));
         assert!(!s.autostart);
         assert!(text.contains("# 我的服务器"));
@@ -2748,18 +2807,23 @@ mod tests {
         TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
         let fp = "55eb6103075a55d9cf97e3ca91bfcca36094dbdb4aee5ba070c2552541f94b47";
         assert!(save_server("203.0.113.10:4433", "not-a-fp").is_err());
-        save_server("203.0.113.10:4433", fp).unwrap();
-        let text = read_text().unwrap();
-        let parsed = parse(&text).unwrap();
-        assert_eq!(parsed.server, "203.0.113.10:4433");
-        assert_eq!(parsed.server_fp, fp);
-        assert_eq!(server_config(), ("203.0.113.10:4433".into(), fp.into()));
-        // 换服务器且清空指纹时，旧的 [server_trust] 不会残留
-        save_server("relay.example.com:4433", "").unwrap();
-        let text2 = read_text().unwrap();
-        let parsed2 = parse(&text2).unwrap();
-        assert_eq!(parsed2.server, "relay.example.com:4433");
-        assert_eq!(parsed2.server_fp, "");
+        if addresses_locked() {
+            assert!(save_server("203.0.113.10:4433", fp).is_err());
+            assert_eq!(server_config(), (DEFAULT_SERVER.into(), DEFAULT_SERVER_FP.into()));
+        } else {
+            save_server("203.0.113.10:4433", fp).unwrap();
+            let text = read_text().unwrap();
+            let parsed = parse(&text).unwrap();
+            assert_eq!(parsed.server, "203.0.113.10:4433");
+            assert_eq!(parsed.server_fp, fp);
+            assert_eq!(server_config(), ("203.0.113.10:4433".into(), fp.into()));
+            // 换服务器且清空指纹时，旧的 [server_trust] 不会残留
+            save_server("relay.example.com:4433", "").unwrap();
+            let text2 = read_text().unwrap();
+            let parsed2 = parse(&text2).unwrap();
+            assert_eq!(parsed2.server, "relay.example.com:4433");
+            assert_eq!(parsed2.server_fp, "");
+        }
         TEST_PATH.with(|p| *p.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&root);
     }

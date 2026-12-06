@@ -8,6 +8,13 @@ export interface DeviceInvite {
   name?: string;
   server?: string;
   fp?: string;
+  sdRoom?: string;
+  sdKey?: string;
+}
+
+export interface AuthQrInvite {
+  kind: "authQr";
+  qrId: string;
 }
 
 export interface WebDavInvite {
@@ -39,6 +46,7 @@ export interface ServerInviteRaw {
 export type AnyAirhandInvite =
   | ServerInviteRaw
   | DeviceInvite
+  | AuthQrInvite
   | WebDavInvite
   | ScanDropServerInvite
   | ScanDropRoomInvite;
@@ -53,6 +61,8 @@ export function formatDeviceInvite(opts: {
   name?: string | null;
   server?: string | null;
   fp?: string | null;
+  sdRoom?: string | null;
+  sdKey?: string | null;
 }): string {
   const digits = opts.code.replace(/\D/g, "");
   if (!/^[1-9]\d{5}$/.test(digits)) {
@@ -68,6 +78,12 @@ export function formatDeviceInvite(opts: {
   if (server) params.set("server", server);
   const fp = opts.fp?.replace(/[:\s]/g, "").toLowerCase() ?? "";
   if (/^[0-9a-f]{64}$/.test(fp)) params.set("fp", fp);
+  const sdRoom = opts.sdRoom?.trim().toLowerCase() ?? "";
+  const sdKey = opts.sdKey?.trim().replace(/=+$/, "") ?? "";
+  if (/^[a-z0-9_-]{4,32}$/.test(sdRoom) && /^[A-Za-z0-9_-]{32,64}$/.test(sdKey)) {
+    params.set("sr", sdRoom);
+    params.set("sk", sdKey);
+  }
   return `airhand://device?${params.toString()}`;
 }
 
@@ -130,7 +146,24 @@ export function parseAnyInvite(rawInput: string): AnyAirhandInvite | null {
       const server = params.get("server")?.trim() || undefined;
       const fpRaw = (params.get("fp") ?? "").replace(/[:\s]/g, "").toLowerCase();
       const fp = /^[0-9a-f]{64}$/.test(fpRaw) ? fpRaw : undefined;
-      return { kind: "device", code, pairing, name, server, fp };
+      const srRaw = (params.get("sr") ?? "").trim().toLowerCase();
+      const skRaw = (params.get("sk") ?? "").trim().replace(/=+$/, "");
+      const hasDrop = /^[a-z0-9_-]{4,32}$/.test(srRaw) && /^[A-Za-z0-9_-]{32,64}$/.test(skRaw);
+      return {
+        kind: "device",
+        code,
+        pairing,
+        name,
+        server,
+        fp,
+        ...(hasDrop ? { sdRoom: srRaw, sdKey: skRaw } : {}),
+      };
+    }
+
+    if (target === "auth") {
+      const qrId = (params.get("id") ?? "").trim();
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(qrId)) return null;
+      return { kind: "authQr", qrId };
     }
 
     if (target === "webdav") {

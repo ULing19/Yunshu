@@ -70,3 +70,29 @@ test("parses server invite", () => {
     name: "Home",
   });
 });
+
+test("round-trips unified device + ScanDrop room invite and parses auth QR", () => {
+  const key = "0123456789abcdef0123456789abcdef0123456789a";
+  const uri = formatDeviceInvite({
+    code: "315589",
+    pairing: "123456",
+    name: "LEOVO",
+    sdRoom: "ab12cd34",
+    sdKey: key,
+  });
+  assert.deepEqual(parseAnyInvite(uri), {
+    kind: "device",
+    code: "315589",
+    pairing: "123456",
+    name: "LEOVO",
+    server: undefined,
+    fp: undefined,
+    sdRoom: "ab12cd34",
+    sdKey: key,
+  });
+
+  assert.deepEqual(parseAnyInvite("airhand://auth?id=wtluW3hW3F9ffRX84SIfpyZu"), {
+    kind: "authQr",
+    qrId: "wtluW3hW3F9ffRX84SIfpyZu",
+  });
+});

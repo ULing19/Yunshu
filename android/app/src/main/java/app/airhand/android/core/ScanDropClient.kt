@@ -264,6 +264,7 @@ class ScanDropClient(private val app: AirhandApp) {
 
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var activeKey: ByteArray? = null
+    @Volatile private var activeKeyB64: String = ""
     @Volatile private var activeKeyFp: String = ""
     @Volatile private var activeBaseUrl: String = ""
     @Volatile private var activeRoomId: String = ""
@@ -295,20 +296,56 @@ class ScanDropClient(private val app: AirhandApp) {
             app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = baseUrl) }
         }
         val keyFp = invite.keyB64.take(8)
+        activeKeyB64 = invite.keyB64.trim().trimEnd('=')
         startRoomLocked(baseUrl, roomId, keyBytes, keyFp, "${baseUrl}?room=$roomId#k=${invite.keyB64}")
         return null
+    }
+
+    /** 按 roomId + keyB64 加入对端 ScanDrop 房间（用于一码双联扫描设备配对二维码时同步连接快传） */
+    @Synchronized
+    fun joinRoomByCredentials(roomId: String, keyB64: String): String? {
+        val rawBase = if (BuildConfig.LOCK_SERVERS && BuildConfig.DEFAULT_SCANDROP_URL.isNotBlank()) {
+            BuildConfig.DEFAULT_SCANDROP_URL
+        } else {
+            app.settings.value.scandropUrl.ifBlank { BuildConfig.DEFAULT_SCANDROP_URL }
+        }
+        val baseUrl = runCatching { ScanDropCrypto.normalizeBaseUrl(rawBase) }.getOrNull()
+            ?: return app.getString(R.string.qr_scandrop_need_url)
+        val cleanRoom = roomId.trim().lowercase()
+        val cleanKey = keyB64.trim().trimEnd('=')
+        val qrUrl = "${baseUrl}?room=$cleanRoom#k=$cleanKey"
+        return joinRoom(AirhandInvite.ScanDropRoom(qrUrl, cleanRoom, baseUrl, cleanKey))
+    }
+
+    /** 确保存在活跃 ScanDrop 房间并返回 `(roomId, keyB64)`（供本机一码双联配对码嵌入） */
+    @Synchronized
+    fun ensureRoomCredentials(): Pair<String, String>? {
+        if (activeRoomId.isNotEmpty() && activeKeyB64.isNotEmpty()) {
+            return activeRoomId to activeKeyB64
+        }
+        val err = createRoom()
+        if (err != null) return null
+        return if (activeRoomId.isNotEmpty() && activeKeyB64.isNotEmpty()) {
+            activeRoomId to activeKeyB64
+        } else null
     }
 
     /** 在手机端新建一个 ScanDrop 房间并生成二维码，供电脑或其他设备扫码加入 */
     @Synchronized
     fun createRoom(rawBaseUrl: String = app.settings.value.scandropUrl): String? {
-        val baseUrl = runCatching { ScanDropCrypto.normalizeBaseUrl(rawBaseUrl) }.getOrNull()
+        val effectiveUrl = if (BuildConfig.LOCK_SERVERS && BuildConfig.DEFAULT_SCANDROP_URL.isNotBlank()) {
+            BuildConfig.DEFAULT_SCANDROP_URL
+        } else {
+            rawBaseUrl.ifBlank { BuildConfig.DEFAULT_SCANDROP_URL }
+        }
+        val baseUrl = runCatching { ScanDropCrypto.normalizeBaseUrl(effectiveUrl) }.getOrNull()
             ?: return app.getString(R.string.qr_scandrop_need_url)
         val roomId = ScanDropCrypto.randomRoomId()
         val keyBytes = ScanDropCrypto.randomKey()
         val keyB64 = ScanDropCrypto.encodeBase64Url(keyBytes)
         val keyFp = keyB64.take(8)
         val qrUrl = "${baseUrl}?room=$roomId#k=$keyB64"
+        activeKeyB64 = keyB64
         startRoomLocked(baseUrl, roomId, keyBytes, keyFp, qrUrl)
         return null
     }
@@ -322,6 +359,7 @@ class ScanDropClient(private val app: AirhandApp) {
         activeWs = null
         activeKey?.fill(0)
         activeKey = null
+        activeKeyB64 = ""
         activeKeyFp = ""
         activeBaseUrl = ""
         activeRoomId = ""

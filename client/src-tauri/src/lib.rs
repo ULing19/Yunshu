@@ -41,6 +41,7 @@ mod sysinfo;
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
+mod account;
 mod update;
 mod webdav;
 #[cfg(windows)]
@@ -206,6 +207,17 @@ impl Hosting {
 /// [`status::HOST_WITH_CONSOLE`]），只启停控制端；macOS / Linux 上本进程里的被控端和控制端轮流运行。
 fn switch_services(app: &AppHandle, mode: Mode) {
     let state = app.state::<AppState>();
+    if !account::is_authenticated_local() {
+        let mut sv = state.services.lock().unwrap();
+        sv.controller = None;
+        sv.host = None;
+        state.hub.send_modify(|s| {
+            s.mode = mode;
+            s.controller = ServerState::Connecting;
+            s.host = HostStatus::default();
+        });
+        return;
+    }
     let current = state.hub.borrow().mode;
     if current != mode {
         info!(?mode, "switching mode");
@@ -455,7 +467,87 @@ fn on_console_destroyed(app: &AppHandle) {
     }
 }
 
+pub(crate) fn activate_authenticated_services(app: &AppHandle) {
+    if !account::is_authenticated_local() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let console_open = app.get_webview_window(CONSOLE).is_some();
+    let mode = if console_open { Mode::Controller } else { Mode::Host };
+    let need_host = {
+        let sv = state.services.lock().unwrap();
+        sv.host.is_none() && (status::HOST_WITH_CONSOLE || mode == Mode::Host)
+    };
+    if need_host {
+        let hosting = if state.service_mode {
+            #[cfg(windows)]
+            {
+                start_service_link(app, &state.hub)
+            }
+            #[cfg(not(windows))]
+            {
+                Hosting::InProcess(HostService::start(
+                    state.hub.clone(),
+                    state.host_code.clone(),
+                ))
+            }
+        } else {
+            Hosting::InProcess(HostService::start(
+                state.hub.clone(),
+                state.host_code.clone(),
+            ))
+        };
+        state.services.lock().unwrap().host = Some(hosting);
+    }
+    if console_open {
+        let mut sv = state.services.lock().unwrap();
+        if sv.controller.is_none() {
+            let (identity, new_key) = config::controller_identity();
+            if let Some(key) = new_key {
+                save_controller_key(&sv, key);
+            }
+            sv.controller = Some(identity);
+        }
+    }
+    state.hub.send_modify(|s| {
+        s.mode = mode;
+    });
+    state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+    let st = account::load_state();
+    let _ = app.emit_to(CONSOLE, "auth-changed", &st);
+}
+
+pub(crate) fn deactivate_authenticated_services(app: &AppHandle, auth_state: &account::AccountState) {
+    let state = app.state::<AppState>();
+    let (old_host, old_ctrl) = {
+        let mut sv = state.services.lock().unwrap();
+        (sv.host.take(), sv.controller.take())
+    };
+    if old_host.is_some() || old_ctrl.is_some() {
+        std::thread::spawn(move || {
+            drop(old_host);
+            drop(old_ctrl);
+        });
+    }
+    state.hub.send_modify(|s| {
+        s.host = HostStatus::default();
+        s.controller = ServerState::Connecting;
+    });
+    state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
+    popout::close_all(app);
+    scandrop::cleanup_room_state();
+    scandrop::close_window(app);
+    let _ = app.emit_to(CONSOLE, "auth-changed", auth_state);
+    open_console(app);
+}
+
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
+    if !account::is_authenticated_local()
+        && !matches!(id, "quit" | "lang_zh" | "lang_en")
+    {
+        open_console(app);
+        return;
+    }
     match id {
         // Windows 安装版从被控端模式打开控制台时，也要启动控制端服务，不能只创建窗口。
         "to_controller" | "console" => set_mode(app, Mode::Controller),
@@ -691,10 +783,12 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             {
                 warn!("can't stop the Airhand service: {e:#}");
             }
-            let mut sv = state.services.lock().unwrap();
-            sv.host = None;
-            sv.controller = None;
-            drop(sv);
+            let (old_host, old_ctrl) = {
+                let mut sv = state.services.lock().unwrap();
+                (sv.host.take(), sv.controller.take())
+            };
+            drop(old_host);
+            drop(old_ctrl);
             app.exit(0);
         }
         _ => {}
@@ -968,6 +1062,7 @@ struct AppInfo {
     pinned: bool,
     configured: bool,
     addresses_locked: bool,
+    auth_required: bool,
     servers: Vec<config::ServerProfile>,
     active_server: String,
     hostname: String,
@@ -998,6 +1093,7 @@ fn app_info() -> AppInfo {
         pinned: config::pinned(),
         configured: config::is_configured(),
         addresses_locked: locked,
+        auth_required: config::auth_required(),
         servers,
         active_server,
         hostname: sysinfo::host_identity().0,
@@ -1020,6 +1116,9 @@ struct ParsedInvite {
 /// 解析 `airhand://server?...` 配置码或纯 `host:port`（复用 airhand-link 唯一解析器）
 #[tauri::command]
 fn parse_server_invite(input: String) -> Result<ParsedInvite, Problem> {
+    if config::addresses_locked() {
+        return Err(Problem::failed("server addresses are locked in this edition"));
+    }
     let inv = airhand_link::invite::ServerInvite::parse(&input)
         .map_err(|e| Problem::failed(e.to_string()))?;
     let uri = inv.to_uri();
@@ -1038,6 +1137,9 @@ fn format_server_invite(
     fp: String,
     name: Option<String>,
 ) -> Result<String, Problem> {
+    if config::addresses_locked() {
+        return Err(Problem::failed("server addresses are locked in this edition"));
+    }
     let inv = airhand_link::invite::ServerInvite::new(&addr, &fp, name.as_deref())
         .map_err(|e| Problem::failed(e.to_string()))?;
     Ok(inv.to_uri())
@@ -1065,6 +1167,9 @@ async fn save_servers(
     servers: Vec<config::ServerProfile>,
     active_server: String,
 ) -> Result<AppInfo, Problem> {
+    if config::addresses_locked() {
+        return Err(Problem::failed("server addresses are locked in this edition"));
+    }
     let (norm_servers, norm_active, mem_changed) =
         config::apply_servers_in_memory(&servers, &active_server)
             .map_err(|e| Problem::failed(format!("{e:#}")))?;
@@ -1119,6 +1224,9 @@ async fn save_server(
     server: String,
     server_fp: String,
 ) -> Result<AppInfo, Problem> {
+    if config::addresses_locked() {
+        return Err(Problem::failed("server addresses are locked in this edition"));
+    }
     let (norm_server, norm_fp, mem_changed) =
         config::apply_server_in_memory(&server, &server_fp)
             .map_err(|e| Problem::failed(format!("{e:#}")))?;
@@ -1188,34 +1296,95 @@ struct HostShareInfo {
     hostname: String,
     server: String,
     server_fp: String,
+    sd_room: Option<String>,
+    sd_key: Option<String>,
 }
 
-/// 本机作为被控端的配对信息（用于生成设备配对二维码）
+/// 本机作为被控端的配对信息（一码双联：自动附带本机活跃 ScanDrop 房间与密钥，扫码一次同时配对远控与文件快传）
 #[tauri::command]
-fn host_share_info(state: tauri::State<'_, AppState>) -> HostShareInfo {
-    let st = state.hub.borrow();
+async fn host_share_info(state: tauri::State<'_, AppState>) -> Result<HostShareInfo, Problem> {
+    let (code, pairing, pairing_locked, paired_count) = {
+        let st = state.hub.borrow();
+        (
+            st.host.code.map(|c| format!("{c:06}")),
+            st.host.pairing.clone(),
+            st.host.pairing_locked,
+            st.host.paired,
+        )
+    };
     let (server, server_fp) = if config::addresses_locked() {
         (String::new(), String::new())
     } else {
         config::server_config()
     };
-    HostShareInfo {
-        code: st.host.code.map(|c| format!("{c:06}")),
-        pairing: st.host.pairing.clone(),
-        pairing_locked: st.host.pairing_locked,
-        paired_count: st.host.paired,
+    let sd_creds = if account::is_authenticated_local() {
+        tauri::async_runtime::spawn_blocking(scandrop::ensure_room_credentials)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let (sd_room, sd_key) = match sd_creds {
+        Some((r, k)) => (Some(r), Some(k)),
+        None => (None, None),
+    };
+    Ok(HostShareInfo {
+        code,
+        pairing,
+        pairing_locked,
+        paired_count,
         hostname: sysinfo::host_identity().0,
         server,
         server_fp,
+        sd_room,
+        sd_key,
+    })
+}
+
+#[tauri::command]
+async fn scandrop_join_room(
+    room_id: String,
+    key_b64: String,
+) -> Result<scandrop::ScanDropSnapshot, Problem> {
+    if !account::is_authenticated_local() {
+        return Err(Problem::failed("AUTH:unauthorized"));
     }
+    tauri::async_runtime::spawn_blocking(move || {
+        scandrop::join_room_with_credentials(&room_id, &key_b64)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn peer_direct_hints() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut hints = webdav::cached_peer_direct_addrs();
+        for d in devices::load() {
+            let name = d.name.trim();
+            if !name.is_empty() && !hints.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+                hints.push(name.to_string());
+            }
+        }
+        hints
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// 我的设备（配置文件里本账户的）
 #[tauri::command]
-async fn devices_load() -> Vec<devices::Device> {
-    tauri::async_runtime::spawn_blocking(devices::load)
+async fn devices_load(state: tauri::State<'_, AppState>) -> Result<Vec<devices::Device>, Problem> {
+    let self_code = current_host_code_str(&state);
+    let mut list = tauri::async_runtime::spawn_blocking(devices::load)
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(sc) = self_code {
+        list.retain(|d| d.code != sc);
+    }
+    Ok(list)
 }
 
 /// 保存我的设备（控制台传来整个列表）
@@ -1274,8 +1443,11 @@ async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
 
 /// 读取本机剪贴板文本（用于"粘贴到远端"）
 #[tauri::command]
-fn clipboard_text() -> Result<String, Problem> {
-    clipboard::get_text().map_err(|_| Problem::NoClipboardText)
+async fn clipboard_text() -> Result<String, Problem> {
+    tauri::async_runtime::spawn_blocking(clipboard::get_text)
+        .await
+        .map_err(|_| Problem::NoClipboardText)?
+        .map_err(|_| Problem::NoClipboardText)
 }
 
 /// 控制台窗口进入 / 退出全屏（各系统要额外处理的地方见 [`fullscreen`]）
@@ -1381,8 +1553,193 @@ async fn switch_to_host(app: AppHandle) -> Result<(), Problem> {
 }
 
 fn current_host_code_str(state: &AppState) -> Option<String> {
-    let st = state.hub.borrow();
-    st.host.code.map(|c| format!("{c:06}"))
+    let live = {
+        let st = state.hub.borrow();
+        st.host.code.map(|c| format!("{c:06}"))
+    };
+    live.or_else(config::saved_host_code_digits)
+}
+
+#[tauri::command]
+async fn auth_state() -> account::AccountState {
+    tauri::async_runtime::spawn_blocking(account::load_state)
+        .await
+        .unwrap_or_else(|_| account::AccountState::logged_out(None))
+}
+
+#[tauri::command]
+async fn auth_verify(app: AppHandle) -> account::AccountState {
+    let st = tauri::async_runtime::spawn_blocking(account::verify_session)
+        .await
+        .unwrap_or_else(|_| account::AccountState::logged_out(None));
+    if st.enabled {
+        if st.logged_in {
+            activate_authenticated_services(&app);
+        } else {
+            deactivate_authenticated_services(&app, &st);
+        }
+    }
+    st
+}
+
+#[tauri::command]
+async fn auth_captcha_challenge(purpose: String) -> Result<account::CaptchaChallenge, Problem> {
+    tauri::async_runtime::spawn_blocking(move || account::captcha_challenge(&purpose))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn auth_captcha_verify(
+    challenge_id: String,
+    x: i64,
+    duration_ms: u64,
+    trail: Vec<[i64; 3]>,
+) -> Result<account::CaptchaVerifyResult, Problem> {
+    tauri::async_runtime::spawn_blocking(move || {
+        account::captcha_verify(&challenge_id, x, duration_ms, &trail)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn auth_send_sms(phone: String, captcha_token: String) -> Result<account::SmsSendResult, Problem> {
+    tauri::async_runtime::spawn_blocking(move || account::send_sms(&phone, &captcha_token))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn auth_verify_sms(
+    app: AppHandle,
+    phone: String,
+    code: String,
+    password: Option<String>,
+    captcha_token: String,
+) -> Result<account::AccountState, Problem> {
+    let st = tauri::async_runtime::spawn_blocking(move || {
+        account::verify_sms(&phone, &code, password.as_deref(), &captcha_token)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    activate_authenticated_services(&app);
+    Ok(st)
+}
+
+#[tauri::command]
+async fn auth_login_password(
+    app: AppHandle,
+    phone: String,
+    password: String,
+    captcha_token: String,
+) -> Result<account::AccountState, Problem> {
+    let st = tauri::async_runtime::spawn_blocking(move || {
+        account::login_password(&phone, &password, &captcha_token)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    activate_authenticated_services(&app);
+    Ok(st)
+}
+
+#[tauri::command]
+async fn auth_reset_password(
+    app: AppHandle,
+    phone: String,
+    code: String,
+    password: String,
+    captcha_token: String,
+) -> Result<account::AccountState, Problem> {
+    let st = tauri::async_runtime::spawn_blocking(move || {
+        account::reset_password(&phone, &code, &password, &captcha_token)
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    activate_authenticated_services(&app);
+    Ok(st)
+}
+
+#[tauri::command]
+async fn auth_set_password(
+    app: AppHandle,
+    password: String,
+    current_password: Option<String>,
+) -> Result<account::AccountState, Problem> {
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        account::set_password(&password, current_password.as_deref())
+    })
+    .await
+    .map_err(Problem::failed)?;
+    match res {
+        Ok(st) => {
+            let _ = app.emit_to(CONSOLE, "auth-changed", &st);
+            Ok(st)
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if msg.contains("AUTH:not_allowed")
+                || msg.contains("AUTH:user_disabled")
+                || msg.contains("AUTH:unauthorized")
+            {
+                let st = account::AccountState::logged_out(Some(msg.clone()));
+                deactivate_authenticated_services(&app, &st);
+            }
+            Err(Problem::failed(msg))
+        }
+    }
+}
+
+#[tauri::command]
+async fn auth_qr_create(device_name: Option<String>) -> Result<account::QrCreateResult, Problem> {
+    let name = device_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| sysinfo::host_identity().0);
+    tauri::async_runtime::spawn_blocking(move || account::qr_create(&name))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn auth_qr_poll(
+    app: AppHandle,
+    qr_id: String,
+    poll_secret: String,
+) -> Result<account::QrPollResult, Problem> {
+    let res = tauri::async_runtime::spawn_blocking(move || account::qr_poll(&qr_id, &poll_secret))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    if res.status == "approved" {
+        activate_authenticated_services(&app);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn auth_logout(app: AppHandle) -> account::AccountState {
+    let st = tauri::async_runtime::spawn_blocking(account::logout)
+        .await
+        .unwrap_or_else(|_| account::AccountState::logged_out(None));
+    deactivate_authenticated_services(&app, &st);
+    st
+}
+
+fn check_sync_auth_revoke(app: &AppHandle, err_msg: &str) {
+    if err_msg.contains("AUTH:not_allowed")
+        || err_msg.contains("AUTH:user_disabled")
+        || err_msg.contains("AUTH:unauthorized")
+    {
+        let st = account::AccountState::logged_out(Some(err_msg.to_string()));
+        deactivate_authenticated_services(app, &st);
+    }
 }
 
 #[tauri::command]
@@ -1402,6 +1759,9 @@ async fn webdav_save_config(mut config: webdav::WebDavConfig) -> Result<webdav::
         if config.deleted_devices.is_empty() {
             config.deleted_devices = existing.deleted_devices;
         }
+        if config.cached_peer_direct_addrs.is_empty() {
+            config.cached_peer_direct_addrs = existing.cached_peer_direct_addrs;
+        }
         webdav::save_config(&config)?;
         Ok::<_, anyhow::Error>(webdav::load_config())
     })
@@ -1411,8 +1771,8 @@ async fn webdav_save_config(mut config: webdav::WebDavConfig) -> Result<webdav::
 }
 
 #[tauri::command]
-async fn webdav_test(config: webdav::WebDavConfig) -> Result<webdav::WebDavTestResult, Problem> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn webdav_test(app: AppHandle, config: webdav::WebDavConfig) -> Result<webdav::WebDavTestResult, Problem> {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         let mut cfg = config;
         if cfg.profile_id.trim().is_empty() {
             cfg.profile_id = webdav::load_config().profile_id;
@@ -1420,28 +1780,33 @@ async fn webdav_test(config: webdav::WebDavConfig) -> Result<webdav::WebDavTestR
         webdav::test_connection(&cfg)
     })
     .await
-    .map_err(Problem::failed)?
-    .map_err(|e| Problem::failed(format!("{e:#}")))
+    .map_err(Problem::failed)?;
+    res.map_err(|e| {
+        let msg = format!("{e:#}");
+        check_sync_auth_revoke(&app, &msg);
+        Problem::failed(msg)
+    })
 }
 
 #[tauri::command]
 async fn webdav_backup(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     frontend: webdav::FrontendPrefs,
 ) -> Result<webdav::SyncActionResult, Problem> {
     let host_code = current_host_code_str(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = webdav::load_config();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let cfg = webdav::load_config();
         let local_devices = devices::load();
-        let res = webdav::backup_now(&cfg, &local_devices, host_code, &frontend)?;
-        cfg.last_sync_at = res.synced_at;
-        cfg.last_sync_status = "ok".into();
-        let _ = webdav::save_config(&cfg);
-        Ok::<_, anyhow::Error>(res)
+        webdav::backup_now(&cfg, &local_devices, host_code, &frontend)
     })
     .await
-    .map_err(Problem::failed)?
-    .map_err(|e| Problem::failed(format!("{e:#}")))
+    .map_err(Problem::failed)?;
+    res.map_err(|e| {
+        let msg = format!("{e:#}");
+        check_sync_auth_revoke(&app, &msg);
+        Problem::failed(msg)
+    })
 }
 
 async fn apply_webdav_result(
@@ -1533,17 +1898,17 @@ async fn webdav_restore(
 ) -> Result<webdav::SyncActionResult, Problem> {
     let host_code = current_host_code_str(&state);
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = webdav::load_config();
+        let cfg = webdav::load_config();
         let local_devices = devices::load();
-        let res = webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, false)?;
-        cfg.last_sync_at = res.synced_at;
-        cfg.last_sync_status = "ok".into();
-        let _ = webdav::save_config(&cfg);
-        Ok::<_, anyhow::Error>(res)
+        webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, false)
     })
     .await
     .map_err(Problem::failed)?
-    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    .map_err(|e| {
+        let msg = format!("{e:#}");
+        check_sync_auth_revoke(&app, &msg);
+        Problem::failed(msg)
+    })?;
     apply_webdav_result(&app, &state, &res).await;
     Ok(res)
 }
@@ -1557,17 +1922,17 @@ async fn webdav_sync(
 ) -> Result<webdav::SyncActionResult, Problem> {
     let host_code = current_host_code_str(&state);
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = webdav::load_config();
+        let cfg = webdav::load_config();
         let local_devices = devices::load();
-        let res = webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, true)?;
-        cfg.last_sync_at = res.synced_at;
-        cfg.last_sync_status = "ok".into();
-        let _ = webdav::save_config(&cfg);
-        Ok::<_, anyhow::Error>(res)
+        webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, true)
     })
     .await
     .map_err(Problem::failed)?
-    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    .map_err(|e| {
+        let msg = format!("{e:#}");
+        check_sync_auth_revoke(&app, &msg);
+        Problem::failed(msg)
+    })?;
     apply_webdav_result(&app, &state, &res).await;
     Ok(res)
 }
@@ -1666,6 +2031,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed
+                        && account::is_authenticated_local()
                         && let Err(e) = scandrop::toggle_window(app)
                     {
                         warn!("ScanDrop hotkey toggle failed: {e:#}");
@@ -1722,6 +2088,20 @@ pub fn run() {
             update_set_auto_check,
             scandrop_state,
             scandrop_ensure_room,
+            scandrop_join_room,
+            peer_direct_hints,
+            auth_state,
+            auth_verify,
+            auth_captcha_challenge,
+            auth_captcha_verify,
+            auth_send_sms,
+            auth_verify_sms,
+            auth_login_password,
+            auth_reset_password,
+            auth_set_password,
+            auth_qr_create,
+            auth_qr_poll,
+            auth_logout,
             scandrop_set_compact,
             scandrop_open_window,
             scandrop_close_window,
@@ -1770,14 +2150,31 @@ pub fn run() {
                 let h = handle.clone();
                 winsvc::watch_quit(move || h.exit(0));
             }
-            // 默认以被控端启动
-            let hosting = if service_mode {
-                start_service_link(&handle, &hub)
+            // 私有版强制登录门禁：未登录时不启动被控端与服务，并自动弹出主窗口展示登录页；已登录时启动服务并异步向后端核验白名单
+            if account::is_authenticated_local() {
+                let hosting = if service_mode {
+                    start_service_link(&handle, &hub)
+                } else {
+                    let code = app.state::<AppState>().host_code.clone();
+                    Hosting::InProcess(HostService::start(hub.clone(), code))
+                };
+                app.state::<AppState>().services.lock().unwrap().host = Some(hosting);
+                if config::auth_required() {
+                    let verify_handle = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let verified = tauri::async_runtime::spawn_blocking(account::verify_session)
+                            .await
+                            .unwrap_or_else(|_| account::AccountState::logged_out(None));
+                        if verified.enabled && !verified.logged_in {
+                            deactivate_authenticated_services(&verify_handle, &verified);
+                        } else {
+                            let _ = verify_handle.emit_to(CONSOLE, "auth-changed", &verified);
+                        }
+                    });
+                }
             } else {
-                let code = app.state::<AppState>().host_code.clone();
-                Hosting::InProcess(HostService::start(hub.clone(), code))
-            };
-            app.state::<AppState>().services.lock().unwrap().host = Some(hosting);
+                open_console(&handle);
+            }
             register_drop_hooks(&handle);
             drop_sink::spawn_temp_cleanup();
             let drop_cfg = config::drop_settings();
@@ -2363,6 +2760,11 @@ async fn scandrop_state() -> scandrop::ScanDropSnapshot {
 
 #[tauri::command]
 async fn scandrop_ensure_room() -> scandrop::ScanDropSnapshot {
+    if !account::is_authenticated_local() {
+        return tauri::async_runtime::spawn_blocking(scandrop::current_snapshot)
+            .await
+            .unwrap_or_else(|_| scandrop::current_snapshot());
+    }
     tauri::async_runtime::spawn_blocking(scandrop::ensure_room_and_snapshot)
         .await
         .unwrap_or_else(|_| scandrop::ensure_room_and_snapshot())
@@ -2379,6 +2781,10 @@ async fn scandrop_set_compact(app: AppHandle, compact: bool) -> Result<(), Strin
 
 #[tauri::command]
 async fn scandrop_open_window(app: AppHandle) -> Result<(), String> {
+    if !account::is_authenticated_local() {
+        open_console(&app);
+        return Err("AUTH:unauthorized".into());
+    }
     scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))
 }
 

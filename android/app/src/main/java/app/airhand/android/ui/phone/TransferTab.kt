@@ -71,6 +71,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.AirhandInvite
@@ -78,6 +79,7 @@ import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.QrInvite
 import app.airhand.android.core.TransferHistory
+import app.airhand.android.host.HostState
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.Messages
@@ -111,7 +113,15 @@ fun TransferTab(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by app.settings.flow.collectAsState()
-    val devices by app.devices.flow.collectAsState()
+    val rawDevices by app.devices.flow.collectAsState()
+    val hostState by HostState.flow.collectAsState()
+    val selfHostCode = remember(hostState.code) {
+        hostState.code?.takeIf { it.length == 6 }
+            ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
+    }
+    val devices = remember(rawDevices, selfHostCode) {
+        if (selfHostCode.isNullOrBlank()) rawDevices else rawDevices.filter { it.code != selfHostCode }
+    }
     val dropState by app.scandrop.state.collectAsState()
     val bgState by app.backgroundTransfer.state.collectAsState()
     val session by app.session.collectAsState()
@@ -803,17 +813,19 @@ fun TransferTab(
                             Text(stringResource(R.string.open_settings))
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            showPairModal = false
-                            showPasteDialog = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Outlined.Link, null, Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.scandrop_paste_link))
+                    if (!BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                showPairModal = false
+                                showPasteDialog = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.Link, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.scandrop_paste_link))
+                        }
                     }
                 }
             },
@@ -834,7 +846,7 @@ fun TransferTab(
         )
     }
 
-    if (showPasteDialog) {
+    if (showPasteDialog && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
         QrImportDialog(
             title = stringResource(R.string.scandrop_paste_link),
             hint = stringResource(R.string.scandrop_card_idle_desc),

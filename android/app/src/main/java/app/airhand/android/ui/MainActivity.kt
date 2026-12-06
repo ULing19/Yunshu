@@ -44,8 +44,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -82,6 +84,7 @@ import kotlinx.coroutines.withContext
  */
 class MainActivity : ComponentActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
+    private val pendingAuthQr = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,8 +101,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val settings by AirhandApp.instance.settings.flow.collectAsState()
+            val account by AirhandApp.instance.account.state.collectAsState()
             AirhandTheme(dark = resolveDarkTheme(settings.themeMode)) {
-                PhoneHome(tab.intValue) { tab.intValue = it }
+                if (account.enabled && !account.loggedIn) {
+                    AuthScreen(
+                        pendingAuthQrId = pendingAuthQr.value,
+                        onPendingAuthQrScanned = { pendingAuthQr.value = it },
+                        onAuthenticated = {},
+                    )
+                } else {
+                    PhoneHome(
+                        tab = tab.intValue,
+                        onTab = { tab.intValue = it },
+                        pendingAuthQrId = pendingAuthQr.value,
+                        onRequestAuthQr = { pendingAuthQr.value = it },
+                        onClearAuthQr = { pendingAuthQr.value = null },
+                    )
+                }
             }
         }
     }
@@ -113,11 +131,20 @@ class MainActivity : ComponentActivity() {
     private fun handleInviteIntent(intent: Intent) {
         val raw = intent.dataString ?: return
         val inv = QrInvite.parse(raw) ?: return
+        if (inv is AirhandInvite.AuthQr) {
+            pendingAuthQr.value = inv.qrId
+            return
+        }
+        if (!AirhandApp.instance.account.isAuthenticatedLocal()) {
+            Toast.makeText(this, R.string.auth_login_required_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
         val err = applyAirhandInvite(
             context = this,
             invite = inv,
             onSwitchTab = { tab.intValue = it },
             onMessage = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+            onAuthQr = { pendingAuthQr.value = it },
         )
         if (err != null) {
             Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
@@ -143,11 +170,17 @@ fun applyAirhandInvite(
     invite: AirhandInvite,
     onSwitchTab: (Int) -> Unit,
     onMessage: (String) -> Unit,
+    onAuthQr: (String) -> Unit = {},
 ): String? {
     val app = AirhandApp.instance
+    val privateLocked = BuildConfig.LOCK_SERVERS || BuildConfig.AUTH_URL.isNotBlank()
     return when (invite) {
+        is AirhandInvite.AuthQr -> {
+            onAuthQr(invite.qrId)
+            null
+        }
         is AirhandInvite.Server -> {
-            if (BuildConfig.LOCK_SERVERS) {
+            if (privateLocked) {
                 return context.getString(R.string.qr_invalid)
             }
             app.updateSettings {
@@ -157,7 +190,7 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.Device -> {
-            if (!BuildConfig.LOCK_SERVERS && !invite.server.isNullOrBlank() && invite.server != app.settings.value.server) {
+            if (!privateLocked && !invite.server.isNullOrBlank() && invite.server != app.settings.value.server) {
                 app.updateSettings {
                     it.copy(
                         server = invite.server,
@@ -167,11 +200,22 @@ fun applyAirhandInvite(
                     )
                 }
             }
+            var joinedDrop = false
+            if (!invite.sdRoom.isNullOrBlank() && !invite.sdKey.isNullOrBlank()) {
+                val dropErr = app.scandrop.joinRoomByCredentials(invite.sdRoom, invite.sdKey)
+                joinedDrop = dropErr == null
+            }
             onSwitchTab(MainActivity.TAB_CONNECT)
             app.startSession(invite.code, viewOnly = false, pairing = invite.pairing)
+            if (joinedDrop) {
+                onMessage(context.getString(R.string.qr_unified_paired_notice))
+            }
             null
         }
         is AirhandInvite.WebDav -> {
+            if (privateLocked) {
+                return context.getString(R.string.qr_invalid)
+            }
             app.updateSettings(skipAutoSync = true) {
                 it.copy(
                     webdavUrl = invite.url,
@@ -184,7 +228,7 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.ScanDropServer -> {
-            if (BuildConfig.LOCK_SERVERS) {
+            if (privateLocked) {
                 return context.getString(R.string.qr_invalid)
             }
             app.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = invite.url) }
@@ -206,7 +250,13 @@ fun applyAirhandInvite(
 }
 
 @Composable
-private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
+private fun PhoneHome(
+    tab: Int,
+    onTab: (Int) -> Unit,
+    pendingAuthQrId: String?,
+    onRequestAuthQr: (String) -> Unit,
+    onClearAuthQr: () -> Unit,
+) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -215,15 +265,24 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val dropState by app.scandrop.state.collectAsState()
     val session by app.session.collectAsState()
 
-    val handleInvite: (AirhandInvite) -> String? = remember(ctx, onTab, snackbar, scope) {
+    val handleInvite: (AirhandInvite) -> String? = remember(ctx, onTab, snackbar, scope, onRequestAuthQr) {
         { inv ->
             applyAirhandInvite(
                 context = ctx,
                 invite = inv,
                 onSwitchTab = onTab,
                 onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                onAuthQr = onRequestAuthQr,
             )
         }
+    }
+
+    if (!pendingAuthQrId.isNullOrBlank()) {
+        AuthQrConfirmDialog(
+            qrId = pendingAuthQrId,
+            onResult = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+            onDismiss = onClearAuthQr,
+        )
     }
 
     // 连上了（或者在等对方上线时对方上线了）：打开远程画面

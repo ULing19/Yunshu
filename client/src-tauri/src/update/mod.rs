@@ -832,7 +832,7 @@ mod tests {
 
     #[test]
     fn repo_names() {
-        assert_eq!(DEFAULT_REPO, "learning-kai/airhand");
+        assert_eq!(DEFAULT_REPO, airhand_link::edition::EDITION_UPDATE_REPO);
         assert!(repo_is_valid(DEFAULT_REPO));
         assert!(repo_is_valid("a-b_c/d.e"));
         for bad in [

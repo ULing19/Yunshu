@@ -7,17 +7,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AccountApi,
+  AccountState,
   AppInfo,
   Backend,
+  CaptchaChallenge,
+  CaptchaVerifyResult,
   FrontendPrefs,
   HostShareInfo,
   ParsedInvite,
   PopoutFrames,
+  QrCreateResult,
+  QrPollResult,
   SavedDevice,
   ScanDropControlApi,
   ServerEntry,
   ShareConfigApi,
   ShareImportResult,
+  SmsSendResult,
   SyncActionResult,
   TrayApi,
   TraySnapshot,
@@ -43,6 +50,7 @@ function windowFrame(): WindowFrame {
     minimize: () => w.minimize(),
     toggleMaximize: () => w.toggleMaximize(),
     isMaximized: () => w.isMaximized(),
+    startDragging: () => w.startDragging(),
     onResized: (cb) => unlistenLater(w.onResized(() => cb())),
     close: () => w.close(),
     destroy: () => w.destroy(),
@@ -77,7 +85,29 @@ const updates: Updates = {
   setAutoCheck: (on) => invoke<void>("update_set_auto_check", { on }),
 };
 
-/** WebDAV 跨端配置同步（见 src-tauri/src/webdav.rs） */
+/** 私有版账号登录、白名单校验与跨端扫码登录（见 src-tauri/src/account.rs） */
+const accountApi: AccountApi = {
+  state: () => invoke<AccountState>("auth_state"),
+  verify: () => invoke<AccountState>("auth_verify"),
+  onChanged: (cb) => unlistenLater(listen<AccountState>("auth-changed", (e) => cb(e.payload))),
+  captchaChallenge: (purpose: string) => invoke<CaptchaChallenge>("auth_captcha_challenge", { purpose }),
+  captchaVerify: (challengeId: string, x: number, durationMs: number, trail: [number, number, number][]) =>
+    invoke<CaptchaVerifyResult>("auth_captcha_verify", { challengeId, x, durationMs, trail }),
+  sendSms: (phone: string, captchaToken: string) => invoke<SmsSendResult>("auth_send_sms", { phone, captchaToken }),
+  verifySms: (phone: string, code: string, password: string | null | undefined, captchaToken: string) =>
+    invoke<AccountState>("auth_verify_sms", { phone, code, password: password ?? null, captchaToken }),
+  loginPassword: (phone: string, password: string, captchaToken: string) =>
+    invoke<AccountState>("auth_login_password", { phone, password, captchaToken }),
+  resetPassword: (phone: string, code: string, password: string, captchaToken: string) =>
+    invoke<AccountState>("auth_reset_password", { phone, code, password, captchaToken }),
+  setPassword: (password: string, currentPassword?: string | null) =>
+    invoke<AccountState>("auth_set_password", { password, currentPassword: currentPassword ?? null }),
+  qrCreate: (deviceName?: string | null) => invoke<QrCreateResult>("auth_qr_create", { deviceName: deviceName ?? null }),
+  qrPoll: (qrId: string, pollSecret: string) => invoke<QrPollResult>("auth_qr_poll", { qrId, pollSecret }),
+  logout: () => invoke<AccountState>("auth_logout"),
+};
+
+/** WebDAV / 账号单文件云同步（见 src-tauri/src/webdav.rs） */
 const webdavApi: WebDavApi = {
   loadConfig: () => invoke<WebDavConfig>("webdav_load_config"),
   saveConfig: (config: WebDavConfig) => invoke<WebDavConfig>("webdav_save_config", { config }),
@@ -141,6 +171,9 @@ const scandropApi: ScanDropControlApi = {
       dropTempDays: s.dropTempDays,
     });
   },
+  joinRoom: async (roomId: string, keyB64: string) => {
+    await invoke("scandrop_join_room", { roomId, keyB64 });
+  },
 };
 
 class DesktopConsole extends ConsoleLink implements Backend {
@@ -148,10 +181,13 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
   readonly updates = updates;
+  readonly account = accountApi;
   readonly webdav = webdavApi;
   readonly tray = trayApi;
   readonly shareConfig = shareConfigApi;
   readonly scandrop = scandropApi;
+
+  readonly peerDirectHints = () => invoke<string[]>("peer_direct_hints");
 
   constructor() {
     super(() => invoke<string>("console_url"));

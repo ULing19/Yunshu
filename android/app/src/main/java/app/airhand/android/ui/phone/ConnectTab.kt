@@ -91,6 +91,7 @@ import app.airhand.android.core.QrInvite
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.host.HostState
 import app.airhand.android.ui.CodeInput
 import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.QrImportDialog
@@ -184,7 +185,15 @@ fun ConnectTab(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
-    val devices by app.devices.flow.collectAsState()
+    val rawDevices by app.devices.flow.collectAsState()
+    val hostState by HostState.flow.collectAsState()
+    val selfHostCode = remember(hostState.code) {
+        hostState.code?.takeIf { it.length == 6 }
+            ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
+    }
+    val devices = remember(rawDevices, selfHostCode) {
+        if (selfHostCode.isNullOrBlank()) rawDevices else rawDevices.filter { it.code != selfHostCode }
+    }
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
 
@@ -293,7 +302,14 @@ fun ConnectTab(
         scanningLan = true
         lanScanned = false
         scope.launch {
-            val found = withContext(Dispatchers.IO) { app.controller.discoverLan(900) }
+            val hints = buildList {
+                addAll(app.settings.value.cachedPeerDirectAddrs)
+                devices.forEach { d ->
+                    d.hostName.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+                directAddr.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }.distinct()
+            val found = withContext(Dispatchers.IO) { app.controller.discoverLan(1000, hints) }
             lanHosts = found
             lanScanned = true
             scanningLan = false
@@ -372,7 +388,7 @@ fun ConnectTab(
                                 Text(stringResource(R.string.connect_paste))
                             }
                         }
-                        if (busyCode == null) {
+                        if (busyCode == null && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
                             IconButton(
                                 onClick = { importQrOpen = true },
                                 modifier = Modifier.size(36.dp),
@@ -792,10 +808,12 @@ fun ConnectTab(
             },
         )
     }
-    if (importQrOpen) {
+    if (importQrOpen && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
         QrImportDialog(
             title = stringResource(R.string.qr_import_title),
-            hint = stringResource(R.string.qr_import_hint),
+            hint = stringResource(
+                if (BuildConfig.LOCK_SERVERS) R.string.qr_import_hint_private else R.string.qr_import_hint,
+            ),
             placeholder = "airhand://device?code=...",
             onImport = { raw ->
                 val inv = QrInvite.parse(raw) ?: return@QrImportDialog ctx.getString(R.string.qr_invalid)
@@ -951,7 +969,11 @@ private fun DeviceRow(
                 overflow = TextOverflow.Ellipsis,
             )
             when {
-                waiting -> Text(stringResource(R.string.device_waiting), style = MaterialTheme.typography.bodySmall, color = Brand.warn)
+                waiting -> Text(
+                    stringResource(R.string.device_waiting),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Brand.warnText(MaterialTheme.colorScheme.background.red < 0.5f),
+                )
                 error != null -> Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }

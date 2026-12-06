@@ -1,7 +1,10 @@
 package app.airhand.android.ui.phone
 
+import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -33,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
@@ -144,6 +148,7 @@ import app.airhand.android.core.TransferHistory
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.AccountManager
 import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
 import app.airhand.android.data.ShareConfig
@@ -153,9 +158,11 @@ import app.airhand.android.data.WebDavSync
 import app.airhand.android.data.WheelMode
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
+import app.airhand.android.ui.ChangePasswordDialog
 import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.QrImportDialog
+import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.ConfirmDialog
@@ -193,6 +200,8 @@ fun SettingsTab(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s by app.settings.flow.collectAsState()
+    val account by app.account.state.collectAsState()
+    val accountMode = BuildConfig.AUTH_URL.isNotBlank()
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val transferHistory by TransferHistory.items.collectAsState()
@@ -209,9 +218,23 @@ fun SettingsTab(
     var webdavExpanded by remember { mutableStateOf(false) }
     var proVideoExpanded by remember { mutableStateOf(false) }
     var proTouchExpanded by remember { mutableStateOf(false) }
+    var showChangePassword by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    val pcQrScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
+        if (raw.isEmpty()) return@rememberLauncherForActivityResult
+        val inv = QrInvite.parse(raw)
+        if (inv == null) {
+            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_invalid)) }
+            return@rememberLauncherForActivityResult
+        }
+        val err = onScannedInvite(inv)
+        if (err != null) scope.launch { snackbar.showSnackbar(err) }
+    }
     BackHandler(enabled = category != null) { category = null }
     LaunchedEffect(category, webdavExpanded) {
-        if (category == SettingsCategory.TRANSFER_SYNC && webdavExpanded && s.webdavUrl.isNotBlank() && webdavProfiles.isEmpty()) {
+        if (category == SettingsCategory.TRANSFER_SYNC && (accountMode || (webdavExpanded && s.webdavUrl.isNotBlank())) && webdavProfiles.isEmpty()) {
             withContext(Dispatchers.IO) {
                 WebDavSync.ensureProfileId(app)
                 WebDavSync.testConnection(app.settings.value)
@@ -286,12 +309,19 @@ fun SettingsTab(
             ) { category = SettingsCategory.INPUT }
             CategoryRow(
                 Icons.Outlined.CloudSync,
-                stringResource(R.string.cat_transfer_sync),
-                buildList {
-                    if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
-                    if (s.webdavUrl.isNotBlank()) add("WebDAV")
-                    if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
-                }.joinToString(" · "),
+                stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
+                if (accountMode) {
+                    buildList {
+                        if (account.phone.isNotBlank()) add(AccountManager.maskPhone(account.phone))
+                        add(stringResource(R.string.account_sync_title))
+                    }.joinToString(" · ")
+                } else {
+                    buildList {
+                        if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
+                        if (s.webdavUrl.isNotBlank()) add("WebDAV")
+                        if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
+                    }.joinToString(" · ")
+                },
             ) { category = SettingsCategory.TRANSFER_SYNC }
             CategoryRow(
                 Icons.Outlined.Info,
@@ -310,7 +340,7 @@ fun SettingsTab(
                     SettingsCategory.CONNECTION -> R.string.cat_connection
                     SettingsCategory.DISPLAY_AUDIO -> R.string.cat_display_audio
                     SettingsCategory.INPUT -> R.string.cat_input_keys
-                    SettingsCategory.TRANSFER_SYNC -> R.string.cat_transfer_sync
+                    SettingsCategory.TRANSFER_SYNC -> if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync
                     SettingsCategory.ABOUT -> R.string.cat_about_data
                 },
             )
@@ -517,15 +547,173 @@ fun SettingsTab(
                         }
                     }
 
-                    SectionTitle(stringResource(R.string.share_cfg_title))
-                    SettingsGroupCard {
-                        Item(
-                            Icons.Outlined.Share,
-                            stringResource(R.string.share_cfg_title),
-                            stringResource(R.string.share_cfg_desc),
-                        ) { dialog = "shareConfig" }
+                    if (!BuildConfig.LOCK_SERVERS && !accountMode) {
+                        SectionTitle(stringResource(R.string.share_cfg_title))
+                        SettingsGroupCard {
+                            Item(
+                                Icons.Outlined.Share,
+                                stringResource(R.string.share_cfg_title),
+                                stringResource(R.string.share_cfg_desc),
+                            ) { dialog = "shareConfig" }
+                        }
                     }
 
+                    if (accountMode) {
+                        SectionTitle(stringResource(R.string.account_section_title))
+                        SettingsGroupCard {
+                            Item(
+                                Icons.Outlined.VerifiedUser,
+                                AccountManager.maskPhone(account.phone).ifBlank { "—" },
+                                stringResource(
+                                    if (account.offlineGrace) R.string.account_status_offline_grace
+                                    else R.string.account_status_verified,
+                                ),
+                            ) {}
+                            Item(
+                                Icons.Outlined.QrCodeScanner,
+                                stringResource(R.string.auth_scan_pc_qr),
+                                stringResource(R.string.auth_scan_pc_qr_desc),
+                            ) {
+                                pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java))
+                            }
+                            Item(
+                                Icons.Outlined.Lock,
+                                stringResource(if (account.passwordSet) R.string.account_change_password else R.string.account_set_password),
+                                stringResource(if (account.passwordSet) R.string.account_password_set_desc else R.string.account_password_unset_desc),
+                            ) { showChangePassword = true }
+                            Item(
+                                Icons.AutoMirrored.Outlined.Logout,
+                                stringResource(R.string.account_logout_btn),
+                                stringResource(R.string.account_logout_desc),
+                            ) { showLogoutConfirm = true }
+                        }
+
+                        SectionTitle(stringResource(R.string.account_sync_title))
+                        val accLastText = if (s.webdavLastSyncAt > 0L) {
+                            stringResource(R.string.webdav_last_sync, Messages.ago(ctx, s.webdavLastSyncAt))
+                        } else {
+                            stringResource(R.string.webdav_never_synced)
+                        }
+                        SettingsGroupCard {
+                            Toggle(
+                                Icons.Outlined.Sync,
+                                stringResource(R.string.webdav_auto_sync),
+                                stringResource(R.string.account_sync_single_file_desc),
+                                s.webdavAutoSync,
+                            ) { v ->
+                                app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
+                                if (v) app.scheduleWebDavAutoSync(500L)
+                            }
+                            Item(
+                                Icons.Outlined.Schedule,
+                                stringResource(R.string.webdav_auto_sync_interval),
+                                webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
+                                enabled = s.webdavAutoSync,
+                            ) { dialog = "webdavInterval" }
+                            CheckRow(
+                                Icons.Outlined.Devices,
+                                stringResource(R.string.webdav_sync_devices),
+                                stringResource(R.string.webdav_sync_devices_desc),
+                                s.webdavSyncDevices,
+                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncDevices = v) } }
+                            CheckRow(
+                                Icons.Outlined.Tune,
+                                stringResource(R.string.webdav_sync_settings),
+                                stringResource(R.string.webdav_sync_settings_desc),
+                                s.webdavSyncSettings,
+                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncSettings = v) } }
+                            Item(
+                                Icons.Outlined.CloudSync,
+                                stringResource(R.string.webdav_sync_now),
+                                if (webdavProfiles.isNotEmpty()) {
+                                    "$accLastText · ${stringResource(R.string.account_sync_devices_count, webdavProfiles.size)}"
+                                } else accLastText,
+                                enabled = !webdavBusy,
+                            ) {
+                                if (!s.webdavSyncDevices && !s.webdavSyncSettings) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
+                                    return@Item
+                                }
+                                webdavBusy = true
+                                scope.launch {
+                                    val sel = WebDavSync.Selection(WebDavSync.SOURCE_ALL, s.webdavSyncDevices, false, s.webdavSyncSettings)
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
+                                    webdavBusy = false
+                                    res.onSuccess { r ->
+                                        webdavProfiles = r.profiles
+                                        snackbar.showSnackbar(ctx.getString(R.string.account_sync_ok))
+                                    }.onFailure { e ->
+                                        val msg = e.message.orEmpty()
+                                        snackbar.showSnackbar(
+                                            if (msg.contains("AUTH:")) AccountManager.formatError(ctx, msg)
+                                            else ctx.getString(R.string.webdav_failed, msg),
+                                        )
+                                    }
+                                }
+                            }
+                            Item(Icons.Outlined.CloudUpload, stringResource(R.string.account_sync_upload_overwrite), enabled = !webdavBusy) {
+                                webdavBusy = true
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.backup(app) }
+                                    webdavBusy = false
+                                    res.onSuccess { r ->
+                                        webdavProfiles = r.profiles
+                                        snackbar.showSnackbar(ctx.getString(R.string.account_sync_backup_ok))
+                                    }.onFailure { e ->
+                                        val msg = e.message.orEmpty()
+                                        snackbar.showSnackbar(
+                                            if (msg.contains("AUTH:")) AccountManager.formatError(ctx, msg)
+                                            else ctx.getString(R.string.webdav_failed, msg),
+                                        )
+                                    }
+                                }
+                            }
+                            Item(Icons.Outlined.CloudDownload, stringResource(R.string.account_sync_restore_cloud), enabled = !webdavBusy) {
+                                if (!s.webdavSyncDevices && !s.webdavSyncSettings) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
+                                    return@Item
+                                }
+                                webdavBusy = true
+                                scope.launch {
+                                    val sel = WebDavSync.Selection(WebDavSync.SOURCE_ALL, s.webdavSyncDevices, false, s.webdavSyncSettings)
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
+                                    webdavBusy = false
+                                    res.onSuccess { r ->
+                                        webdavProfiles = r.profiles
+                                        snackbar.showSnackbar(ctx.getString(R.string.account_sync_restore_ok))
+                                    }.onFailure { e ->
+                                        val msg = e.message.orEmpty()
+                                        snackbar.showSnackbar(
+                                            if (msg.contains("AUTH:")) AccountManager.formatError(ctx, msg)
+                                            else ctx.getString(R.string.webdav_failed, msg),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showChangePassword) {
+                            ChangePasswordDialog(
+                                phone = account.phone,
+                                passwordSet = account.passwordSet,
+                                onDone = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                                onDismiss = { showChangePassword = false },
+                            )
+                        }
+                        if (showLogoutConfirm) {
+                            ConfirmDialog(
+                                title = stringResource(R.string.account_logout_btn),
+                                text = stringResource(R.string.account_logout_desc),
+                                confirm = stringResource(R.string.account_logout_btn),
+                                destructive = true,
+                                onDismiss = { showLogoutConfirm = false },
+                                onConfirm = {
+                                    showLogoutConfirm = false
+                                    app.account.logout()
+                                },
+                            )
+                        }
+                    } else {
                     SectionTitle(stringResource(R.string.cat_cloud_sync))
                     val onText = stringResource(R.string.on)
                     val offText = stringResource(R.string.off)
@@ -749,6 +937,7 @@ fun SettingsTab(
                                 }
                             }
                         }
+                    }
                     }
                 }
                 SettingsCategory.INPUT -> {

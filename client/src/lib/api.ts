@@ -171,6 +171,8 @@ export interface AppInfo {
   configured?: boolean;
   /** 私有定制版是否锁定并隐藏了中转服务器与 ScanDrop 地址设置 */
   addressesLocked?: boolean;
+  /** 私有定制版是否启用了受邀用户登录门禁与账号云同步 */
+  authRequired?: boolean;
   /** 已保存的多服务器列表 */
   servers?: ServerEntry[];
   /** 当前激活的服务器地址 */
@@ -587,6 +589,77 @@ export interface HostShareInfo {
   hostname: string;
   server: string;
   serverFp: string;
+  sdRoom?: string | null;
+  sdKey?: string | null;
+}
+
+export interface AccountState {
+  enabled: boolean;
+  loggedIn: boolean;
+  offlineGrace: boolean;
+  userId: string;
+  phone: string;
+  passwordSet: boolean;
+  notice?: string | null;
+}
+
+export interface SmsSendResult {
+  ok: boolean;
+  phone: string;
+  expiresIn: number;
+  retryAfter?: number | null;
+}
+
+export interface QrCreateResult {
+  qrId: string;
+  pollSecret: string;
+  qrPayload: string;
+  expiresIn: number;
+}
+
+export interface QrPollResult {
+  status: "pending" | "scanned" | "approved" | "rejected" | "expired" | string;
+  phoneMasked?: string | null;
+  expiresIn?: number | null;
+  account?: AccountState | null;
+}
+
+export interface CaptchaChallenge {
+  challengeId: string;
+  width: number;
+  height: number;
+  pieceSize: number;
+  y: number;
+  bgPng: string;
+  piecePng: string;
+  expiresIn: number;
+}
+
+export interface CaptchaVerifyResult {
+  ok: boolean;
+  captchaToken: string;
+  expiresIn: number;
+}
+
+export interface AccountApi {
+  state(): Promise<AccountState>;
+  verify(): Promise<AccountState>;
+  onChanged(cb: (s: AccountState) => void): () => void;
+  captchaChallenge(purpose: string): Promise<CaptchaChallenge>;
+  captchaVerify(
+    challengeId: string,
+    x: number,
+    durationMs: number,
+    trail: [number, number, number][],
+  ): Promise<CaptchaVerifyResult>;
+  sendSms(phone: string, captchaToken: string): Promise<SmsSendResult>;
+  verifySms(phone: string, code: string, password: string | null | undefined, captchaToken: string): Promise<AccountState>;
+  loginPassword(phone: string, password: string, captchaToken: string): Promise<AccountState>;
+  resetPassword(phone: string, code: string, password: string, captchaToken: string): Promise<AccountState>;
+  setPassword(password: string, currentPassword?: string | null): Promise<AccountState>;
+  qrCreate(deviceName?: string | null): Promise<QrCreateResult>;
+  qrPoll(qrId: string, pollSecret: string): Promise<QrPollResult>;
+  logout(): Promise<AccountState>;
 }
 
 export interface ScanDropSettings {
@@ -604,6 +677,7 @@ export interface ScanDropControlApi {
   saveSettings(settings: ScanDropSettings): Promise<void>;
   openWindow(): Promise<void>;
   saveUrl(url: string): Promise<void>;
+  joinRoom?(roomId: string, keyB64: string): Promise<void>;
 }
 
 /** 桌面版 WebDAV 云同步 API（由 Rust webdav.rs 实现） */
@@ -697,8 +771,8 @@ export interface Backend {
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo>;
-  /** 主动扫描局域网在线被控端 */
-  discoverLan(timeoutMs?: number): Promise<DiscoveredHost[]>;
+  /** 主动扫描局域网与 Tailscale 在线被控端 */
+  discoverLan(timeoutMs?: number, hints?: string[]): Promise<DiscoveredHost[]>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
@@ -770,7 +844,11 @@ export interface Backend {
   readonly hostShareInfo?: () => Promise<HostShareInfo>;
   /** 独立文件快传悬浮窗开关与控制（只有桌面版） */
   readonly scandrop?: ScanDropControlApi;
-  /** WebDAV 多设备配置复用与同步（只有桌面版） */
+  /** 私有版账号认证与跨端扫码登录（只有桌面版） */
+  readonly account?: AccountApi;
+  /** 获取账号云同步与已保存设备的直连扫描提示（Tailscale IP / 主机名） */
+  readonly peerDirectHints?: () => Promise<string[]>;
+  /** WebDAV / 账号单文件云同步（只有桌面版） */
   readonly webdav?: WebDavApi;
   /** 托盘状态同源同步与动作复用（只有桌面版） */
   readonly tray?: TrayApi;
@@ -783,6 +861,7 @@ export interface WindowFrame {
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;
+  startDragging?(): Promise<void>;
   /** 窗口大小变化（包括最大化 / 还原）。返回取消订阅的函数 */
   onResized(cb: () => void): () => void;
   /** 请求关闭：和点系统的关闭按钮、Alt+F4 一样，先经过 onCloseRequested */

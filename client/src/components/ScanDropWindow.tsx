@@ -588,6 +588,7 @@ export function ScanDropWindow() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ballDraggedRef = useRef(false);
 
   const showToast = (msg: string, ms = 2400) => {
     window.clearTimeout(toastTimerRef.current);
@@ -835,18 +836,45 @@ export function ScanDropWindow() {
   const activeQrUri = pairQrKind === "server" && serverShareUri ? serverShareUri : snap.qrUrl;
 
   if (compactBall) {
+    const startBallPress = (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return;
+      ballDraggedRef.current = false;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const onMove = (ev: PointerEvent) => {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+        ballDraggedRef.current = true;
+        cleanup();
+        void getCurrentWebviewWindow().startDragging();
+      };
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+    };
     return (
       <div
         className={`sd-ball-shell ${dragActive ? "dragging" : ""}`}
         data-tauri-drag-region
         title={headerStatus}
+        onPointerDown={startBallPress}
         onDoubleClick={() => void toggleBallMode(false)}
       >
         <button
           type="button"
           className="sd-ball-btn"
           title={headerStatus}
-          onClick={() => void toggleBallMode(false)}
+          onClick={() => {
+            if (ballDraggedRef.current) {
+              ballDraggedRef.current = false;
+              return;
+            }
+            void toggleBallMode(false);
+          }}
         >
           <span className={`sd-dot sd-ball-dot ${dotKind}`} />
           <IconDrop size={22} />
@@ -859,7 +887,15 @@ export function ScanDropWindow() {
     <div className={`sd-shell ${dragActive ? "dragging" : ""}`}>
       {/* 顶部拖拽标题栏 */}
       <header className="sd-header">
-        <div className="sd-drag" data-tauri-drag-region>
+        <div
+          className="sd-drag"
+          data-tauri-drag-region
+          onMouseDown={(e) => {
+            if (e.button === 0 && e.detail === 1) {
+              void getCurrentWebviewWindow().startDragging();
+            }
+          }}
+        >
           <span className={`sd-dot ${dotKind}`} data-tauri-drag-region />
           <span className="sd-status-text" data-tauri-drag-region>{headerStatus}</span>
         </div>

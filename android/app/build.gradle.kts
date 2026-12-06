@@ -63,6 +63,12 @@ val defaultScandropUrl = when {
     rawScandropUrl.contains("://") -> rawScandropUrl
     else -> "https://$rawScandropUrl"
 }
+val rawAuthUrl = setting("airhand.authUrl", "AIRHAND_AUTH_URL", "airhand.edition.authUrl")?.trim() ?: ""
+val defaultAuthUrl = when {
+    rawAuthUrl.isEmpty() -> ""
+    rawAuthUrl.contains("://") -> rawAuthUrl.trimEnd('/')
+    else -> "https://${rawAuthUrl.trimEnd('/')}"
+}
 val lockServers = boolSetting("airhand.lockServers", "AIRHAND_LOCK_SERVERS", "airhand.edition.lockServers", default = false)
 run {
     // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_fingerprint 相同）
@@ -110,6 +116,7 @@ android {
         buildConfigField("String", "DEFAULT_SERVER", "\"${defaultServer.replace("\"", "")}\"")
         buildConfigField("String", "DEFAULT_SERVER_FP", "\"${defaultFingerprint.trim()}\"")
         buildConfigField("String", "DEFAULT_SCANDROP_URL", "\"${defaultScandropUrl.replace("\"", "")}\"")
+        buildConfigField("String", "AUTH_URL", "\"${defaultAuthUrl.replace("\"", "")}\"")
         buildConfigField("boolean", "LOCK_SERVERS", lockServers.toString())
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         buildConfigField("String", "UPDATE_TOKEN", "\"${updateToken.replace("\"", "")}\"")

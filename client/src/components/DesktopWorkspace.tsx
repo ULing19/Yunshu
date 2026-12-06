@@ -48,8 +48,11 @@ export function DesktopWorkspace() {
   const t = useT();
   const navPage = useStore((s) => s.navPage);
   const app = useStore((s) => s.app);
+  const account = useStore((s) => s.account);
   const tray = useStore((s) => s.tray);
-  const devices = useStore((s) => s.devices);
+  const rawDevices = useStore((s) => s.devices);
+  const selfCode = tray?.hostCode != null ? String(tray.hostCode).padStart(6, "0") : null;
+  const devices = selfCode ? rawDevices.filter((d) => d.code !== selfCode) : rawDevices;
   const update = useStore((s) => s.update);
   const status = useStore(serverStatus);
   const web = api.kind === "web";
@@ -94,11 +97,19 @@ export function DesktopWorkspace() {
   return (
     <div className="ws-shell">
       <aside className="ws-sidebar" aria-label="Workspace navigation">
-        <div className="ws-brand">
+        <div
+          className="ws-brand"
+          data-tauri-drag-region
+          onMouseDown={(e) => {
+            if (e.button !== 0 || !api.frame) return;
+            if (e.detail === 2) void api.frame.toggleMaximize();
+            else void api.frame.startDragging?.();
+          }}
+        >
           <Logo size={28} />
-          <div className="ws-brand-meta">
-            <div className="ws-brand-name">Airhand</div>
-            <div className="ws-brand-ver">{t(versionKey, { version: app?.version ?? "—" })}</div>
+          <div className="ws-brand-meta" data-tauri-drag-region>
+            <div className="ws-brand-name" data-tauri-drag-region>Airhand</div>
+            <div className="ws-brand-ver" data-tauri-drag-region>{t(versionKey, { version: app?.version ?? "—" })}</div>
           </div>
         </div>
 
@@ -120,6 +131,23 @@ export function DesktopWorkspace() {
         </nav>
 
         <div className="ws-sidebar-foot">
+          {account?.enabled && account.loggedIn && (
+            <button
+              type="button"
+              className="ws-status-card connected"
+              style={{ marginBottom: 8 }}
+              onClick={() => store.openSettings("sync")}
+              title={t("settings.tab.account")}
+            >
+              <IconShield size={14} />
+              <div className="ws-status-text">
+                <div className="ws-status-line">{t("settings.tab.account")}</div>
+                <div className="ws-status-sub mono ellipsis">
+                  {account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")}
+                </div>
+              </div>
+            </button>
+          )}
           {app?.addressesLocked ? (
             <div className={`ws-status-card ${status}`} style={{ cursor: "default" }} title={t(`server.short.${status}`)}>
               <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
@@ -335,20 +363,27 @@ function SettingsPage() {
   const t = useT();
   const section = useStore((s) => s.settingsSection);
   const app = useStore((s) => s.app);
+  const account = useStore((s) => s.account);
   const tray = useStore((s) => s.tray);
   const update = useStore((s) => s.update);
   const web = api.kind === "web";
+  const accountMode = !!(app?.authRequired || account?.enabled);
 
   const hasHost = !web && !!tray && (tray.showsHost || tray.serviceMode);
   const hasServer = !!app && !app.addressesLocked;
-  const hasSync = !web && !!(api.webdav || (!app?.addressesLocked && api.shareConfig));
+  const hasSync = !web && !!(api.webdav || accountMode || (!app?.addressesLocked && api.shareConfig));
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
 
   const rawTabs: SubTabItem[] = [
     { id: "general", label: t("settings.tab.general"), icon: <IconSettings size={14} />, dot: hasUpdateBadge, show: true },
     { id: "host", label: t("settings.tab.host"), icon: <IconShield size={14} />, show: hasHost },
     { id: "server", label: t("settings.tab.server"), icon: <IconServer size={14} />, show: hasServer },
-    { id: "sync", label: t("settings.tab.sync"), icon: <IconCloud size={14} />, show: hasSync },
+    {
+      id: "sync",
+      label: accountMode ? t("settings.tab.account") : t("settings.tab.sync"),
+      icon: accountMode ? <IconShield size={14} /> : <IconCloud size={14} />,
+      show: hasSync,
+    },
   ];
   const tabs = rawTabs.filter((x) => x.show);
   const activeSection: SettingsSection = tabs.some((x) => x.id === section) ? section : "general";
@@ -356,7 +391,7 @@ function SettingsPage() {
   return (
     <PageShell
       title={t("settings.title")}
-      subtitle={t("nav.settingsSub")}
+      subtitle={accountMode ? t("nav.settingsSubPrivate") : t("nav.settingsSub")}
       subnav={
         tabs.length > 1 ? (
           <div className="ws-subtabs" role="tablist" aria-label={t("settings.title")}>

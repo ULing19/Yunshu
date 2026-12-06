@@ -144,10 +144,12 @@ pub enum Cmd {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
-    /// 主动扫描同一局域网在线被控端
+    /// 主动扫描同一局域网及 Tailscale 在线被控端
     DiscoverLan {
         #[serde(default = "default_discover_ms")]
         timeout_ms: u64,
+        #[serde(default)]
+        hints: Vec<String>,
     },
     /// 被控端复制的文件（会话事件 `clipboardFiles` 的 `clip`）：回复给 Kotlin 用的 `key`（见 crate::files）
     RemoteFiles { sid: u32, clip: u32 },
@@ -272,8 +274,8 @@ impl Ctl {
         let r = match cmd {
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
             Cmd::ConnectDirect { addr, opts } => return self.connect_direct(&addr, opts),
-            Cmd::DiscoverLan { timeout_ms } => {
-                let hosts = rt().block_on(self.svc.discover_lan(timeout_ms));
+            Cmd::DiscoverLan { timeout_ms, hints } => {
+                let hosts = rt().block_on(self.svc.discover_lan_with_hints(timeout_ms, hints));
                 return json!({ "ok": hosts }).to_string();
             }
             Cmd::RemoteFiles { sid, clip } => {
@@ -483,11 +485,11 @@ mod tests {
         );
 
         let c2: Cmd = serde_json::from_str(r#"{"cmd":"discoverLan"}"#).unwrap();
-        assert!(matches!(c2, Cmd::DiscoverLan { timeout_ms: 800 }));
+        assert!(matches!(c2, Cmd::DiscoverLan { timeout_ms: 800, .. }));
 
         let c3: Cmd =
             serde_json::from_str(r#"{"cmd":"discoverLan","timeoutMs":450}"#).unwrap();
-        assert!(matches!(c3, Cmd::DiscoverLan { timeout_ms: 450 }));
+        assert!(matches!(c3, Cmd::DiscoverLan { timeout_ms: 450, .. }));
 
         let c4: Cmd = serde_json::from_str(r#"{"cmd":"filesBusy","sid":7}"#).unwrap();
         assert!(matches!(c4, Cmd::FilesBusy { sid: 7 }));

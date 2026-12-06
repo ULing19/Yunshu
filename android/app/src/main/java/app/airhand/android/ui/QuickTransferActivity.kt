@@ -42,6 +42,12 @@ class QuickTransferActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = AirhandApp.instance
+        if (!app.account.isAuthenticatedLocal()) {
+            Toast.makeText(this, R.string.auth_login_required_toast, Toast.LENGTH_SHORT).show()
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            finish()
+            return
+        }
         val liveSession = app.session.value?.takeIf { it.phase.value is RemoteSession.Phase.Live }
         val bgAuto = app.backgroundTransfer.canAutoTransfer()
         val hostReady = HostService.canOfferFiles()
@@ -82,6 +88,12 @@ class QuickTransferActivity : ComponentActivity() {
         if (hasFocus && pendingClipboard) {
             pendingClipboard = false
             val app = AirhandApp.instance
+            if (!app.account.isAuthenticatedLocal()) {
+                Toast.makeText(this, R.string.auth_login_required_toast, Toast.LENGTH_SHORT).show()
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                finish()
+                return
+            }
             val session = app.session.value?.takeIf { it.phase.value is RemoteSession.Phase.Live }
             val bgAuto = app.backgroundTransfer.canAutoTransfer()
             val dropReady = app.scandrop.canSend()
@@ -159,6 +171,12 @@ class QuickTransferActivity : ComponentActivity() {
             return
         }
         val app = AirhandApp.instance
+        if (!app.account.isAuthenticatedLocal()) {
+            Toast.makeText(this, R.string.auth_login_required_toast, Toast.LENGTH_SHORT).show()
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            finish()
+            return
+        }
         val settings = app.settings.value
         val session = app.session.value?.takeIf { it.canOfferFiles() }
         val bgAuto = app.backgroundTransfer.canAutoTransfer()

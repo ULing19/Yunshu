@@ -110,6 +110,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     };
 
     let state = app.state::<AppState>();
+    // 私有版未登录时拒绝接入控制端服务与中转服务器
+    if !crate::account::is_authenticated_local() {
+        return;
+    }
     // 控制端模式才有控制台的身份（见 switch_services）
     let Some(identity) = state.services.lock().unwrap().controller.clone() else {
         return;

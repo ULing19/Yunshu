@@ -879,8 +879,20 @@ impl ControllerService {
 
     /// 扫描局域网 / 同网格直连可达的被控端节点
     pub async fn discover_lan(&self, timeout_ms: u64) -> Vec<DiscoveredHost> {
-        crate::lan_discovery::discover_lan(Duration::from_millis(timeout_ms.clamp(100, 5000)))
-            .await
+        self.discover_lan_with_hints(timeout_ms, Vec::new()).await
+    }
+
+    /// 扫描局域网 / Tailscale 在线被控端（支持额外传入已知 Tailscale IP 或主机名提示）
+    pub async fn discover_lan_with_hints(
+        &self,
+        timeout_ms: u64,
+        hints: Vec<String>,
+    ) -> Vec<DiscoveredHost> {
+        crate::lan_discovery::discover_lan_with_hints(
+            Duration::from_millis(timeout_ms.clamp(100, 5000)),
+            hints,
+        )
+        .await
     }
 
     /// 执行界面的命令

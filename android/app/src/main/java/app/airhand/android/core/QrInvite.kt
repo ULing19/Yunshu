@@ -20,7 +20,11 @@ sealed interface AirhandInvite {
         val name: String? = null,
         val server: String? = null,
         val fp: String? = null,
+        val sdRoom: String? = null,
+        val sdKey: String? = null,
     ) : AirhandInvite
+
+    data class AuthQr(val qrId: String) : AirhandInvite
 
     data class WebDav(
         val url: String,
@@ -65,6 +69,8 @@ object QrInvite {
         name: String? = null,
         server: String? = null,
         fp: String? = null,
+        sdRoom: String? = null,
+        sdKey: String? = null,
     ): String {
         val cleanCode = Code.parse(code) ?: throw IllegalArgumentException("Invalid 6-digit code")
         val sb = StringBuilder("airhand://device?code=").append(cleanCode)
@@ -74,6 +80,11 @@ object QrInvite {
         server?.trim()?.takeIf { it.isNotEmpty() }?.let { sb.append("&server=").append(enc(it)) }
         val nfp = normFp(fp)
         if (nfp.isNotEmpty()) sb.append("&fp=").append(nfp)
+        val cleanRoom = sdRoom?.trim()?.lowercase().orEmpty()
+        val cleanKey = sdKey?.trim()?.trimEnd('=').orEmpty()
+        if (cleanRoom.matches(Regex("""^[a-z0-9_-]{4,32}$""")) && cleanKey.matches(Regex("""^[A-Za-z0-9_-]{32,64}$"""))) {
+            sb.append("&sr=").append(enc(cleanRoom)).append("&sk=").append(enc(cleanKey))
+        }
         return sb.toString()
     }
 
@@ -124,7 +135,22 @@ object QrInvite {
                     val pairing = params["pairing"]?.filter(Char::isDigit)?.takeIf { it.length == 6 }
                     val server = params["server"]?.trim()?.takeIf { it.isNotEmpty() }
                     val fp = normFp(params["fp"]).takeIf { it.isNotEmpty() }
-                    AirhandInvite.Device(code, pairing, cleanName(params["name"]), server, fp)
+                    val sr = params["sr"]?.trim()?.lowercase().orEmpty()
+                    val sk = params["sk"]?.trim()?.trimEnd('=').orEmpty()
+                    val hasDrop = sr.matches(Regex("""^[a-z0-9_-]{4,32}$""")) && sk.matches(Regex("""^[A-Za-z0-9_-]{32,64}$"""))
+                    AirhandInvite.Device(
+                        code = code,
+                        pairing = pairing,
+                        name = cleanName(params["name"]),
+                        server = server,
+                        fp = fp,
+                        sdRoom = if (hasDrop) sr else null,
+                        sdKey = if (hasDrop) sk else null,
+                    )
+                }
+                "auth" -> {
+                    val qrId = params["id"]?.trim().orEmpty()
+                    if (qrId.matches(Regex("""^[A-Za-z0-9_-]{16,64}$"""))) AirhandInvite.AuthQr(qrId) else null
                 }
                 "webdav" -> {
                     val url = params["url"]?.trim().orEmpty()

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { AuthGate } from "./components/AuthGate";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DesktopWorkspace } from "./components/DesktopWorkspace";
 import { GridView } from "./components/GridView";
@@ -64,31 +65,72 @@ function Console() {
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
   const app = useStore((s) => s.app);
+  const account = useStore((s) => s.account);
   const skipRelay = useStore((s) => s.skipRelayOnboarding);
   const qrModal = useStore((s) => s.qrModal);
 
-  useEffect(() => {
-    const unLang = api.onLangChanged(setLang);
+  const authChecking = api.kind === "desktop" && !!api.account && account === null;
+  const authLocked = api.kind === "desktop" && !!account?.enabled && !account.loggedIn;
+
+  const hydrateAuthorized = useCallback(() => {
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
     });
     void api.serverStatus().then(store.setServer);
+    void api.tray?.state().then(store.setTray);
+    void loadDevices().then(() => runWebDavAutoSync(true));
+  }, []);
+
+  useEffect(() => {
+    const unLang = api.onLangChanged(setLang);
+    const unAuth = api.account?.onChanged((next) => {
+      const prevLogged = store.get().account?.loggedIn;
+      store.setAccount(next);
+      if (next.enabled && !next.loggedIn) {
+        for (const s of [...store.get().sessions]) store.remove(s.id);
+      } else if (!prevLogged && next.loggedIn) {
+        hydrateAuthorized();
+      }
+    });
+    if (api.account) {
+      void api.account
+        .state()
+        .then((st) => {
+          store.setAccount(st);
+          if (!st.enabled || st.loggedIn) {
+            hydrateAuthorized();
+          }
+        })
+        .catch(() => {
+          store.setAccount({
+            enabled: false,
+            loggedIn: true,
+            offlineGrace: false,
+            userId: "",
+            phone: "",
+            passwordSet: false,
+          });
+          hydrateAuthorized();
+        });
+    } else {
+      hydrateAuthorized();
+    }
     // 桌面版托盘状态统一订阅（供标题栏、主页本机卡片与设置中心共享，避免各组件重复拉取）
     const unTray = api.tray?.onChanged(store.setTray);
-    void api.tray?.state().then(store.setTray);
     // 托盘菜单点击"本机配对二维码…"时，在任意页面都能直接弹出二维码弹窗
     const unHostQr = api.onOpenHostQr?.(() => {
       void api.takeOpenHostQr?.();
-      void openHostQrModal();
+      const acc = store.get().account;
+      if (!acc?.enabled || acc.loggedIn) void openHostQrModal();
     });
     void api.takeOpenHostQr?.().then((pending) => {
-      if (pending) void openHostQrModal();
+      const acc = store.get().account;
+      if (pending && (!acc?.enabled || acc.loggedIn)) void openHostQrModal();
     });
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
-    void loadDevices().then(() => runWebDavAutoSync(true));
     void supportedDecoders().then(store.setDecoders);
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
@@ -109,6 +151,14 @@ function Console() {
       }
     };
     window.addEventListener("contextmenu", noMenu);
+    // 防止把文件拖到非投递区时 WebView2 导航离开应用（各投递区自己的 onDragOver/onDrop 会正常先收到事件）
+    const preventStrayFileDrop = (e: DragEvent) => {
+      if (!e.defaultPrevented && e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", preventStrayFileDrop);
+    window.addEventListener("drop", preventStrayFileDrop);
     // 网页版：关闭或刷新标签页会断开所有会话，先让浏览器确认一下
     const confirmLeave = (e: BeforeUnloadEvent) => {
       if (api.kind === "web" && store.get().sessions.length > 0) e.preventDefault();
@@ -127,6 +177,7 @@ function Console() {
       unStatus();
       unOnline();
       unLang();
+      unAuth?.();
       unTray?.();
       unHostQr?.();
       unUpdate?.();
@@ -134,10 +185,12 @@ function Console() {
       unWinFs();
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("contextmenu", noMenu);
+      window.removeEventListener("dragover", preventStrayFileDrop);
+      window.removeEventListener("drop", preventStrayFileDrop);
       window.removeEventListener("beforeunload", confirmLeave);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
     };
-  }, []);
+  }, [hydrateAuthorized]);
 
   // 退出沉浸模式（包括关掉了全屏中的会话、切到了别的页面）时，窗口也退出全屏
   const wasImmersive = useRef(immersive);
@@ -152,7 +205,13 @@ function Console() {
     <div className={`app ${immersive ? "immersive" : ""}`}>
       {!immersive && <TitleBar />}
       <main className="main">
-        {api.kind === "desktop" && app && app.configured === false && !app.addressesLocked && !skipRelay ? (
+        {authChecking ? (
+          <div className="auth-gate">
+            <span className="spinner" />
+          </div>
+        ) : authLocked ? (
+          <AuthGate onAuthenticated={() => hydrateAuthorized()} />
+        ) : api.kind === "desktop" && app && app.configured === false && !app.addressesLocked && !skipRelay ? (
           <ServerOnboarding />
         ) : view === "grid" && sessions.length > 0 ? (
           <GridView />

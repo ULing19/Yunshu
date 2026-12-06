@@ -111,26 +111,31 @@ pub struct WebDavConfig {
     /// 本机主动删除过的设备控制码（用于合并同步防复活）
     #[serde(default)]
     pub deleted_devices: BTreeMap<String, i64>,
+    /// 云端账号同步缓存的其他设备直连地址（含 Tailscale 100.x IP，供扫描自动发现）
+    #[serde(default)]
+    pub cached_peer_direct_addrs: Vec<String>,
 }
 
 impl Default for WebDavConfig {
     fn default() -> Self {
+        let account_mode = crate::config::auth_required();
         Self {
             url: String::new(),
             username: String::new(),
             password: String::new(),
             remote_file: default_remote_file(),
             profile_id: String::new(),
-            auto_sync: false,
+            auto_sync: account_mode,
             auto_sync_interval_min: DEFAULT_AUTO_SYNC_INTERVAL_MIN,
-            backup_retention: DEFAULT_BACKUP_RETENTION,
+            backup_retention: if account_mode { 1 } else { DEFAULT_BACKUP_RETENTION },
             sync_devices: true,
-            sync_server: true,
+            sync_server: !account_mode && !crate::config::addresses_locked(),
             sync_settings: true,
             source_profile: default_source_profile(),
             last_sync_at: 0,
             last_sync_status: String::new(),
             deleted_devices: BTreeMap::new(),
+            cached_peer_direct_addrs: Vec::new(),
         }
     }
 }
@@ -351,6 +356,9 @@ pub struct DeviceProfile {
     pub devices: Vec<SyncDevice>,
     #[serde(default)]
     pub deleted_devices: BTreeMap<String, i64>,
+    /// 本机直连地址（含 Tailscale 100.x 与局域网 IP:port），供同账号其他设备零配置扫描发现
+    #[serde(default)]
+    pub direct_addrs: Vec<String>,
 }
 
 /// 前端传来的桌面偏好快照（保存在 WebView localStorage 的项）
@@ -437,13 +445,40 @@ pub fn load_config() -> WebDavConfig {
     if cfg.source_profile.trim().is_empty() {
         cfg.source_profile = default_source_profile();
     }
-    cfg.backup_retention = clamp_retention(cfg.backup_retention);
+    if crate::config::auth_required() {
+        cfg.remote_file = default_remote_file();
+        cfg.source_profile = default_source_profile();
+        cfg.backup_retention = 1;
+        cfg.sync_server = false;
+    } else {
+        cfg.backup_retention = clamp_retention(cfg.backup_retention);
+    }
     if cfg.profile_id.trim().is_empty() {
         let host = crate::sysinfo::host_identity().0;
         cfg.profile_id = generate_profile_id(&host);
         let _ = save_config(&cfg);
     }
     cfg
+}
+
+pub fn cached_peer_direct_addrs() -> Vec<String> {
+    load_config().cached_peer_direct_addrs
+}
+
+pub fn collect_peer_direct_addrs(doc: &SyncDocument, self_profile_id: &str) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for (pid, prof) in &doc.profiles {
+        if pid == self_profile_id || prof.profile_id == self_profile_id {
+            continue;
+        }
+        for addr in &prof.direct_addrs {
+            let trimmed = addr.trim();
+            if !trimmed.is_empty() {
+                out.insert(trimmed.to_string());
+            }
+        }
+    }
+    out.into_iter().take(64).collect()
 }
 
 pub fn save_config(cfg: &WebDavConfig) -> Result<()> {
@@ -626,34 +661,105 @@ fn http_agent() -> ureq::Agent {
         .into()
 }
 
-pub fn test_connection(cfg: &WebDavConfig) -> Result<WebDavTestResult> {
-    let file_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
-    let agent = http_agent();
-    let auth = auth_header(&cfg.username, &cfg.password);
+fn proxy_fallback_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(HTTP_TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
 
-    // 优先直接尝试 GET 同步文件：既验证了鉴权与连通性，又能顺便返回已有远端设备档案列表和历史备份清单
-    let mut req = agent.get(&file_url);
-    if let Some(a) = &auth {
-        req = req.header("Authorization", a);
+fn account_sync_mode() -> bool {
+    crate::config::auth_required()
+}
+
+fn account_repo_url() -> Result<String> {
+    let base = crate::config::auth_url();
+    if base.is_empty() {
+        bail!("AUTH:not_configured");
     }
-    let mut resp = req.call().context("WebDAV request failed")?;
-    let code = resp.status().as_u16();
+    Ok(format!("{base}/v1/repo/{DEFAULT_REMOTE_FILE}"))
+}
+
+fn resolve_sync_endpoint(cfg: &WebDavConfig) -> Result<(String, Option<String>)> {
+    if account_sync_mode() {
+        let token = crate::account::current_token()
+            .ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+        return Ok((account_repo_url()?, Some(format!("Bearer {token}"))));
+    }
+    Ok((
+        remote_file_url(&cfg.url, &cfg.remote_file)?,
+        auth_header(&cfg.username, &cfg.password),
+    ))
+}
+
+fn resolve_auth_header(cfg: &WebDavConfig) -> Result<Option<String>> {
+    if account_sync_mode() {
+        let token = crate::account::current_token()
+            .ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+        return Ok(Some(format!("Bearer {token}")));
+    }
+    Ok(auth_header(&cfg.username, &cfg.password))
+}
+
+fn call_with_fallback<F>(mut f: F) -> Result<(u16, String)>
+where
+    F: FnMut(&ureq::Agent) -> Result<(u16, String)>,
+{
+    match f(&http_agent()) {
+        Ok(v) => Ok(v),
+        Err(first_err) if account_sync_mode() => match f(&proxy_fallback_agent()) {
+            Ok(v) => Ok(v),
+            Err(_) => Err(first_err),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+fn handle_account_http_failure(code: u16, body: &str) -> anyhow::Error {
+    if account_sync_mode() && (code == 401 || code == 403) {
+        crate::account::clear_session();
+        let val: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        return anyhow!("{}", crate::account::map_api_error(code, &val));
+    }
+    if code == 401 || code == 403 {
+        anyhow!("WebDAV authentication failed (HTTP {code})")
+    } else {
+        anyhow!("Cloud sync server returned HTTP {code}")
+    }
+}
+
+pub fn test_connection(cfg: &WebDavConfig) -> Result<WebDavTestResult> {
+    let (file_url, auth) = resolve_sync_endpoint(cfg)?;
+
+    let (code, body) = call_with_fallback(|agent| {
+        let mut req = agent.get(&file_url);
+        if let Some(a) = &auth {
+            req = req.header("Authorization", a);
+        }
+        let mut resp = req.call().context("cloud sync request failed")?;
+        let st = resp.status().as_u16();
+        let txt = resp.body_mut().read_to_string().unwrap_or_default();
+        Ok((st, txt))
+    })?;
     match code {
         200 => {
-            let body = resp
-                .body_mut()
-                .read_to_string()
-                .context("failed to read WebDAV response")?;
             let doc: SyncDocument =
                 serde_json::from_str(&body).context("remote sync file is not valid JSON")?;
             Ok(WebDavTestResult {
                 profiles: list_profiles(&doc, &cfg.profile_id),
-                backups: sorted_backups(&doc.backups),
+                backups: if account_sync_mode() {
+                    Vec::new()
+                } else {
+                    sorted_backups(&doc.backups)
+                },
             })
         }
         404 => {
-            // 文件尚未创建：再对父目录发一次 OPTIONS 确认凭据与目录可访问
-            if let Some(parent) = parent_collection_url(&file_url) {
+            if !account_sync_mode()
+                && let Some(parent) = parent_collection_url(&file_url)
+            {
+                let agent = http_agent();
                 let mut opt = agent.options(&parent);
                 if let Some(a) = &auth {
                     opt = opt.header("Authorization", a);
@@ -667,60 +773,63 @@ pub fn test_connection(cfg: &WebDavConfig) -> Result<WebDavTestResult> {
             }
             Ok(WebDavTestResult::default())
         }
-        401 | 403 => bail!("WebDAV authentication failed (HTTP {code})"),
-        other => bail!("WebDAV server returned HTTP {other}"),
+        401 | 403 => Err(handle_account_http_failure(code, &body)),
+        other => Err(handle_account_http_failure(other, &body)),
     }
 }
 
 pub fn download_doc_at(cfg: &WebDavConfig, file_url: &str) -> Result<Option<SyncDocument>> {
-    let agent = http_agent();
-    let mut req = agent.get(file_url);
-    if let Some(a) = auth_header(&cfg.username, &cfg.password) {
-        req = req.header("Authorization", &a);
-    }
-    let mut resp = req.call().context("WebDAV GET failed")?;
-    let code = resp.status().as_u16();
+    let auth = resolve_auth_header(cfg)?;
+    let (code, body) = call_with_fallback(|agent| {
+        let mut req = agent.get(file_url);
+        if let Some(a) = &auth {
+            req = req.header("Authorization", a);
+        }
+        let mut resp = req.call().context("cloud sync GET failed")?;
+        let st = resp.status().as_u16();
+        let txt = resp.body_mut().read_to_string().unwrap_or_default();
+        Ok((st, txt))
+    })?;
     match code {
         200 => {
-            let body = resp
-                .body_mut()
-                .read_to_string()
-                .context("failed to read WebDAV body")?;
             let doc: SyncDocument =
-                serde_json::from_str(&body).context("invalid WebDAV sync JSON")?;
+                serde_json::from_str(&body).context("invalid cloud sync JSON")?;
             Ok(Some(doc))
         }
         404 => Ok(None),
-        401 | 403 => bail!("WebDAV authentication failed (HTTP {code})"),
-        other => bail!("WebDAV GET returned HTTP {other}"),
+        401 | 403 => Err(handle_account_http_failure(code, &body)),
+        other => Err(handle_account_http_failure(other, &body)),
     }
 }
 
 pub fn download_doc(cfg: &WebDavConfig) -> Result<Option<SyncDocument>> {
-    let file_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+    let (file_url, _) = resolve_sync_endpoint(cfg)?;
     download_doc_at(cfg, &file_url)
 }
 
 pub fn upload_doc_at(cfg: &WebDavConfig, file_url: &str, doc: &SyncDocument) -> Result<()> {
     let body = serde_json::to_string_pretty(doc)?;
-    let agent = http_agent();
-    let auth = auth_header(&cfg.username, &cfg.password);
+    let auth = resolve_auth_header(cfg)?;
 
-    let do_put = || -> Result<u16> {
-        let mut req = agent
-            .put(file_url)
-            .header("Content-Type", "application/json; charset=utf-8");
-        if let Some(a) = &auth {
-            req = req.header("Authorization", a);
-        }
-        let resp = req.send(body.as_bytes()).context("WebDAV PUT failed")?;
-        Ok(resp.status().as_u16())
+    let do_put = || -> Result<(u16, String)> {
+        call_with_fallback(|agent| {
+            let mut req = agent
+                .put(file_url)
+                .header("Content-Type", "application/json; charset=utf-8");
+            if let Some(a) = &auth {
+                req = req.header("Authorization", a);
+            }
+            let mut resp = req.send(body.as_bytes()).context("cloud sync PUT failed")?;
+            let st = resp.status().as_u16();
+            let txt = resp.body_mut().read_to_string().unwrap_or_default();
+            Ok((st, txt))
+        })
     };
 
-    let mut status = do_put()?;
-    if status == 404 || status == 409 {
-        // 父目录不存在时尝试自动 MKCOL 创建后再重试 PUT
+    let (mut status, mut resp_body) = do_put()?;
+    if !account_sync_mode() && (status == 404 || status == 409) {
         if let Some(parent) = parent_collection_url(file_url) {
+            let agent = http_agent();
             let mut b = ureq::http::Request::builder().method("MKCOL").uri(&parent);
             if let Some(a) = &auth {
                 b = b.header("Authorization", a);
@@ -728,21 +837,21 @@ pub fn upload_doc_at(cfg: &WebDavConfig, file_url: &str, doc: &SyncDocument) -> 
             if let Ok(req) = b.body(()) {
                 let _ = agent.run(req);
             }
-            status = do_put()?;
+            let r = do_put()?;
+            status = r.0;
+            resp_body = r.1;
         }
     }
     if (200..300).contains(&status) {
         Ok(())
-    } else if status == 401 || status == 403 {
-        bail!("WebDAV authentication failed (HTTP {status})")
     } else {
-        bail!("WebDAV PUT returned HTTP {status}")
+        Err(handle_account_http_failure(status, &resp_body))
     }
 }
 
 #[allow(dead_code)]
 pub fn upload_doc(cfg: &WebDavConfig, doc: &SyncDocument) -> Result<()> {
-    let file_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+    let (file_url, _) = resolve_sync_endpoint(cfg)?;
     upload_doc_at(cfg, &file_url, doc)
 }
 
@@ -774,6 +883,12 @@ fn archive_and_prune(
     next_doc: &mut SyncDocument,
     create_snapshot: bool,
 ) -> Result<()> {
+    if account_sync_mode() {
+        // 私有账号云同步：同一账号仅保留唯一一份云端配置文件，供所有设备复用，不生成历史快照副本
+        let main_url = account_repo_url()?;
+        next_doc.backups.clear();
+        return upload_doc_at(cfg, &main_url, next_doc);
+    }
     let main_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
     let keep_history = clamp_retention(cfg.backup_retention).saturating_sub(1) as usize;
     let mut backups = prev_doc
@@ -892,11 +1007,21 @@ pub fn select_devices(
         doc.profiles.values().collect()
     };
 
+    let mut self_codes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(c) = self_host_code.filter(|s| devices::valid_code(s)) {
+        self_codes.insert(c.to_string());
+    }
+    if let Some(p) = doc.profiles.get(self_profile_id)
+        && let Some(c) = p.host_code.as_deref().filter(|s| devices::valid_code(s))
+    {
+        self_codes.insert(c.to_string());
+    }
+
     let mut insert_candidate = |cand: SyncDevice| {
         if !devices::valid_code(&cand.code) {
             return;
         }
-        if self_host_code == Some(cand.code.as_str()) {
+        if self_codes.contains(&cand.code) {
             return;
         }
         remote_candidates
@@ -956,7 +1081,7 @@ pub fn select_devices(
         if prof.profile_id != self_profile_id
             && let Some(hc) = prof.host_code.as_deref()
             && devices::valid_code(hc)
-            && self_host_code != Some(hc)
+            && !self_codes.contains(hc)
         {
             insert_candidate(SyncDevice {
                 code: hc.to_string(),
@@ -978,7 +1103,7 @@ pub fn select_devices(
     let mut out_map: HashMap<String, Device> = HashMap::new();
     if merge_with_local {
         for d in local_devices {
-            if self_host_code == Some(d.code.as_str()) {
+            if self_codes.contains(&d.code) {
                 continue;
             }
             if let Some(&del_ts) = all_deleted.get(&d.code)
@@ -1131,6 +1256,12 @@ pub fn build_local_profile(
         Value::Number(drop_cfg.drop_temp_days.into()),
     );
 
+    let self_devices: Vec<SyncDevice> = local_devices
+        .iter()
+        .filter(|d| host_code.as_deref() != Some(d.code.as_str()))
+        .map(SyncDevice::from_desktop)
+        .collect();
+
     DeviceProfile {
         profile_id: cfg.profile_id.clone(),
         device_name: hostname,
@@ -1153,11 +1284,11 @@ pub fn build_local_profile(
         shared: frontend.shared.clone(),
         desktop: Some(Value::Object(desktop_obj)),
         android: None,
-        devices: local_devices
-            .iter()
-            .map(SyncDevice::from_desktop)
-            .collect(),
+        devices: self_devices,
         deleted_devices: cfg.deleted_devices.clone(),
+        direct_addrs: airhand_link::direct::local_direct_addrs(
+            airhand_link::direct_listen::DEFAULT_DIRECT_PORT,
+        ),
     }
 }
 
@@ -1176,7 +1307,14 @@ pub fn backup_now(
         profiles: BTreeMap::new(),
         backups: Vec::new(),
     });
-    let mut profile = build_local_profile(cfg, local_devices, host_code, frontend);
+    let effective_host_code = host_code
+        .or_else(|| {
+            doc.profiles
+                .get(&cfg.profile_id)
+                .and_then(|p| p.host_code.clone())
+        })
+        .or_else(crate::config::saved_host_code_digits);
+    let mut profile = build_local_profile(cfg, local_devices, effective_host_code, frontend);
     // 若远端已有本机条目里的 android 透传字段（极少见），保留
     if let Some(prev) = doc.profiles.get(&cfg.profile_id) {
         if profile.android.is_none() {
@@ -1190,8 +1328,18 @@ pub fn backup_now(
     doc.profiles.insert(cfg.profile_id.clone(), profile);
     archive_and_prune(cfg, prev_doc.as_ref(), &mut doc, true)?;
 
+    let mut updated_cfg = cfg.clone();
+    updated_cfg.cached_peer_direct_addrs = collect_peer_direct_addrs(&doc, &cfg.profile_id);
+    updated_cfg.last_sync_at = ts;
+    updated_cfg.last_sync_status = "ok".into();
+    let _ = save_config(&updated_cfg);
+
     let profiles = list_profiles(&doc, &cfg.profile_id);
-    let backups = sorted_backups(&doc.backups);
+    let backups = if account_sync_mode() {
+        Vec::new()
+    } else {
+        sorted_backups(&doc.backups)
+    };
     Ok(SyncActionResult {
         ok: true,
         message: "backup_ok".to_string(),
@@ -1241,17 +1389,21 @@ pub fn pull_or_sync(
     frontend: &FrontendPrefs,
     upload_after_merge: bool,
 ) -> Result<SyncActionResult> {
-    let main_url = remote_file_url(&cfg.url, &cfg.remote_file)?;
+    let (main_url, _) = resolve_sync_endpoint(cfg)?;
     let existing_doc = download_doc_at(cfg, &main_url)?;
     let Some(prev_doc) = existing_doc else {
         if upload_after_merge {
             return backup_now(cfg, local_devices, host_code, frontend);
         }
-        bail!("no backup found on WebDAV server yet");
+        bail!(if account_sync_mode() {
+            "no cloud backup found for this account yet"
+        } else {
+            "no backup found on WebDAV server yet"
+        });
     };
 
-    // 恢复时若用户指定了历史快照文件，则从该快照读取配置与设备列表
-    let source_doc = if !upload_after_merge {
+    // 恢复时若用户指定了历史快照文件（仅公开版 WebDAV 支持），则从该快照读取配置与设备列表
+    let source_doc = if !upload_after_merge && !account_sync_mode() {
         if let Some(snap_name) = selection
             .backup_file
             .as_deref()
@@ -1268,12 +1420,21 @@ pub fn pull_or_sync(
         prev_doc.clone()
     };
 
+    let effective_host_code = host_code
+        .or_else(|| {
+            source_doc
+                .profiles
+                .get(&cfg.profile_id)
+                .and_then(|p| p.host_code.clone())
+        })
+        .or_else(crate::config::saved_host_code_digits);
+
     let applied_devices = if selection.sync_devices {
         Some(select_devices(
             &source_doc,
             &selection.source_profile,
             &cfg.profile_id,
-            host_code.as_deref(),
+            effective_host_code.as_deref(),
             local_devices,
             &cfg.deleted_devices,
             upload_after_merge,
@@ -1315,7 +1476,7 @@ pub fn pull_or_sync(
             shared: applied_shared.clone().or_else(|| frontend.shared.clone()),
             desktop: applied_desktop.clone().or_else(|| frontend.desktop.clone()),
         };
-        let mut profile = build_local_profile(cfg, merged_devices, host_code, &merged_frontend);
+        let mut profile = build_local_profile(cfg, merged_devices, effective_host_code, &merged_frontend);
         if let Some(srv) = &applied_server {
             profile.server = Some(srv.clone());
         }
@@ -1329,8 +1490,18 @@ pub fn pull_or_sync(
         archive_and_prune(cfg, Some(&prev_doc), &mut doc, should_archive)?;
     }
 
+    let mut updated_cfg = cfg.clone();
+    updated_cfg.cached_peer_direct_addrs = collect_peer_direct_addrs(&doc, &cfg.profile_id);
+    updated_cfg.last_sync_at = ts;
+    updated_cfg.last_sync_status = "ok".into();
+    let _ = save_config(&updated_cfg);
+
     let profiles = list_profiles(&doc, &cfg.profile_id);
-    let backups = sorted_backups(&doc.backups);
+    let backups = if account_sync_mode() {
+        Vec::new()
+    } else {
+        sorted_backups(&doc.backups)
+    };
     Ok(SyncActionResult {
         ok: true,
         message: if upload_after_merge {

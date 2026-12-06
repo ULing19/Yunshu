@@ -171,7 +171,8 @@ export function ConnectView() {
     setScanningLan(true);
     setLanScanned(false);
     try {
-      const hosts = await api.discoverLan(900);
+      const hints = (await api.peerDirectHints?.().catch(() => [])) ?? [];
+      const hosts = await api.discoverLan(900, hints);
       setLanHosts(hosts);
       setLanScanned(true);
     } catch (ex) {
@@ -257,7 +258,7 @@ export function ConnectView() {
         return;
       }
       if (parsed.kind === "webdav") {
-        if (!api.webdav) {
+        if (!api.webdav || app?.addressesLocked || app?.authRequired) {
           setImportNotice({ ok: false, text: t("qr.importInvalid") });
           return;
         }
@@ -283,6 +284,21 @@ export function ConnectView() {
         setImportNotice({ ok: true, text: t("qr.importScanDropOk") });
         return;
       }
+      if (parsed.kind === "scandropRoom") {
+        if (!api.scandrop?.joinRoom) {
+          setImportNotice({ ok: false, text: t("qr.importInvalid") });
+          return;
+        }
+        const m = parsed.url.match(/#(?:.*&)?k=([A-Za-z0-9_-]+)/);
+        if (!m?.[1]) {
+          setImportNotice({ ok: false, text: t("qr.importInvalid") });
+          return;
+        }
+        await api.scandrop.joinRoom(parsed.roomId, m[1]);
+        setImportText("");
+        setImportNotice({ ok: true, text: t("qr.importScanDropRoomOk", { room: parsed.roomId }) });
+        return;
+      }
       if (parsed.kind === "device") {
         let switchedServer = false;
         if (
@@ -299,6 +315,9 @@ export function ConnectView() {
           const updated = await api.saveServers(next, entry.addr);
           store.setApp(updated);
           switchedServer = true;
+        }
+        if (parsed.sdRoom && parsed.sdKey && api.scandrop?.joinRoom) {
+          void api.scandrop.joinRoom(parsed.sdRoom, parsed.sdKey).catch(() => {});
         }
         store.patchDraft({
           digits: parsed.code.split(""),
@@ -341,17 +360,19 @@ export function ConnectView() {
               <p className="uu-panel-sub">{t("connect.shortHint")}</p>
             </div>
           </div>
-          <button
-            type="button"
-            className={`chip-btn ${importOpen ? "accent" : ""}`}
-            onClick={() => {
-              setImportOpen((v) => !v);
-              setImportNotice(null);
-            }}
-          >
-            <IconQr size={13} />
-            <span>{t("qr.importShort")}</span>
-          </button>
+          {!app?.addressesLocked && !app?.authRequired && (
+            <button
+              type="button"
+              className={`chip-btn ${importOpen ? "accent" : ""}`}
+              onClick={() => {
+                setImportOpen((v) => !v);
+                setImportNotice(null);
+              }}
+            >
+              <IconQr size={13} />
+              <span>{t("qr.importShort")}</span>
+            </button>
+          )}
         </div>
 
         <div className="uu-panel-body">
@@ -599,14 +620,14 @@ export function ConnectView() {
             </div>
           )}
 
-          {importOpen && (
+          {!app?.addressesLocked && !app?.authRequired && importOpen && (
             <div className="nt-import-bar">
               <div className="nt-import-row">
                 <input
                   className="sp-input mono"
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
-                  placeholder={t("qr.importPlaceholderAll")}
+                  placeholder={app?.addressesLocked ? t("qr.importPlaceholderPrivate") : t("qr.importPlaceholderAll")}
                   spellCheck={false}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void applyImport();
@@ -898,7 +919,10 @@ export function MyDevices({
   disabled: boolean;
 }) {
   const t = useT();
-  const devices = useStore((s) => s.devices);
+  const rawDevices = useStore((s) => s.devices);
+  const tray = useStore((s) => s.tray);
+  const selfCode = tray?.hostCode != null ? String(tray.hostCode).padStart(6, "0") : null;
+  const devices = selfCode ? rawDevices.filter((d) => d.code !== selfCode) : rawDevices;
   const saved = useStore((s) => s.devicesSaved);
   const sessions = useStore((s) => s.sessions);
   const [query, setQuery] = useState("");

@@ -73,7 +73,7 @@ fn webview_dirs() -> &'static Mutex<Vec<PathBuf>> {
     WEBVIEW_DIRS.get_or_init(Mutex::default)
 }
 
-fn cleanup_room_state() {
+pub(crate) fn cleanup_room_state() {
     {
         let mut guard = active_room().lock().unwrap();
         if let Some(mut old) = guard.take() {
@@ -212,6 +212,7 @@ struct RoomState {
     room_id: String,
     self_client_id: Option<String>,
     key_bytes: [u8; 32],
+    key_b64: String,
     key_fp: String,
     base_url: String,
     qr_url: String,
@@ -842,6 +843,117 @@ pub fn set_window_compact(app: &AppHandle, compact: bool) -> Result<()> {
     Ok(())
 }
 
+/// 确保已有活跃 ScanDrop 房间并返回 `(room_id, key_b64)`（供本机一码双联配对二维码嵌入，扫一次同时配对远控与文件快传）
+pub fn ensure_room_credentials() -> Option<(String, String)> {
+    let cfg = crate::config::drop_settings();
+    if cfg.scandrop_url.trim().is_empty() {
+        return None;
+    }
+    let existing = {
+        let mut guard = active_room().lock().unwrap();
+        if let Some(r) = guard.as_mut() {
+            r.last_activity = Instant::now();
+            if !r.room_id.is_empty() && !r.key_b64.is_empty() && !r.qr_url.is_empty() {
+                Some((r.room_id.clone(), r.key_b64.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if existing.is_some() {
+        return existing;
+    }
+    start_or_refresh_room();
+    let guard = active_room().lock().unwrap();
+    guard.as_ref().and_then(|r| {
+        if !r.room_id.is_empty() && !r.key_b64.is_empty() {
+            Some((r.room_id.clone(), r.key_b64.clone()))
+        } else {
+            None
+        }
+    })
+}
+
+/// 加入对端提供的指定 ScanDrop 房间（用于 Windows 扫描/导入 Android 一码双联二维码时自动连入快传房间）
+pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Result<ScanDropSnapshot> {
+    let cfg = crate::config::drop_settings();
+    if cfg.scandrop_url.trim().is_empty() {
+        bail!("ScanDrop service URL is not configured");
+    }
+    let room_id = raw_room_id.trim().to_ascii_lowercase();
+    if room_id.is_empty()
+        || room_id.len() > 32
+        || !room_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("invalid ScanDrop room id");
+    }
+    let key_b64 = raw_key_b64.trim().trim_end_matches('=').to_string();
+    let decoded = URL_SAFE_NO_PAD
+        .decode(&key_b64)
+        .context("invalid ScanDrop room key")?;
+    if decoded.len() != 32 {
+        bail!("invalid ScanDrop key length");
+    }
+    let mut key_bytes = [0u8; 32];
+    key_bytes.copy_from_slice(&decoded);
+    let key_fp: String = key_b64.chars().take(8).collect();
+    let host = hostname_label();
+    let (base_url, qr_url, ws_url) = build_urls(&cfg.scandrop_url, &room_id, &key_b64, &host)?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let wake = Arc::new(Notify::new());
+    let preview = ClipboardPreview {
+        kind: "none".into(),
+        summary: "正在读取剪贴板…".into(),
+        text: None,
+        image_width: None,
+        image_height: None,
+    };
+
+    {
+        let mut guard = active_room().lock().unwrap();
+        if let Some(mut old) = guard.take() {
+            old.stop.store(true, Ordering::Release);
+            old.key_bytes.fill(0);
+            old.wake.notify_one();
+        }
+        *guard = Some(RoomState {
+            room_id: room_id.clone(),
+            self_client_id: None,
+            key_bytes,
+            key_b64,
+            key_fp,
+            base_url,
+            qr_url,
+            ws_connected: false,
+            peers: HashMap::new(),
+            p2p_connected: false,
+            p2p_peer_id: None,
+            p2p_route: None,
+            status_text: "正在连接中继…".to_string(),
+            error_text: None,
+            clip_preview: preview,
+            auto_send_on_join: false,
+            auto_sent_once: false,
+            last_activity: Instant::now(),
+            ctrl_tx: None,
+            data_tx: None,
+            stop: stop.clone(),
+            wake: wake.clone(),
+        });
+    }
+
+    clear_incoming_transfers();
+    outgoing_acks().lock().unwrap().clear();
+    outgoing_ack_notify().notify_waiters();
+    tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
+    emit_snapshot();
+    spawn_clipboard_preview_refresh();
+    Ok(current_snapshot())
+}
+
 pub fn start_or_refresh_room() {
     let cfg = crate::config::drop_settings();
     let preview = ClipboardPreview {
@@ -884,6 +996,7 @@ pub fn start_or_refresh_room() {
             room_id: room_id.clone(),
             self_client_id: None,
             key_bytes,
+            key_b64,
             key_fp,
             base_url,
             qr_url,

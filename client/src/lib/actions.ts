@@ -197,15 +197,18 @@ export async function applyWebDavSyncResult(res: SyncActionResult): Promise<void
   }
 }
 
-/** 按当前配置刷新 WebDAV 周期定时同步定时器（分钟数 <= 0 或关闭自动同步时停用） */
+/** 按当前配置刷新周期定时同步定时器（分钟数 <= 0 或关闭自动同步时停用） */
 export async function refreshWebDavPeriodicSync(cfg?: WebDavConfig): Promise<void> {
   clearInterval(periodicSyncTimer);
   periodicSyncTimer = undefined;
   const dav = api.webdav;
   if (!dav) return;
   try {
+    const st = store.get();
+    const accountMode = !!(st.app?.authRequired || st.account?.enabled);
+    if (accountMode && !st.account?.loggedIn) return;
     const c = cfg ?? (await dav.loadConfig());
-    if (!c.autoSync || !c.url.trim() || c.autoSyncIntervalMin <= 0) return;
+    if (!c.autoSync || (!accountMode && !c.url.trim()) || c.autoSyncIntervalMin <= 0) return;
     const ms = Math.max(60_000, c.autoSyncIntervalMin * 60_000);
     periodicSyncTimer = window.setInterval(() => {
       void runWebDavAutoSync();
@@ -215,7 +218,7 @@ export async function refreshWebDavPeriodicSync(cfg?: WebDavConfig): Promise<voi
   }
 }
 
-/** 延迟触发一次 WebDAV 智能同步（仅在用户已开启自动同步且填写了地址时生效） */
+/** 延迟触发一次云同步 */
 export function scheduleWebDavAutoSync(delayMs = 2500) {
   if (!api.webdav || suppressAutoSync) return;
   clearTimeout(autoSyncTimer);
@@ -225,19 +228,22 @@ export function scheduleWebDavAutoSync(delayMs = 2500) {
   }, delayMs);
 }
 
-/** 启动时或定时/变更防抖后执行一次静默 WebDAV 智能同步 */
+/** 启动时或定时/变更防抖后执行一次静默云同步 */
 export async function runWebDavAutoSync(initPeriodic = false): Promise<void> {
   const dav = api.webdav;
   if (!dav || suppressAutoSync || autoSyncInFlight) return;
+  const st = store.get();
+  const accountMode = !!(st.app?.authRequired || st.account?.enabled);
+  if (accountMode && !st.account?.loggedIn) return;
   autoSyncInFlight = true;
   try {
     const cfg = await dav.loadConfig();
     if (initPeriodic) void refreshWebDavPeriodicSync(cfg);
-    if (!cfg.autoSync || !cfg.url.trim()) return;
-    const locked = !!store.get().app?.addressesLocked;
+    if (!cfg.autoSync || (!accountMode && !cfg.url.trim())) return;
+    const locked = !!store.get().app?.addressesLocked || accountMode;
     const res = await dav.sync(
       {
-        sourceProfile: cfg.sourceProfile || "__all__",
+        sourceProfile: accountMode ? "__all__" : cfg.sourceProfile || "__all__",
         syncDevices: cfg.syncDevices,
         syncServer: locked ? false : cfg.syncServer,
         syncSettings: cfg.syncSettings,
@@ -246,7 +252,7 @@ export async function runWebDavAutoSync(initPeriodic = false): Promise<void> {
     );
     await applyWebDavSyncResult(res);
   } catch (e) {
-    console.warn("WebDAV auto-sync failed", e);
+    console.warn("Cloud auto-sync failed", e);
   } finally {
     autoSyncInFlight = false;
   }
@@ -291,24 +297,30 @@ export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevic
 /** 等正在保存的存完（关闭控制台之前） */
 const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
 
-/** 弹出本机配对二维码（可在任意页面调用，包括托盘菜单、主页与设置中心） */
+/** 弹出本机一码双联配对二维码（自动附带 ScanDrop 房间与密钥，手机端扫一次同时配对远控并连入文件快传） */
 export async function openHostQrModal(): Promise<boolean> {
   if (!api.hostShareInfo) return false;
   try {
     const info: HostShareInfo = await api.hostShareInfo();
     if (!info.code) return false;
     const locked = !!store.get().app?.addressesLocked;
+    const hasDrop = !!(info.sdRoom && info.sdKey);
     const uri = formatDeviceInvite({
       code: info.code,
       pairing: info.pairingLocked ? null : info.pairing,
       name: info.hostname,
       server: locked ? null : info.server,
       fp: locked ? null : info.serverFp,
+      sdRoom: info.sdRoom ?? null,
+      sdKey: info.sdKey ?? null,
     });
     store.openQrModal({
       title: t("qr.hostTitle"),
-      subtitle:
-        info.pairedCount > 0
+      subtitle: hasDrop
+        ? info.pairedCount > 0
+          ? t("qr.hostUnifiedPairedSubtitle", { count: info.pairedCount })
+          : t("qr.hostUnifiedSubtitle")
+        : info.pairedCount > 0
           ? t("qr.hostPairedSubtitle", { count: info.pairedCount })
           : t("qr.hostSubtitle"),
       uri,
