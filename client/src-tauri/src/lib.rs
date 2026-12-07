@@ -2061,6 +2061,11 @@ async fn webdav_sync(
 // ───────────────────────────── 入口 ─────────────────────────────
 
 pub fn run() {
+    // Windows：系统服务（--agent）以登录用户身份拉起的轻量 ConPTY 代理子进程（见 host::term::pty_helper_cli）
+    #[cfg(windows)]
+    if let Some(code) = host::term::pty_helper_cli() {
+        std::process::exit(code);
+    }
     // Windows：安装程序给卸载程序的环境变量不往下传（见 winsvc::forget_installer_env）
     #[cfg(windows)]
     winsvc::forget_installer_env();

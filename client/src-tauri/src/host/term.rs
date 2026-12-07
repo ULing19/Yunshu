@@ -452,6 +452,13 @@ impl VtQueryResponder {
     }
 }
 
+/// Windows 服务（`--agent`）以真实登录用户身份启动的 ConPTY 代理子进程入口。
+/// 命令行：`airhand.exe --pty-helper --cols <N> --rows <N> --shell <powershell|cmd>`
+#[cfg(windows)]
+pub fn pty_helper_cli() -> Option<i32> {
+    win_conpty::pty_helper_cli()
+}
+
 // ───────────────────────────── Windows 原生 ConPTY ─────────────────────────────
 
 #[cfg(windows)]
@@ -461,19 +468,73 @@ mod win_conpty {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
     use std::ptr::null;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::Win32::Foundation::{
+        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HMODULE, INVALID_HANDLE_VALUE,
+        SetHandleInformation,
+    };
+    use windows::Win32::Security::{
+        InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl,
+    };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::System::Pipes::CreatePipe;
     use windows::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
+        CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
         DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
         InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+        STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
+        WaitForSingleObject,
     };
     use windows::core::{PCSTR, PCWSTR, PWSTR};
 
     const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
     const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
+
+    // --agent <-> --pty-helper 二进制帧协议（[kind: u8][len: u32 LE][payload]）
+    const H2P_INPUT: u8 = 1;
+    const H2P_RESIZE: u8 = 2;
+    const H2P_CLOSE: u8 = 3;
+    const P2H_OUTPUT: u8 = 1;
+    const P2H_READY: u8 = 2;
+    const P2H_EXITED: u8 = 3;
+    const P2H_ERROR: u8 = 4;
+    const MAX_HELPER_FRAME: usize = 512 * 1024;
+
+    fn write_frame<W: Write>(w: &mut W, kind: u8, payload: &[u8]) -> std::io::Result<()> {
+        let mut hdr = [0u8; 5];
+        hdr[0] = kind;
+        hdr[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        w.write_all(&hdr)?;
+        if !payload.is_empty() {
+            w.write_all(payload)?;
+        }
+        w.flush()
+    }
+
+    fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+        let mut hdr = [0u8; 5];
+        let mut got = 0usize;
+        while got < 5 {
+            let n = r.read(&mut hdr[got..])?;
+            if n == 0 {
+                return Ok(None);
+            }
+            got += n;
+        }
+        let kind = hdr[0];
+        let len = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        if len > MAX_HELPER_FRAME {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "helper frame too large",
+            ));
+        }
+        let mut buf = vec![0u8; len];
+        if len > 0 {
+            r.read_exact(&mut buf)?;
+        }
+        Ok(Some((kind, buf)))
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -578,54 +639,53 @@ mod win_conpty {
         s.encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    struct ImpersonateGuard {
-        revert: Option<unsafe extern "system" fn() -> i32>,
-    }
-
-    impl ImpersonateGuard {
-        unsafe fn enter(token: HANDLE) -> Self {
-            type ImpersonateFn = unsafe extern "system" fn(HANDLE) -> i32;
-            type RevertFn = unsafe extern "system" fn() -> i32;
-            let adv: Vec<u16> = "advapi32.dll\0".encode_utf16().collect();
-            let Ok(h) = (unsafe { LoadLibraryW(PCWSTR(adv.as_ptr())) }) else {
-                return Self { revert: None };
-            };
-            let Some(imp_p) = (unsafe { GetProcAddress(h, PCSTR(b"ImpersonateLoggedOnUser\0".as_ptr())) }) else {
-                return Self { revert: None };
-            };
-            let Some(rev_p) = (unsafe { GetProcAddress(h, PCSTR(b"RevertToSelf\0".as_ptr())) }) else {
-                return Self { revert: None };
-            };
-            let imp: ImpersonateFn = unsafe { std::mem::transmute(imp_p) };
-            let rev: RevertFn = unsafe { std::mem::transmute(rev_p) };
-            if unsafe { imp(token) } != 0 {
-                Self { revert: Some(rev) }
-            } else {
-                Self { revert: None }
-            }
+    /// 为子进程准备带有 `TERM=xterm-256color` 与 `COLORTERM=truecolor` 的 Unicode 环境块
+    fn local_env_with_term_defaults() -> Vec<u16> {
+        let mut entries: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
+        let has_term = entries
+            .iter()
+            .any(|e| e.split_once('=').map(|(k, _)| k.eq_ignore_ascii_case("TERM")).unwrap_or(false));
+        let has_colorterm = entries
+            .iter()
+            .any(|e| e.split_once('=').map(|(k, _)| k.eq_ignore_ascii_case("COLORTERM")).unwrap_or(false));
+        if !has_term {
+            entries.push("TERM=xterm-256color".into());
         }
-    }
-
-    impl Drop for ImpersonateGuard {
-        fn drop(&mut self) {
-            if let Some(rev) = self.revert.take() {
-                unsafe {
-                    let _ = rev();
-                }
-            }
+        if !has_colorterm {
+            entries.push("COLORTERM=truecolor".into());
         }
+        entries.sort_by(|a, b| {
+            let ka = a.split_once('=').map(|(k, _)| k).unwrap_or(a).to_ascii_lowercase();
+            let kb = b.split_once('=').map(|(k, _)| k).unwrap_or(b).to_ascii_lowercase();
+            ka.cmp(&kb)
+        });
+        let mut out_env = Vec::new();
+        for e in entries {
+            out_env.extend(e.encode_utf16());
+            out_env.push(0);
+        }
+        out_env.push(0);
+        out_env
     }
 
-    fn spawn_conpty_inner(
-        term_id: u32,
+    struct RawConPty {
+        hpcon: HPCON,
+        resize_fn: ResizePseudoConsoleFn,
+        close_fn: ClosePseudoConsoleFn,
+        in_write: Arc<Mutex<Option<std::fs::File>>>,
+        out_read: Option<std::fs::File>,
+        process: HANDLE,
+        label: String,
+    }
+
+    /// 在当前进程令牌下创建原生 ConPTY 与 Shell 子进程（保证 `conhost.exe` 与子进程令牌 100% 一致）。
+    fn create_local_conpty(
         cols: u16,
         rows: u16,
         cwd: &PathBuf,
         shell: Option<&str>,
-        out: Outbox,
-        registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
-        as_user: Option<&crate::host::fs::ActiveUserLaunchContext>,
-    ) -> Result<(Box<dyn TermInstance>, String), String> {
+        override_env: Option<*const c_void>,
+    ) -> Result<RawConPty, String> {
         let api = unsafe { load_conpty_api()? };
 
         let mut pty_in_read = HANDLE::default();
@@ -639,34 +699,28 @@ mod win_conpty {
             y: rows.min(i16::MAX as u16) as i16,
         };
 
-        // 以登录用户身份创建 ConPTY 与管道，让 conhost.exe 与随后的 CreateProcessAsUserW 共享同一用户安全令牌
-        {
-            let _imp = as_user.map(|u| unsafe { ImpersonateGuard::enter(u.token) });
-            unsafe {
-                CreatePipe(&mut pty_in_read, &mut pty_in_write, None, 0)
-                    .map_err(|e| format!("CreatePipe in: {e}"))?;
-                if let Err(e) = CreatePipe(&mut pty_out_read, &mut pty_out_write, None, 0) {
-                    let _ = CloseHandle(pty_in_read);
-                    let _ = CloseHandle(pty_in_write);
-                    return Err(format!("CreatePipe out: {e}"));
-                }
-            }
-            let hr = unsafe { (api.create)(coord, pty_in_read, pty_out_write, 0, &mut hpcon) };
-            // ConPTY 创建后立即关闭交由 ConPTY 持有的两端句柄
-            unsafe {
+        unsafe {
+            CreatePipe(&mut pty_in_read, &mut pty_in_write, None, 0)
+                .map_err(|e| format!("CreatePipe in: {e}"))?;
+            if let Err(e) = CreatePipe(&mut pty_out_read, &mut pty_out_write, None, 0) {
                 let _ = CloseHandle(pty_in_read);
-                let _ = CloseHandle(pty_out_write);
-            }
-            if hr != 0 || hpcon == 0 {
-                unsafe {
-                    let _ = CloseHandle(pty_in_write);
-                    let _ = CloseHandle(pty_out_read);
-                }
-                return Err(format!("CreatePseudoConsole HRESULT=0x{hr:08x}"));
+                let _ = CloseHandle(pty_in_write);
+                return Err(format!("CreatePipe out: {e}"));
             }
         }
+        let hr = unsafe { (api.create)(coord, pty_in_read, pty_out_write, 0, &mut hpcon) };
+        unsafe {
+            let _ = CloseHandle(pty_in_read);
+            let _ = CloseHandle(pty_out_write);
+        }
+        if hr != 0 || hpcon == 0 {
+            unsafe {
+                let _ = CloseHandle(pty_in_write);
+                let _ = CloseHandle(pty_out_read);
+            }
+            return Err(format!("CreatePseudoConsole HRESULT=0x{hr:08x}"));
+        }
 
-        // 准备 STARTUPINFOEXW + PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
         let mut attr_size: usize = 0;
         unsafe {
             let _ = InitializeProcThreadAttributeList(None, 1, None, &mut attr_size);
@@ -704,91 +758,43 @@ mod win_conpty {
             return Err(format!("UpdateProcThreadAttribute: {e}"));
         }
 
-        let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
         let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
         si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        si.StartupInfo.dwFlags = windows::Win32::System::Threading::STARTUPINFOW_FLAGS(STARTF_USESTDHANDLES);
-        if as_user.is_some() {
-            si.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
-        }
+        si.StartupInfo.dwFlags =
+            windows::Win32::System::Threading::STARTUPINFOW_FLAGS(STARTF_USESTDHANDLES);
         si.lpAttributeList = attr_list;
 
         let (cmdline, label): (String, String) = match shell.map(str::to_lowercase).as_deref() {
             Some("cmd") => ("cmd.exe /K chcp 65001 >nul".into(), "cmd.exe".into()),
-            _ => ("powershell.exe -NoLogo -ExecutionPolicy Bypass".into(), "PowerShell".into()),
+            _ => (
+                "powershell.exe -NoLogo -ExecutionPolicy Bypass".into(),
+                "PowerShell".into(),
+            ),
         };
         let mut cmd_w: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
         let cwd_w = to_wide(cwd.as_os_str());
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
-        // 确保子进程环境变量中总是包含 TERM / COLORTERM（用户态安装也生效）
-        let local_env_utf16: Option<Vec<u16>> = if as_user.is_none() {
-            let mut entries: Vec<String> = std::env::vars()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
-            let has_term = entries
-                .iter()
-                .any(|e| e.split_once('=').map(|(k, _)| k.eq_ignore_ascii_case("TERM")).unwrap_or(false));
-            let has_colorterm = entries
-                .iter()
-                .any(|e| e.split_once('=').map(|(k, _)| k.eq_ignore_ascii_case("COLORTERM")).unwrap_or(false));
-            if !has_term {
-                entries.push("TERM=xterm-256color".into());
-            }
-            if !has_colorterm {
-                entries.push("COLORTERM=truecolor".into());
-            }
-            entries.sort_by(|a, b| {
-                let ka = a.split_once('=').map(|(k, _)| k).unwrap_or(a).to_ascii_lowercase();
-                let kb = b.split_once('=').map(|(k, _)| k).unwrap_or(b).to_ascii_lowercase();
-                ka.cmp(&kb)
-            });
-            let mut out_env = Vec::new();
-            for e in entries {
-                out_env.extend(e.encode_utf16());
-                out_env.push(0);
-            }
-            out_env.push(0);
-            Some(out_env)
+        let local_env = if override_env.is_none() {
+            Some(local_env_with_term_defaults())
         } else {
             None
         };
+        let env_ptr = override_env.or_else(|| local_env.as_ref().map(|v| v.as_ptr() as *const c_void));
 
-        let env_ptr = as_user
-            .map(|u| u.env_ptr())
-            .or_else(|| local_env_utf16.as_ref().map(|v| v.as_ptr() as *const c_void));
-
-        let created = if let Some(u) = as_user {
-            unsafe {
-                CreateProcessAsUserW(
-                    Some(u.token),
-                    PCWSTR(null()),
-                    Some(PWSTR(cmd_w.as_mut_ptr())),
-                    None,
-                    None,
-                    false,
-                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                    env_ptr,
-                    PCWSTR(cwd_w.as_ptr()),
-                    &si.StartupInfo,
-                    &mut pi,
-                )
-            }
-        } else {
-            unsafe {
-                CreateProcessW(
-                    PCWSTR(null()),
-                    Some(PWSTR(cmd_w.as_mut_ptr())),
-                    None,
-                    None,
-                    false,
-                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                    env_ptr,
-                    PCWSTR(cwd_w.as_ptr()),
-                    &si.StartupInfo,
-                    &mut pi,
-                )
-            }
+        let created = unsafe {
+            CreateProcessW(
+                PCWSTR(null()),
+                Some(PWSTR(cmd_w.as_mut_ptr())),
+                None,
+                None,
+                false,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                env_ptr,
+                PCWSTR(cwd_w.as_ptr()),
+                &si.StartupInfo,
+                &mut pi,
+            )
         };
         unsafe {
             DeleteProcThreadAttributeList(attr_list);
@@ -799,7 +805,7 @@ mod win_conpty {
                 let _ = CloseHandle(pty_in_write);
                 let _ = CloseHandle(pty_out_read);
             }
-            return Err(format!("spawn ({cmdline}): {e}"));
+            return Err(format!("CreateProcessW ({cmdline}): {e}"));
         }
         unsafe {
             let _ = CloseHandle(pi.hThread);
@@ -809,8 +815,32 @@ mod win_conpty {
         let in_write_file = Arc::new(Mutex::new(Some(unsafe {
             std::fs::File::from_raw_handle(pty_in_write.0)
         })));
-        let in_write_reader = in_write_file.clone();
-        let proc_raw = pi.hProcess.0 as usize;
+
+        Ok(RawConPty {
+            hpcon,
+            resize_fn: api.resize,
+            close_fn: api.close,
+            in_write: in_write_file,
+            out_read: Some(out_read_file),
+            process: pi.hProcess,
+            label,
+        })
+    }
+
+    fn spawn_conpty_current_token(
+        term_id: u32,
+        cols: u16,
+        rows: u16,
+        cwd: &PathBuf,
+        shell: Option<&str>,
+        out: Outbox,
+        registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
+        override_env: Option<*const c_void>,
+    ) -> Result<(Box<dyn TermInstance>, String), String> {
+        let mut raw = create_local_conpty(cols, rows, cwd, shell, override_env)?;
+        let out_read_file = raw.out_read.take().unwrap();
+        let in_write_reader = raw.in_write.clone();
+        let proc_raw = raw.process.0 as usize;
 
         let _ = std::thread::Builder::new()
             .name(format!("airhand-conpty-read-{term_id}"))
@@ -835,7 +865,6 @@ mod win_conpty {
                     send_output(&out, term_id, slice.to_vec());
                 }
                 drop(reader);
-                // 管道关闭后读取进程退出码并通知控制端
                 let h_proc = HANDLE(proc_raw as *mut c_void);
                 let code = unsafe {
                     let _ = WaitForSingleObject(h_proc, 500);
@@ -852,10 +881,369 @@ mod win_conpty {
 
         Ok((
             Box::new(ConPtyTerm {
-                hpcon,
-                resize_fn: api.resize,
-                close_fn: api.close,
-                in_write: in_write_file,
+                hpcon: raw.hpcon,
+                resize_fn: raw.resize_fn,
+                close_fn: raw.close_fn,
+                in_write: raw.in_write,
+                process: raw.process,
+                closed: false,
+            }),
+            raw.label,
+        ))
+    }
+
+    // ───────── 用户态 --pty-helper 子进程（解决 SYSTEM 服务与用户进程 ConPTY 令牌隔离） ─────────
+
+    pub(crate) fn run_pty_helper_io<R, W>(
+        cols: u16,
+        rows: u16,
+        cwd: &PathBuf,
+        shell: Option<&str>,
+        mut parent_in: R,
+        parent_out: W,
+    ) -> i32
+    where
+        R: Read,
+        W: Write + Send + 'static,
+    {
+        let parent_out = Arc::new(Mutex::new(parent_out));
+        let mut raw = match create_local_conpty(cols, rows, cwd, shell, None) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Ok(mut w) = parent_out.lock() {
+                    let _ = write_frame(&mut *w, P2H_ERROR, e.as_bytes());
+                }
+                return 1;
+            }
+        };
+
+        if let Ok(mut w) = parent_out.lock() {
+            if write_frame(&mut *w, P2H_READY, raw.label.as_bytes()).is_err() {
+                unsafe {
+                    (raw.close_fn)(raw.hpcon);
+                    let _ = TerminateProcess(raw.process, 0);
+                    let _ = CloseHandle(raw.process);
+                }
+                return 1;
+            }
+        }
+
+        let out_read_file = raw.out_read.take().unwrap();
+        let in_write_reader = raw.in_write.clone();
+        let parent_out_reader = parent_out.clone();
+        let proc_raw = raw.process.0 as usize;
+
+        let reader_thread = std::thread::spawn(move || {
+            let mut reader = out_read_file;
+            let mut responder = VtQueryResponder::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let slice = &buf[..n];
+                let replies = responder.feed(slice);
+                if !replies.is_empty() {
+                    if let Ok(mut guard) = in_write_reader.lock() {
+                        if let Some(writer) = guard.as_mut() {
+                            let _ = writer.write_all(&replies);
+                            let _ = writer.flush();
+                        }
+                    }
+                }
+                if let Ok(mut w) = parent_out_reader.lock() {
+                    if write_frame(&mut *w, P2H_OUTPUT, slice).is_err() {
+                        break;
+                    }
+                }
+            }
+            drop(reader);
+            let h_proc = HANDLE(proc_raw as *mut c_void);
+            let code_bytes: Vec<u8> = unsafe {
+                let _ = WaitForSingleObject(h_proc, 500);
+                let mut exit_code = 0u32;
+                if GetExitCodeProcess(h_proc, &mut exit_code).is_ok() {
+                    (exit_code as i32).to_le_bytes().to_vec()
+                } else {
+                    Vec::new()
+                }
+            };
+            if let Ok(mut w) = parent_out_reader.lock() {
+                let _ = write_frame(&mut *w, P2H_EXITED, &code_bytes);
+            }
+        });
+
+        let mut term = ConPtyTerm {
+            hpcon: raw.hpcon,
+            resize_fn: raw.resize_fn,
+            close_fn: raw.close_fn,
+            in_write: raw.in_write,
+            process: raw.process,
+            closed: false,
+        };
+
+        while let Ok(Some((kind, payload))) = read_frame(&mut parent_in) {
+            match kind {
+                H2P_INPUT => {
+                    let _ = term.write_input(&payload);
+                }
+                H2P_RESIZE if payload.len() >= 4 => {
+                    let c = u16::from_le_bytes([payload[0], payload[1]]);
+                    let r = u16::from_le_bytes([payload[2], payload[3]]);
+                    term.resize(c, r);
+                }
+                H2P_CLOSE => break,
+                _ => {}
+            }
+        }
+
+        term.kill();
+        let _ = reader_thread.join();
+        0
+    }
+
+    pub fn pty_helper_cli() -> Option<i32> {
+        let args: Vec<String> = std::env::args().collect();
+        if !args.iter().any(|a| a == "--pty-helper") {
+            return None;
+        }
+        let get_arg = |name: &str| -> Option<String> {
+            args.iter()
+                .position(|a| a == name)
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+        };
+        let cols = get_arg("--cols")
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(84)
+            .clamp(20, 400);
+        let rows = get_arg("--rows")
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(28)
+            .clamp(5, 200);
+        let shell = get_arg("--shell").filter(|s| !s.is_empty());
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        Some(run_pty_helper_io(
+            cols,
+            rows,
+            &cwd,
+            shell.as_deref(),
+            std::io::stdin(),
+            std::io::stdout(),
+        ))
+    }
+
+    struct HelperPtyTerm {
+        to_helper: Option<std::fs::File>,
+        process: HANDLE,
+        closed: bool,
+    }
+
+    unsafe impl Send for HelperPtyTerm {}
+
+    impl TermInstance for HelperPtyTerm {
+        fn write_input(&mut self, data: &[u8]) -> Result<(), String> {
+            let Some(w) = self.to_helper.as_mut() else {
+                return Err("terminal helper closed".into());
+            };
+            write_frame(w, H2P_INPUT, data).map_err(|e| format!("helper write: {e}"))
+        }
+
+        fn resize(&mut self, cols: u16, rows: u16) {
+            if let Some(w) = self.to_helper.as_mut() {
+                let mut payload = [0u8; 4];
+                payload[0..2].copy_from_slice(&cols.to_le_bytes());
+                payload[2..4].copy_from_slice(&rows.to_le_bytes());
+                let _ = write_frame(w, H2P_RESIZE, &payload);
+            }
+        }
+
+        fn kill(&mut self) {
+            if self.closed {
+                return;
+            }
+            self.closed = true;
+            if let Some(mut w) = self.to_helper.take() {
+                let _ = write_frame(&mut w, H2P_CLOSE, &[]);
+            }
+            unsafe {
+                if self.process != INVALID_HANDLE_VALUE && !self.process.0.is_null() {
+                    let _ = WaitForSingleObject(self.process, 400);
+                    let _ = TerminateProcess(self.process, 0);
+                    let _ = CloseHandle(self.process);
+                    self.process = INVALID_HANDLE_VALUE;
+                }
+            }
+        }
+    }
+
+    impl Drop for HelperPtyTerm {
+        fn drop(&mut self) {
+            self.kill();
+        }
+    }
+
+    fn spawn_via_user_helper(
+        term_id: u32,
+        cols: u16,
+        rows: u16,
+        cwd: &PathBuf,
+        shell: Option<&str>,
+        out: Outbox,
+        registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
+        user_ctx: &crate::host::fs::ActiveUserLaunchContext,
+    ) -> Result<(Box<dyn TermInstance>, String), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+
+        // NULL DACL：保证降权后的真实登录用户子进程能正常读写继承到的匿名管道
+        let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        let p_sd = PSECURITY_DESCRIPTOR(&mut sd as *mut _ as *mut c_void);
+        unsafe {
+            InitializeSecurityDescriptor(p_sd, 1).map_err(|e| format!("InitSD: {e}"))?;
+            SetSecurityDescriptorDacl(p_sd, true, None, false)
+                .map_err(|e| format!("SetSDDacl: {e}"))?;
+        }
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: p_sd.0,
+            bInheritHandle: true.into(),
+        };
+
+        let mut in_read = HANDLE::default();
+        let mut in_write = HANDLE::default();
+        let mut out_read = HANDLE::default();
+        let mut out_write = HANDLE::default();
+        unsafe {
+            CreatePipe(&mut in_read, &mut in_write, Some(&sa), 0)
+                .map_err(|e| format!("helper pipe in: {e}"))?;
+            if let Err(e) = CreatePipe(&mut out_read, &mut out_write, Some(&sa), 0) {
+                let _ = CloseHandle(in_read);
+                let _ = CloseHandle(in_write);
+                return Err(format!("helper pipe out: {e}"));
+            }
+            // 父进程持有的两端不继承给子进程，避免管道关闭不触发 EOF
+            let _ = SetHandleInformation(in_write, HANDLE_FLAG_INHERIT.0, Default::default());
+            let _ = SetHandleInformation(out_read, HANDLE_FLAG_INHERIT.0, Default::default());
+        }
+
+        let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: PWSTR(desktop.as_mut_ptr()),
+            dwFlags: windows::Win32::System::Threading::STARTUPINFOW_FLAGS(STARTF_USESTDHANDLES),
+            hStdInput: in_read,
+            hStdOutput: out_write,
+            hStdError: HANDLE::default(),
+            ..Default::default()
+        };
+
+        let sh_arg = shell.unwrap_or("powershell");
+        let cmdline = format!(
+            "\"{}\" --pty-helper --cols {} --rows {} --shell {}",
+            exe.display(),
+            cols,
+            rows,
+            sh_arg
+        );
+        let mut cmd_w: Vec<u16> = cmdline.encode_utf16().chain([0]).collect();
+        let cwd_w = to_wide(cwd.as_os_str());
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+        let created = unsafe {
+            CreateProcessAsUserW(
+                Some(user_ctx.token),
+                PCWSTR(null()),
+                Some(PWSTR(cmd_w.as_mut_ptr())),
+                None,
+                None,
+                true,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                Some(user_ctx.env_ptr()),
+                PCWSTR(cwd_w.as_ptr()),
+                &si,
+                &mut pi,
+            )
+        };
+        // 子进程已继承这两端，父进程立即关闭
+        unsafe {
+            let _ = CloseHandle(in_read);
+            let _ = CloseHandle(out_write);
+        }
+        if let Err(e) = created {
+            unsafe {
+                let _ = CloseHandle(in_write);
+                let _ = CloseHandle(out_read);
+            }
+            return Err(format!("CreateProcessAsUserW helper: {e}"));
+        }
+        unsafe {
+            let _ = CloseHandle(pi.hThread);
+        }
+
+        let mut from_helper = unsafe { std::fs::File::from_raw_handle(out_read.0) };
+        let to_helper = unsafe { std::fs::File::from_raw_handle(in_write.0) };
+
+        // 握手等待 helper 上报 READY（若失败立刻报错并回退，绝不静默挂死）
+        let label = match read_frame(&mut from_helper) {
+            Ok(Some((P2H_READY, payload))) => String::from_utf8_lossy(&payload).to_string(),
+            Ok(Some((P2H_ERROR, payload))) => {
+                let msg = String::from_utf8_lossy(&payload).to_string();
+                drop(to_helper);
+                drop(from_helper);
+                unsafe {
+                    let _ = TerminateProcess(pi.hProcess, 0);
+                    let _ = CloseHandle(pi.hProcess);
+                }
+                return Err(format!("pty-helper error: {msg}"));
+            }
+            other => {
+                drop(to_helper);
+                drop(from_helper);
+                unsafe {
+                    let _ = TerminateProcess(pi.hProcess, 0);
+                    let _ = CloseHandle(pi.hProcess);
+                }
+                return Err(format!("pty-helper handshake failed: {other:?}"));
+            }
+        };
+
+        let _ = std::thread::Builder::new()
+            .name(format!("airhand-pty-helper-read-{term_id}"))
+            .spawn(move || {
+                let mut reader = from_helper;
+                let mut exit_code: Option<i32> = None;
+                while let Ok(Some((kind, payload))) = read_frame(&mut reader) {
+                    match kind {
+                        P2H_OUTPUT => send_output(&out, term_id, payload),
+                        P2H_EXITED => {
+                            if payload.len() >= 4 {
+                                exit_code = Some(i32::from_le_bytes([
+                                    payload[0], payload[1], payload[2], payload[3],
+                                ]));
+                            }
+                            break;
+                        }
+                        P2H_ERROR => {
+                            let msg = String::from_utf8_lossy(&payload).to_string();
+                            let _ = out.send(&HostMsg::Term(TermHost::Error {
+                                term_id,
+                                message: msg,
+                            }));
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                registry.lock().unwrap().remove(&term_id);
+                let _ = out.send(&HostMsg::Term(TermHost::Exited {
+                    term_id,
+                    code: exit_code,
+                }));
+            });
+
+        Ok((
+            Box::new(HelperPtyTerm {
+                to_helper: Some(to_helper),
                 process: pi.hProcess,
                 closed: false,
             }),
@@ -873,7 +1261,7 @@ mod win_conpty {
         registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
     ) -> Result<(Box<dyn TermInstance>, String), String> {
         if let Some(user_ctx) = crate::host::fs::active_user_launch_context() {
-            match spawn_conpty_inner(
+            match spawn_via_user_helper(
                 term_id,
                 cols,
                 rows,
@@ -881,15 +1269,25 @@ mod win_conpty {
                 shell,
                 out.clone(),
                 registry.clone(),
-                Some(&user_ctx),
+                &user_ctx,
             ) {
                 Ok(res) => return Ok(res),
                 Err(err) => {
-                    warn!(term_id, %err, "CreateProcessAsUserW ConPTY failed, falling back to current token");
+                    warn!(term_id, %err, "user-token pty-helper failed, falling back to same-token ConPTY");
+                    return spawn_conpty_current_token(
+                        term_id,
+                        cols,
+                        rows,
+                        cwd,
+                        shell,
+                        out,
+                        registry,
+                        Some(user_ctx.env_ptr()),
+                    );
                 }
             }
         }
-        spawn_conpty_inner(term_id, cols, rows, cwd, shell, out, registry, None)
+        spawn_conpty_current_token(term_id, cols, rows, cwd, shell, out, registry, None)
     }
 }
 
@@ -906,5 +1304,74 @@ mod tests {
             r.feed(b"\x07\x1b[?u\x1b[c"),
             b"\x1b]11;rgb:0d0d/1111/1717\x07\x1b[?0u\x1b[?62;c"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pty_helper_pipes_powershell_and_codex_roundtrip() {
+        use std::io::Write;
+        use std::os::windows::io::FromRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::CreatePipe;
+
+        let (mut in_r, mut in_w, mut out_r, mut out_w) =
+            (HANDLE::default(), HANDLE::default(), HANDLE::default(), HANDLE::default());
+        unsafe {
+            CreatePipe(&mut in_r, &mut in_w, None, 0).unwrap();
+            CreatePipe(&mut out_r, &mut out_w, None, 0).unwrap();
+        }
+        let helper_in = unsafe { std::fs::File::from_raw_handle(in_r.0) };
+        let mut parent_in_w = unsafe { std::fs::File::from_raw_handle(in_w.0) };
+        let mut parent_out_r = unsafe { std::fs::File::from_raw_handle(out_r.0) };
+        let helper_out = unsafe { std::fs::File::from_raw_handle(out_w.0) };
+
+        let cwd = dirs::home_dir().unwrap_or_else(|| std::env::current_dir().unwrap());
+        let t = std::thread::spawn(move || {
+            super::win_conpty::run_pty_helper_io(84, 28, &cwd, Some("powershell"), helper_in, helper_out)
+        });
+
+        let send = |w: &mut std::fs::File, kind: u8, payload: &[u8]| {
+            let mut hdr = [0u8; 5];
+            hdr[0] = kind;
+            hdr[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+            w.write_all(&hdr).unwrap();
+            w.write_all(payload).unwrap();
+            w.flush().unwrap();
+        };
+
+        // 读首帧 READY
+        let mut hdr = [0u8; 5];
+        std::io::Read::read_exact(&mut parent_out_r, &mut hdr).unwrap();
+        assert_eq!(hdr[0], 2, "expected P2H_READY");
+        let len = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        let mut label = vec![0u8; len];
+        std::io::Read::read_exact(&mut parent_out_r, &mut label).unwrap();
+        assert_eq!(String::from_utf8_lossy(&label), "PowerShell");
+
+        // 发 echo 测试命令并收集输出
+        send(&mut parent_in_w, 1, b"echo AIRHAND_PTY_OK\r");
+        let mut collected = String::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        while std::time::Instant::now() < deadline && !collected.contains("AIRHAND_PTY_OK") {
+            let mut h = [0u8; 5];
+            std::io::Read::read_exact(&mut parent_out_r, &mut h).unwrap();
+            let l = u32::from_le_bytes([h[1], h[2], h[3], h[4]]) as usize;
+            let mut body = vec![0u8; l];
+            if l > 0 {
+                std::io::Read::read_exact(&mut parent_out_r, &mut body).unwrap();
+            }
+            if h[0] == 1 {
+                collected.push_str(&String::from_utf8_lossy(&body));
+            }
+        }
+        assert!(
+            collected.contains("AIRHAND_PTY_OK"),
+            "missing expected output, got: {collected}"
+        );
+
+        // 发 CLOSE 干净退出
+        send(&mut parent_in_w, 3, &[]);
+        drop(parent_in_w);
+        assert_eq!(t.join().unwrap(), 0);
     }
 }
