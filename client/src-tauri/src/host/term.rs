@@ -462,13 +462,13 @@ mod win_conpty {
     use std::os::windows::io::FromRawHandle;
     use std::ptr::null;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Pipes::CreatePipe;
     use windows::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-        LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, TerminateProcess,
-        UpdateProcThreadAttribute, WaitForSingleObject,
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
+        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+        InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
     };
     use windows::core::{PCSTR, PCWSTR, PWSTR};
 
@@ -578,7 +578,45 @@ mod win_conpty {
         s.encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    pub fn spawn_conpty(
+    struct ImpersonateGuard {
+        revert: Option<unsafe extern "system" fn() -> i32>,
+    }
+
+    impl ImpersonateGuard {
+        unsafe fn enter(token: HANDLE) -> Self {
+            type ImpersonateFn = unsafe extern "system" fn(HANDLE) -> i32;
+            type RevertFn = unsafe extern "system" fn() -> i32;
+            let adv: Vec<u16> = "advapi32.dll\0".encode_utf16().collect();
+            let Ok(h) = (unsafe { LoadLibraryW(PCWSTR(adv.as_ptr())) }) else {
+                return Self { revert: None };
+            };
+            let Some(imp_p) = (unsafe { GetProcAddress(h, PCSTR(b"ImpersonateLoggedOnUser\0".as_ptr())) }) else {
+                return Self { revert: None };
+            };
+            let Some(rev_p) = (unsafe { GetProcAddress(h, PCSTR(b"RevertToSelf\0".as_ptr())) }) else {
+                return Self { revert: None };
+            };
+            let imp: ImpersonateFn = unsafe { std::mem::transmute(imp_p) };
+            let rev: RevertFn = unsafe { std::mem::transmute(rev_p) };
+            if unsafe { imp(token) } != 0 {
+                Self { revert: Some(rev) }
+            } else {
+                Self { revert: None }
+            }
+        }
+    }
+
+    impl Drop for ImpersonateGuard {
+        fn drop(&mut self) {
+            if let Some(rev) = self.revert.take() {
+                unsafe {
+                    let _ = rev();
+                }
+            }
+        }
+    }
+
+    fn spawn_conpty_inner(
         term_id: u32,
         cols: u16,
         rows: u16,
@@ -586,6 +624,7 @@ mod win_conpty {
         shell: Option<&str>,
         out: Outbox,
         registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
+        as_user: Option<&crate::host::fs::ActiveUserLaunchContext>,
     ) -> Result<(Box<dyn TermInstance>, String), String> {
         let api = unsafe { load_conpty_api()? };
 
@@ -593,34 +632,38 @@ mod win_conpty {
         let mut pty_in_write = HANDLE::default();
         let mut pty_out_read = HANDLE::default();
         let mut pty_out_write = HANDLE::default();
-
-        unsafe {
-            CreatePipe(&mut pty_in_read, &mut pty_in_write, None, 0)
-                .map_err(|e| format!("CreatePipe in: {e}"))?;
-            if let Err(e) = CreatePipe(&mut pty_out_read, &mut pty_out_write, None, 0) {
-                let _ = CloseHandle(pty_in_read);
-                let _ = CloseHandle(pty_in_write);
-                return Err(format!("CreatePipe out: {e}"));
-            }
-        }
-
         let mut hpcon: HPCON = 0;
+
         let coord = Coord {
             x: cols.min(i16::MAX as u16) as i16,
             y: rows.min(i16::MAX as u16) as i16,
         };
-        let hr = unsafe { (api.create)(coord, pty_in_read, pty_out_write, 0, &mut hpcon) };
-        // ConPTY 创建后立即关闭交由 ConPTY 持有的两端句柄
-        unsafe {
-            let _ = CloseHandle(pty_in_read);
-            let _ = CloseHandle(pty_out_write);
-        }
-        if hr != 0 || hpcon == 0 {
+
+        // 以登录用户身份创建 ConPTY 与管道，让 conhost.exe 与随后的 CreateProcessAsUserW 共享同一用户安全令牌
+        {
+            let _imp = as_user.map(|u| unsafe { ImpersonateGuard::enter(u.token) });
             unsafe {
-                let _ = CloseHandle(pty_in_write);
-                let _ = CloseHandle(pty_out_read);
+                CreatePipe(&mut pty_in_read, &mut pty_in_write, None, 0)
+                    .map_err(|e| format!("CreatePipe in: {e}"))?;
+                if let Err(e) = CreatePipe(&mut pty_out_read, &mut pty_out_write, None, 0) {
+                    let _ = CloseHandle(pty_in_read);
+                    let _ = CloseHandle(pty_in_write);
+                    return Err(format!("CreatePipe out: {e}"));
+                }
             }
-            return Err(format!("CreatePseudoConsole HRESULT=0x{hr:08x}"));
+            let hr = unsafe { (api.create)(coord, pty_in_read, pty_out_write, 0, &mut hpcon) };
+            // ConPTY 创建后立即关闭交由 ConPTY 持有的两端句柄
+            unsafe {
+                let _ = CloseHandle(pty_in_read);
+                let _ = CloseHandle(pty_out_write);
+            }
+            if hr != 0 || hpcon == 0 {
+                unsafe {
+                    let _ = CloseHandle(pty_in_write);
+                    let _ = CloseHandle(pty_out_read);
+                }
+                return Err(format!("CreatePseudoConsole HRESULT=0x{hr:08x}"));
+            }
         }
 
         // 准备 STARTUPINFOEXW + PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
@@ -661,9 +704,13 @@ mod win_conpty {
             return Err(format!("UpdateProcThreadAttribute: {e}"));
         }
 
+        let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
         let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
         si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         si.StartupInfo.dwFlags = windows::Win32::System::Threading::STARTUPINFOW_FLAGS(STARTF_USESTDHANDLES);
+        if as_user.is_some() {
+            si.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
+        }
         si.lpAttributeList = attr_list;
 
         let (cmdline, label): (String, String) = match shell.map(str::to_lowercase).as_deref() {
@@ -674,24 +721,75 @@ mod win_conpty {
         let cwd_w = to_wide(cwd.as_os_str());
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
-        let user_env = crate::host::fs::active_user_env_block();
-        let env_ptr = user_env.as_ref().map(|b| b.as_ptr());
-
-        let created = unsafe {
-            CreateProcessW(
-                PCWSTR(null()),
-                Some(PWSTR(cmd_w.as_mut_ptr())),
-                None,
-                None,
-                false,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                env_ptr,
-                PCWSTR(cwd_w.as_ptr()),
-                &si.StartupInfo,
-                &mut pi,
-            )
+        // 确保子进程环境变量中总是包含 TERM / COLORTERM（用户态安装也生效）
+        let local_env_utf16: Option<Vec<u16>> = if as_user.is_none() {
+            let mut entries: Vec<String> = std::env::vars()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            let has_term = entries
+                .iter()
+                .any(|e| e.split_once('=').map(|(k, _)| k.eq_ignore_ascii_case("TERM")).unwrap_or(false));
+            let has_colorterm = entries
+                .iter()
+                .any(|e| e.split_once('=').map(|(k, _)| k.eq_ignore_ascii_case("COLORTERM")).unwrap_or(false));
+            if !has_term {
+                entries.push("TERM=xterm-256color".into());
+            }
+            if !has_colorterm {
+                entries.push("COLORTERM=truecolor".into());
+            }
+            entries.sort_by(|a, b| {
+                let ka = a.split_once('=').map(|(k, _)| k).unwrap_or(a).to_ascii_lowercase();
+                let kb = b.split_once('=').map(|(k, _)| k).unwrap_or(b).to_ascii_lowercase();
+                ka.cmp(&kb)
+            });
+            let mut out_env = Vec::new();
+            for e in entries {
+                out_env.extend(e.encode_utf16());
+                out_env.push(0);
+            }
+            out_env.push(0);
+            Some(out_env)
+        } else {
+            None
         };
-        drop(user_env);
+
+        let env_ptr = as_user
+            .map(|u| u.env_ptr())
+            .or_else(|| local_env_utf16.as_ref().map(|v| v.as_ptr() as *const c_void));
+
+        let created = if let Some(u) = as_user {
+            unsafe {
+                CreateProcessAsUserW(
+                    Some(u.token),
+                    PCWSTR(null()),
+                    Some(PWSTR(cmd_w.as_mut_ptr())),
+                    None,
+                    None,
+                    false,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                    env_ptr,
+                    PCWSTR(cwd_w.as_ptr()),
+                    &si.StartupInfo,
+                    &mut pi,
+                )
+            }
+        } else {
+            unsafe {
+                CreateProcessW(
+                    PCWSTR(null()),
+                    Some(PWSTR(cmd_w.as_mut_ptr())),
+                    None,
+                    None,
+                    false,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                    env_ptr,
+                    PCWSTR(cwd_w.as_ptr()),
+                    &si.StartupInfo,
+                    &mut pi,
+                )
+            }
+        };
         unsafe {
             DeleteProcThreadAttributeList(attr_list);
         }
@@ -701,7 +799,7 @@ mod win_conpty {
                 let _ = CloseHandle(pty_in_write);
                 let _ = CloseHandle(pty_out_read);
             }
-            return Err(format!("CreateProcessW ({cmdline}): {e}"));
+            return Err(format!("spawn ({cmdline}): {e}"));
         }
         unsafe {
             let _ = CloseHandle(pi.hThread);
@@ -763,6 +861,35 @@ mod win_conpty {
             }),
             label,
         ))
+    }
+
+    pub fn spawn_conpty(
+        term_id: u32,
+        cols: u16,
+        rows: u16,
+        cwd: &PathBuf,
+        shell: Option<&str>,
+        out: Outbox,
+        registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
+    ) -> Result<(Box<dyn TermInstance>, String), String> {
+        if let Some(user_ctx) = crate::host::fs::active_user_launch_context() {
+            match spawn_conpty_inner(
+                term_id,
+                cols,
+                rows,
+                cwd,
+                shell,
+                out.clone(),
+                registry.clone(),
+                Some(&user_ctx),
+            ) {
+                Ok(res) => return Ok(res),
+                Err(err) => {
+                    warn!(term_id, %err, "CreateProcessAsUserW ConPTY failed, falling back to current token");
+                }
+            }
+        }
+        spawn_conpty_inner(term_id, cols, rows, cwd, shell, out, registry, None)
     }
 }
 

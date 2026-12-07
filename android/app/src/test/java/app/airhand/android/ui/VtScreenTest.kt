@@ -32,4 +32,20 @@ class VtScreenTest {
         vt.feed("Downloading 10%\rDownloading 100%\u001B[K")
         assertEquals("Downloading 100%", vt.plainText())
     }
+
+    @Test
+    fun resizePreservesContentAndUtf8StreamHandlesSplitChars() {
+        val vt = VtScreen(cols = 60, rows = 20)
+        vt.feed("Hello Codex")
+        vt.resize(48, 12)
+        assertEquals(48, vt.cols)
+        assertEquals(12, vt.rows)
+        assertEquals("Hello Codex", vt.plainText())
+
+        val dec = Utf8StreamDecoder()
+        val bytes = "─你好─".toByteArray(Charsets.UTF_8)
+        val part1 = dec.decode(bytes.copyOfRange(0, 4)) // splits 3-byte '你'
+        val part2 = dec.decode(bytes.copyOfRange(4, bytes.size))
+        assertEquals("─你好─", part1 + part2)
+    }
 }

@@ -12,10 +12,15 @@ import androidx.compose.ui.text.font.FontWeight
  * 光标定位（CUP/CUU/CUD/CUF/CUB/CHA）、清屏清行（ED/EL）、滚动区域、备用屏（?1049h/?1049l）与真彩渲染。
  */
 class VtScreen(
-    val cols: Int = 84,
-    val rows: Int = 28,
+    cols: Int = 84,
+    rows: Int = 28,
     private val maxScrollback: Int = 400,
 ) {
+    var cols: Int = cols.coerceIn(32, 240)
+        private set
+    var rows: Int = rows.coerceIn(8, 100)
+        private set
+
     private class Cell(
         var ch: Char = ' ',
         var fg: Int = 0, // 0 表示默认前景色，否则 ARGB
@@ -23,9 +28,9 @@ class VtScreen(
         var dim: Boolean = false,
     )
 
-    private fun blankLine(): Array<Cell> = Array(cols) { Cell() }
+    private fun blankLine(width: Int = cols): Array<Cell> = Array(width) { Cell() }
 
-    private var grid: Array<Array<Cell>> = Array(rows) { blankLine() }
+    private var grid: Array<Array<Cell>> = Array(this.rows) { blankLine(this.cols) }
     private val scrollback = ArrayDeque<Array<Cell>>(maxScrollback)
     private var altGrid: Array<Array<Cell>>? = null
     private var savedMainGrid: Array<Array<Cell>>? = null
@@ -39,7 +44,7 @@ class VtScreen(
     private var savedRow = 0
     private var savedCol = 0
     private var scrollTop = 0
-    private var scrollBottom = rows - 1
+    private var scrollBottom = this.rows - 1
     private var pendingWrap = false
 
     private var curFg = 0
@@ -50,6 +55,36 @@ class VtScreen(
     private enum class ParseState { TEXT, ESC, CSI, OSC, OSC_ESC }
     private var state = ParseState.TEXT
     private val csiBuf = StringBuilder()
+
+    fun resize(newCols: Int, newRows: Int) {
+        val tc = newCols.coerceIn(32, 240)
+        val tr = newRows.coerceIn(8, 100)
+        if (tc == cols && tr == rows) return
+        val next = Array(tr) { r ->
+            Array(tc) { c ->
+                if (r < grid.size && c < grid[r].size) grid[r][c] else Cell()
+            }
+        }
+        grid = next
+        altGrid = null
+        if (savedMainGrid != null) {
+            val prevMain = savedMainGrid!!
+            savedMainGrid = Array(tr) { r ->
+                Array(tc) { c ->
+                    if (r < prevMain.size && c < prevMain[r].size) prevMain[r][c] else Cell()
+                }
+            }
+        }
+        cols = tc
+        rows = tr
+        scrollTop = 0
+        scrollBottom = tr - 1
+        curRow = curRow.coerceIn(0, tr - 1)
+        curCol = curCol.coerceIn(0, tc - 1)
+        savedRow = savedRow.coerceIn(0, tr - 1)
+        savedCol = savedCol.coerceIn(0, tc - 1)
+        pendingWrap = false
+    }
 
     fun clear() {
         grid = Array(rows) { blankLine() }
@@ -533,4 +568,50 @@ private fun xterm256ToArgb(idx: Int): Int {
     }
     val gray = 8 + (n - 232) * 10
     return (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
+}
+
+/**
+ * 流式 UTF-8 解码器：自动缓存被网络分片截断的多字节 UTF-8 尾字节（如中文、制表符、Codex 盲文字符），
+ * 防止跨分片出现乱码替换符。
+ */
+class Utf8StreamDecoder {
+    private var pending = ByteArray(0)
+
+    fun reset() {
+        pending = ByteArray(0)
+    }
+
+    fun decode(chunk: ByteArray): String {
+        if (chunk.isEmpty()) return ""
+        val combined = if (pending.isEmpty()) chunk else pending + chunk
+        val completeLen = completeUtf8PrefixLen(combined)
+        pending = if (completeLen < combined.size) {
+            combined.copyOfRange(completeLen, combined.size)
+        } else {
+            ByteArray(0)
+        }
+        return if (completeLen > 0) String(combined, 0, completeLen, Charsets.UTF_8) else ""
+    }
+
+    private fun completeUtf8PrefixLen(bytes: ByteArray): Int {
+        val n = bytes.size
+        if (n == 0) return 0
+        // 从末尾向前最多检查 3 个字节，寻找未闭合的多字节起始字节
+        val startCheck = (n - 3).coerceAtLeast(0)
+        for (i in n - 1 downTo startCheck) {
+            val b = bytes[i].toInt() and 0xFF
+            if ((b and 0x80) == 0) return n // ASCII 结尾，完整
+            if ((b and 0xC0) != 0x80) {
+                val expected = when {
+                    (b and 0xE0) == 0xC0 -> 2
+                    (b and 0xF0) == 0xE0 -> 3
+                    (b and 0xF8) == 0xF0 -> 4
+                    else -> return n
+                }
+                val avail = n - i
+                return if (avail < expected) i else n
+            }
+        }
+        return n
+    }
 }

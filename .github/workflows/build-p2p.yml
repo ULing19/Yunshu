@@ -298,10 +298,9 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Interactive TUI CLI Support (`codex` / `claude` / `vim`) (`v0.8.15`)**:
-            - Adds a ConPTY VT terminal capability auto-responder on the Windows host (`VtQueryResponder` in `host/term.rs`) answering `ESC[6n` (cursor position), `ESC[5n`, `ESC[c` / `ESC[>c`, `ESC[?u` (Kitty keyboard), and `ESC]10;?` / `ESC]11;?` (fg/bg color queries) immediately, preventing `codex` / `claude` / `crossterm` TUI CLIs from hanging or failing on startup.
-            - Launches remote PowerShell with `-ExecutionPolicy Bypass` alongside the logged-in user's full environment block (`CreateEnvironmentBlock`), ensuring user-PATH tools (`codex.exe`, `npm`, `cargo`, `.local/bin`) and `.ps1` shims work identically to a local terminal.
-            - Upgrades both Android (`VtScreen.kt`) and Desktop (`vtScreen.ts`) remote terminals to a 2D VT100 / xterm-256color / 24-bit TrueColor virtual screen buffer supporting cursor positioning (`CUP`/`CUU`/`CUD`/`CUF`/`CUB`/`CHA`), line/display erase (`EL`/`ED`), scrollback + alternate screen (`?1049h`/`?1049l`), non-wrapping horizontal scroll in TUI mode, 10px font scaling, and a quick `↵` Enter key on mobile.
+          - **Real User-Token ConPTY & Dynamic Mobile TUI Viewport (`v0.8.16`)**:
+            - Spawns remote Windows terminals under the active logged-in user's real security token (`ImpersonateLoggedOnUser` + `CreatePseudoConsole` + `CreateProcessAsUserW` on `winsta0\default` with `TERM=xterm-256color` and `COLORTERM=truecolor`), so `codex.exe` / `claude` / DPAPI credentials / user daemons work identically to a local terminal instead of failing under `NT AUTHORITY\SYSTEM`.
+            - Fixes Android TUI rendering (`RemoteTerminalDialog`): separates scroll modifiers from `SelectionContainer` (disabling `SelectionContainer` during `TUI` alt-screen), adds streaming UTF-8 decoding (`Utf8StreamDecoder`), and dynamically measures the mobile viewport (`BoxWithConstraints`) to sync `TermCtrl::Resize` and `VtScreen.resize(cols, rows)` live as the keyboard opens/closes or font size changes.
 
           EOF
           cat >> notes.md <<EOF

@@ -28,6 +28,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -1100,9 +1101,12 @@ fun RemoteTerminalDialog(
     var status by remember { mutableStateOf("connecting") }
     var inputVal by remember { mutableStateOf(TextFieldValue("")) }
     var inputFocused by remember { mutableStateOf(false) }
-    var fontSizeSp by remember { mutableIntStateOf(13) }
+    var fontSizeSp by remember { mutableIntStateOf(12) }
     var restartTick by remember { mutableIntStateOf(0) }
-    val vt = remember(device.code, shellPref, restartTick) { VtScreen(cols = 84, rows = 28) }
+    var termCols by remember { mutableIntStateOf(64) }
+    var termRows by remember { mutableIntStateOf(24) }
+    val vt = remember(device.code, shellPref, restartTick) { VtScreen(cols = termCols, rows = termRows) }
+    val utf8Decoder = remember(device.code, shellPref, restartTick) { Utf8StreamDecoder() }
     var vtRev by remember { mutableIntStateOf(0) }
     var quickRoots by remember { mutableStateOf<List<RemoteFsRoot>>(emptyList()) }
     var dirPickerOpen by remember { mutableStateOf(false) }
@@ -1215,9 +1219,28 @@ fun RemoteTerminalDialog(
         keyboardController?.show()
     }
 
-    LaunchedEffect(vtRev) {
-        if (!showJumpBottom) {
+    LaunchedEffect(vtRev, inAltScreen) {
+        if (inAltScreen) {
+            scrollState.scrollTo(0)
+        } else if (!showJumpBottom) {
             scrollState.scrollTo(scrollState.maxValue)
+        }
+    }
+
+    LaunchedEffect(termCols, termRows, status, handle) {
+        vt.resize(termCols, termRows)
+        vtRev++
+        val h = handle ?: return@LaunchedEffect
+        if (status != "open") return@LaunchedEffect
+        delay(120L)
+        withContext(Dispatchers.IO) {
+            h.session.sendTerm(
+                JSONObject()
+                    .put("op", "resize")
+                    .put("termId", termId)
+                    .put("cols", termCols)
+                    .put("rows", termRows),
+            )
         }
     }
 
@@ -1226,6 +1249,7 @@ fun RemoteTerminalDialog(
         handle = null
         status = "connecting"
         vt.clear()
+        utf8Decoder.reset()
         vtRev++
         dirCache.clear()
         val tid = termId
@@ -1256,9 +1280,11 @@ fun RemoteTerminalDialog(
                         if (status == "connecting") status = "open"
                         val b64 = ev.optString("data", "")
                         if (b64.isNotEmpty()) {
-                            val raw = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
-                            vt.feed(raw)
-                            vtRev++
+                            val raw = utf8Decoder.decode(Base64.decode(b64, Base64.DEFAULT))
+                            if (raw.isNotEmpty()) {
+                                vt.feed(raw)
+                                vtRev++
+                            }
                         }
                     }
                     "exited" -> {
@@ -1337,8 +1363,8 @@ fun RemoteTerminalDialog(
             val openCmd = JSONObject()
                 .put("op", "open")
                 .put("termId", tid)
-                .put("cols", 84)
-                .put("rows", 28)
+                .put("cols", termCols)
+                .put("rows", termRows)
             if (!targetCwd.isNullOrBlank()) openCmd.put("cwd", targetCwd)
             if (shellPref.isNotBlank()) openCmd.put("shell", shellPref)
             h.session.sendTerm(openCmd)
@@ -1516,6 +1542,23 @@ fun RemoteTerminalDialog(
                                     )
                                 }
                             }
+                            if (inAltScreen) {
+                                Surface(
+                                    color = Color(0xFF3B0764),
+                                    shape = RoundedCornerShape(5.dp),
+                                ) {
+                                    Text(
+                                        "TUI",
+                                        color = Color(0xFFD8B4FE),
+                                        fontSize = 10.sp,
+                                        fontFamily = Mono,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
                             Text(
                                 cwd.ifBlank { "~" },
                                 color = TERM_MUTED,
@@ -1538,47 +1581,67 @@ fun RemoteTerminalDialog(
 
                 HorizontalDivider(color = TERM_BORDER, thickness = 1.dp)
 
-                // 终端输出区域（支持 ANSI 彩色、长按复制与悬浮回到底部按钮）
-                Box(
+                // 终端输出区域（动态测量手机可见宽高并实时同步远端 PTY 行列数，彻底避免 TUI 错位与 SelectionContainer 冲突）
+                BoxWithConstraints(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .background(TERM_BG),
                 ) {
-                    val viewportMod = if (inAltScreen) {
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState)
-                            .horizontalScroll(hScrollState)
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    } else {
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    val visCols = ((maxWidth.value - 20f) / (fontSizeSp * 0.62f)).toInt().coerceIn(44, 140)
+                    val visRows = ((maxHeight.value - 16f) / (fontSizeSp + 4.5f)).toInt().coerceIn(10, 60)
+                    LaunchedEffect(visCols, visRows) {
+                        if (visCols != termCols) termCols = visCols
+                        if (visRows != termRows) termRows = visRows
                     }
-                    SelectionContainer(modifier = viewportMod) {
-                        if (status == "connecting" && annotatedOutput.text.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.terminal_connecting),
-                                color = TERM_MUTED,
-                                fontFamily = Mono,
-                                fontSize = fontSizeSp.sp,
-                                lineHeight = (fontSizeSp + 5).sp,
-                            )
-                        } else {
+
+                    if (inAltScreen) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scrollState)
+                                .horizontalScroll(hScrollState)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
                             Text(
                                 text = annotatedOutput,
                                 color = TERM_TEXT,
                                 fontFamily = Mono,
                                 fontSize = fontSizeSp.sp,
-                                lineHeight = (fontSizeSp + 5).sp,
-                                softWrap = !inAltScreen,
+                                lineHeight = (fontSizeSp + 4).sp,
+                                softWrap = false,
                             )
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scrollState)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            SelectionContainer {
+                                if (status == "connecting" && annotatedOutput.text.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.terminal_connecting),
+                                        color = TERM_MUTED,
+                                        fontFamily = Mono,
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp + 5).sp,
+                                    )
+                                } else {
+                                    Text(
+                                        text = annotatedOutput,
+                                        color = TERM_TEXT,
+                                        fontFamily = Mono,
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp + 5).sp,
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    if (showJumpBottom) {
+                    if (!inAltScreen && showJumpBottom) {
                         Surface(
                             onClick = { scope.launch { scrollState.animateScrollTo(scrollState.maxValue) } },
                             shape = RoundedCornerShape(999.dp),
