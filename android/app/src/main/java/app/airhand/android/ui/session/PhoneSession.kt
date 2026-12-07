@@ -297,8 +297,12 @@ private fun PhoneSessionControls(
     val unlockBusy by session.unlockBusy.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val vaultRev by app.unlockVault.revision.collectAsState()
+    val sessionHostKey = session.currentHostKey()
     val savedDevice = devices.firstOrNull { it.code == session.code }
-    val hasUnlockCred = remember(vaultRev, savedDevice?.hostKey, session.code) { session.hasSavedUnlock() }
+        ?: sessionHostKey?.let { hk -> devices.firstOrNull { it.hostKey?.equals(hk, ignoreCase = true) == true } }
+    val hasUnlockCred = remember(vaultRev, savedDevice?.code, savedDevice?.hostKey, sessionHostKey, session.code) {
+        session.hasSavedUnlock()
+    }
     var unlockDialog by remember { mutableStateOf(false) }
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
@@ -784,9 +788,10 @@ private fun PhoneSessionControls(
     }
 
     if (unlockDialog) {
+        val unlockCode = session.effectiveUnlockCode()
         WindowsUnlockDialog(
-            code = session.code,
-            deviceTitle = name.ifBlank { Code.format(session.code) },
+            code = unlockCode,
+            deviceTitle = name.ifBlank { Code.format(unlockCode) },
             hostKey = session.currentHostKey(),
             initialAutoUnlock = savedDevice?.autoUnlock == true,
             initialAutoSubmit = savedDevice?.unlockAutoSubmit ?: true,

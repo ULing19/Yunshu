@@ -610,6 +610,7 @@ class RemoteSession(
             }
         }
         _phase.value = Phase.Live
+        if (hostLocked.value) maybeAutoUnlock()
         if (firstFrameDecoded) scheduleAudio()
         checkSettleReady()
     }
@@ -1049,16 +1050,17 @@ class RemoteSession(
                     "missingPermissions" -> if (!n.screen && !n.input) m.remove("permissions") else m["permissions"] = n
                     // 对方 Mac 走 Wi-Fi、AWDL 开着：插上网线、暂停了 AWDL 时撤下
                     "awdl" -> if (n.active) m["awdl"] = n else m.remove("awdl")
-                    // 锁屏自动解锁防爆破冷却：retryAfterSecs == 0 时撤下，> 0 时同时结束解锁忙碌态
+                    // 锁屏自动解锁结果/防爆破冷却：retryAfterSecs > 0 显示冷却并结束忙碌态；
+                    // retryAfterSecs == 0 撤下冷却，且同样立即结束 unlockBusy（被控端主动回执解锁结束或失败）
                     "unlockCooldown" -> {
                         if (n.retryAfterSecs > 0L) {
                             m["unlockCooldown"] = n
-                            unlockBusy.value = false
-                            unlockBusyJob?.cancel()
-                            unlockBusyJob = null
                         } else {
                             m.remove("unlockCooldown")
                         }
+                        unlockBusy.value = false
+                        unlockBusyJob?.cancel()
+                        unlockBusyJob = null
                     }
                     else -> m[n.kind] = n
                 }
@@ -1186,8 +1188,36 @@ class RemoteSession(
     /** 当前已确认的对方公钥（优先本会话握手确认的公钥，其次已保存设备的公钥）。 */
     fun currentHostKey(): String? = hostKey ?: app.devices.get(code)?.hostKey
 
+    /** 按 code 或已校验的 hostKey 查找对应的已保存设备（兼容局域网 / Tailscale 直连与 6 位码去重后的跨通道解锁）。 */
+    private fun resolveDevice() =
+        app.devices.get(code)
+            ?: currentHostKey()?.lowercase()?.let { hk ->
+                app.devices.flow.value.firstOrNull { it.hostKey?.equals(hk, ignoreCase = true) == true }
+            }
+
+    /** 读写锁屏凭据保险箱时使用的主设备 code（优先匹配已存有凭据的 code，否则使用归并后的设备 code）。 */
+    fun effectiveUnlockCode(): String {
+        val hk = currentHostKey()
+        val devCode = resolveDevice()?.code
+        if (hk != null) {
+            if (app.unlockVault.hasCredential(code, hk)) return code
+            if (devCode != null && devCode != code && app.unlockVault.hasCredential(devCode, hk)) return devCode
+        }
+        return devCode ?: code
+    }
+
+    private fun loadSavedUnlockSecret(): String? {
+        val hk = currentHostKey() ?: return null
+        app.unlockVault.load(code, hk)?.let { return it }
+        val devCode = resolveDevice()?.code
+        if (devCode != null && devCode != code) {
+            app.unlockVault.load(devCode, hk)?.let { return it }
+        }
+        return null
+    }
+
     /** 是否已为当前 Windows 主机保存了与当前公钥绑定的锁屏凭据。 */
-    fun hasSavedUnlock(): Boolean = app.unlockVault.hasCredential(code, currentHostKey())
+    fun hasSavedUnlock(): Boolean = loadSavedUnlockSecret() != null
 
     /**
      * 检测到 Windows 锁屏时，若用户为该设备打开了「连接时自动解锁」开关且本地保险箱存有匹配凭据，
@@ -1195,10 +1225,9 @@ class RemoteSession(
      */
     private fun maybeAutoUnlock() {
         if (viewOnly || closed || sid < 0 || autoUnlockTriedThisLock) return
-        val dev = app.devices.get(code) ?: return
+        val dev = resolveDevice() ?: return
         if (!dev.autoUnlock) return
-        val hk = currentHostKey() ?: return
-        val secret = app.unlockVault.load(code, hk) ?: return
+        val secret = loadSavedUnlockSecret() ?: return
         autoUnlockTriedThisLock = true
         sendUnlock(secret, dev.unlockAutoSubmit, dev.unlockMethod.wire)
     }
@@ -1206,9 +1235,8 @@ class RemoteSession(
     /** 用户手动点击「一键解锁电脑」：无论自动解锁开关是否开启都立即执行一次解锁。 */
     fun unlockNow(): Boolean {
         if (viewOnly || closed || sid < 0 || unlockBusy.value) return false
-        val hk = currentHostKey() ?: return false
-        val secret = app.unlockVault.load(code, hk) ?: return false
-        val dev = app.devices.get(code)
+        val secret = loadSavedUnlockSecret() ?: return false
+        val dev = resolveDevice()
         val submit = dev?.unlockAutoSubmit ?: true
         val method = dev?.unlockMethod?.wire ?: "auto"
         sendUnlock(secret, submit, method)
@@ -1732,8 +1760,8 @@ class RemoteSession(
 
         /** 放大的手势停下来这么久才按新的大小要分辨率 */
         private const val ZOOM_SETTLE_MS = 400L
-        /** 单次锁屏解锁注入的最长等待复位时间 */
-        private const val UNLOCK_BUSY_TIMEOUT_MS = 3_500L
+        /** 单次锁屏解锁注入的兜底复位时间（高延迟 RTT + 唤醒 + Windows 校验最长窗口，正常由被控端即时回执提前结束） */
+        private const val UNLOCK_BUSY_TIMEOUT_MS = 12_000L
 
         /** 首帧解码后的有界稳态预热窗口（确保直连、编码器/分辨率切换、BBR 与音频同步稳定后再揭幕） */
         private const val MAX_SETTLE_AFTER_FIRST_FRAME_MS = 2_200L

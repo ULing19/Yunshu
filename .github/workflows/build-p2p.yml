@@ -296,7 +296,11 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Liquid 液态滑块 (Windows & Android)**: Upgrades the single-row 7-tier quality selector on both Windows and Android to a physics-driven Liquid Glass slider where the spectrum fill track, refractive glass droplet thumb, and live interpolated FPS/Mbps readout are driven in lockstep by a single spring. Features zero-latency drag tracking, velocity-coupled liquid stretch/squish deformation, damped spring snap/glide on click or release, haptic tick feedback on Android, and crisp Light/Dark legibility.
+          - **Fast & Reliable Windows Unlock Under High Latency**:
+            - Adds an O(1) `GetFocusedElement()` fast-path in `host::unlock` to skip full UIA tree sweeps and curtain waits when the PIN/password box is already focused, scopes fallback UIA inspection to the foreground `LogonUI` window in a single pass with a hard 6s time budget, and synchronously wakes the display before dismissing the lock curtain.
+            - Automatically dismisses Windows LogonUI error/retry dialogs (`确定` / `OK` / `Try again`), releases stuck modifier keys before typing, checks whether Windows Hello PIN is already authenticating ("Welcome") before pressing `Enter`, and extends verification polling up to 4.5s (still returning in ~100ms on fast unlocks) to eliminate false timeouts and premature 10-minute cooldown lockouts.
+            - Hardens `Winlogon <-> Default` transitions: `DxgiCapturer` detects idle desktop switches when drivers don't emit `DXGI_ERROR_ACCESS_LOST`, `WinInjector` refreshes input desktop every 40ms for interactive key/click events, and `host::session` pushes `LockState` + forces an immediate IDR keyframe upon unlock.
+            - Fixes Android `RemoteSession` unlock busy timeout (3.5s -> 12s with immediate host completion/failure clear) and resolves saved unlock credentials across merged LAN/Tailscale direct & 6-digit relay routes via verified `hostKey`.
 
           ### Downloads
           | Platform | File |

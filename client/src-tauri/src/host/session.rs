@@ -77,7 +77,7 @@ const WAKE_WAIT: Duration = Duration::from_secs(3);
 const AWDL_CHECK: Duration = Duration::from_secs(5);
 /// Windows：轮询会话是否处于锁屏状态（`WTS_SESSIONSTATE_LOCK`）的间隔
 #[cfg(windows)]
-const LOCK_CHECK: Duration = Duration::from_secs(1);
+const LOCK_CHECK: Duration = Duration::from_millis(500);
 /// 首帧前等待防窥虚拟显示器隔离并稳定目标分辨率的最长时限
 const PRIVACY_STABILIZE_WAIT: Duration = Duration::from_secs(6);
 
@@ -491,11 +491,15 @@ impl Desktop {
         self.out.send(&HostMsg::LockState { locked })?;
         self.lock_sent = Some(locked);
         if unlocked_now {
-            // 人工或自动解锁成功后立即重置防爆破失败计数，并通知控制端撤下冷却提示
+            // 人工或自动解锁成功后立即重置防爆破失败计数、通知控制端撤下冷却提示，
+            // 并立即强制补发一帧关键帧，避免高延迟/丢包下桌面从 Winlogon 切回 Default 后画面短暂定格在锁屏界面。
             super::unlock::reset_failures();
             let _ = self
                 .out
                 .send(&notice(Notice::UnlockCooldown { retry_after_secs: 0 }));
+            for p in self.pipelines.iter().flatten() {
+                p.request_keyframe(None);
+            }
         }
         Ok(())
     }
@@ -1234,6 +1238,8 @@ impl Platform for Desktop {
                             info!(session_id, ?outcome, ?method, "windows unlock finished");
                             match outcome {
                                 super::unlock::UnlockOutcome::Unlocked => {
+                                    // 立即推送解锁态与清零冷却，不等下一次 LOCK_CHECK 轮询
+                                    let _ = out.send(&HostMsg::LockState { locked: false });
                                     let _ = out.send(&notice(Notice::UnlockCooldown {
                                         retry_after_secs: 0,
                                     }));
@@ -1243,7 +1249,12 @@ impl Platform for Desktop {
                                         retry_after_secs,
                                     }));
                                 }
-                                super::unlock::UnlockOutcome::Failed => {}
+                                super::unlock::UnlockOutcome::Failed => {
+                                    // 失败或中止时也立即发送 retry_after_secs=0 通知控制端结束 unlockBusy，避免界面干等超时
+                                    let _ = out.send(&notice(Notice::UnlockCooldown {
+                                        retry_after_secs: 0,
+                                    }));
+                                }
                             }
                         });
                 }
