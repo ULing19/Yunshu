@@ -296,11 +296,19 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Fast & Reliable Windows Unlock Under High Latency**:
-            - Adds an O(1) `GetFocusedElement()` fast-path in `host::unlock` to skip full UIA tree sweeps and curtain waits when the PIN/password box is already focused, scopes fallback UIA inspection to the foreground `LogonUI` window in a single pass with a hard 6s time budget, and synchronously wakes the display before dismissing the lock curtain.
-            - Automatically dismisses Windows LogonUI error/retry dialogs (`确定` / `OK` / `Try again`), releases stuck modifier keys before typing, checks whether Windows Hello PIN is already authenticating ("Welcome") before pressing `Enter`, and extends verification polling up to 4.5s (still returning in ~100ms on fast unlocks) to eliminate false timeouts and premature 10-minute cooldown lockouts.
-            - Hardens `Winlogon <-> Default` transitions: `DxgiCapturer` detects idle desktop switches when drivers don't emit `DXGI_ERROR_ACCESS_LOST`, `WinInjector` refreshes input desktop every 40ms for interactive key/click events, and `host::session` pushes `LockState` + forces an immediate IDR keyframe upon unlock.
-            - Fixes Android `RemoteSession` unlock busy timeout (3.5s -> 12s with immediate host completion/failure clear) and resolves saved unlock credentials across merged LAN/Tailscale direct & 6-digit relay routes via verified `hostKey`.
+          - **Remote Windows Power Control (4 Entry Points)**:
+            - Lock, Sleep, Restart, and Shut Down remote Windows PCs from **Android floating menu**, **Android device list three-dots menu**, **Windows in-session toolbar**, and **Windows device list three-dots menu**, with explicit confirmation dialogs for Sleep / Restart / Shutdown.
+            - Device-list power commands automatically reuse an active session or open a lightweight `transferOnly` E2EE control channel (no video/audio or screen wake).
+          - **View-Only Mode (`仅观看模式`)**:
+            - Enter view-only (read-only) mode directly from the device list or toggle it live inside an active session on both **Windows** and **Android**, blocking all remote mouse/keyboard/touch/file inputs with a clear status badge.
+          - **Remote File Explorer & Direct Common-Format Preview**:
+            - Browse remote drives, quick shortcuts (Desktop / Downloads / Documents / Home), and jump to arbitrary paths from the device list, Transfer tab, or inside an active session — supporting upload, download, create folder, rename, and delete.
+            - Built-in direct inline preview for common formats (images, text/code/logs/Markdown/JSON, PDF with native page rendering, audio & video).
+          - **Remote Interactive Terminal**:
+            - Open a real interactive remote terminal (Windows native ConPTY PowerShell/CMD with automatic fallback, or Unix shell) directly from the device list or from any folder in the Remote File Explorer without starting a video stream.
+          - **Faster P2P Hole-Punching & Stronger Proxy / TUN Bypass**:
+            - Upgraded physical NIC binding to dual-stack (`[::]:0` + both `IP_UNICAST_IF` & `IPV6_UNICAST_IF` on Windows / `IP_BOUND_IF` & `IPV6_BOUND_IF` on macOS), preserving full IPv4 + Global IPv6 P2P and UPnP/NAT-PMP even while bypassing Clash / Mihomo / sing-box TUN rules, and fixing Android Tailscale mesh + physical LAN/IPv6 route discovery behind VPNs.
+            - Zero-DNS immediate STUN fan-out with in-flight prefetch coalescing, host-side STUN prefetch on incoming session, parallel physical-NIC DNS, tighter early Disco burst & `FAST_PROBE_EVERY` (25ms), smarter `LAN_PREFER_GRACE` (only when local LAN exists), and unified TUN/Fake-IP filtering (`198.18.0.0/15`, `28.0.0.0/8`, etc.).
 
           ### Downloads
           | Platform | File |

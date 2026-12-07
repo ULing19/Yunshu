@@ -8,6 +8,7 @@ mod cursor;
 pub(crate) mod desktop;
 pub mod encoder;
 pub(crate) mod ending;
+pub(crate) mod fs;
 pub mod gate;
 pub(crate) mod input;
 #[cfg(windows)]
@@ -21,6 +22,7 @@ mod power;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 mod session;
+pub(crate) mod term;
 #[cfg(windows)]
 pub(crate) mod unlock;
 pub mod virtual_display;

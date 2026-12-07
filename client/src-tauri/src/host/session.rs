@@ -43,6 +43,7 @@ use tracing::{info, warn};
 
 use super::audio::{self, AudioSubscription};
 use super::capture;
+use super::{fs, term};
 use super::cursor::SharedCursor;
 use super::ending;
 use super::gate::DesktopGate;
@@ -254,6 +255,8 @@ struct Desktop {
     pipelines: Vec<Option<Pipeline>>,
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: InjectorThread,
+    /// 远端交互式终端管理器（会话结束或 Drop 时自动终止子进程）
+    terms: term::TermManager,
     sound: Option<AudioSubscription>,
     /// 该控制端是否要求被控端本机静音（仅在控制端播放声音）
     mute_host_audio: bool,
@@ -422,6 +425,7 @@ impl Desktop {
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector,
+            terms: term::TermManager::default(),
             sound: None,
             mute_host_audio: false,
             sync_clip_text: true,
@@ -1103,6 +1107,20 @@ impl Platform for Desktop {
                     #[cfg(not(windows))]
                     crate::scandrop::open_from_remote();
                 }
+                Request::Power(action) => {
+                    info!(session_id = self.session_id, ?action, "executing remote power action (lightweight session)");
+                    power::execute_action(action);
+                }
+                Request::Fs { req_id, req } => {
+                    let out = self.out.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let resp = fs::handle_fs(req);
+                        let _ = out.send(&HostMsg::Fs { req_id, resp });
+                    });
+                }
+                Request::Term(ctrl) => {
+                    self.terms.handle(ctrl, &self.out);
+                }
                 _ => {}
             }
             return Ok(());
@@ -1272,6 +1290,21 @@ impl Platform for Desktop {
                 }
                 #[cfg(not(windows))]
                 crate::scandrop::open_from_remote();
+            }
+            Request::Power(action) => {
+                self.presence.confirmed(self.session_id);
+                info!(session_id = self.session_id, ?action, "executing remote power action");
+                power::execute_action(action);
+            }
+            Request::Fs { req_id, req } => {
+                let out = self.out.clone();
+                tokio::task::spawn_blocking(move || {
+                    let resp = fs::handle_fs(req);
+                    let _ = out.send(&HostMsg::Fs { req_id, resp });
+                });
+            }
+            Request::Term(ctrl) => {
+                self.terms.handle(ctrl, &self.out);
             }
         }
         Ok(())

@@ -80,8 +80,8 @@ class RemoteSession(
     private val app: AirhandApp,
     val code: String,
     resume: String?,
-    /** 只看画面（电视）：不发送任何输入 */
-    val viewOnly: Boolean,
+    /** 只看画面（电视 / 仅观看模式）：不发送任何输入 */
+    initialViewOnly: Boolean,
     /** 之前记下的对方公钥（我的设备）：只认它，对不上是 hostKeyChanged。null：第一次连 */
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
@@ -118,6 +118,17 @@ class RemoteSession(
 
     private val _phase = MutableStateFlow<Phase>(Phase.Connecting)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
+
+    private val _viewOnly = MutableStateFlow(initialViewOnly)
+    val viewOnlyState: StateFlow<Boolean> = _viewOnly.asStateFlow()
+    val viewOnly: Boolean get() = _viewOnly.value
+
+    fun setViewOnly(on: Boolean) {
+        if (monitorMode) return
+        if (_viewOnly.value == on) return
+        _viewOnly.value = on
+        if (on) sender.release()
+    }
 
     private val _connectStage = MutableStateFlow(ConnectStage.CONNECTING)
     val connectStage: StateFlow<ConnectStage> = _connectStage.asStateFlow()
@@ -243,6 +254,12 @@ class RemoteSession(
 
     /** 被控端点击了可编辑输入框 / 离开了输入框（供手机/平板端自动弹出或收起软键盘） */
     val textInputFocus: SharedFlow<Boolean> = _textInputFocus.asSharedFlow()
+
+    private val _fsEvents = MutableSharedFlow<Pair<Int, JSONObject>>(extraBufferCapacity = 64)
+    val fsEvents: SharedFlow<Pair<Int, JSONObject>> = _fsEvents.asSharedFlow()
+
+    private val _termEvents = MutableSharedFlow<JSONObject>(extraBufferCapacity = 128)
+    val termEvents: SharedFlow<JSONObject> = _termEvents.asSharedFlow()
 
     /** 对方的平台：连上之后以对方报告的为准，之前按系统名称猜 */
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
@@ -1138,6 +1155,19 @@ class RemoteSession(
             "textInputFocus" -> {
                 _textInputFocus.tryEmit(e.optBoolean("active"))
             }
+            "fs" -> {
+                val reqId = e.optInt("reqId", -1)
+                val resp = e.optJSONObject("resp")
+                if (reqId >= 0 && resp != null) {
+                    _fsEvents.tryEmit(reqId to resp)
+                }
+            }
+            "term" -> {
+                val ev = e.optJSONObject("event")
+                if (ev != null) {
+                    _termEvents.tryEmit(ev)
+                }
+            }
             "directDiag" -> {
                 val diag = DirectDiag(
                     round = e.optInt("round"),
@@ -1253,6 +1283,30 @@ class RemoteSession(
             delay(UNLOCK_BUSY_TIMEOUT_MS)
             unlockBusy.value = false
         }
+    }
+
+    /** 向远端 Windows 主机发送电源控制指令（lock / sleep / restart / shutdown）。 */
+    fun sendPower(action: String): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        return !Native.ctlCall(h, Commands.power(s, action).toString()).contains("\"err\"")
+    }
+
+    /** 发送远端文件系统请求（走大块通道）。 */
+    fun sendFs(reqId: Int, req: JSONObject): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        return !Native.ctlCall(h, Commands.fs(s, reqId, req).toString()).contains("\"err\"")
+    }
+
+    /** 发送远端终端控制命令（open / input / resize / close）。 */
+    fun sendTerm(ctrl: JSONObject): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        return !Native.ctlCall(h, Commands.term(s, ctrl).toString()).contains("\"err\"")
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
