@@ -98,7 +98,7 @@ impl TermManager {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
-            .or_else(dirs::home_dir)
+            .or_else(super::fs::active_user_home_dir)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let cwd_str = work_dir.to_string_lossy().to_string();
         let cols = cols.clamp(20, 400);

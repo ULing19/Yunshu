@@ -36,9 +36,117 @@ fn mtime_ms(meta: &fs::Metadata) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+/// 返回当前活跃交互用户的家目录：
+/// 当 Windows 被控端以 `LocalSystem` 系统服务运行时，`dirs::home_dir()` 会落在
+/// `C:\WINDOWS\system32\config\systemprofile`；此时通过活动控制台会话令牌查询真实登录用户的
+/// Profile 目录（失败时回退扫描 `C:\Users` 下最近的真实用户目录），让远端终端和资源管理器默认进入用户目录。
+pub(crate) fn active_user_home_dir() -> Option<PathBuf> {
+    let dir = dirs::home_dir();
+    #[cfg(windows)]
+    {
+        let is_system_profile = dir
+            .as_ref()
+            .map(|p| {
+                let low = p.to_string_lossy().to_lowercase();
+                low.contains("\\systemprofile") || low.contains("\\localservice") || low.contains("\\networkservice")
+            })
+            .unwrap_or(true);
+        if is_system_profile {
+            if let Some(real) = windows_active_console_profile() {
+                return Some(real);
+            }
+            if let Some(real) = windows_fallback_users_dir() {
+                return Some(real);
+            }
+        }
+    }
+    dir
+}
+
+#[cfg(windows)]
+fn windows_active_console_profile() -> Option<PathBuf> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::core::{PCSTR, PCWSTR};
+
+    type GetActiveSessionFn = unsafe extern "system" fn() -> u32;
+    type QueryUserTokenFn = unsafe extern "system" fn(u32, *mut HANDLE) -> i32;
+    type GetProfileDirFn = unsafe extern "system" fn(HANDLE, *mut u16, *mut u32) -> i32;
+
+    unsafe {
+        let k32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+        let h_k32 = GetModuleHandleW(PCWSTR(k32.as_ptr())).ok()?;
+        let get_sid: GetActiveSessionFn =
+            std::mem::transmute(GetProcAddress(h_k32, PCSTR(b"WTSGetActiveConsoleSessionId\0".as_ptr()))?);
+        let sid = get_sid();
+        if sid == 0xFFFF_FFFF {
+            return None;
+        }
+
+        let wts: Vec<u16> = "wtsapi32.dll\0".encode_utf16().collect();
+        let h_wts = LoadLibraryW(PCWSTR(wts.as_ptr())).ok()?;
+        let query_token: QueryUserTokenFn =
+            std::mem::transmute(GetProcAddress(h_wts, PCSTR(b"WTSQueryUserToken\0".as_ptr()))?);
+
+        let userenv: Vec<u16> = "userenv.dll\0".encode_utf16().collect();
+        let h_userenv = LoadLibraryW(PCWSTR(userenv.as_ptr())).ok()?;
+        let get_profile: GetProfileDirFn =
+            std::mem::transmute(GetProcAddress(h_userenv, PCSTR(b"GetUserProfileDirectoryW\0".as_ptr()))?);
+
+        let mut token = HANDLE::default();
+        if query_token(sid, &mut token) == 0 || token.is_invalid() {
+            return None;
+        }
+        let mut buf = vec![0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = get_profile(token, buf.as_mut_ptr(), &mut len) != 0;
+        let _ = CloseHandle(token);
+        if !ok || len <= 1 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or((len as usize).saturating_sub(1));
+        let path = PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+        path.is_dir().then_some(path)
+    }
+}
+
+#[cfg(windows)]
+fn windows_fallback_users_dir() -> Option<PathBuf> {
+    let users = Path::new("C:\\Users");
+    let entries = fs::read_dir(users).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if matches!(
+            name.as_str(),
+            "public" | "default" | "default user" | "all users" | "defaultapppool"
+        ) {
+            continue;
+        }
+        // 优先选择带 Desktop 子目录的真实登录用户目录
+        if !p.join("Desktop").is_dir() && !p.join("Downloads").is_dir() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+            best = Some((mtime, p));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 fn list_roots() -> FsResp {
     let mut roots: Vec<FsRoot> = Vec::new();
-    let home = dirs::home_dir()
+    let active_home = active_user_home_dir();
+    let home = active_home
+        .as_ref()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
 
@@ -54,10 +162,18 @@ fn list_roots() -> FsResp {
         }
     };
 
-    push_shortcut("Desktop", dirs::desktop_dir());
-    push_shortcut("Downloads", dirs::download_dir());
-    push_shortcut("Documents", dirs::document_dir());
-    push_shortcut("Home", dirs::home_dir());
+    let from_active = |sub: &str, fallback: Option<PathBuf>| {
+        active_home
+            .as_ref()
+            .map(|h| h.join(sub))
+            .filter(|p| p.is_dir())
+            .or(fallback)
+    };
+
+    push_shortcut("Desktop", from_active("Desktop", dirs::desktop_dir()));
+    push_shortcut("Downloads", from_active("Downloads", dirs::download_dir()));
+    push_shortcut("Documents", from_active("Documents", dirs::document_dir()));
+    push_shortcut("Home", active_home);
 
     #[cfg(windows)]
     {

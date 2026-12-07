@@ -298,10 +298,10 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Remote Terminal UI Overhaul & Mobile Input Fix (`v0.8.12`)**:
-            - Fixes Android 15 edge-to-edge system bar & IME overlap in `RemoteTerminalDialog` and `RemoteExplorerDialog` (`decorFitsSystemWindows = false`, `SOFT_INPUT_ADJUST_RESIZE`, `statusBarsPadding`, `navigationBarsPadding`, `imePadding`), eliminates initial event subscription races (`CoroutineStart.UNDISPATCHED`), and replaces the disabled low-contrast text field with an always-tappable, high-contrast dark terminal input capsule.
-            - Upgrades both Android and Windows remote terminals to a modern dark palette (`#0D1117` / `#161B22`) with real ANSI color rendering & text selection/copy on Android, connection status dot, font size scaling, scroll-to-bottom pill, copy-output button, and an expanded mobile quick-key & symbol strip (`Tab`, `历史↑`, `Ctrl+C`, arrows, `Esc`, `/`, `\`, `-`, `|`, `~`, `"`, `*`, `Ctrl+D`, `Ctrl+L`).
-            - Adds real-time **Smart Code & Command Autocompletion** on both Android and Desktop: shell-aware common dev/ops commands & subcommands (`git`, `docker`, `npm`, `pnpm`, `python`, `pip`, `cargo`, `go`, `gh`, `netstat`, `taskkill`, etc.) with smart cursor placement, session command history prioritization, and live **remote real directory/file completion** via the same session's `fs.list` channel.
+          - **Remote Terminal & Explorer Polish (`v0.8.13`)**:
+            - Moves Android `RemoteTerminalDialog` and `RemoteExplorerDialog` onto a native Activity root overlay (`FullScreenToolOverlayHost`), eliminating the Xiaomi HyperOS / MIUI / Android 15 floating-Dialog offset bug where the bottom input bar was pushed behind the gesture navigation bar and soft keyboard.
+            - Redesigns the mobile terminal header into a clean, compact 2-row layout (seamless dark status bar, single-line title & actions, dedicated Shell + CWD breadcrumb strip) so the `PowerShell` badge never wraps vertically, and switches the autocomplete strip to a crisp single-line `LazyRow`.
+            - Fixes Windows Service (`LocalSystem`) default working directory & Explorer shortcuts (`host::fs::active_user_home_dir`) via active console session token (`WTSQueryUserToken` + `GetUserProfileDirectoryW` with `C:\Users` fallback), so remote terminals and Desktop/Downloads/Documents shortcuts open in the real logged-in user's home directory instead of `C:\WINDOWS\system32\config\systemprofile`.
 
           EOF
           cat >> notes.md <<EOF
