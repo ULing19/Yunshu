@@ -93,9 +93,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -163,7 +165,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
  */
 class FullScreenToolOverlayController {
     var owner by mutableStateOf<Any?>(null)
-    var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+    var content by mutableStateOf<(@Composable () -> Unit)?>(null, neverEqualPolicy())
+    var revision by mutableIntStateOf(0)
 }
 
 val LocalFullScreenToolOverlay = staticCompositionLocalOf<FullScreenToolOverlayController?> { null }
@@ -174,7 +177,19 @@ fun FullScreenToolOverlayHost(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalFullScreenToolOverlay provides controller) {
         Box(Modifier.fillMaxSize()) {
             content()
-            controller.content?.invoke()
+            FullScreenToolOverlaySlot(controller)
+        }
+    }
+}
+
+@Composable
+private fun FullScreenToolOverlaySlot(controller: FullScreenToolOverlayController) {
+    val overlay = controller.content ?: return
+    // 在独立 RecomposeScope 内订阅 revision，避免主内容循环重组，同时绕过 Compose 复用同一 ComposableLambdaImpl 引用导致的更新丢失
+    val rev = controller.revision
+    key(controller.owner) {
+        Box(Modifier.fillMaxSize()) {
+            if (rev >= 0) overlay()
         }
     }
 }
@@ -189,8 +204,16 @@ private fun FullScreenModalContainer(
     if (host != null) {
         val token = remember { Any() }
         val dismissState = rememberUpdatedState(onDismiss)
-        val contentState = rememberUpdatedState(content)
+        // 必须使用 neverEqualPolicy：Compose 编译器会复用同一个 ComposableLambdaImpl 实例并原地改写 _block，
+        // 若用默认 rememberUpdatedState（结构相等）会导致 state 认为值未变而吞掉覆盖层重组！
+        val contentHolder = remember { mutableStateOf(content, neverEqualPolicy()) }
+        contentHolder.value = content
         val ctx = LocalContext.current
+        SideEffect {
+            if (host.owner === token) {
+                host.revision++
+            }
+        }
         DisposableEffect(host, darkBars) {
             val window = ctx.findActivity()?.window
             val insetsCtrl = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -211,13 +234,15 @@ private fun FullScreenModalContainer(
                             indication = null,
                         ) {},
                 ) {
-                    contentState.value()
+                    contentHolder.value()
                 }
             }
+            host.revision++
             onDispose {
                 if (host.owner === token) {
                     host.owner = null
                     host.content = null
+                    host.revision++
                     if (insetsCtrl != null && prevLightStatus != null && prevLightNav != null) {
                         insetsCtrl.isAppearanceLightStatusBars = prevLightStatus
                         insetsCtrl.isAppearanceLightNavigationBars = prevLightNav
@@ -1123,7 +1148,6 @@ fun RemoteTerminalDialog(
     val showJumpBottom by remember {
         derivedStateOf { scrollState.maxValue > 80 && scrollState.value < scrollState.maxValue - 80 }
     }
-    val annotatedOutput = remember(vt, vtRev) { vt.renderAnnotated() }
     val inAltScreen = remember(vt, vtRev) { vt.inAltScreen }
 
     val pathQuery = remember(inputVal.text, cwd, isWin) {
@@ -1267,9 +1291,20 @@ fun RemoteTerminalDialog(
         }
         val h = res.getOrThrow()
         handle = h
-        // 同步注册订阅，彻底杜绝打开事件竞态丢失；并监听底层会话断开避免黄点永久卡死
+        // 同步注册订阅，彻底杜绝打开事件竞态丢失；监听底层会话断开或休眠重连后自动重建远端终端
         launch(start = CoroutineStart.UNDISPATCHED) {
+            var sawReconnect = false
             h.session.phase.collect { p ->
+                if (p is RemoteSession.Phase.Reconnecting) {
+                    sawReconnect = true
+                    return@collect
+                }
+                if (p == RemoteSession.Phase.Live && sawReconnect) {
+                    sawReconnect = false
+                    termId++
+                    restartTick++
+                    return@collect
+                }
                 val errReason = when (p) {
                     is RemoteSession.Phase.Failed -> Messages.problem(app, p.reason)
                     is RemoteSession.Phase.Ended -> Messages.problem(app, p.reason)
@@ -1426,16 +1461,17 @@ fun RemoteTerminalDialog(
         }
     }
 
-    val statusDotColor = when (status) {
-        "open" -> Color(0xFF22C55E)
-        "connecting" -> Color(0xFFF59E0B)
-        else -> Color(0xFFEF4444)
-    }
-
     FullScreenModalContainer(
         onDismiss = onDismiss,
         darkBars = true,
     ) {
+        val liveDotColor = when (status) {
+            "open" -> Color(0xFF22C55E)
+            "connecting" -> Color(0xFFF59E0B)
+            else -> Color(0xFFEF4444)
+        }
+        val liveOutput = remember(vt, vtRev) { vt.renderAnnotated() }
+        val liveAltScreen = remember(vt, vtRev) { vt.inAltScreen }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = TERM_BG,
@@ -1462,7 +1498,7 @@ fun RemoteTerminalDialog(
                             Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(statusDotColor),
+                                .background(liveDotColor),
                         )
                         Spacer(Modifier.width(7.dp))
                         Text(
@@ -1521,7 +1557,7 @@ fun RemoteTerminalDialog(
 
                         IconButton(
                             onClick = {
-                                val plain = annotatedOutput.text
+                                val plain = liveOutput.text
                                 if (plain.isNotBlank()) {
                                     app.clipboard.write(plain)
                                     Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show()
@@ -1582,7 +1618,7 @@ fun RemoteTerminalDialog(
                                     )
                                 }
                             }
-                            if (inAltScreen) {
+                            if (liveAltScreen) {
                                 Surface(
                                     color = Color(0xFF3B0764),
                                     shape = RoundedCornerShape(5.dp),
@@ -1635,7 +1671,7 @@ fun RemoteTerminalDialog(
                         if (visRows != termRows) termRows = visRows
                     }
 
-                    if (inAltScreen) {
+                    if (liveAltScreen) {
                         Box(
                             Modifier
                                 .fillMaxSize()
@@ -1644,7 +1680,7 @@ fun RemoteTerminalDialog(
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         ) {
                             Text(
-                                text = annotatedOutput,
+                                text = liveOutput,
                                 color = TERM_TEXT,
                                 fontFamily = Mono,
                                 fontSize = fontSizeSp.sp,
@@ -1660,7 +1696,7 @@ fun RemoteTerminalDialog(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             SelectionContainer {
-                                if (status == "connecting" && annotatedOutput.text.isEmpty()) {
+                                if (status == "connecting" && liveOutput.text.isEmpty()) {
                                     Text(
                                         text = stringResource(R.string.terminal_connecting),
                                         color = TERM_MUTED,
@@ -1670,7 +1706,7 @@ fun RemoteTerminalDialog(
                                     )
                                 } else {
                                     Text(
-                                        text = annotatedOutput,
+                                        text = liveOutput,
                                         color = TERM_TEXT,
                                         fontFamily = Mono,
                                         fontSize = fontSizeSp.sp,
@@ -1681,7 +1717,7 @@ fun RemoteTerminalDialog(
                         }
                     }
 
-                    if (!inAltScreen && showJumpBottom) {
+                    if (!liveAltScreen && showJumpBottom) {
                         Surface(
                             onClick = { scope.launch { scrollState.animateScrollTo(scrollState.maxValue) } },
                             shape = RoundedCornerShape(999.dp),

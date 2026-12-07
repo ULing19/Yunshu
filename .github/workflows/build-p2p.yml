@@ -298,10 +298,10 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Fix Terminal Stuck Connecting / Yellow Dot (`v0.8.18`)**:
-            - Replaces cross-token inherited anonymous pipes and `LineWriter` stdio in Windows `--pty-helper` with dual unidirectional Named Pipes using Airhand's proven SDDL (`PIPE_REJECT_REMOTE_CLIENTS`, `bInheritHandles = false`, client PID verification), explicit `SeAssignPrimaryTokenPrivilege` / `SeIncreaseQuotaPrivilege` enablement, uppercase Windows environment-block sorting, and a strict 5-second handshake timeout with immediate process-exit detection and fallback.
-            - Moves `TermManager::open` off the Tokio session event loop onto a generation-tracked background thread so terminal creation can never freeze or block session messages.
-            - Hardens Android `RemoteTerminalDialog` and `VtScreen`: observes underlying session disconnection, validates `sendTerm(open)` results, adds a 12-second open-handshake timeout (never stuck on yellow dot indefinitely), avoids redundant post-open `resize` frames, and preserves active bottom prompt lines into scrollback when the soft keyboard shrinks the viewport.
+          - **Fix Android Full-Screen Overlay Frozen Output & Status Dot (`v0.8.19`)**:
+            - Fixes the root cause of blank Android terminal output and frozen yellow status dot (`FullScreenModalContainer` used `rememberUpdatedState(content)`, whose structural equality dropped recompositions because the Compose compiler reuses the same `ComposableLambdaImpl` instance in place).
+            - Switches `FullScreenToolOverlayHost` / `FullScreenModalContainer` to `neverEqualPolicy()` + isolated sibling `FullScreenToolOverlaySlot` revision subscription, and computes live terminal output (`vt.renderAnnotated()`), `inAltScreen`, and status dot color directly inside the overlay scope.
+            - Automatically re-opens the remote terminal when Android `RemoteSession` recovers from sleep/network `Reconnecting` to `Live` on a new `sid`.
 
           EOF
           cat >> notes.md <<EOF
