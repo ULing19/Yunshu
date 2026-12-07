@@ -60,9 +60,21 @@ class VtScreen(
         val tc = newCols.coerceIn(32, 240)
         val tr = newRows.coerceIn(8, 100)
         if (tc == cols && tr == rows) return
+        // 普通模式下窗口变矮（如手机弹出软键盘）时，把顶部多余行滚入 scrollback，保住底部当前提示符与光标行
+        var rowOffset = 0
+        if (!inAltScreen && tr < rows && curRow >= tr) {
+            rowOffset = curRow - (tr - 1)
+            for (r in 0 until rowOffset) {
+                if (r < grid.size) {
+                    scrollback.addLast(grid[r])
+                    while (scrollback.size > maxScrollback) scrollback.removeFirst()
+                }
+            }
+        }
         val next = Array(tr) { r ->
+            val srcRow = r + rowOffset
             Array(tc) { c ->
-                if (r < grid.size && c < grid[r].size) grid[r][c] else Cell()
+                if (srcRow < grid.size && c < grid[srcRow].size) grid[srcRow][c] else Cell()
             }
         }
         grid = next
@@ -79,7 +91,7 @@ class VtScreen(
         rows = tr
         scrollTop = 0
         scrollBottom = tr - 1
-        curRow = curRow.coerceIn(0, tr - 1)
+        curRow = (curRow - rowOffset).coerceIn(0, tr - 1)
         curCol = curCol.coerceIn(0, tc - 1)
         savedRow = savedRow.coerceIn(0, tr - 1)
         savedCol = savedCol.coerceIn(0, tc - 1)

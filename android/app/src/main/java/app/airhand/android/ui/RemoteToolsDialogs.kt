@@ -1105,6 +1105,7 @@ fun RemoteTerminalDialog(
     var restartTick by remember { mutableIntStateOf(0) }
     var termCols by remember { mutableIntStateOf(64) }
     var termRows by remember { mutableIntStateOf(24) }
+    var lastSentSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val vt = remember(device.code, shellPref, restartTick) { VtScreen(cols = termCols, rows = termRows) }
     val utf8Decoder = remember(device.code, shellPref, restartTick) { Utf8StreamDecoder() }
     var vtRev by remember { mutableIntStateOf(0) }
@@ -1232,14 +1233,17 @@ fun RemoteTerminalDialog(
         vtRev++
         val h = handle ?: return@LaunchedEffect
         if (status != "open") return@LaunchedEffect
+        val targetSize = termCols to termRows
+        if (lastSentSize == targetSize) return@LaunchedEffect
         delay(120L)
+        lastSentSize = targetSize
         withContext(Dispatchers.IO) {
             h.session.sendTerm(
                 JSONObject()
                     .put("op", "resize")
                     .put("termId", termId)
-                    .put("cols", termCols)
-                    .put("rows", termRows),
+                    .put("cols", targetSize.first)
+                    .put("rows", targetSize.second),
             )
         }
     }
@@ -1247,6 +1251,7 @@ fun RemoteTerminalDialog(
     LaunchedEffect(device.code, shellPref, restartTick) {
         handle?.close()
         handle = null
+        lastSentSize = null
         status = "connecting"
         vt.clear()
         utf8Decoder.reset()
@@ -1262,7 +1267,23 @@ fun RemoteTerminalDialog(
         }
         val h = res.getOrThrow()
         handle = h
-        // 同步注册订阅，彻底杜绝打开事件竞态丢失
+        // 同步注册订阅，彻底杜绝打开事件竞态丢失；并监听底层会话断开避免黄点永久卡死
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            h.session.phase.collect { p ->
+                val errReason = when (p) {
+                    is RemoteSession.Phase.Failed -> Messages.problem(app, p.reason)
+                    is RemoteSession.Phase.Ended -> Messages.problem(app, p.reason)
+                    is RemoteSession.Phase.WaitingHost -> app.getString(R.string.device_waiting)
+                    RemoteSession.Phase.Closed -> "session closed"
+                    else -> null
+                }
+                if (errReason != null && status != "error" && status != "exited") {
+                    status = "error"
+                    vt.feed("\r\n\u001B[31m[$errReason]\u001B[0m\r\n")
+                    vtRev++
+                }
+            }
+        }
         launch(start = CoroutineStart.UNDISPATCHED) {
             h.session.fsEvents.collect { (id, resp) -> h.onFsResp(id, resp) }
         }
@@ -1300,7 +1321,7 @@ fun RemoteTerminalDialog(
                 }
             }
         }
-        val resolvedCwd = withContext(Dispatchers.IO) {
+        val resolvedCwdTriple = withContext(Dispatchers.IO) {
             // 拉取远端快捷目录（用于点击路径栏快速切换）；若对方是旧版 Windows 服务主机（默认落在 systemprofile），
             // 自动查询 C:\Users 找到真实登录用户主目录作为终端默认启动目录。
             var detectedHome: String? = null
@@ -1360,18 +1381,37 @@ fun RemoteTerminalDialog(
                 !detectedHome.isNullOrBlank() -> detectedHome
                 else -> null
             }
+            val openCols = termCols
+            val openRows = termRows
             val openCmd = JSONObject()
                 .put("op", "open")
                 .put("termId", tid)
-                .put("cols", termCols)
-                .put("rows", termRows)
+                .put("cols", openCols)
+                .put("rows", openRows)
             if (!targetCwd.isNullOrBlank()) openCmd.put("cwd", targetCwd)
             if (shellPref.isNotBlank()) openCmd.put("shell", shellPref)
-            h.session.sendTerm(openCmd)
-            targetCwd
+            val sent = h.session.sendTerm(openCmd)
+            Triple(targetCwd, sent, openCols to openRows)
         }
+        val (resolvedCwd, openSent, openedSize) = resolvedCwdTriple
         if (!resolvedCwd.isNullOrBlank() && cwd.isBlank()) {
             cwd = resolvedCwd
+        }
+        if (!openSent) {
+            status = "error"
+            vt.feed("\r\n\u001B[31m[error: failed to send terminal open command]\u001B[0m\r\n")
+            vtRev++
+            return@LaunchedEffect
+        }
+        lastSentSize = openedSize
+        // 远端打开握手保护：若 12 秒内仍未收到 opened / output / error，则明确提示超时，不再永久卡黄点
+        launch {
+            delay(12_000L)
+            if (status == "connecting") {
+                status = "error"
+                vt.feed("\r\n\u001B[31m[error: terminal open timed out, tap refresh to retry]\u001B[0m\r\n")
+                vtRev++
+            }
         }
     }
 

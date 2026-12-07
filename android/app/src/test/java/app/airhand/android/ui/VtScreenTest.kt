@@ -36,11 +36,17 @@ class VtScreenTest {
     @Test
     fun resizePreservesContentAndUtf8StreamHandlesSplitChars() {
         val vt = VtScreen(cols = 60, rows = 20)
-        vt.feed("Hello Codex")
-        vt.resize(48, 12)
+        for (i in 1..15) {
+            vt.feed("line-$i\r\n")
+        }
+        vt.feed("PS C:\\Users\\demo> ")
+        // 模拟软键盘弹出使终端行数从 20 缩小到 10：底部提示符和顶部历史都必须完整保留
+        vt.resize(48, 10)
         assertEquals(48, vt.cols)
-        assertEquals(12, vt.rows)
-        assertEquals("Hello Codex", vt.plainText())
+        assertEquals(10, vt.rows)
+        val out = vt.plainText()
+        assertTrue(out.contains("line-1"))
+        assertTrue(out.contains("PS C:\\Users\\demo>"))
 
         val dec = Utf8StreamDecoder()
         val bytes = "─你好─".toByteArray(Charsets.UTF_8)

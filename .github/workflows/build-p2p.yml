@@ -298,9 +298,10 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Fix Blank Terminal Under Windows Service via User-Token `--pty-helper` (`v0.8.17`)**:
-            - Fixes the `v0.8.16` regression where calling `CreatePseudoConsole` under `SYSTEM` followed by `CreateProcessAsUserW` caused a Windows ConPTY token mismatch (`conhost.exe` as `SYSTEM` vs shell as user) resulting in zero terminal output.
-            - Introduces the OpenSSH-Win32 helper architecture (`airhand.exe --pty-helper`): the Windows service spawns `--pty-helper` directly under the active logged-in user's token (`CreateProcessAsUserW`) over framed anonymous pipes, and the helper creates `CreatePseudoConsole` + `PowerShell` / `CMD` / `codex` under the **same real user token** with a verified `READY` handshake and safe fallback.
+          - **Fix Terminal Stuck Connecting / Yellow Dot (`v0.8.18`)**:
+            - Replaces cross-token inherited anonymous pipes and `LineWriter` stdio in Windows `--pty-helper` with dual unidirectional Named Pipes using Airhand's proven SDDL (`PIPE_REJECT_REMOTE_CLIENTS`, `bInheritHandles = false`, client PID verification), explicit `SeAssignPrimaryTokenPrivilege` / `SeIncreaseQuotaPrivilege` enablement, uppercase Windows environment-block sorting, and a strict 5-second handshake timeout with immediate process-exit detection and fallback.
+            - Moves `TermManager::open` off the Tokio session event loop onto a generation-tracked background thread so terminal creation can never freeze or block session messages.
+            - Hardens Android `RemoteTerminalDialog` and `VtScreen`: observes underlying session disconnection, validates `sendTerm(open)` results, adds a 12-second open-handshake timeout (never stuck on yellow dot indefinitely), avoids redundant post-open `resize` frames, and preserves active bottom prompt lines into scrollback when the soft keyboard shrinks the viewport.
 
           EOF
           cat >> notes.md <<EOF

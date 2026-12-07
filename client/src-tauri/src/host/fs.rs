@@ -130,11 +130,17 @@ unsafe fn clone_env_with_term_defaults(raw: *const u16) -> Vec<u16> {
         entries.push("COLORTERM=truecolor".to_string());
     }
 
-    // Windows 要求环境块按键名（不区分大小写）排序
+    // Windows 要求环境块按键名（不区分大小写，按大写码点序）排序
     entries.sort_by(|a, b| {
-        let ka = a.split_once('=').map(|(k, _)| k).unwrap_or(a).to_ascii_lowercase();
-        let kb = b.split_once('=').map(|(k, _)| k).unwrap_or(b).to_ascii_lowercase();
-        ka.cmp(&kb)
+        let key = |s: &str| {
+            let split_at = if s.starts_with('=') {
+                s[1..].find('=').map(|i| i + 1)
+            } else {
+                s.find('=')
+            };
+            split_at.map(|i| &s[..i]).unwrap_or(s).to_ascii_uppercase()
+        };
+        key(a).cmp(&key(b))
     });
 
     let mut out: Vec<u16> = Vec::new();
