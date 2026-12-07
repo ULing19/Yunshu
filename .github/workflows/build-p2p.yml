@@ -296,19 +296,10 @@ jobs:
           cat > notes.md <<EOF
           ## Airhand $v
 
-          - **Remote Windows Power Control (4 Entry Points)**:
-            - Lock, Sleep, Restart, and Shut Down remote Windows PCs from **Android floating menu**, **Android device list three-dots menu**, **Windows in-session toolbar**, and **Windows device list three-dots menu**, with explicit confirmation dialogs for Sleep / Restart / Shutdown.
-            - Device-list power commands automatically reuse an active session or open a lightweight `transferOnly` E2EE control channel (no video/audio or screen wake).
-          - **View-Only Mode (`仅观看模式`)**:
-            - Enter view-only (read-only) mode directly from the device list or toggle it live inside an active session on both **Windows** and **Android**, blocking all remote mouse/keyboard/touch/file inputs with a clear status badge.
-          - **Remote File Explorer & Direct Common-Format Preview**:
-            - Browse remote drives, quick shortcuts (Desktop / Downloads / Documents / Home), and jump to arbitrary paths from the device list, Transfer tab, or inside an active session — supporting upload, download, create folder, rename, and delete.
-            - Built-in direct inline preview for common formats (images, text/code/logs/Markdown/JSON, PDF with native page rendering, audio & video).
-          - **Remote Interactive Terminal**:
-            - Open a real interactive remote terminal (Windows native ConPTY PowerShell/CMD with automatic fallback, or Unix shell) directly from the device list or from any folder in the Remote File Explorer without starting a video stream.
-          - **Faster P2P Hole-Punching & Stronger Proxy / TUN Bypass**:
-            - Upgraded physical NIC binding to dual-stack (`[::]:0` + both `IP_UNICAST_IF` & `IPV6_UNICAST_IF` on Windows / `IP_BOUND_IF` & `IPV6_BOUND_IF` on macOS), preserving full IPv4 + Global IPv6 P2P and UPnP/NAT-PMP even while bypassing Clash / Mihomo / sing-box TUN rules, and fixing Android Tailscale mesh + physical LAN/IPv6 route discovery behind VPNs.
-            - Zero-DNS immediate STUN fan-out with in-flight prefetch coalescing, host-side STUN prefetch on incoming session, parallel physical-NIC DNS, tighter early Disco burst & `FAST_PROBE_EVERY` (25ms), smarter `LAN_PREFER_GRACE` (only when local LAN exists), and unified TUN/Fake-IP filtering (`198.18.0.0/15`, `28.0.0.0/8`, etc.).
+          - **Remote Terminal UI Overhaul & Mobile Input Fix (`v0.8.12`)**:
+            - Fixes Android 15 edge-to-edge system bar & IME overlap in `RemoteTerminalDialog` and `RemoteExplorerDialog` (`decorFitsSystemWindows = false`, `SOFT_INPUT_ADJUST_RESIZE`, `statusBarsPadding`, `navigationBarsPadding`, `imePadding`), eliminates initial event subscription races (`CoroutineStart.UNDISPATCHED`), and replaces the disabled low-contrast text field with an always-tappable, high-contrast dark terminal input capsule.
+            - Upgrades both Android and Windows remote terminals to a modern dark palette (`#0D1117` / `#161B22`) with real ANSI color rendering & text selection/copy on Android, connection status dot, font size scaling, scroll-to-bottom pill, copy-output button, and an expanded mobile quick-key & symbol strip (`Tab`, `历史↑`, `Ctrl+C`, arrows, `Esc`, `/`, `\`, `-`, `|`, `~`, `"`, `*`, `Ctrl+D`, `Ctrl+L`).
+            - Adds real-time **Smart Code & Command Autocompletion** on both Android and Desktop: shell-aware common dev/ops commands & subcommands (`git`, `docker`, `npm`, `pnpm`, `python`, `pip`, `cargo`, `go`, `gh`, `netstat`, `taskkill`, etc.) with smart cursor placement, session command history prioritization, and live **remote real directory/file completion** via the same session's `fs.list` channel.
 
           ### Downloads
           | Platform | File |
