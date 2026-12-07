@@ -264,6 +264,9 @@ fn spawn_piped_shell(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+        if let Some(home) = super::fs::active_user_home_dir() {
+            cmd.env("USERPROFILE", &home).env("HOME", &home);
+        }
     }
 
     let mut child = cmd.spawn().map_err(|e| format!("spawn {program}: {e}"))?;
@@ -562,6 +565,9 @@ mod win_conpty {
         let cwd_w = to_wide(cwd.as_os_str());
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
+        let user_env = crate::host::fs::active_user_env_block();
+        let env_ptr = user_env.as_ref().map(|b| b.as_ptr());
+
         let created = unsafe {
             CreateProcessW(
                 PCWSTR(null()),
@@ -570,12 +576,13 @@ mod win_conpty {
                 None,
                 false,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                None,
+                env_ptr,
                 PCWSTR(cwd_w.as_ptr()),
                 &si.StartupInfo,
                 &mut pi,
             )
         };
+        drop(user_env);
         unsafe {
             DeleteProcThreadAttributeList(attr_list);
         }

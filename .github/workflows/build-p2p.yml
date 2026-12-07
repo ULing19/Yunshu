@@ -298,10 +298,10 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Remote Terminal & Explorer Polish (`v0.8.13`)**:
-            - Moves Android `RemoteTerminalDialog` and `RemoteExplorerDialog` onto a native Activity root overlay (`FullScreenToolOverlayHost`), eliminating the Xiaomi HyperOS / MIUI / Android 15 floating-Dialog offset bug where the bottom input bar was pushed behind the gesture navigation bar and soft keyboard.
-            - Redesigns the mobile terminal header into a clean, compact 2-row layout (seamless dark status bar, single-line title & actions, dedicated Shell + CWD breadcrumb strip) so the `PowerShell` badge never wraps vertically, and switches the autocomplete strip to a crisp single-line `LazyRow`.
-            - Fixes Windows Service (`LocalSystem`) default working directory & Explorer shortcuts (`host::fs::active_user_home_dir`) via active console session token (`WTSQueryUserToken` + `GetUserProfileDirectoryW` with `C:\Users` fallback), so remote terminals and Desktop/Downloads/Documents shortcuts open in the real logged-in user's home directory instead of `C:\WINDOWS\system32\config\systemprofile`.
+          - **Default User Environment & Smart Terminal Directory (`v0.8.14`)**:
+            - Loads the active logged-in Windows user's full environment block (`CreateEnvironmentBlock` via `WTSQueryUserToken`) when spawning ConPTY terminals from the Windows Service (`LocalSystem`), so `$env:USERPROFILE`, `~`, `APPDATA`, user `PATH` (`git`, `node`, `python`, `cargo`, etc.), and the default starting directory match opening a normal local terminal.
+            - Adds client-side smart default home resolution on both Android and Desktop: even when connecting to an older Windows host still defaulting to `systemprofile`, the terminal automatically resolves the real `C:\Users\<user>` home folder before opening.
+            - Makes the Android terminal header directory bar tappable for one-tap switching between Home, Desktop, Downloads, Documents, drives, or any custom path (`cd` / `cd /d`).
 
           EOF
           cat >> notes.md <<EOF

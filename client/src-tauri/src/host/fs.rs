@@ -36,6 +36,14 @@ fn mtime_ms(meta: &fs::Metadata) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+#[cfg(windows)]
+pub(crate) fn is_windows_system_profile(p: &Path) -> bool {
+    let low = p.to_string_lossy().to_lowercase();
+    low.contains("\\systemprofile")
+        || low.contains("\\localservice")
+        || low.contains("\\networkservice")
+}
+
 /// 返回当前活跃交互用户的家目录：
 /// 当 Windows 被控端以 `LocalSystem` 系统服务运行时，`dirs::home_dir()` 会落在
 /// `C:\WINDOWS\system32\config\systemprofile`；此时通过活动控制台会话令牌查询真实登录用户的
@@ -44,13 +52,7 @@ pub(crate) fn active_user_home_dir() -> Option<PathBuf> {
     let dir = dirs::home_dir();
     #[cfg(windows)]
     {
-        let is_system_profile = dir
-            .as_ref()
-            .map(|p| {
-                let low = p.to_string_lossy().to_lowercase();
-                low.contains("\\systemprofile") || low.contains("\\localservice") || low.contains("\\networkservice")
-            })
-            .unwrap_or(true);
+        let is_system_profile = dir.as_deref().map(is_windows_system_profile).unwrap_or(true);
         if is_system_profile {
             if let Some(real) = windows_active_console_profile() {
                 return Some(real);
@@ -61,6 +63,93 @@ pub(crate) fn active_user_home_dir() -> Option<PathBuf> {
         }
     }
     dir
+}
+
+/// 为 Windows 系统服务下的子终端进程构造当前活跃登录用户的完整 Unicode 环境变量块
+///（包含真实的 `USERPROFILE`、`HOMEPATH`、`APPDATA` 与用户 `PATH`），同时保持与 ConPTY 同会话。
+#[cfg(windows)]
+pub(crate) struct UserEnvBlock {
+    ptr: *mut std::ffi::c_void,
+    destroy: unsafe extern "system" fn(*mut std::ffi::c_void) -> i32,
+}
+
+#[cfg(windows)]
+impl UserEnvBlock {
+    pub fn as_ptr(&self) -> *const std::ffi::c_void {
+        self.ptr as *const std::ffi::c_void
+    }
+}
+
+#[cfg(windows)]
+impl Drop for UserEnvBlock {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                let _ = (self.destroy)(self.ptr);
+            }
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn active_user_env_block() -> Option<UserEnvBlock> {
+    // 仅在系统服务（systemprofile）环境下替换环境块；普通用户态直接继承父进程环境即可
+    let is_sys = dirs::home_dir()
+        .as_deref()
+        .map(is_windows_system_profile)
+        .unwrap_or(false);
+    if !is_sys {
+        return None;
+    }
+
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::core::{PCSTR, PCWSTR};
+
+    type GetActiveSessionFn = unsafe extern "system" fn() -> u32;
+    type QueryUserTokenFn = unsafe extern "system" fn(u32, *mut HANDLE) -> i32;
+    type CreateEnvBlockFn = unsafe extern "system" fn(*mut *mut c_void, HANDLE, i32) -> i32;
+    type DestroyEnvBlockFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+    unsafe {
+        let k32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+        let h_k32 = GetModuleHandleW(PCWSTR(k32.as_ptr())).ok()?;
+        let get_sid: GetActiveSessionFn =
+            std::mem::transmute(GetProcAddress(h_k32, PCSTR(b"WTSGetActiveConsoleSessionId\0".as_ptr()))?);
+        let sid = get_sid();
+        if sid == 0xFFFF_FFFF {
+            return None;
+        }
+
+        let wts: Vec<u16> = "wtsapi32.dll\0".encode_utf16().collect();
+        let h_wts = LoadLibraryW(PCWSTR(wts.as_ptr())).ok()?;
+        let query_token: QueryUserTokenFn =
+            std::mem::transmute(GetProcAddress(h_wts, PCSTR(b"WTSQueryUserToken\0".as_ptr()))?);
+
+        let userenv: Vec<u16> = "userenv.dll\0".encode_utf16().collect();
+        let h_userenv = LoadLibraryW(PCWSTR(userenv.as_ptr())).ok()?;
+        let create_env: CreateEnvBlockFn =
+            std::mem::transmute(GetProcAddress(h_userenv, PCSTR(b"CreateEnvironmentBlock\0".as_ptr()))?);
+        let destroy_env: DestroyEnvBlockFn =
+            std::mem::transmute(GetProcAddress(h_userenv, PCSTR(b"DestroyEnvironmentBlock\0".as_ptr()))?);
+
+        let mut token = HANDLE::default();
+        if query_token(sid, &mut token) == 0 || token.is_invalid() {
+            return None;
+        }
+        let mut env_ptr: *mut c_void = std::ptr::null_mut();
+        let ok = create_env(&mut env_ptr, token, 0) != 0;
+        let _ = CloseHandle(token);
+        if !ok || env_ptr.is_null() {
+            return None;
+        }
+        Some(UserEnvBlock {
+            ptr: env_ptr,
+            destroy: destroy_env,
+        })
+    }
 }
 
 #[cfg(windows)]

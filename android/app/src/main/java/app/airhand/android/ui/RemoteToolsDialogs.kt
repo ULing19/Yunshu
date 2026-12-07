@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -1102,6 +1103,9 @@ fun RemoteTerminalDialog(
     var inputFocused by remember { mutableStateOf(false) }
     var fontSizeSp by remember { mutableIntStateOf(13) }
     var restartTick by remember { mutableIntStateOf(0) }
+    var quickRoots by remember { mutableStateOf<List<RemoteFsRoot>>(emptyList()) }
+    var dirPickerOpen by remember { mutableStateOf(false) }
+    var dirPickerInput by remember { mutableStateOf("") }
 
     val history = remember { mutableStateListOf<String>() }
     var historyCursor by remember { mutableIntStateOf(-1) }
@@ -1264,15 +1268,78 @@ fun RemoteTerminalDialog(
                 }
             }
         }
-        withContext(Dispatchers.IO) {
+        val resolvedCwd = withContext(Dispatchers.IO) {
+            // 拉取远端快捷目录（用于点击路径栏快速切换）；若对方是旧版 Windows 服务主机（默认落在 systemprofile），
+            // 自动查询 C:\Users 找到真实登录用户主目录作为终端默认启动目录。
+            var detectedHome: String? = null
+            runCatching {
+                val r = h.fsCall(JSONObject().put("op", "roots"), timeoutMs = 2_500L)
+                if (r.optString("kind") == "roots") {
+                    val home = r.optString("home", "")
+                    val arr = r.optJSONArray("roots")
+                    val parsedRoots = ArrayList<RemoteFsRoot>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            parsedRoots.add(RemoteFsRoot(o.optString("label"), o.optString("path"), o.optString("kind")))
+                        }
+                    }
+                    val lowHome = home.lowercase()
+                    val isSysProfile = home.isBlank() ||
+                        lowHome.contains("\\systemprofile") ||
+                        lowHome.contains("\\localservice") ||
+                        lowHome.contains("\\networkservice")
+                    if (!isSysProfile) {
+                        detectedHome = home
+                    } else if (isWin) {
+                        val listing = h.fsCall(JSONObject().put("op", "list").put("path", "C:\\Users"), timeoutMs = 2_500L)
+                        if (listing.optString("kind") == "listing") {
+                            val entriesArr = listing.optJSONArray("entries")
+                            val skip = setOf("public", "default", "default user", "all users", "defaultapppool")
+                            var bestPath: String? = null
+                            var bestMtime = -1L
+                            if (entriesArr != null) {
+                                for (i in 0 until entriesArr.length()) {
+                                    val e = entriesArr.optJSONObject(i) ?: continue
+                                    if (!e.optBoolean("isDir")) continue
+                                    val name = e.optString("name")
+                                    if (name.lowercase() in skip) continue
+                                    val mt = e.optLong("mtime", 0L)
+                                    if (bestPath == null || mt > bestMtime) {
+                                        bestMtime = mt
+                                        bestPath = e.optString("path")
+                                    }
+                                }
+                            }
+                            if (!bestPath.isNullOrBlank()) {
+                                detectedHome = bestPath
+                                parsedRoots.add(0, RemoteFsRoot("Home", bestPath, "shortcut"))
+                            }
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        quickRoots = parsedRoots
+                    }
+                }
+            }
+
+            val targetCwd = when {
+                !initialCwd.isNullOrBlank() -> initialCwd
+                !detectedHome.isNullOrBlank() -> detectedHome
+                else -> null
+            }
             val openCmd = JSONObject()
                 .put("op", "open")
                 .put("termId", tid)
                 .put("cols", 84)
                 .put("rows", 28)
-            if (!initialCwd.isNullOrBlank()) openCmd.put("cwd", initialCwd)
+            if (!targetCwd.isNullOrBlank()) openCmd.put("cwd", targetCwd)
             if (shellPref.isNotBlank()) openCmd.put("shell", shellPref)
             h.session.sendTerm(openCmd)
+            targetCwd
+        }
+        if (!resolvedCwd.isNullOrBlank() && cwd.isBlank()) {
+            cwd = resolvedCwd
         }
     }
 
@@ -1412,13 +1479,17 @@ fun RemoteTerminalDialog(
                         }
                     }
 
-                    // 第二行：Shell 标识 + 当前工作目录
+                    // 第二行：Shell 标识 + 当前工作目录（点击可快速切换目录）
                     if (shellLabel.isNotBlank() || cwd.isNotBlank()) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .background(Color(0xFF11161D))
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                .clickable {
+                                    dirPickerInput = cwd
+                                    dirPickerOpen = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -1447,6 +1518,12 @@ fun RemoteTerminalDialog(
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = TERM_MUTED,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -1777,6 +1854,65 @@ fun RemoteTerminalDialog(
                 }
             }
         }
+    }
+    if (dirPickerOpen) {
+        fun jumpToDir(targetPath: String) {
+            val clean = targetPath.trim()
+            dirPickerOpen = false
+            if (clean.isEmpty() || status != "open") return
+            val cmd = if (isWin && shellPref == "cmd") {
+                "cd /d \"$clean\""
+            } else {
+                "cd \"$clean\""
+            }
+            sendBytes("$cmd\r")
+            cwd = clean
+            dirCache.clear()
+        }
+        AlertDialog(
+            onDismissRequest = { dirPickerOpen = false },
+            title = { Text("切换工作目录") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (quickRoots.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(quickRoots, key = { "${it.kind}:${it.path}" }) { r ->
+                                val label = when {
+                                    r.kind == "shortcut" && r.label == "Desktop" -> stringResource(R.string.explorer_root_desktop)
+                                    r.kind == "shortcut" && r.label == "Downloads" -> stringResource(R.string.explorer_root_downloads)
+                                    r.kind == "shortcut" && r.label == "Documents" -> stringResource(R.string.explorer_root_documents)
+                                    r.kind == "shortcut" && r.label == "Home" -> stringResource(R.string.explorer_root_home)
+                                    else -> r.label
+                                }
+                                FilterChip(
+                                    selected = cwd.equals(r.path, ignoreCase = true),
+                                    onClick = { jumpToDir(r.path) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = dirPickerInput,
+                        onValueChange = { dirPickerInput = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.explorer_path_hint)) },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { jumpToDir(dirPickerInput) }) {
+                    Text(stringResource(R.string.explorer_go))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dirPickerOpen = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+        )
     }
 }
 

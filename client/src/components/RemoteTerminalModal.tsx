@@ -182,12 +182,42 @@ export function RemoteTerminalModal({
       try {
         await link.connect(target);
         if (!alive) return;
+        let targetCwd = initialCwd || null;
+        if (!targetCwd && isWin) {
+          try {
+            const roots = await link.fsCall({ op: "roots" }, 2_500);
+            if (roots.kind === "roots") {
+              const home = roots.home || "";
+              const low = home.toLowerCase();
+              const isSys =
+                !home ||
+                low.includes("\\systemprofile") ||
+                low.includes("\\localservice") ||
+                low.includes("\\networkservice");
+              if (!isSys) {
+                targetCwd = home;
+              } else {
+                const listing = await link.fsCall({ op: "list", path: "C:\\Users" }, 2_500);
+                if (listing.kind === "listing") {
+                  const skip = new Set(["public", "default", "default user", "all users", "defaultapppool"]);
+                  const candidates = listing.entries
+                    .filter((e) => e.isDir && !skip.has(e.name.toLowerCase()))
+                    .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0));
+                  if (candidates[0]?.path) targetCwd = candidates[0].path;
+                }
+              }
+            }
+          } catch {
+            // 忽略目录探测失败，交给远端默认目录
+          }
+        }
+        if (!alive) return;
         await link.termSend({
           op: "open",
           termId: tid,
           cols: 110,
           rows: 32,
-          cwd: initialCwd || null,
+          cwd: targetCwd,
           shell: shellPref || null,
         });
       } catch (e) {
