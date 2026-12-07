@@ -1098,7 +1098,8 @@ fun RemoteTerminalDialog(
     var shellLabel by remember { mutableStateOf("") }
     var cwd by remember { mutableStateOf(initialCwd.orEmpty()) }
     var status by remember { mutableStateOf("connecting") }
-    var rawOutput by remember { mutableStateOf("") }
+    val vt = remember(device.code, shellPref, restartTick) { VtScreen(cols = 84, rows = 28) }
+    var vtRev by remember { mutableIntStateOf(0) }
     var inputVal by remember { mutableStateOf(TextFieldValue("")) }
     var inputFocused by remember { mutableStateOf(false) }
     var fontSizeSp by remember { mutableIntStateOf(13) }
@@ -1113,10 +1114,12 @@ fun RemoteTerminalDialog(
     var remoteEntries by remember { mutableStateOf<List<RemoteDirEntry>>(emptyList()) }
 
     val scrollState = rememberScrollState()
+    val hScrollState = rememberScrollState()
     val showJumpBottom by remember {
         derivedStateOf { scrollState.maxValue > 80 && scrollState.value < scrollState.maxValue - 80 }
     }
-    val annotatedOutput = remember(rawOutput) { parseAnsiToAnnotatedString(rawOutput) }
+    val annotatedOutput = remember(vt, vtRev) { vt.renderAnnotated() }
+    val inAltScreen = remember(vt, vtRev) { vt.inAltScreen }
 
     val pathQuery = remember(inputVal.text, cwd, isWin) {
         extractRemotePathQuery(inputVal.text, cwd, isWin)
@@ -1212,7 +1215,7 @@ fun RemoteTerminalDialog(
         keyboardController?.show()
     }
 
-    LaunchedEffect(rawOutput) {
+    LaunchedEffect(vtRev) {
         if (!showJumpBottom) {
             scrollState.scrollTo(scrollState.maxValue)
         }
@@ -1222,13 +1225,15 @@ fun RemoteTerminalDialog(
         handle?.close()
         handle = null
         status = "connecting"
-        rawOutput = ""
+        vt.clear()
+        vtRev++
         dirCache.clear()
         val tid = termId
         val res = acquireToolLink(app, device)
         if (res.isFailure) {
             status = "error"
-            rawOutput = res.exceptionOrNull()?.message ?: "connect failed"
+            vt.feed("\u001B[31m${res.exceptionOrNull()?.message ?: "connect failed"}\u001B[0m\r\n")
+            vtRev++
             return@LaunchedEffect
         }
         val h = res.getOrThrow()
@@ -1252,18 +1257,19 @@ fun RemoteTerminalDialog(
                         val b64 = ev.optString("data", "")
                         if (b64.isNotEmpty()) {
                             val raw = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
-                            val (clean, cleared) = normalizeTerminalChunk(raw)
-                            val next = if (cleared) clean else rawOutput + clean
-                            rawOutput = if (next.length > TERM_MAX_CHARS) next.takeLast(TERM_MAX_CHARS) else next
+                            vt.feed(raw)
+                            vtRev++
                         }
                     }
                     "exited" -> {
                         status = "exited"
-                        rawOutput += "\n\u001B[90m[exited]\u001B[0m\n"
+                        vt.feed("\r\n\u001B[90m[exited]\u001B[0m\r\n")
+                        vtRev++
                     }
                     "error" -> {
                         status = "error"
-                        rawOutput += "\n\u001B[31m[error: ${ev.optString("message")}]\u001B[0m\n"
+                        vt.feed("\r\n\u001B[31m[error: ${ev.optString("message")}]\u001B[0m\r\n")
+                        vtRev++
                     }
                 }
             }
@@ -1429,9 +1435,9 @@ fun RemoteTerminalDialog(
                             Spacer(Modifier.width(4.dp))
                         }
 
-                        // 字号缩放
+                        // 字号缩放（含 10px 便于完整查看 codex / claude 等 84 列 TUI 界面）
                         Surface(
-                            onClick = { fontSizeSp = if (fontSizeSp >= 16) 11 else fontSizeSp + 1 },
+                            onClick = { fontSizeSp = if (fontSizeSp >= 16) 10 else fontSizeSp + 1 },
                             shape = RoundedCornerShape(8.dp),
                             color = TERM_CARD,
                             border = BorderStroke(1.dp, TERM_BORDER),
@@ -1461,7 +1467,8 @@ fun RemoteTerminalDialog(
                         }
                         IconButton(
                             onClick = {
-                                rawOutput = ""
+                                vt.clear()
+                                vtRev++
                                 if (status == "open") sendBytes("\u000C")
                             },
                             modifier = Modifier.size(34.dp),
@@ -1538,13 +1545,20 @@ fun RemoteTerminalDialog(
                         .fillMaxWidth()
                         .background(TERM_BG),
                 ) {
-                    SelectionContainer(
-                        modifier = Modifier
+                    val viewportMod = if (inAltScreen) {
+                        Modifier
                             .fillMaxSize()
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        if (status == "connecting" && rawOutput.isEmpty()) {
+                            .horizontalScroll(hScrollState)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    } else {
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    }
+                    SelectionContainer(modifier = viewportMod) {
+                        if (status == "connecting" && annotatedOutput.text.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.terminal_connecting),
                                 color = TERM_MUTED,
@@ -1555,10 +1569,11 @@ fun RemoteTerminalDialog(
                         } else {
                             Text(
                                 text = annotatedOutput,
-                                color = if (status == "error" && annotatedOutput.text.startsWith("connect")) Color(0xFFF87171) else TERM_TEXT,
+                                color = TERM_TEXT,
                                 fontFamily = Mono,
                                 fontSize = fontSizeSp.sp,
                                 lineHeight = (fontSizeSp + 5).sp,
+                                softWrap = !inAltScreen,
                             )
                         }
                     }
@@ -1714,6 +1729,7 @@ fun RemoteTerminalDialog(
                             )
                         }
                         TermQuickKeyChip("Ctrl+C", danger = true) { sendBytes("\u0003") }
+                        TermQuickKeyChip("↵") { sendBytes("\r") }
                         TermQuickKeyChip("↑") { sendBytes("\u001B[A") }
                         TermQuickKeyChip("↓") { sendBytes("\u001B[B") }
                         TermQuickKeyChip("←") { sendBytes("\u001B[D") }
@@ -1733,7 +1749,8 @@ fun RemoteTerminalDialog(
                         }
                         TermQuickKeyChip("Ctrl+D") { sendBytes("\u0004") }
                         TermQuickKeyChip("Ctrl+L") {
-                            rawOutput = ""
+                            vt.clear()
+                            vtRev++
                             sendBytes("\u000C")
                         }
                     }

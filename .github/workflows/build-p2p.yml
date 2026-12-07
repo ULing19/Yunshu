@@ -298,10 +298,10 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Default User Environment & Smart Terminal Directory (`v0.8.14`)**:
-            - Loads the active logged-in Windows user's full environment block (`CreateEnvironmentBlock` via `WTSQueryUserToken`) when spawning ConPTY terminals from the Windows Service (`LocalSystem`), so `$env:USERPROFILE`, `~`, `APPDATA`, user `PATH` (`git`, `node`, `python`, `cargo`, etc.), and the default starting directory match opening a normal local terminal.
-            - Adds client-side smart default home resolution on both Android and Desktop: even when connecting to an older Windows host still defaulting to `systemprofile`, the terminal automatically resolves the real `C:\Users\<user>` home folder before opening.
-            - Makes the Android terminal header directory bar tappable for one-tap switching between Home, Desktop, Downloads, Documents, drives, or any custom path (`cd` / `cd /d`).
+          - **Interactive TUI CLI Support (`codex` / `claude` / `vim`) (`v0.8.15`)**:
+            - Adds a ConPTY VT terminal capability auto-responder on the Windows host (`VtQueryResponder` in `host/term.rs`) answering `ESC[6n` (cursor position), `ESC[5n`, `ESC[c` / `ESC[>c`, `ESC[?u` (Kitty keyboard), and `ESC]10;?` / `ESC]11;?` (fg/bg color queries) immediately, preventing `codex` / `claude` / `crossterm` TUI CLIs from hanging or failing on startup.
+            - Launches remote PowerShell with `-ExecutionPolicy Bypass` alongside the logged-in user's full environment block (`CreateEnvironmentBlock`), ensuring user-PATH tools (`codex.exe`, `npm`, `cargo`, `.local/bin`) and `.ps1` shims work identically to a local terminal.
+            - Upgrades both Android (`VtScreen.kt`) and Desktop (`vtScreen.ts`) remote terminals to a 2D VT100 / xterm-256color / 24-bit TrueColor virtual screen buffer supporting cursor positioning (`CUP`/`CUU`/`CUD`/`CUF`/`CUB`/`CHA`), line/display erase (`EL`/`ED`), scrollback + alternate screen (`?1049h`/`?1049l`), non-wrapping horizontal scroll in TUI mode, 10px font scaling, and a quick `↵` Enter key on mobile.
 
           EOF
           cat >> notes.md <<EOF
