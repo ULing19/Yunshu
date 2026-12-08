@@ -298,18 +298,21 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Airhand v0.9.0 — LumeTerm-Style SSH Workbench, Mature Autocomplete & Multi-Session/Multi-Controller**:
-            - **Cross-Platform Pure-Rust SSH / SFTP / Live Probe Core (`airhand-ssh`, Android & Desktop)**:
-              - Compatible with **Tailscale** (`100.x.y.z`, `*.ts.net` MagicDNS, passwordless Tailscale SSH), **LAN**, and **Public Internet** (`IP/domain:port`) with automatic network badge detection and TCP/SSH keepalive.
-              - Supports Password, OpenSSH Private Key (Ed25519 / ECDSA / RSA / encrypted PEM & PPK + passphrase), Keyboard-Interactive (PAM), and **JumpHost (`ProxyJump`)** multi-hop tunneling.
-              - **LumeTerm-Style Multi-Tab Terminal Workspace**: Powered by `@xterm/xterm` (Fit + WebLinks + Search) on Desktop and upgraded 256/TrueColor `VtScreen` on Android, with **agentless real-time Linux System Probe** (CPU / RAM / Load / Disk / Uptime) and **built-in SFTP File Browser** over the same multiplexed SSH connection.
-            - **Mature Fish + Fig Autocomplete Engine**:
-              - Inline dimmed **Ghost Text** (`→` / `Tab` to accept), **Fig-style Flag (`-`/`--`) & Subcommand specs** (`git`, `docker`, `systemctl`, `journalctl`, `kubectl`, `tmux`, `tailscale`, `nginx`, `apt`, `tar`, `rsync`, `cargo`, `npm`, `codex`, `claude`), fuzzy subsequence matching (`dk ps` -> `docker ps -a`), pipe/chain (`|`, `&&`) awareness, and live SFTP/Airhand FS remote path completion.
-            - **Multi-Controller & Multi-Session Concurrency**:
-              - **Host Input Arbiter (`InputArbiter`)**: Fair soft input lease (1.2s idle / 4s drag protection) with automatic modifier release on handoff so multiple controllers can safely collaborate on one host without mouse fighting or stuck keys (server default max concurrent sessions raised to 8).
-              - **Multi-Session Android & Desktop**: Keep multiple remote desktops + multiple SSH & P2P terminals alive simultaneously, suspend any window to background, and switch/restore instantaneously via the floating quick-resume dock.
-            - **Terminal UX & Upstream Video Fixes**:
-              - Windows Administrator (Elevated) terminal via UAC `TokenLinkedToken`, dual input (`直输`/`命令栏`), 1200-line smooth drag scroll, command history sheet, clear screen, and upstream rate-control fixes (prevent white-screen bitrate collapse & speed up post-static scroll recovery).
+          - **Airhand v0.9.1 — Native Light/Dark SSH UI, 3-Way Connect Bar, Devices List Integration & Tailscale SSH Scanner**:
+            - **Unified 3-Way Connect Bar (`连接码` | `局域网 / Tailscale 直连` | `SSH 终端`)**:
+              - Removed the standalone SSH sidebar/header button on both Desktop and Android; **SSH 终端** now sits directly alongside Relay/P2P and LAN/Tailscale Direct in the main Connect card.
+            - **Native Devices List Integration & Collapsible Editable Groups**:
+              - Saved SSH / Linux hosts live directly inside **设备列表 / 我的设备** with matching cards, search filtering, network badges (`Tailscale` / `局域网` / `公网`), active session counters, and 1-click connect/edit/delete.
+              - Both Airhand devices and SSH hosts support **custom editable groups** with quick-pick chips, group rename/dissolve, and persistent **expand / collapse** toggles.
+            - **Account & WebDAV Cloud Sync for SSH Hosts & Groups**:
+              - Saved SSH host profiles (including JumpHost, auth config, and group) and Airhand device groups now sync automatically across Windows and Android via Account Cloud Sync / WebDAV with tombstone deletion (`deletedSshHosts`) and endpoint deduplication.
+            - **Global Light / Dark Theme Synchronization**:
+              - Desktop SSH panels, modal workbench, `@xterm/xterm` terminal palette, and floating quick-resume pill automatically track the app's Light/Dark/Auto theme via CSS variables.
+              - Android SSH workspace, `VtScreen` ANSI 16-color light/dark contrast mapping, status/navigation bars, and suspended session dock pills seamlessly sync with `LocalAirhandDark` and Material3.
+            - **Tailscale SSH Discovery & 1-Click Connect**:
+              - Desktop reads `tailscale status --json` and concurrently probes TCP port 22 + `SSH-2.0` banners & RTT (`ms`), identifying passwordless **Tailscale SSH** nodes (`sshHostKeys`) for instant 1-click connect.
+              - Android concurrently probes cached/discovered Tailscale & LAN peers over Rust JNI (`sshProbeTargets`) with live RTT & SSH banner badges and 1-tap connect.
+            - Includes all **v0.9.0** features: pure-Rust `airhand-ssh` (SFTP, Linux live probe, JumpHost), Fish+Fig inline ghost & flag autocomplete, multi-session/multi-controller `InputArbiter`, Windows Admin terminal, and upstream video rate-control fixes.
 
           EOF
           cat >> notes.md <<EOF

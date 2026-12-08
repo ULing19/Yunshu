@@ -6,6 +6,7 @@ import { OS } from "./platform";
 import { presetSettings } from "./presets";
 import { formatDeviceInvite } from "./qrInvite";
 import { RemoteSession } from "./session";
+import { sshStore } from "./sshClient";
 import { applyFrontendPrefs, emptyDraft, exportFrontendPrefs, store } from "./store";
 
 export { fmtCode } from "./devices";
@@ -201,6 +202,8 @@ export async function sendDevicePower(d: SavedDevice, action: PowerAction): Prom
 
 /** 读出保存的设备（打开控制台时） */
 export async function loadDevices() {
+  sshStore.setOnHostsChanged(() => scheduleWebDavAutoSync(1200));
+  void sshStore.syncFromBackend();
   const list = await api.loadDevices().catch((e) => {
     console.warn("can't load the saved devices", e);
     return null;
@@ -247,6 +250,7 @@ export async function applyWebDavSyncResult(res: SyncActionResult): Promise<void
   try {
     if (res.appliedDevices) {
       store.setDevices(devices.dedupDevices(res.appliedDevices), store.get().devicesSaved);
+      void sshStore.syncFromBackend();
     }
     if (res.appliedShared || res.appliedDesktop) {
       applyFrontendPrefs(res.appliedShared, res.appliedDesktop);
@@ -357,6 +361,10 @@ function rememberInputSettings(s: RemoteSession) {
 
 export const renameDevice = (code: string, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, code, name));
+export const setDeviceGroup = (code: string, group: string | null) =>
+  setDevices(devices.setDeviceGroup(store.get().devices, code, group));
+export const renameDeviceGroup = (oldGroup: string, newGroup: string) =>
+  setDevices(devices.renameDeviceGroup(store.get().devices, oldGroup, newGroup));
 export const forgetDevice = (code: string) => setDevices(devices.forgetDevice(store.get().devices, code));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 

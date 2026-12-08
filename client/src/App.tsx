@@ -7,6 +7,7 @@ import { Popouts } from "./components/PopoutView";
 import { QrShareModal } from "./components/QrModal";
 import { ServerOnboarding } from "./components/ServerOnboarding";
 import { SessionView } from "./components/SessionView";
+import { GlobalSshDock } from "./components/SshWorkspace";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
@@ -233,6 +234,7 @@ function Console() {
       )}
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />
+      {api.kind !== "web" && <GlobalSshDock />}
     </div>
   );
 }

@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
@@ -79,6 +80,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -116,6 +118,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Native
+import app.airhand.android.ui.theme.LocalAirhandDark
 import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,14 +135,178 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-private val SSH_BG = Color(0xFF0D1117)
-private val SSH_BAR = Color(0xFF161B22)
-private val SSH_CARD = Color(0xFF21262D)
-private val SSH_BORDER = Color(0xFF30363D)
-private val SSH_ACCENT = Color(0xFF3B82F6)
-private val SSH_TEXT = Color(0xFFE6EDF3)
-private val SSH_MUTED = Color(0xFF8B949E)
 private const val SSH_SENTINEL = " "
+
+private data class SshPalette(
+    val isDark: Boolean,
+    val bg: Color,
+    val bar: Color,
+    val subBar: Color,
+    val card: Color,
+    val border: Color,
+    val accent: Color,
+    val accentBg: Color,
+    val accentFg: Color,
+    val good: Color,
+    val goodBg: Color,
+    val goodFg: Color,
+    val danger: Color,
+    val dangerBg: Color,
+    val dangerFg: Color,
+    val text: Color,
+    val muted: Color,
+    val ghost: Color,
+)
+
+@Composable
+private fun rememberSshPalette(): SshPalette {
+    val isDark = LocalAirhandDark.current
+    val cs = MaterialTheme.colorScheme
+    return if (isDark) {
+        SshPalette(
+            isDark = true,
+            bg = Color(0xFF0D1117),
+            bar = Color(0xFF161B22),
+            subBar = Color(0xFF11161D),
+            card = Color(0xFF21262D),
+            border = Color(0xFF30363D),
+            accent = Color(0xFF3B82F6),
+            accentBg = Color(0xFF1E3A5F),
+            accentFg = Color(0xFF93C5FD),
+            good = Color(0xFF22C55E),
+            goodBg = Color(0xFF14532D),
+            goodFg = Color(0xFF86EFAC),
+            danger = Color(0xFFEF4444),
+            dangerBg = Color(0xFF3F1D24),
+            dangerFg = Color(0xFFFCA5A5),
+            text = Color(0xFFE6EDF3),
+            muted = Color(0xFF8B949E),
+            ghost = Color(0xFF6E7681),
+        )
+    } else {
+        SshPalette(
+            isDark = false,
+            bg = cs.background,
+            bar = cs.surface,
+            subBar = cs.surfaceContainerLow,
+            card = cs.surfaceContainerHigh,
+            border = cs.outlineVariant,
+            accent = cs.primary,
+            accentBg = cs.primaryContainer,
+            accentFg = cs.onPrimaryContainer,
+            good = Color(0xFF16A34A),
+            goodBg = Color(0xFFDCFCE7),
+            goodFg = Color(0xFF15803D),
+            danger = cs.error,
+            dangerBg = cs.errorContainer,
+            dangerFg = cs.onErrorContainer,
+            text = cs.onSurface,
+            muted = cs.onSurfaceVariant,
+            ghost = Color(0xFF94A3B8),
+        )
+    }
+}
+
+data class DiscoveredSshPeer(
+    val hostname: String,
+    val host: String,
+    val port: Int = 22,
+    val sshOpen: Boolean = false,
+    val banner: String? = null,
+    val rttMs: Int? = null,
+    val network: String = "tailscale",
+)
+
+private fun extractBareHostFromAddr(raw: String): String {
+    val s = raw.trim()
+    if (s.isEmpty()) return ""
+    if (s.startsWith("[")) {
+        val end = s.indexOf(']')
+        return if (end > 1) s.substring(1, end) else s
+    }
+    val colons = s.count { it == ':' }
+    return if (colons == 1) s.substringBefore(':') else s
+}
+
+/**
+ * 并发探测 Tailscale / 局域网 / 已缓存节点中开放 SSH (22) 端口的服务器：
+ * 结合 Airhand 直连缓存、局域网/Tailscale 发现结果、已保存 SSH 主机与用户输入目标，
+ * 由 Rust `sshProbeTargets` 并发 TCP 握手并抓取 `SSH-2.0-...` Banner 与 RTT。
+ */
+suspend fun discoverAndroidSshPeers(
+    app: AirhandApp,
+    extraInput: String = "",
+): List<DiscoveredSshPeer> = withContext(Dispatchers.IO) {
+    val labelByHost = LinkedHashMap<String, String>()
+    val portByHost = LinkedHashMap<String, Int>()
+
+    fun addCandidate(rawHost: String, label: String? = null, port: Int = 22) {
+        val h = extractBareHostFromAddr(rawHost)
+        if (h.isBlank() || h == "127.0.0.1" || h == "::1" || h.equals("localhost", ignoreCase = true)) return
+        if (!labelByHost.containsKey(h)) {
+            labelByHost[h] = label?.takeIf { it.isNotBlank() } ?: h
+            portByHost[h] = port.coerceIn(1, 65535)
+        }
+    }
+
+    // 1. 用户当前输入（支持 user@host[:port] 或逗号/空格分隔的多个 IP）
+    extraInput.split(',', ' ', '\n').forEach { token ->
+        val parsed = parseQuickSshTarget(token)
+        if (parsed != null) addCandidate(parsed.second, parsed.second, parsed.third)
+    }
+    // 2. 已保存的 SSH 主机
+    app.ssh.hosts.forEach { addCandidate(it.host, it.name, it.port) }
+    // 3. 缓存的 Tailscale / 局域网直连地址
+    app.settings.value.cachedPeerDirectAddrs.forEach { addCandidate(it) }
+    // 4. 实时 LAN / Tailscale 发现（650ms 快速探测）
+    val hints = buildList {
+        addAll(app.settings.value.cachedPeerDirectAddrs)
+        app.devices.flow.value.forEach { d -> d.hostName.trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
+    }.distinct()
+    runCatching { app.controller.discoverLan(650, hints) }.getOrNull().orEmpty().forEach { h ->
+        h.addrs.forEach { addr -> addCandidate(addr, h.hostName, 22) }
+    }
+    // 5. 已知设备主机名（在开启 Tailscale MagicDNS 时可直接解析）
+    app.devices.flow.value.forEach { d ->
+        val hn = d.hostName.trim()
+        if (hn.isNotEmpty() && !hn.contains(' ')) addCandidate(hn, d.title().ifBlank { hn }, 22)
+    }
+
+    if (labelByHost.isEmpty()) return@withContext emptyList()
+
+    val targetsArr = JSONArray()
+    labelByHost.keys.take(40).forEach { host ->
+        targetsArr.put(
+            JSONObject()
+                .put("host", host)
+                .put("port", portByHost[host] ?: 22)
+                .put("hostname", labelByHost[host] ?: host),
+        )
+    }
+
+    val raw = runCatching { Native.sshProbeTargets(targetsArr.toString()) }.getOrNull().orEmpty()
+    val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@withContext emptyList()
+    buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val host = o.optString("host")
+            if (host.isBlank()) continue
+            val banner = if (o.isNull("banner")) null else o.optString("banner").takeIf { it.isNotBlank() }
+            val rtt = if (o.isNull("rttMs")) null else o.optInt("rttMs")
+            add(
+                DiscoveredSshPeer(
+                    hostname = o.optString("hostname", host).ifBlank { host },
+                    host = host,
+                    port = o.optInt("port", 22),
+                    sshOpen = o.optBoolean("sshOpen", false),
+                    banner = banner,
+                    rttMs = rtt,
+                    network = classifySshNetwork(host),
+                ),
+            )
+        }
+    }.sortedWith(compareByDescending<DiscoveredSshPeer> { it.sshOpen }.thenBy { it.rttMs ?: Int.MAX_VALUE })
+}
 
 data class SshJumpHost(
     val host: String,
@@ -161,8 +328,83 @@ data class SshHostProfile(
     val privateKey: String = "",
     val passphrase: String = "",
     val jump: SshJumpHost? = null,
+    val group: String? = null,
     val lastUsed: Long = System.currentTimeMillis(),
-)
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    fun effectiveTs(): Long = maxOf(updatedAt, lastUsed)
+
+    fun endpointKey(): String = "${username.trim().lowercase()}@${host.trim().lowercase()}:$port"
+
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+            .put("id", id)
+            .put("name", name)
+            .put("host", host)
+            .put("port", port)
+            .put("username", username)
+            .put("authType", authType)
+            .put("password", password)
+            .put("privateKey", privateKey)
+            .put("passphrase", passphrase)
+            .put("group", group?.trim()?.ifEmpty { null } ?: JSONObject.NULL)
+            .put("lastUsed", lastUsed)
+            .put("updatedAt", updatedAt)
+        jump?.let { j ->
+            o.put(
+                "jump",
+                JSONObject()
+                    .put("host", j.host)
+                    .put("port", j.port)
+                    .put("username", j.username)
+                    .put("password", j.password)
+                    .put("privateKey", j.privateKey)
+                    .put("passphrase", j.passphrase),
+            )
+        }
+        return o
+    }
+
+    companion object {
+        fun parse(o: JSONObject): SshHostProfile? {
+            val host = o.optString("host", "").trim()
+            if (host.isEmpty()) return null
+            val id = o.optString("id", "").trim().ifEmpty { UUID.randomUUID().toString() }
+            val user = o.optString("username", "root").trim().ifEmpty { "root" }
+            val jumpObj = o.optJSONObject("jump")
+            val jump = jumpObj?.let { j ->
+                val jh = j.optString("host", "").trim()
+                if (jh.isEmpty()) null
+                else SshJumpHost(
+                    host = jh,
+                    port = j.optInt("port", 22).coerceIn(1, 65535),
+                    username = j.optString("username", "root").trim().ifEmpty { "root" },
+                    password = j.optString("password", ""),
+                    privateKey = j.optString("privateKey", ""),
+                    passphrase = j.optString("passphrase", ""),
+                )
+            }
+            val groupRaw = if (o.isNull("group")) null else o.optString("group", "").trim().ifEmpty { null }
+            val lastUsed = o.optLong("lastUsed", 0L)
+            val updatedAt = o.optLong("updatedAt", lastUsed)
+            return SshHostProfile(
+                id = id,
+                name = o.optString("name", "").trim().ifEmpty { "$user@$host" },
+                host = host,
+                port = o.optInt("port", 22).coerceIn(1, 65535),
+                username = user,
+                authType = o.optString("authType", "password").ifBlank { "password" },
+                password = o.optString("password", ""),
+                privateKey = o.optString("privateKey", ""),
+                passphrase = o.optString("passphrase", ""),
+                jump = jump,
+                group = groupRaw,
+                lastUsed = lastUsed,
+                updatedAt = updatedAt,
+            )
+        }
+    }
+}
 
 data class SshProbeSnapshot(
     val cpuPct: Float,
@@ -267,6 +509,9 @@ class SshTerminalManager(private val app: AirhandApp) {
     private val pollerRunning = AtomicBoolean(false)
 
     val hosts = mutableStateListOf<SshHostProfile>()
+    private val deletedHosts = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var syncedSnapshotHosts: List<SshHostProfile> = emptyList()
     val tabs = mutableStateListOf<SshTabState>()
     var activeTabId by mutableStateOf<String?>(null)
     var workspaceOpen by mutableStateOf(false)
@@ -294,23 +539,69 @@ class SshTerminalManager(private val app: AirhandApp) {
         }
     }
 
-    fun saveHost(profile: SshHostProfile): SshHostProfile {
+    fun saveHost(profile: SshHostProfile, notifySync: Boolean = true): SshHostProfile {
+        val now = System.currentTimeMillis()
         val clean = profile.copy(
             name = profile.name.trim().ifBlank { "${profile.username.trim().ifBlank { "root" }}@${profile.host.trim()}" },
             host = profile.host.trim(),
             port = profile.port.coerceIn(1, 65535),
             username = profile.username.trim().ifBlank { "root" },
-            lastUsed = System.currentTimeMillis(),
+            group = profile.group?.trim()?.ifEmpty { null },
+            lastUsed = now,
+            updatedAt = now,
         )
+        deletedHosts.remove(clean.id)
         hosts.removeAll { it.id == clean.id }
         hosts.add(0, clean)
-        persistHosts()
+        persistHosts(hosts.toList())
+        if (notifySync) app.scheduleWebDavAutoSync(delayMs = 1200L)
         return clean
+    }
+
+    fun setHostGroup(id: String, group: String?) {
+        val cur = hosts.firstOrNull { it.id == id } ?: return
+        saveHost(cur.copy(group = group?.trim()?.ifEmpty { null }))
+    }
+
+    fun renameHostGroup(oldGroup: String, newGroup: String?) {
+        val src = oldGroup.trim()
+        if (src.isEmpty()) return
+        val dst = newGroup?.trim()?.ifEmpty { null }
+        val now = System.currentTimeMillis()
+        var changed = false
+        for (i in hosts.indices) {
+            if ((hosts[i].group?.trim() ?: "") == src) {
+                hosts[i] = hosts[i].copy(group = dst, updatedAt = now)
+                changed = true
+            }
+        }
+        if (changed) {
+            persistHosts(hosts.toList())
+            app.scheduleWebDavAutoSync(delayMs = 1200L)
+        }
     }
 
     fun deleteHost(id: String) {
         hosts.removeAll { it.id == id }
-        persistHosts()
+        deletedHosts[id] = System.currentTimeMillis()
+        persistHosts(hosts.toList())
+        app.scheduleWebDavAutoSync(delayMs = 1200L)
+    }
+
+    /** 供账号 / WebDAV 同步读取线程安全的 SSH 主机快照与删除墓碑 */
+    fun snapshotForSync(): Pair<List<SshHostProfile>, Map<String, Long>> =
+        syncedSnapshotHosts to HashMap(deletedHosts)
+
+    /** 供账号 / WebDAV 同步写回合并后的 SSH 主机（不触发自动同步回环） */
+    fun replaceFromSync(merged: List<SshHostProfile>, mergedDeleted: Map<String, Long>) {
+        deletedHosts.clear()
+        deletedHosts.putAll(mergedDeleted)
+        merged.forEach { deletedHosts.remove(it.id) }
+        persistHosts(merged)
+        scope.launch(Dispatchers.Main) {
+            hosts.clear()
+            hosts.addAll(merged)
+        }
     }
 
     fun openTab(profile: SshHostProfile) {
@@ -622,78 +913,731 @@ class SshTerminalManager(private val app: AirhandApp) {
     }
 
     private fun loadHosts() {
+        prefs.getString("deleted_hosts", null)?.let { rawDel ->
+            runCatching {
+                val o = JSONObject(rawDel)
+                val ks = o.keys()
+                while (ks.hasNext()) {
+                    val k = ks.next()
+                    deletedHosts[k] = o.optLong(k, 0L)
+                }
+            }
+        }
         val raw = prefs.getString("hosts", null) ?: return
         runCatching {
             val arr = JSONArray(raw)
-            hosts.clear()
+            val parsed = ArrayList<SshHostProfile>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val jumpObj = o.optJSONObject("jump")
-                val jump = jumpObj?.let {
-                    SshJumpHost(
-                        host = it.optString("host"),
-                        port = it.optInt("port", 22),
-                        username = it.optString("username", "root"),
-                        password = it.optString("password", ""),
-                        privateKey = it.optString("privateKey", ""),
-                        passphrase = it.optString("passphrase", ""),
-                    )
-                }
-                hosts.add(
-                    SshHostProfile(
-                        id = o.optString("id", UUID.randomUUID().toString()),
-                        name = o.optString("name"),
-                        host = o.optString("host"),
-                        port = o.optInt("port", 22),
-                        username = o.optString("username", "root"),
-                        authType = o.optString("authType", "password"),
-                        password = o.optString("password", ""),
-                        privateKey = o.optString("privateKey", ""),
-                        passphrase = o.optString("passphrase", ""),
-                        jump = jump,
-                        lastUsed = o.optLong("lastUsed", 0L),
-                    ),
-                )
+                SshHostProfile.parse(o)?.let { parsed.add(it) }
             }
+            hosts.clear()
+            hosts.addAll(parsed)
+            syncedSnapshotHosts = parsed.toList()
         }
     }
 
-    private fun persistHosts() {
+    private fun persistHosts(list: List<SshHostProfile> = hosts.toList()) {
+        val clean = list.sortedByDescending { it.effectiveTs() }.take(100)
+        syncedSnapshotHosts = clean
         val arr = JSONArray()
-        for (h in hosts) {
-            val o = JSONObject()
-                .put("id", h.id)
-                .put("name", h.name)
-                .put("host", h.host)
-                .put("port", h.port)
-                .put("username", h.username)
-                .put("authType", h.authType)
-                .put("password", h.password)
-                .put("privateKey", h.privateKey)
-                .put("passphrase", h.passphrase)
-                .put("lastUsed", h.lastUsed)
-            h.jump?.let { j ->
-                o.put(
-                    "jump",
-                    JSONObject()
-                        .put("host", j.host)
-                        .put("port", j.port)
-                        .put("username", j.username)
-                        .put("password", j.password)
-                        .put("privateKey", j.privateKey)
-                        .put("passphrase", j.passphrase),
-                )
-            }
-            arr.put(o)
-        }
-        prefs.edit().putString("hosts", arr.toString()).apply()
+        for (h in clean) arr.put(h.toJson())
+        val delObj = JSONObject()
+        deletedHosts.entries.sortedByDescending { it.value }.take(200).forEach { (k, v) -> delObj.put(k, v) }
+        prefs.edit()
+            .putString("hosts", arr.toString())
+            .putString("deleted_hosts", delObj.toString())
+            .apply()
     }
 }
 
-private fun sshNetColors(net: String): Triple<String, Color, Color> = when (net) {
-    "tailscale" -> Triple("Tailscale", Color(0xFF3B0764), Color(0xFFD8B4FE))
-    "lan" -> Triple("局域网", Color(0xFF14532D), Color(0xFF86EFAC))
-    else -> Triple("公网", Color(0xFF1E3A5F), Color(0xFF93C5FD))
+private fun sshNetColors(net: String, isDark: Boolean): Triple<String, Color, Color> = when (net) {
+    "tailscale" -> if (isDark) {
+        Triple("Tailscale", Color(0xFF3B0764), Color(0xFFD8B4FE))
+    } else {
+        Triple("Tailscale", Color(0xFFF3E8FF), Color(0xFF7E22CE))
+    }
+    "lan" -> if (isDark) {
+        Triple("局域网", Color(0xFF14532D), Color(0xFF86EFAC))
+    } else {
+        Triple("局域网", Color(0xFFDCFCE7), Color(0xFF15803D))
+    }
+    else -> if (isDark) {
+        Triple("公网", Color(0xFF1E3A5F), Color(0xFF93C5FD))
+    } else {
+        Triple("公网", Color(0xFFDBEAFE), Color(0xFF1D4ED8))
+    }
+}
+
+/**
+ * 嵌入「连接」主卡片的第三分段（与「连接码」「直连」并列）：
+ * 支持快速连接 Linux SSH、一键扫描 Tailscale / 局域网 SSH 服务器并免密或凭据直连。
+ */
+@Composable
+fun SshConnectTabPanel(mgr: SshTerminalManager) {
+    val app = AirhandApp.instance
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isDark = LocalAirhandDark.current
+
+    var quickTarget by remember { mutableStateOf("") }
+    var quickAuth by remember { mutableStateOf("password") }
+    var quickPassword by remember { mutableStateOf("") }
+    var quickKey by remember { mutableStateOf("") }
+    var scanning by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf(false) }
+    var peers by remember { mutableStateOf<List<DiscoveredSshPeer>>(emptyList()) }
+    var editingHost by remember { mutableStateOf<SshHostProfile?>(null) }
+    var editorOpen by remember { mutableStateOf(false) }
+
+    fun triggerScan() {
+        if (scanning) return
+        scanning = true
+        scanned = false
+        scope.launch {
+            peers = discoverAndroidSshPeers(app, quickTarget)
+            scanned = true
+            scanning = false
+        }
+    }
+
+    fun connectQuick() {
+        val parsed = parseQuickSshTarget(quickTarget)
+        if (parsed == null) {
+            Toast.makeText(ctx, "请输入有效地址，如 root@100.88.1.2", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val saved = mgr.saveHost(
+            SshHostProfile(
+                name = "${parsed.first}@${parsed.second}",
+                host = parsed.second,
+                port = parsed.third,
+                username = parsed.first,
+                authType = quickAuth,
+                password = if (quickAuth == "password") quickPassword else "",
+                privateKey = if (quickAuth == "key") quickKey else "",
+            ),
+        )
+        quickTarget = ""
+        quickPassword = ""
+        mgr.openTab(saved)
+    }
+
+    fun oneClickPeer(peer: DiscoveredSshPeer) {
+        val existing = mgr.hosts.firstOrNull { it.host.equals(peer.host, ignoreCase = true) && it.port == peer.port }
+        if (existing != null) {
+            mgr.openTab(existing)
+            return
+        }
+        editingHost = SshHostProfile(
+            name = peer.hostname.ifBlank { peer.host },
+            host = peer.host,
+            port = peer.port,
+            username = "root",
+            authType = if (peer.network == "tailscale") "none" else "password",
+        )
+        editorOpen = true
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            value = quickTarget,
+            onValueChange = { quickTarget = it },
+            singleLine = true,
+            label = { Text("SSH 目标（user@host[:port]）") },
+            placeholder = { Text("root@100.88.1.2 / ubuntu@box.ts.net") },
+            textStyle = TextStyle(fontFamily = Mono, fontSize = 13.5.sp),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("password" to "密码", "none" to "Tailscale免密", "key" to "私钥PEM").forEach { (k, label) ->
+                FilterChip(
+                    selected = quickAuth == k,
+                    onClick = { quickAuth = k },
+                    label = { Text(label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
+                )
+            }
+        }
+
+        if (quickAuth == "password") {
+            OutlinedTextField(
+                value = quickPassword,
+                onValueChange = { quickPassword = it },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                label = { Text("SSH 密码") },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (quickAuth == "key") {
+            OutlinedTextField(
+                value = quickKey,
+                onValueChange = { quickKey = it },
+                maxLines = 3,
+                label = { Text("粘贴 OpenSSH 私钥 PEM") },
+                textStyle = TextStyle(fontFamily = Mono, fontSize = 11.5.sp),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // Tailscale / 局域网 SSH 扫描与一键连接区
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Tailscale / 局域网 SSH 发现",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    OutlinedButton(
+                        onClick = { triggerScan() },
+                        enabled = !scanning,
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        if (scanning) {
+                            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(5.dp))
+                            Text("扫描中...", fontSize = 11.5.sp)
+                        } else {
+                            Icon(Icons.Outlined.Refresh, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("扫描可 SSH 节点", fontSize = 11.5.sp)
+                        }
+                    }
+                }
+
+                if (scanned && peers.isEmpty()) {
+                    Text(
+                        "未探测到开放 22 端口的已知节点，可在上方输入 Tailscale IP / *.ts.net 地址后扫描或直连。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (peers.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        peers.forEach { peer ->
+                            val saved = mgr.hosts.firstOrNull { it.host.equals(peer.host, ignoreCase = true) && it.port == peer.port }
+                            val (netLabel, netBg, netFg) = sshNetColors(peer.network, isDark)
+                            Surface(
+                                onClick = { oneClickPeer(peer) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (peer.sshOpen) Color(0xFF22C55E) else MaterialTheme.colorScheme.outline),
+                                    )
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Text(
+                                                peer.hostname,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                                Text(
+                                                    netLabel,
+                                                    color = netFg,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                            peer.rttMs?.let { rtt ->
+                                                Text(
+                                                    "${rtt}ms",
+                                                    fontFamily = Mono,
+                                                    fontSize = 10.sp,
+                                                    color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            buildString {
+                                                append("${peer.host}:${peer.port}")
+                                                if (!peer.banner.isNullOrBlank()) append(" · ${peer.banner}")
+                                                else if (!peer.sshOpen) append(" · 22 未开放")
+                                            },
+                                            fontFamily = Mono,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (peer.sshOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
+                                        Text(
+                                            if (saved != null) "一键直连" else "连接",
+                                            color = if (peer.sshOpen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = {
+                    editingHost = null
+                    editorOpen = true
+                },
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier.height(46.dp),
+            ) {
+                Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("高级", maxLines = 1)
+            }
+            Button(
+                onClick = { connectQuick() },
+                enabled = quickTarget.trim().isNotEmpty(),
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier.weight(1f).height(46.dp),
+            ) {
+                Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("连接 SSH 终端", maxLines = 1)
+            }
+        }
+    }
+
+    if (editorOpen) {
+        SshHostEditorDialog(
+            initial = editingHost,
+            onDismiss = { editorOpen = false },
+            onSave = { profile, connectNow ->
+                val saved = mgr.saveHost(profile)
+                editorOpen = false
+                if (connectNow) mgr.openTab(saved)
+            },
+        )
+    }
+}
+
+/**
+ * 嵌入「我的设备」列表中的 SSH / Linux 主机分组（同步全局浅色/深色主题，样式与 Airhand 设备行完全一致）。
+ */
+@Composable
+fun SshDevicesSectionContent(
+    mgr: SshTerminalManager,
+    query: String,
+    modifier: Modifier = Modifier,
+) {
+    val app = AirhandApp.instance
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isDark = LocalAirhandDark.current
+    var editingHost by remember { mutableStateOf<SshHostProfile?>(null) }
+    var editorOpen by remember { mutableStateOf(false) }
+    var renamingGroup by remember { mutableStateOf<String?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var discovered by remember { mutableStateOf<List<DiscoveredSshPeer>>(emptyList()) }
+    val groupPrefs = remember { ctx.getSharedPreferences("airhand_ui_prefs", Context.MODE_PRIVATE) }
+    val collapsedGroups = remember {
+        mutableStateMapOf<String, Boolean>().apply {
+            groupPrefs.getStringSet("collapsed_ssh_groups", emptySet()).orEmpty().forEach { put(it, true) }
+        }
+    }
+    fun toggleGroup(key: String) {
+        val next = !(collapsedGroups[key] ?: false)
+        collapsedGroups[key] = next
+        groupPrefs.edit().putStringSet("collapsed_ssh_groups", collapsedGroups.filterValues { it }.keys).apply()
+    }
+    val existingGroups = mgr.hosts.mapNotNull { it.group?.trim()?.takeIf { g -> g.isNotEmpty() } }.distinct().sorted()
+
+    val q = query.trim()
+    val filteredHosts = mgr.hosts.filter { h ->
+        q.isEmpty() ||
+            h.name.contains(q, ignoreCase = true) ||
+            h.host.contains(q, ignoreCase = true) ||
+            h.username.contains(q, ignoreCase = true) ||
+            (h.group?.contains(q, ignoreCase = true) == true)
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "SSH / Linux 服务器",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (mgr.hosts.isNotEmpty()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            mgr.hosts.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        if (scanning) return@TextButton
+                        scanning = true
+                        scope.launch {
+                            discovered = discoverAndroidSshPeers(app)
+                            scanning = false
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    if (scanning) {
+                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(4.dp))
+                    } else {
+                        Icon(Icons.Outlined.Refresh, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                    }
+                    Text("扫描", fontSize = 12.sp)
+                }
+                TextButton(
+                    onClick = {
+                        editingHost = null
+                        editorOpen = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(2.dp))
+                    Text("添加", fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (discovered.isNotEmpty()) {
+            SettingsGroupCard(modifier = Modifier.padding(bottom = 8.dp)) {
+                discovered.forEachIndexed { idx, peer ->
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            Modifier.padding(start = 52.dp, end = 16.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        )
+                    }
+                    val saved = mgr.hosts.firstOrNull { it.host.equals(peer.host, ignoreCase = true) && it.port == peer.port }
+                    val (netLabel, netBg, netFg) = sshNetColors(peer.network, isDark)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (saved != null) {
+                                    mgr.openTab(saved)
+                                } else {
+                                    editingHost = SshHostProfile(
+                                        name = peer.hostname.ifBlank { peer.host },
+                                        host = peer.host,
+                                        port = peer.port,
+                                        username = "root",
+                                        authType = if (peer.network == "tailscale") "none" else "password",
+                                    )
+                                    editorOpen = true
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(if (peer.sshOpen) Color(0xFF22C55E) else MaterialTheme.colorScheme.outline),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    peer.hostname,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                    Text(netLabel, color = netFg, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                }
+                                peer.rttMs?.let {
+                                    Text("${it}ms", fontFamily = Mono, fontSize = 10.sp, color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D))
+                                }
+                            }
+                            Text(
+                                "${peer.host}:${peer.port}" + (peer.banner?.let { " · $it" } ?: if (!peer.sshOpen) " · 22 未开放" else ""),
+                                fontFamily = Mono,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            if (saved != null) "一键直连" else "连接",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filteredHosts.isEmpty()) {
+            SettingsGroupCard {
+                Text(
+                    if (mgr.hosts.isEmpty()) {
+                        "暂无保存的 SSH 服务器。可在上方「SSH 终端」分段快捷连接，或点右上角「扫描 / 添加」。"
+                    } else {
+                        "无匹配的 SSH 服务器"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                )
+            }
+        } else {
+            val grouped = LinkedHashMap<String, MutableList<SshHostProfile>>()
+            filteredHosts.forEach { h ->
+                val g = h.group?.trim().orEmpty()
+                grouped.getOrPut(g) { ArrayList() }.add(h)
+            }
+            val groupKeys = grouped.keys.sortedWith(compareBy<String> { it.isEmpty() }.thenBy { it.lowercase() })
+            val hasNamedGroup = groupKeys.any { it.isNotEmpty() }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                groupKeys.forEach { gKey ->
+                    val list = grouped[gKey].orEmpty()
+                    val colKey = gKey.ifEmpty { "__default__" }
+                    val collapsed = collapsedGroups[colKey] == true
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { toggleGroup(colKey) }
+                                .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    gKey.ifEmpty { if (hasNamedGroup) "未分组" else "全部主机" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                ) {
+                                    Text(
+                                        list.size.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            if (gKey.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { renamingGroup = gKey },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = "编辑分组",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (!collapsed) {
+                            SettingsGroupCard {
+                                list.forEachIndexed { idx, h ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            Modifier.padding(start = 66.dp, end = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                        )
+                                    }
+                                    val (netLabel, netBg, netFg) = sshNetColors(classifySshNetwork(h.host), isDark)
+                                    val activeCount = mgr.tabs.count { it.profile.id == h.id }
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable { mgr.openTab(h) }
+                                            .padding(start = 16.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = netBg,
+                                            modifier = Modifier.size(38.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Outlined.Terminal, null, tint = netFg, modifier = Modifier.size(20.dp))
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    h.name,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                                    Text(netLabel, color = netFg, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                }
+                                                if (activeCount > 0) {
+                                                    Surface(color = if (isDark) Color(0xFF14532D) else Color(0xFFDCFCE7), shape = RoundedCornerShape(5.dp)) {
+                                                        Text(
+                                                            "运行中($activeCount)",
+                                                            color = if (isDark) Color(0xFF86EFAC) else Color(0xFF15803D),
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                "${h.username}@${h.host}:${h.port}" + (h.jump?.let { " ⇢ via ${it.host}" } ?: ""),
+                                                fontFamily = Mono,
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                editingHost = h
+                                                editorOpen = true
+                                            },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Edit, "编辑", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { mgr.deleteHost(h.id) },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.DeleteOutline, "删除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    renamingGroup?.let { oldGroup ->
+        var input by remember(oldGroup) { mutableStateOf(oldGroup) }
+        AlertDialog(
+            onDismissRequest = { renamingGroup = null },
+            title = { Text("编辑 SSH 分组「$oldGroup」") },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    label = { Text("新的分组名称") },
+                    placeholder = { Text("留空则解散分组") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            mgr.renameHostGroup(oldGroup, null)
+                            renamingGroup = null
+                        },
+                    ) { Text("解散分组") }
+                    Button(
+                        onClick = {
+                            mgr.renameHostGroup(oldGroup, input.trim().ifEmpty { null })
+                            renamingGroup = null
+                        },
+                    ) { Text("保存") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { renamingGroup = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    if (editorOpen) {
+        SshHostEditorDialog(
+            initial = editingHost,
+            existingGroups = existingGroups,
+            onDismiss = { editorOpen = false },
+            onSave = { profile, connectNow ->
+                val saved = mgr.saveHost(profile)
+                editorOpen = false
+                if (connectNow) mgr.openTab(saved)
+            },
+        )
+    }
 }
 
 /**
@@ -705,18 +1649,19 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
     if (!mgr.workspaceOpen) return
 
     val ctx = LocalContext.current
+    val pal = rememberSshPalette()
     val keyboardController = LocalSoftwareKeyboardController.current
     var editingHost by remember { mutableStateOf<SshHostProfile?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(pal.isDark) {
         val window = ctx.findActivity()?.window
         val insetsCtrl = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         val prevLightStatus = insetsCtrl?.isAppearanceLightStatusBars
         val prevLightNav = insetsCtrl?.isAppearanceLightNavigationBars
         if (insetsCtrl != null) {
-            insetsCtrl.isAppearanceLightStatusBars = false
-            insetsCtrl.isAppearanceLightNavigationBars = false
+            insetsCtrl.isAppearanceLightStatusBars = !pal.isDark
+            insetsCtrl.isAppearanceLightNavigationBars = !pal.isDark
         }
         onDispose {
             if (insetsCtrl != null && prevLightStatus != null && prevLightNav != null) {
@@ -745,13 +1690,13 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
             .fillMaxSize()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = SSH_BG, contentColor = SSH_TEXT) {
+        Surface(modifier = Modifier.fillMaxSize(), color = pal.bg, contentColor = pal.text) {
             Column(Modifier.fillMaxSize()) {
-                // 顶部 LumeTerm 多标签栏
+                // 顶部 LumeTerm 多标签栏（同步全局浅色/深色主题）
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(SSH_BAR)
+                        .background(pal.bar)
                         .statusBarsPadding()
                         .padding(horizontal = 4.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -766,7 +1711,7 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
                         },
                         modifier = Modifier.size(36.dp),
                     ) {
-                        Icon(Icons.Outlined.KeyboardArrowDown, "挂起", tint = Color(0xFF93C5FD), modifier = Modifier.size(22.dp))
+                        Icon(Icons.Outlined.KeyboardArrowDown, "挂起", tint = pal.accent, modifier = Modifier.size(22.dp))
                     }
 
                     Row(
@@ -779,31 +1724,38 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
                         Surface(
                             onClick = { mgr.selectTab(null) },
                             shape = RoundedCornerShape(8.dp),
-                            color = if (activeTab == null) Color(0xFF1E3A5F) else SSH_CARD,
-                            border = BorderStroke(1.dp, if (activeTab == null) SSH_ACCENT else SSH_BORDER),
+                            color = if (activeTab == null) pal.accentBg else pal.card,
+                            border = BorderStroke(1.dp, if (activeTab == null) pal.accent else pal.border),
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(Icons.Outlined.Add, null, tint = Color(0xFF93C5FD), modifier = Modifier.size(14.dp))
-                                Text("SSH主机", color = SSH_TEXT, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                Icon(Icons.Outlined.Add, null, tint = if (activeTab == null) pal.accentFg else pal.accent, modifier = Modifier.size(14.dp))
+                                Text(
+                                    "新建",
+                                    color = if (activeTab == null) pal.accentFg else pal.text,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
 
                         mgr.tabs.forEach { tab ->
                             val selected = tab.id == activeTab?.id
                             val dotColor = when (tab.status) {
-                                "open" -> Color(0xFF22C55E)
+                                "open" -> pal.good
                                 "connecting" -> Color(0xFFF59E0B)
-                                else -> Color(0xFFEF4444)
+                                else -> pal.danger
                             }
                             Surface(
                                 onClick = { mgr.selectTab(tab.id) },
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (selected) SSH_BG else SSH_CARD,
-                                border = BorderStroke(1.dp, if (selected) SSH_ACCENT else SSH_BORDER),
+                                color = if (selected) pal.bg else pal.card,
+                                border = BorderStroke(1.dp, if (selected) pal.accent else pal.border),
                             ) {
                                 Row(
                                     Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -813,7 +1765,7 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
                                     Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
                                     Text(
                                         tab.title,
-                                        color = if (selected) Color.White else SSH_TEXT,
+                                        color = pal.text,
                                         fontSize = 11.5.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1,
@@ -826,7 +1778,7 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
                                     Icon(
                                         Icons.Outlined.Close,
                                         contentDescription = "关闭",
-                                        tint = SSH_MUTED,
+                                        tint = pal.muted,
                                         modifier = Modifier
                                             .size(16.dp)
                                             .clickable { mgr.closeTab(tab.id) },
@@ -837,11 +1789,12 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
                     }
                 }
 
-                HorizontalDivider(color = SSH_BORDER, thickness = 1.dp)
+                HorizontalDivider(color = pal.border, thickness = 1.dp)
 
                 if (activeTab == null) {
                     SshHostsHomePane(
                         mgr = mgr,
+                        pal = pal,
                         onAddHost = {
                             editingHost = null
                             editorOpen = true
@@ -852,7 +1805,7 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
                         },
                     )
                 } else {
-                    SshActiveTerminalPane(mgr = mgr, tab = activeTab)
+                    SshActiveTerminalPane(mgr = mgr, tab = activeTab, pal = pal)
                 }
             }
         }
@@ -874,15 +1827,10 @@ fun GlobalSshWorkspaceOverlay(mgr: SshTerminalManager) {
 @Composable
 private fun SshHostsHomePane(
     mgr: SshTerminalManager,
+    pal: SshPalette,
     onAddHost: () -> Unit,
     onEditHost: (SshHostProfile) -> Unit,
 ) {
-    val ctx = LocalContext.current
-    var quickTarget by remember { mutableStateOf("") }
-    var quickAuth by remember { mutableStateOf("password") }
-    var quickPassword by remember { mutableStateOf("") }
-    var quickKey by remember { mutableStateOf("") }
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -894,94 +1842,12 @@ private fun SshHostsHomePane(
         item {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = SSH_BAR,
-                border = BorderStroke(1.dp, SSH_BORDER),
+                color = pal.bar,
+                border = BorderStroke(1.dp, pal.border),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Outlined.Terminal, null, tint = Color(0xFF93C5FD), modifier = Modifier.size(18.dp))
-                            Text("快速 SSH（Tailscale / 局域网 / 公网）", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = quickTarget,
-                        onValueChange = { quickTarget = it },
-                        singleLine = true,
-                        label = { Text("user@host[:port]", fontSize = 12.sp) },
-                        placeholder = { Text("如 root@100.88.1.2 或 ubuntu@box.ts.net", fontSize = 12.sp) },
-                        textStyle = TextStyle(color = Color.White, fontFamily = Mono, fontSize = 13.sp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("password" to "密码", "none" to "Tailscale免密", "key" to "私钥PEM").forEach { (k, label) ->
-                            FilterChip(
-                                selected = quickAuth == k,
-                                onClick = { quickAuth = k },
-                                label = { Text(label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
-                            )
-                        }
-                    }
-
-                    if (quickAuth == "password") {
-                        OutlinedTextField(
-                            value = quickPassword,
-                            onValueChange = { quickPassword = it },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            label = { Text("SSH 密码", fontSize = 12.sp) },
-                            textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else if (quickAuth == "key") {
-                        OutlinedTextField(
-                            value = quickKey,
-                            onValueChange = { quickKey = it },
-                            maxLines = 4,
-                            label = { Text("粘贴 OpenSSH 私钥 PEM", fontSize = 12.sp) },
-                            textStyle = TextStyle(color = Color.White, fontFamily = Mono, fontSize = 11.5.sp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val parsed = parseQuickSshTarget(quickTarget)
-                                if (parsed == null) {
-                                    Toast.makeText(ctx, "请输入有效地址，如 root@100.88.1.2", Toast.LENGTH_SHORT).show()
-                                    return@Button
-                                }
-                                val saved = mgr.saveHost(
-                                    SshHostProfile(
-                                        name = "${parsed.first}@${parsed.second}",
-                                        host = parsed.second,
-                                        port = parsed.third,
-                                        username = parsed.first,
-                                        authType = quickAuth,
-                                        password = if (quickAuth == "password") quickPassword else "",
-                                        privateKey = if (quickAuth == "key") quickKey else "",
-                                    ),
-                                )
-                                quickTarget = ""
-                                quickPassword = ""
-                                mgr.openTab(saved)
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("连接并保存")
-                        }
-                        OutlinedButton(onClick = onAddHost) {
-                            Text("+ 高级/跳板机")
-                        }
-                    }
+                Box(Modifier.padding(14.dp)) {
+                    SshConnectTabPanel(mgr = mgr)
                 }
             }
         }
@@ -989,7 +1855,7 @@ private fun SshHostsHomePane(
         item {
             Text(
                 "已保存 Linux / SSH 主机 (${mgr.hosts.size})",
-                color = SSH_MUTED,
+                color = pal.muted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -999,13 +1865,13 @@ private fun SshHostsHomePane(
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = SSH_BAR,
-                    border = BorderStroke(1.dp, SSH_BORDER),
+                    color = pal.bar,
+                    border = BorderStroke(1.dp, pal.border),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        "暂无保存的 SSH 主机。可在上方输入 Tailscale IP / *.ts.net / 局域网 IP / 公网域名一键直连，可同时开多个 SSH 标签页。",
-                        color = SSH_MUTED,
+                        "暂无保存的 SSH 主机。可在上方扫描 Tailscale / 局域网 SSH 节点一键连接，或手动输入 user@host[:port]。",
+                        color = pal.muted,
                         fontSize = 12.5.sp,
                         modifier = Modifier.padding(16.dp),
                     )
@@ -1013,12 +1879,12 @@ private fun SshHostsHomePane(
             }
         } else {
             items(mgr.hosts.toList(), key = { it.id }) { h ->
-                val (netLabel, netBg, netFg) = sshNetColors(classifySshNetwork(h.host))
+                val (netLabel, netBg, netFg) = sshNetColors(classifySshNetwork(h.host), pal.isDark)
                 Surface(
                     onClick = { mgr.openTab(h) },
                     shape = RoundedCornerShape(12.dp),
-                    color = SSH_BAR,
-                    border = BorderStroke(1.dp, SSH_BORDER),
+                    color = pal.bar,
+                    border = BorderStroke(1.dp, pal.border),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -1028,14 +1894,14 @@ private fun SshHostsHomePane(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(h.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(h.name, color = pal.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
                                     Text(netLabel, color = netFg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                 }
                             }
                             Text(
                                 "${h.username}@${h.host}:${h.port}" + (h.jump?.let { " ⇢ via ${it.host}" } ?: ""),
-                                color = SSH_MUTED,
+                                color = pal.muted,
                                 fontFamily = Mono,
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
@@ -1043,10 +1909,10 @@ private fun SshHostsHomePane(
                             )
                         }
                         IconButton(onClick = { onEditHost(h) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.Edit, "编辑", tint = SSH_MUTED, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Outlined.Edit, "编辑", tint = pal.muted, modifier = Modifier.size(17.dp))
                         }
                         IconButton(onClick = { mgr.deleteHost(h.id) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.DeleteOutline, "删除", tint = Color(0xFFFCA5A5), modifier = Modifier.size(17.dp))
+                            Icon(Icons.Outlined.DeleteOutline, "删除", tint = pal.danger, modifier = Modifier.size(17.dp))
                         }
                     }
                 }
@@ -1056,7 +1922,7 @@ private fun SshHostsHomePane(
 }
 
 @Composable
-private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
+private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState, pal: SshPalette) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1082,8 +1948,8 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
     val vt = tab.vt
     val vtRev = tab.vtRev
     val liveAlt = remember(vt, vtRev) { vt.inAltScreen }
-    val liveOut = remember(vt, vtRev, tab.directInput) {
-        vt.renderAnnotated(showCursor = tab.directInput || vt.inAltScreen)
+    val liveOut = remember(vt, vtRev, tab.directInput, pal.isDark) {
+        vt.renderAnnotated(showCursor = tab.directInput || vt.inAltScreen, darkTheme = pal.isDark)
     }
 
     val pathQuery = remember(inputVal.text, tab.cwd) {
@@ -1146,7 +2012,7 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF11161D))
+                .background(pal.subBar)
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1162,24 +2028,24 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                 ) {
                     Text(
                         "CPU ${probe.cpuPct.toInt()}%",
-                        color = if (probe.cpuPct > 80f) Color(0xFFF87171) else Color(0xFF4ADE80),
+                        color = if (probe.cpuPct > 80f) pal.danger else pal.good,
                         fontFamily = Mono,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         "RAM ${"%.1f".format(probe.memUsedMb / 1024.0)}/${"%.1f".format(probe.memTotalMb / 1024.0)}G",
-                        color = Color(0xFF93C5FD),
+                        color = pal.accent,
                         fontFamily = Mono,
                         fontSize = 10.5.sp,
                     )
-                    Text("Load ${"%.2f".format(probe.load1)}", color = Color(0xFFFACC15), fontFamily = Mono, fontSize = 10.5.sp)
-                    Text("Disk ${probe.diskPct}%", color = Color(0xFFD8B4FE), fontFamily = Mono, fontSize = 10.5.sp)
+                    Text("Load ${"%.2f".format(probe.load1)}", color = if (pal.isDark) Color(0xFFFACC15) else Color(0xFFB45309), fontFamily = Mono, fontSize = 10.5.sp)
+                    Text("Disk ${probe.diskPct}%", color = if (pal.isDark) Color(0xFFD8B4FE) else Color(0xFF7E22CE), fontFamily = Mono, fontSize = 10.5.sp)
                 }
             } else {
                 Text(
                     "${tab.profile.username}@${tab.profile.host}:${tab.profile.port}",
-                    color = SSH_MUTED,
+                    color = pal.muted,
                     fontFamily = Mono,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -1191,29 +2057,29 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
             Surface(
                 onClick = { sftpOpen = true },
                 shape = RoundedCornerShape(6.dp),
-                color = Color(0xFF1E3A5F),
-                border = BorderStroke(1.dp, SSH_ACCENT.copy(alpha = 0.6f)),
+                color = pal.accentBg,
+                border = BorderStroke(1.dp, pal.accent.copy(alpha = 0.6f)),
             ) {
-                Text("SFTP", color = Color(0xFF93C5FD), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                Text("SFTP", color = pal.accentFg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
 
             Surface(
                 onClick = { tab.fontSizeSp = if (tab.fontSizeSp >= 16) 10 else tab.fontSizeSp + 1 },
                 shape = RoundedCornerShape(6.dp),
-                color = SSH_CARD,
-                border = BorderStroke(1.dp, SSH_BORDER),
+                color = pal.card,
+                border = BorderStroke(1.dp, pal.border),
             ) {
-                Text("${tab.fontSizeSp}px", color = SSH_TEXT, fontFamily = Mono, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                Text("${tab.fontSizeSp}px", color = pal.text, fontFamily = Mono, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
             }
 
             if (!liveAlt) {
                 Surface(
                     onClick = { selectMode = !selectMode },
                     shape = RoundedCornerShape(6.dp),
-                    color = if (selectMode) Color(0xFF1E3A5F) else SSH_CARD,
-                    border = BorderStroke(1.dp, if (selectMode) SSH_ACCENT else SSH_BORDER),
+                    color = if (selectMode) pal.accentBg else pal.card,
+                    border = BorderStroke(1.dp, if (selectMode) pal.accent else pal.border),
                 ) {
-                    Text(if (selectMode) "选字中" else "选字", color = if (selectMode) Color(0xFF93C5FD) else SSH_MUTED, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                    Text(if (selectMode) "选字中" else "选字", color = if (selectMode) pal.accentFg else pal.muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
                 }
             }
 
@@ -1229,12 +2095,12 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                     }
                 },
                 shape = RoundedCornerShape(6.dp),
-                color = if (tab.directInput) Color(0xFF14532D) else SSH_CARD,
-                border = BorderStroke(1.dp, if (tab.directInput) Color(0xFF22C55E) else SSH_BORDER),
+                color = if (tab.directInput) pal.goodBg else pal.card,
+                border = BorderStroke(1.dp, if (tab.directInput) pal.good else pal.border),
             ) {
                 Text(
                     if (tab.directInput) "直输" else "命令栏",
-                    color = if (tab.directInput) Color(0xFF86EFAC) else Color(0xFF93C5FD),
+                    color = if (tab.directInput) pal.goodFg else pal.accent,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1251,24 +2117,24 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                 },
                 modifier = Modifier.size(28.dp),
             ) {
-                Icon(Icons.Outlined.ContentCopy, null, tint = SSH_MUTED, modifier = Modifier.size(15.dp))
+                Icon(Icons.Outlined.ContentCopy, null, tint = pal.muted, modifier = Modifier.size(15.dp))
             }
             IconButton(onClick = { mgr.clearTab(tab) }, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Outlined.DeleteOutline, null, tint = SSH_MUTED, modifier = Modifier.size(15.dp))
+                Icon(Icons.Outlined.DeleteOutline, null, tint = pal.muted, modifier = Modifier.size(15.dp))
             }
             IconButton(onClick = { mgr.reconnectTab(tab) }, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Outlined.Refresh, null, tint = SSH_TEXT, modifier = Modifier.size(15.dp))
+                Icon(Icons.Outlined.Refresh, null, tint = pal.text, modifier = Modifier.size(15.dp))
             }
         }
 
-        HorizontalDivider(color = SSH_BORDER, thickness = 1.dp)
+        HorizontalDivider(color = pal.border, thickness = 1.dp)
 
         // 终端主输出视口
         BoxWithConstraints(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(SSH_BG),
+                .background(pal.bg),
         ) {
             val visCols = ((maxWidth.value - 20f) / (tab.fontSizeSp * 0.62f)).toInt().coerceIn(44, 140)
             val visRows = ((maxHeight.value - 16f) / (tab.fontSizeSp + 4.5f)).toInt().coerceIn(10, 60)
@@ -1361,7 +2227,7 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                         .then(tapMod)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
-                    Text(liveOut, color = SSH_TEXT, fontFamily = Mono, fontSize = tab.fontSizeSp.sp, lineHeight = (tab.fontSizeSp + 4).sp, softWrap = false)
+                    Text(liveOut, color = pal.text, fontFamily = Mono, fontSize = tab.fontSizeSp.sp, lineHeight = (tab.fontSizeSp + 4).sp, softWrap = false)
                 }
             } else {
                 Box(
@@ -1373,9 +2239,9 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                 ) {
                     val body: @Composable () -> Unit = {
                         if (tab.status == "connecting" && liveOut.text.isEmpty()) {
-                            Text("正在连接 SSH ${tab.profile.host}:${tab.profile.port}...", color = SSH_MUTED, fontFamily = Mono, fontSize = tab.fontSizeSp.sp)
+                            Text("正在连接 SSH ${tab.profile.host}:${tab.profile.port}...", color = pal.muted, fontFamily = Mono, fontSize = tab.fontSizeSp.sp)
                         } else {
-                            Text(liveOut, color = SSH_TEXT, fontFamily = Mono, fontSize = tab.fontSizeSp.sp, lineHeight = (tab.fontSizeSp + 5).sp)
+                            Text(liveOut, color = pal.text, fontFamily = Mono, fontSize = tab.fontSizeSp.sp, lineHeight = (tab.fontSizeSp + 5).sp)
                         }
                     }
                     if (selectMode) SelectionContainer { body() } else body()
@@ -1392,12 +2258,12 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                     Surface(
                         onClick = { focusDirect() },
                         shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFF14532D).copy(alpha = 0.92f),
-                        border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.7f)),
+                        color = pal.goodBg.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, pal.good.copy(alpha = 0.7f)),
                     ) {
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Outlined.Keyboard, null, tint = Color(0xFF86EFAC), modifier = Modifier.size(15.dp))
-                            Text("点击直输", color = Color(0xFF86EFAC), fontSize = 11.sp)
+                            Icon(Icons.Outlined.Keyboard, null, tint = pal.goodFg, modifier = Modifier.size(15.dp))
+                            Text("点击直输", color = pal.goodFg, fontSize = 11.sp)
                         }
                     }
                 }
@@ -1405,25 +2271,25 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                     Surface(
                         onClick = { scope.launch { scrollState.animateScrollTo(scrollState.maxValue) } },
                         shape = RoundedCornerShape(999.dp),
-                        color = SSH_CARD.copy(alpha = 0.94f),
-                        border = BorderStroke(1.dp, SSH_BORDER),
+                        color = pal.card.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, pal.border),
                     ) {
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.KeyboardArrowDown, null, tint = Color(0xFF93C5FD), modifier = Modifier.size(16.dp))
-                            Text("底部", color = SSH_TEXT, fontSize = 11.sp)
+                            Icon(Icons.Outlined.KeyboardArrowDown, null, tint = pal.accent, modifier = Modifier.size(16.dp))
+                            Text("底部", color = pal.text, fontSize = 11.sp)
                         }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = SSH_BORDER, thickness = 1.dp)
+        HorizontalDivider(color = pal.border, thickness = 1.dp)
 
         // 底部双输入控制区
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(SSH_BAR)
+                .background(pal.bar)
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
@@ -1441,30 +2307,30 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        SshKeyChip("命令栏", accent = true) {
+                        SshKeyChip("命令栏", pal = pal, accent = true) {
                             tab.directInput = false
                             focusInput()
                         }
-                        SshKeyChip("Esc") { mgr.sendInput(tab, "\u001B") }
-                        SshKeyChip("Tab") { mgr.sendInput(tab, "\t") }
-                        SshKeyChip("Ctrl+C", danger = true) { mgr.sendInput(tab, "\u0003") }
-                        SshKeyChip("↑") { mgr.sendInput(tab, "\u001B[A") }
-                        SshKeyChip("↓") { mgr.sendInput(tab, "\u001B[B") }
-                        SshKeyChip("←") { mgr.sendInput(tab, "\u001B[D") }
-                        SshKeyChip("→") { mgr.sendInput(tab, "\u001B[C") }
-                        SshKeyChip("↵") { mgr.sendInput(tab, "\r") }
-                        SshKeyChip("历史") { historyOpen = true }
-                        SshKeyChip("清屏") { mgr.clearTab(tab) }
-                        SshKeyChip("Ctrl+D") { mgr.sendInput(tab, "\u0004") }
+                        SshKeyChip("Esc", pal = pal) { mgr.sendInput(tab, "\u001B") }
+                        SshKeyChip("Tab", pal = pal) { mgr.sendInput(tab, "\t") }
+                        SshKeyChip("Ctrl+C", pal = pal, danger = true) { mgr.sendInput(tab, "\u0003") }
+                        SshKeyChip("↑", pal = pal) { mgr.sendInput(tab, "\u001B[A") }
+                        SshKeyChip("↓", pal = pal) { mgr.sendInput(tab, "\u001B[B") }
+                        SshKeyChip("←", pal = pal) { mgr.sendInput(tab, "\u001B[D") }
+                        SshKeyChip("→", pal = pal) { mgr.sendInput(tab, "\u001B[C") }
+                        SshKeyChip("↵", pal = pal) { mgr.sendInput(tab, "\r") }
+                        SshKeyChip("历史", pal = pal) { historyOpen = true }
+                        SshKeyChip("清屏", pal = pal) { mgr.clearTab(tab) }
+                        SshKeyChip("Ctrl+D", pal = pal) { mgr.sendInput(tab, "\u0004") }
                     }
                     Surface(
                         onClick = { focusDirect() },
                         shape = RoundedCornerShape(8.dp),
-                        color = if (directFocused) Color(0xFF14532D) else SSH_CARD,
-                        border = BorderStroke(1.dp, if (directFocused) Color(0xFF22C55E) else SSH_BORDER),
+                        color = if (directFocused) pal.goodBg else pal.card,
+                        border = BorderStroke(1.dp, if (directFocused) pal.good else pal.border),
                     ) {
                         Box(Modifier.padding(horizontal = 9.dp, vertical = 6.dp)) {
-                            Icon(Icons.Outlined.Keyboard, null, tint = if (directFocused) Color(0xFF86EFAC) else SSH_TEXT, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Keyboard, null, tint = if (directFocused) pal.goodFg else pal.text, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -1473,25 +2339,25 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF11161D))
+                        .background(pal.subBar)
                         .padding(vertical = 5.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(suggestions, key = { "${it.kind.name}:${it.insertText}" }) { s ->
                         val (tagText, tagBg, tagFg) = when (s.kind) {
-                            TermSuggestKind.DIR -> Triple("DIR", Color(0xFF1E3A5F), Color(0xFF93C5FD))
-                            TermSuggestKind.FILE -> Triple("FILE", Color(0xFF164E63), Color(0xFF67E8F9))
-                            TermSuggestKind.HISTORY -> Triple("历史", Color(0xFF451A03), Color(0xFFFCD34D))
-                            TermSuggestKind.FLAG -> Triple("FLAG", Color(0xFF064E3B), Color(0xFF6EE7B7))
-                            TermSuggestKind.SUBCMD -> Triple("子命令", Color(0xFF3B0764), Color(0xFFD8B4FE))
-                            TermSuggestKind.CMD -> Triple("CMD", Color(0xFF1F2937), Color(0xFF9CA3AF))
+                            TermSuggestKind.DIR -> if (pal.isDark) Triple("DIR", Color(0xFF1E3A5F), Color(0xFF93C5FD)) else Triple("DIR", Color(0xFFDBEAFE), Color(0xFF1D4ED8))
+                            TermSuggestKind.FILE -> if (pal.isDark) Triple("FILE", Color(0xFF164E63), Color(0xFF67E8F9)) else Triple("FILE", Color(0xFFCFFAFE), Color(0xFF0E7490))
+                            TermSuggestKind.HISTORY -> if (pal.isDark) Triple("历史", Color(0xFF451A03), Color(0xFFFCD34D)) else Triple("历史", Color(0xFFFEF3C7), Color(0xFFB45309))
+                            TermSuggestKind.FLAG -> if (pal.isDark) Triple("FLAG", Color(0xFF064E3B), Color(0xFF6EE7B7)) else Triple("FLAG", Color(0xFFD1FAE5), Color(0xFF047857))
+                            TermSuggestKind.SUBCMD -> if (pal.isDark) Triple("子命令", Color(0xFF3B0764), Color(0xFFD8B4FE)) else Triple("子命令", Color(0xFFF3E8FF), Color(0xFF7E22CE))
+                            TermSuggestKind.CMD -> if (pal.isDark) Triple("CMD", Color(0xFF1F2937), Color(0xFF9CA3AF)) else Triple("CMD", Color(0xFFE2E8F0), Color(0xFF475569))
                         }
                         Surface(
                             onClick = { applySuggestion(s) },
                             shape = RoundedCornerShape(9.dp),
-                            color = SSH_CARD,
-                            border = BorderStroke(1.dp, SSH_BORDER),
+                            color = pal.card,
+                            border = BorderStroke(1.dp, pal.border),
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1501,9 +2367,9 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                                 Surface(color = tagBg, shape = RoundedCornerShape(4.dp)) {
                                     Text(tagText, color = tagFg, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                 }
-                                Text(s.label, color = SSH_TEXT, fontFamily = Mono, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                Text(s.label, color = pal.text, fontFamily = Mono, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                 if (s.hint.isNotBlank() && s.kind != TermSuggestKind.HISTORY) {
-                                    Text(s.hint, color = SSH_MUTED, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                                    Text(s.hint, color = pal.muted, fontSize = 10.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -1518,7 +2384,7 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    SshKeyChip("Tab", accent = true) {
+                    SshKeyChip("Tab", pal = pal, accent = true) {
                         if (inlineGhost.isNotEmpty()) {
                             val next = inputVal.text + inlineGhost
                             inputVal = TextFieldValue(next, selection = TextRange(next.length))
@@ -1528,15 +2394,15 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                             mgr.sendInput(tab, "\t")
                         }
                     }
-                    SshKeyChip(if (tab.history.isNotEmpty()) "历史(${tab.history.size})" else "历史") { historyOpen = true }
-                    SshKeyChip("Ctrl+C", danger = true) { mgr.sendInput(tab, "\u0003") }
-                    SshKeyChip("↑") { mgr.sendInput(tab, "\u001B[A") }
-                    SshKeyChip("↓") { mgr.sendInput(tab, "\u001B[B") }
-                    SshKeyChip("←") { mgr.sendInput(tab, "\u001B[D") }
-                    SshKeyChip("→") { mgr.sendInput(tab, "\u001B[C") }
-                    SshKeyChip("Esc") { mgr.sendInput(tab, "\u001B") }
+                    SshKeyChip(if (tab.history.isNotEmpty()) "历史(${tab.history.size})" else "历史", pal = pal) { historyOpen = true }
+                    SshKeyChip("Ctrl+C", pal = pal, danger = true) { mgr.sendInput(tab, "\u0003") }
+                    SshKeyChip("↑", pal = pal) { mgr.sendInput(tab, "\u001B[A") }
+                    SshKeyChip("↓", pal = pal) { mgr.sendInput(tab, "\u001B[B") }
+                    SshKeyChip("←", pal = pal) { mgr.sendInput(tab, "\u001B[D") }
+                    SshKeyChip("→", pal = pal) { mgr.sendInput(tab, "\u001B[C") }
+                    SshKeyChip("Esc", pal = pal) { mgr.sendInput(tab, "\u001B") }
                     listOf("/", "-", "|", "~", ".", "*").forEach { sym ->
-                        SshKeyChip(sym) {
+                        SshKeyChip(sym, pal = pal) {
                             val t = inputVal.text
                             val s = inputVal.selection.min.coerceIn(0, t.length)
                             val e = inputVal.selection.max.coerceIn(0, t.length)
@@ -1545,8 +2411,8 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                             focusInput()
                         }
                     }
-                    SshKeyChip("Ctrl+D") { mgr.sendInput(tab, "\u0004") }
-                    SshKeyChip("清屏") { mgr.clearTab(tab) }
+                    SshKeyChip("Ctrl+D", pal = pal) { mgr.sendInput(tab, "\u0004") }
+                    SshKeyChip("清屏", pal = pal) { mgr.clearTab(tab) }
                 }
 
                 // 底部输入框（含 Fish 行内幽灵补全）
@@ -1562,29 +2428,29 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                             .weight(1f)
                             .defaultMinSize(minHeight = 44.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(SSH_BG)
-                            .border(if (inputFocused) 1.5.dp else 1.dp, if (inputFocused) SSH_ACCENT else SSH_BORDER, RoundedCornerShape(14.dp))
+                            .background(pal.bg)
+                            .border(if (inputFocused) 1.5.dp else 1.dp, if (inputFocused) pal.accent else pal.border, RoundedCornerShape(14.dp))
                             .clickable { focusInput() }
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("$", color = Color(0xFF4ADE80), fontFamily = Mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("$", color = pal.good, fontFamily = Mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (inputVal.text.isEmpty()) {
-                                Text("输入 Linux 命令（Tab 接受幽灵建议）", color = SSH_MUTED, fontFamily = Mono, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("输入 Linux 命令（Tab 接受幽灵建议）", color = pal.muted, fontFamily = Mono, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             } else if (inlineGhost.isNotEmpty()) {
                                 Row {
                                     Text(inputVal.text, color = Color.Transparent, fontFamily = Mono, fontSize = 14.sp, maxLines = 1, softWrap = false)
-                                    Text(inlineGhost, color = Color(0xFF6E7681), fontFamily = Mono, fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+                                    Text(inlineGhost, color = pal.ghost, fontFamily = Mono, fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                                 }
                             }
                             BasicTextField(
                                 value = inputVal,
                                 onValueChange = { inputVal = it },
                                 singleLine = true,
-                                textStyle = TextStyle(color = Color.White, fontFamily = Mono, fontSize = 14.sp),
-                                cursorBrush = SolidColor(Color(0xFF60A5FA)),
+                                textStyle = TextStyle(color = pal.text, fontFamily = Mono, fontSize = 14.sp),
+                                cursorBrush = SolidColor(pal.accent),
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.None,
                                     autoCorrectEnabled = false,
@@ -1603,14 +2469,14 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState) {
                     Surface(
                         onClick = { submitCmd() },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (tab.status == "open") SSH_ACCENT else SSH_CARD,
+                        color = if (tab.status == "open") pal.accent else pal.card,
                         modifier = Modifier.size(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (tab.status == "connecting") {
-                                CircularProgressIndicator(color = Color(0xFF93C5FD), strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                CircularProgressIndicator(color = pal.accentFg, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                             } else {
-                                Icon(Icons.AutoMirrored.Outlined.Send, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                Icon(Icons.AutoMirrored.Outlined.Send, null, tint = if (tab.status == "open") Color.White else pal.muted, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -1835,10 +2701,12 @@ private fun queryDocName(ctx: Context, uri: Uri): String? = runCatching {
 @Composable
 private fun SshHostEditorDialog(
     initial: SshHostProfile?,
+    existingGroups: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (SshHostProfile, Boolean) -> Unit,
 ) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var group by remember { mutableStateOf(initial?.group.orEmpty()) }
     var host by remember { mutableStateOf(initial?.host.orEmpty()) }
     var port by remember { mutableStateOf((initial?.port ?: 22).toString()) }
     var username by remember { mutableStateOf(initial?.username ?: "root") }
@@ -1874,6 +2742,7 @@ private fun SshHostEditorDialog(
             } else {
                 null
             },
+            group = group.trim().ifEmpty { null },
         )
     }
 
@@ -1888,6 +2757,23 @@ private fun SshHostEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("备注名") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = group, onValueChange = { group = it }, singleLine = true, label = { Text("分组（可选）") }, placeholder = { Text("如 生产环境 / 实验室") }, modifier = Modifier.fillMaxWidth())
+                if (existingGroups.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        existingGroups.forEach { g ->
+                            FilterChip(
+                                selected = group.trim() == g,
+                                onClick = { group = g },
+                                label = { Text(g, fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = host, onValueChange = { host = it }, singleLine = true, label = { Text("IP / *.ts.net / 域名") }, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = port, onValueChange = { port = it }, singleLine = true, label = { Text("端口") }, modifier = Modifier.width(78.dp))
@@ -1933,24 +2819,25 @@ private fun SshHostEditorDialog(
 @Composable
 private fun SshKeyChip(
     label: String,
+    pal: SshPalette,
     accent: Boolean = false,
     danger: Boolean = false,
     onClick: () -> Unit,
 ) {
     val bg = when {
-        accent -> Color(0xFF1E3A5F)
-        danger -> Color(0xFF3F1D24)
-        else -> SSH_CARD
+        accent -> pal.accentBg
+        danger -> pal.dangerBg
+        else -> pal.card
     }
     val fg = when {
-        accent -> Color(0xFF93C5FD)
-        danger -> Color(0xFFFCA5A5)
-        else -> SSH_TEXT
+        accent -> pal.accentFg
+        danger -> pal.dangerFg
+        else -> pal.text
     }
     val border = when {
-        accent -> Color(0xFF2563EB).copy(alpha = 0.6f)
-        danger -> Color(0xFFEF4444).copy(alpha = 0.45f)
-        else -> SSH_BORDER
+        accent -> pal.accent.copy(alpha = 0.6f)
+        danger -> pal.danger.copy(alpha = 0.45f)
+        else -> pal.border
     }
     Surface(onClick = onClick, shape = RoundedCornerShape(8.dp), color = bg, border = BorderStroke(1.dp, border)) {
         Text(

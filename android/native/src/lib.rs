@@ -763,3 +763,35 @@ pub extern "system" fn Java_app_airhand_android_core_Native_sshClassifyNetwork(
     let host = get_string(&mut env, &host).unwrap_or_default();
     new_string(&mut env, Some(airhand_ssh::classify_network(&host).to_string()))
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshProbeTargets(
+    mut env: JNIEnv,
+    _: JClass,
+    targets_json: JString,
+) -> jstring {
+    let raw = get_string(&mut env, &targets_json).unwrap_or_default();
+    let res = guard(Vec::new(), || {
+        #[derive(serde::Deserialize)]
+        struct ProbeItem {
+            host: String,
+            #[serde(default)]
+            dns_name: String,
+            #[serde(default)]
+            os: String,
+            #[serde(default = "default_ssh_port")]
+            port: u16,
+        }
+        fn default_ssh_port() -> u16 {
+            22
+        }
+        let items: Vec<ProbeItem> = serde_json::from_str(&raw).unwrap_or_default();
+        let tuples = items
+            .into_iter()
+            .map(|x| (x.host, x.dns_name, x.os, x.port))
+            .collect();
+        rt::rt().block_on(airhand_ssh::probe_ssh_targets(tuples))
+    });
+    let json = serde_json::to_string(&res).unwrap_or_else(|_| "[]".into());
+    new_string(&mut env, Some(json))
+}

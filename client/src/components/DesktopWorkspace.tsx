@@ -23,7 +23,6 @@ import {
 } from "./AppMenu";
 import { ConnectView, MyDevices } from "./ConnectView";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
-import { SshWorkspace } from "./SshWorkspace";
 import { useSshStore } from "../lib/sshClient";
 import {
   IconBolt,
@@ -34,7 +33,6 @@ import {
   IconServer,
   IconSettings,
   IconShield,
-  IconTerminal,
 } from "./Icons";
 import { Logo } from "./Logo";
 
@@ -58,9 +56,10 @@ export function DesktopWorkspace() {
   const devices = selfCode ? rawDevices.filter((d) => d.code !== selfCode) : rawDevices;
   const update = useStore((s) => s.update);
   const status = useStore(serverStatus);
-  const sshTabs = useSshStore((s) => s.tabs);
-  const sshUnread = sshTabs.some((tab) => tab.unread);
+  const sshHostsCount = useSshStore((s) => s.hosts.length);
+  const sshUnread = useSshStore((s) => s.tabs.some((tab) => tab.unread));
   const web = api.kind === "web";
+  const totalDevicesCount = devices.length + (web ? 0 : sshHostsCount);
 
   const hasDrop = !web && !!api.scandrop;
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
@@ -77,16 +76,9 @@ export function DesktopWorkspace() {
       id: "devices",
       label: t("nav.devices"),
       icon: <IconGrid size={17} />,
-      badge: devices.length > 0 ? devices.length : null,
+      badge: totalDevicesCount > 0 ? totalDevicesCount : null,
+      dot: !web && sshUnread,
       show: true,
-    },
-    {
-      id: "ssh",
-      label: "SSH 终端",
-      icon: <IconTerminal size={17} />,
-      badge: sshTabs.length > 0 ? sshTabs.length : null,
-      dot: sshUnread,
-      show: !web,
     },
     {
       id: "drop",
@@ -188,7 +180,6 @@ export function DesktopWorkspace() {
       <div className="ws-stage">
         {activePage === "remote" && <RemotePage />}
         {activePage === "devices" && <DevicesPage />}
-        {activePage === "ssh" && <SshWorkspace />}
         {activePage === "drop" && <DropPage />}
         {activePage === "settings" && <SettingsPage />}
       </div>

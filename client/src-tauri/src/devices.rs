@@ -77,6 +77,9 @@ pub struct Device {
     /// 所属中转服务器（规范化 `host:port`），空表示兼容旧配置
     #[serde(default)]
     pub server: Option<String>,
+    /// 设备分组名（空表示未分组，随账号 / WebDAV 跨端同步）
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -109,6 +112,7 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         d.name = clip(&d.name);
         d.os = clip(&d.os);
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
+        d.group = d.group.as_deref().map(clip).filter(|g| !g.is_empty());
         d.host_key = d.host_key.as_deref().and_then(host_key);
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
     }
@@ -124,6 +128,9 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
             let prev = &mut out[idx];
             if prev.alias.is_none() {
                 prev.alias = d.alias;
+            }
+            if prev.group.is_none() {
+                prev.group = d.group;
             }
             if prev.name.is_empty() {
                 prev.name = d.name;
@@ -197,6 +204,7 @@ fn from_table(t: &Table) -> Option<Device> {
         return None;
     }
     let alias = str_of("alias");
+    let group = str_of("group");
     Some(Device {
         code,
         alias: (!alias.is_empty()).then_some(alias),
@@ -224,6 +232,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .get("server")
             .and_then(Item::as_str)
             .and_then(|s| airhand_link::invite::normalize_addr(s).ok()),
+        group: (!group.is_empty()).then_some(group),
     })
 }
 
@@ -298,6 +307,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     t["name"] = toml_edit::value(clip(&d.name));
     if let Some(a) = d.alias.as_deref().map(clip).filter(|a| !a.is_empty()) {
         t["alias"] = toml_edit::value(a);
+    }
+    if let Some(g) = d.group.as_deref().map(clip).filter(|g| !g.is_empty()) {
+        t["group"] = toml_edit::value(g);
     }
     if !d.os.trim().is_empty() {
         t["os"] = toml_edit::value(clip(&d.os));
@@ -425,6 +437,7 @@ mod tests {
             swap_ctrl_command: true,
             host_key: Some("ab".repeat(32)),
             server: None,
+            group: None,
         }
     }
 

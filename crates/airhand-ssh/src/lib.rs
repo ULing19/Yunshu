@@ -25,6 +25,242 @@ use tokio::net::TcpStream;
 use tokio::sync::{Mutex as AsyncMutex, RwLock, mpsc};
 use tracing::{debug, info, warn};
 
+/// 扫描到的 Tailscale / 局域网 SSH 可用主机信息
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredSshHost {
+    pub host: String,
+    pub dns_name: String,
+    pub hostname: String,
+    pub os: String,
+    pub port: u16,
+    pub network: String,
+    pub ssh_open: bool,
+    pub tailscale_ssh: bool,
+    pub banner: String,
+    pub rtt_ms: Option<u32>,
+}
+
+/// 并发探测单个目标的 SSH 端口（默认 22），验证 TCP 连通性、测量 RTT 并读取 `SSH-2.0-...` 横幅。
+pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, String, Option<u32>) {
+    let addr = format_host_port(&host, port);
+    let started = std::time::Instant::now();
+    let timeout = Duration::from_millis(timeout_ms.clamp(250, 4000));
+    let Ok(Ok(mut stream)) = tokio::time::timeout(timeout, TcpStream::connect(&addr)).await else {
+        return (false, String::new(), None);
+    };
+    let rtt = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    let _ = stream.set_nodelay(true);
+    let mut buf = [0u8; 128];
+    let banner = match tokio::time::timeout(Duration::from_millis(550), stream.read(&mut buf)).await {
+        Ok(Ok(n)) if n > 0 => String::from_utf8_lossy(&buf[..n])
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        _ => String::new(),
+    };
+    (true, banner, Some(rtt))
+}
+
+/// 并发探测一组候选主机（Android 与桌面端均可用），只返回可达或带详细横幅的结果。
+pub async fn probe_ssh_targets(targets: Vec<(String, String, String, u16)>) -> Vec<DiscoveredSshHost> {
+    let mut handles = Vec::with_capacity(targets.len());
+    for (host, dns_name, os, port) in targets.into_iter().take(48) {
+        let p = if port == 0 { 22 } else { port };
+        handles.push(tokio::spawn(async move {
+            let (open, banner, rtt_ms) = probe_ssh_host(host.clone(), p, 950).await;
+            let ts_ssh = banner.to_ascii_lowercase().contains("tailscale");
+            let hostname = if !dns_name.is_empty() {
+                dns_name.split('.').next().unwrap_or(&host).to_string()
+            } else {
+                host.clone()
+            };
+            DiscoveredSshHost {
+                network: classify_network(&host).to_string(),
+                host,
+                dns_name,
+                hostname,
+                os,
+                port: p,
+                ssh_open: open,
+                tailscale_ssh: ts_ssh,
+                banner,
+                rtt_ms,
+            }
+        }));
+    }
+    let mut out = Vec::new();
+    for h in handles {
+        if let Ok(item) = h.await {
+            out.push(item);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.ssh_open
+            .cmp(&a.ssh_open)
+            .then_with(|| b.tailscale_ssh.cmp(&a.tailscale_ssh))
+            .then_with(|| a.rtt_ms.unwrap_or(9999).cmp(&b.rtt_ms.unwrap_or(9999)))
+    });
+    out
+}
+
+/// 桌面端扫描本机 Tailscale 组网中所有在线节点并并发探测 22 端口，发现可直接 SSH 的 Linux/macOS/Windows 服务器。
+pub async fn discover_tailscale_ssh() -> Result<Vec<DiscoveredSshHost>> {
+    let raw_json = run_tailscale_status_json().await?;
+    let parsed = parse_tailscale_status_peers(&raw_json)?;
+    if parsed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut handles = Vec::with_capacity(parsed.len());
+    for peer in parsed.into_iter().take(48) {
+        handles.push(tokio::spawn(async move {
+            let (open, banner, rtt_ms) = probe_ssh_host(peer.ip.clone(), 22, 1000).await;
+            let ts_ssh = peer.has_ssh_keys || banner.to_ascii_lowercase().contains("tailscale");
+            DiscoveredSshHost {
+                host: peer.ip,
+                dns_name: peer.dns_name,
+                hostname: peer.hostname,
+                os: peer.os,
+                port: 22,
+                network: "tailscale".to_string(),
+                ssh_open: open,
+                tailscale_ssh: ts_ssh,
+                banner,
+                rtt_ms,
+            }
+        }));
+    }
+    let mut out = Vec::new();
+    for h in handles {
+        if let Ok(item) = h.await {
+            out.push(item);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.ssh_open
+            .cmp(&a.ssh_open)
+            .then_with(|| b.tailscale_ssh.cmp(&a.tailscale_ssh))
+            .then_with(|| a.rtt_ms.unwrap_or(9999).cmp(&b.rtt_ms.unwrap_or(9999)))
+    });
+    Ok(out)
+}
+
+#[derive(Debug)]
+struct TsPeerCandidate {
+    ip: String,
+    dns_name: String,
+    hostname: String,
+    os: String,
+    has_ssh_keys: bool,
+}
+
+async fn run_tailscale_status_json() -> Result<String> {
+    let candidates: &[&str] = if cfg!(windows) {
+        &[
+            "tailscale",
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+        ]
+    } else {
+        &["tailscale", "/usr/bin/tailscale", "/usr/local/bin/tailscale"]
+    };
+
+    let mut last_err = String::new();
+    for bin in candidates {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.args(["status", "--json"]);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        match tokio::time::timeout(Duration::from_secs(4), cmd.output()).await {
+            Ok(Ok(out)) if out.status.success() => {
+                return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+            }
+            Ok(Ok(out)) => {
+                last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            }
+            Ok(Err(e)) => {
+                last_err = e.to_string();
+            }
+            Err(_) => {
+                last_err = "tailscale status timed out".to_string();
+            }
+        }
+    }
+    bail!("未检测到运行中的 Tailscale CLI（{last_err}）")
+}
+
+fn parse_tailscale_status_peers(raw: &str) -> Result<Vec<TsPeerCandidate>> {
+    #[derive(Deserialize)]
+    struct TsStatus {
+        #[serde(rename = "Peer", default)]
+        peer: HashMap<String, TsPeer>,
+    }
+    #[derive(Deserialize)]
+    struct TsPeer {
+        #[serde(rename = "HostName", default)]
+        host_name: String,
+        #[serde(rename = "DNSName", default)]
+        dns_name: String,
+        #[serde(rename = "OS", default)]
+        os: String,
+        #[serde(rename = "Online", default)]
+        online: bool,
+        #[serde(rename = "TailscaleIPs", default)]
+        tailscale_ips: Vec<String>,
+        #[serde(rename = "sshHostKeys", default)]
+        ssh_host_keys: Option<Vec<String>>,
+    }
+
+    let status: TsStatus = serde_json::from_str(raw).context("parse tailscale status --json")?;
+    let mut out = Vec::new();
+    for p in status.peer.into_values() {
+        if !p.online {
+            continue;
+        }
+        let os_low = p.os.to_ascii_lowercase();
+        // 跳过纯手机客户端（通常不运行 sshd）
+        if os_low == "ios" || os_low == "android" {
+            continue;
+        }
+        let Some(ip) = p
+            .tailscale_ips
+            .iter()
+            .find(|ip| !ip.contains(':'))
+            .or_else(|| p.tailscale_ips.first())
+            .cloned()
+        else {
+            continue;
+        };
+        let dns = p.dns_name.trim_end_matches('.').to_string();
+        let hostname = if !p.host_name.trim().is_empty() {
+            p.host_name.trim().to_string()
+        } else {
+            dns.split('.').next().unwrap_or(&ip).to_string()
+        };
+        let has_ssh_keys = p.ssh_host_keys.as_ref().is_some_and(|k| !k.is_empty());
+        out.push(TsPeerCandidate {
+            ip,
+            dns_name: dns,
+            hostname,
+            os: p.os,
+            has_ssh_keys,
+        });
+    }
+    Ok(out)
+}
+
 /// 跳板机（JumpHost / ProxyJump）配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1065,5 +1301,52 @@ mod tests {
         } else {
             panic!("expected Probe");
         }
+    }
+
+    #[test]
+    fn parses_tailscale_status_peers_and_filters_mobile_offline() {
+        let json = r#"{
+            "Peer": {
+                "k1": {
+                    "HostName": "ubuntu-lab",
+                    "DNSName": "ubuntu-lab.example.ts.net.",
+                    "OS": "linux",
+                    "Online": true,
+                    "TailscaleIPs": ["100.88.1.10", "fd7a:115c:a1e0::10"],
+                    "sshHostKeys": ["ssh-ed25519 AAAA..."]
+                },
+                "k2": {
+                    "HostName": "offline-box",
+                    "DNSName": "offline-box.example.ts.net.",
+                    "OS": "linux",
+                    "Online": false,
+                    "TailscaleIPs": ["100.88.1.11"]
+                },
+                "k3": {
+                    "HostName": "my-phone",
+                    "DNSName": "my-phone.example.ts.net.",
+                    "OS": "android",
+                    "Online": true,
+                    "TailscaleIPs": ["100.88.1.12"]
+                },
+                "k4": {
+                    "HostName": "mac-mini",
+                    "DNSName": "mac-mini.example.ts.net.",
+                    "OS": "macOS",
+                    "Online": true,
+                    "TailscaleIPs": ["100.88.1.13"]
+                }
+            }
+        }"#;
+        let peers = parse_tailscale_status_peers(json).expect("parse ok");
+        assert_eq!(peers.len(), 2);
+        let linux = peers.iter().find(|p| p.hostname == "ubuntu-lab").expect("linux peer");
+        assert_eq!(linux.ip, "100.88.1.10");
+        assert_eq!(linux.dns_name, "ubuntu-lab.example.ts.net");
+        assert!(linux.has_ssh_keys);
+
+        let mac = peers.iter().find(|p| p.hostname == "mac-mini").expect("mac peer");
+        assert_eq!(mac.ip, "100.88.1.13");
+        assert!(!mac.has_ssh_keys);
     }
 }

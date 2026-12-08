@@ -508,6 +508,8 @@ data class SavedDevice(
     val unlockAutoSubmit: Boolean = true,
     /** Windows 锁屏登录选项：自动识别（默认）/ 指定 PIN / 指定登录密码 */
     val unlockMethod: UnlockMethod = UnlockMethod.AUTO,
+    /** 设备分组名称（null 表示未分组，随账号同步） */
+    val group: String? = null,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -523,6 +525,7 @@ data class SavedDevice(
         .put("autoUnlock", autoUnlock)
         .put("unlockAutoSubmit", unlockAutoSubmit)
         .put("unlockMethod", unlockMethod.wire)
+        .put("group", group ?: JSONObject.NULL)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -537,6 +540,7 @@ data class SavedDevice(
             autoUnlock = o.optBoolean("autoUnlock", false),
             unlockAutoSubmit = o.optBoolean("unlockAutoSubmit", true),
             unlockMethod = UnlockMethod.of(o.optStringOrNull("unlockMethod")),
+            group = o.optStringOrNull("group")?.trim()?.ifEmpty { null },
         )
     }
 }
@@ -609,6 +613,7 @@ class DeviceStore(
             autoUnlock = newest.autoUnlock || older.autoUnlock,
             unlockAutoSubmit = newest.unlockAutoSubmit,
             unlockMethod = if (newest.autoUnlock) newest.unlockMethod else older.unlockMethod,
+            group = newest.group?.takeIf { it.isNotBlank() } ?: older.group,
         )
     }
 
@@ -688,6 +693,20 @@ class DeviceStore(
     @Synchronized
     fun rename(code: String, alias: String?) {
         set(_flow.value.map { if (it.code == code) it.copy(alias = alias?.trim()?.ifEmpty { null }) else it })
+    }
+
+    @Synchronized
+    fun setGroup(code: String, group: String?) {
+        val clean = group?.trim()?.ifEmpty { null }
+        set(_flow.value.map { if (it.code == code) it.copy(group = clean) else it })
+    }
+
+    @Synchronized
+    fun renameGroup(oldGroup: String, newGroup: String?) {
+        val src = oldGroup.trim()
+        if (src.isEmpty()) return
+        val dst = newGroup?.trim()?.ifEmpty { null }
+        set(_flow.value.map { if ((it.group?.trim() ?: "") == src) it.copy(group = dst) else it })
     }
 
     @Synchronized

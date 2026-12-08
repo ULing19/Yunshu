@@ -28,8 +28,10 @@ export interface SshHostProfile {
   privateKey?: string;
   passphrase?: string;
   jump?: SshJumpProfile | null;
+  group?: string | null;
   tags?: string[];
   lastUsed: number;
+  updatedAt?: number;
 }
 
 export interface SshProbeStats {
@@ -40,6 +42,19 @@ export interface SshProbeStats {
   diskPct: number;
   uptime: string;
   hostname: string;
+}
+
+export interface DiscoveredSshHost {
+  host: string;
+  dnsName: string;
+  hostname: string;
+  os: string;
+  port: number;
+  network: SshNetworkKind;
+  sshOpen: boolean;
+  tailscaleSsh: boolean;
+  banner: string;
+  rttMs?: number | null;
 }
 
 export interface SftpEntry {
@@ -172,7 +187,8 @@ function persistHosts(hosts: SshHostProfile[]) {
 interface SshState {
   hosts: SshHostProfile[];
   tabs: SshTabSession[];
-  activeTabId: string | null; // null 表示展示主机管理 / 新建连接页
+  activeTabId: string | null;
+  workspaceOpen: boolean;
 }
 
 class SshClientStore {
@@ -180,12 +196,56 @@ class SshClientStore {
     hosts: loadSavedHosts(),
     tabs: [],
     activeTabId: null,
+    workspaceOpen: false,
   };
   private listeners = new Set<() => void>();
   private outputSubs = new Map<string, Set<(bytes: Uint8Array) => void>>();
   private backlogs = new Map<string, { chunks: Uint8Array[]; total: number }>();
   private unlisten: Promise<UnlistenFn> | null = null;
   private tabSeq = 1;
+  private onHostsChangedCb: (() => void) | null = null;
+  private backendSynced = false;
+
+  setOnHostsChanged(cb: () => void) {
+    this.onHostsChangedCb = cb;
+  }
+
+  private hasTauri(): boolean {
+    return typeof window !== "undefined" && !!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  }
+
+  /** 从 Rust 持久化主机库加载 SSH 主机（首次若后端为空且 localStorage 有旧版记录，自动迁移并触发账号云同步） */
+  async syncFromBackend(): Promise<void> {
+    if (!this.hasTauri()) return;
+    try {
+      const remote = await invoke<SshHostProfile[]>("ssh_list_hosts");
+      if (remote.length === 0 && !this.backendSynced && this.state.hosts.length > 0) {
+        const migrated = await invoke<SshHostProfile[]>("ssh_import_hosts", {
+          hosts: this.state.hosts.map((h) => ({
+            ...h,
+            password: h.password ?? "",
+            privateKey: h.privateKey ?? "",
+            passphrase: h.passphrase ?? "",
+            group: h.group?.trim() || null,
+            lastUsed: h.lastUsed ?? Date.now(),
+            updatedAt: h.updatedAt ?? h.lastUsed ?? Date.now(),
+          })),
+        });
+        this.state.hosts = migrated;
+        persistHosts(migrated);
+        this.backendSynced = true;
+        this.emit();
+        this.onHostsChangedCb?.();
+        return;
+      }
+      this.backendSynced = true;
+      this.state.hosts = remote;
+      persistHosts(remote);
+      this.emit();
+    } catch {
+      // ignore
+    }
+  }
 
   private emit() {
     this.state = { ...this.state };
@@ -223,7 +283,7 @@ class SshClientStore {
       if (subs) {
         for (const cb of subs) cb(bytes);
       }
-      const nextUnread = this.state.activeTabId !== tab.id;
+      const nextUnread = !this.state.workspaceOpen || this.state.activeTabId !== tab.id;
       if (tab.status !== "open" || (nextUnread && !tab.unread)) {
         const nextTabs = [...this.state.tabs];
         nextTabs[idx] = { ...tab, status: "open", unread: tab.unread || nextUnread };
@@ -309,6 +369,7 @@ class SshClientStore {
 
   saveHost(profile: Omit<SshHostProfile, "id" | "lastUsed"> & { id?: string }): SshHostProfile {
     const id = profile.id || `ssh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const now = Date.now();
     const next: SshHostProfile = {
       ...profile,
       id,
@@ -316,26 +377,83 @@ class SshClientStore {
       host: profile.host.trim(),
       port: profile.port || 22,
       username: profile.username.trim() || "root",
-      lastUsed: Date.now(),
+      password: profile.password ?? "",
+      privateKey: profile.privateKey ?? "",
+      passphrase: profile.passphrase ?? "",
+      group: profile.group?.trim() || null,
+      lastUsed: now,
+      updatedAt: now,
     };
     const filtered = this.state.hosts.filter((h) => h.id !== id);
     this.state.hosts = [next, ...filtered];
     persistHosts(this.state.hosts);
     this.emit();
+    if (this.hasTauri()) {
+      void invoke<SshHostProfile[]>("ssh_save_host", { host: next })
+        .then((saved) => {
+          this.state.hosts = saved;
+          persistHosts(saved);
+          this.emit();
+          this.onHostsChangedCb?.();
+        })
+        .catch(() => {});
+    }
     return next;
+  }
+
+  setHostGroup(id: string, group: string | null) {
+    const cur = this.state.hosts.find((h) => h.id === id);
+    if (!cur) return;
+    this.saveHost({ ...cur, group: group?.trim() || null });
+  }
+
+  renameHostGroup(oldGroup: string, newGroup: string) {
+    const src = oldGroup.trim();
+    const dst = newGroup.trim() || null;
+    if (!src) return;
+    const targets = this.state.hosts.filter((h) => (h.group?.trim() || "") === src);
+    for (const h of targets) {
+      this.saveHost({ ...h, group: dst });
+    }
   }
 
   deleteHost(id: string) {
     this.state.hosts = this.state.hosts.filter((h) => h.id !== id);
     persistHosts(this.state.hosts);
     this.emit();
+    if (this.hasTauri()) {
+      void invoke<SshHostProfile[]>("ssh_delete_host", { id })
+        .then((saved) => {
+          this.state.hosts = saved;
+          persistHosts(saved);
+          this.emit();
+          this.onHostsChangedCb?.();
+        })
+        .catch(() => {});
+    }
   }
 
   selectTab(tabId: string | null) {
     this.state.activeTabId = tabId;
     if (tabId) {
+      this.state.workspaceOpen = true;
       this.state.tabs = this.state.tabs.map((t) => (t.id === tabId ? { ...t, unread: false } : t));
     }
+    this.emit();
+  }
+
+  openWorkspace(tabId?: string) {
+    const targetId = tabId ?? this.state.activeTabId ?? this.state.tabs[0]?.id ?? null;
+    this.state.activeTabId = targetId;
+    this.state.workspaceOpen = true;
+    if (targetId) {
+      this.state.tabs = this.state.tabs.map((t) => (t.id === targetId ? { ...t, unread: false } : t));
+    }
+    this.emit();
+  }
+
+  minimizeWorkspace() {
+    this.state.workspaceOpen = false;
     this.emit();
   }
 
@@ -367,6 +485,7 @@ class SshClientStore {
     };
     this.state.tabs = [...this.state.tabs, tab];
     this.state.activeTabId = tabId;
+    this.state.workspaceOpen = true;
     this.emit();
 
     await this.connectTabInternal(tabId, profile, cols, rows);
@@ -437,6 +556,23 @@ class SshClientStore {
     if (this.state.activeTabId === tabId) {
       this.state.activeTabId = remaining.length > 0 ? remaining[remaining.length - 1].id : null;
     }
+    if (remaining.length === 0) {
+      this.state.workspaceOpen = false;
+    }
+    this.emit();
+  }
+
+  closeAllTabs() {
+    for (const tab of this.state.tabs) {
+      if (tab.sid != null) {
+        void invoke("ssh_close", { sid: tab.sid }).catch(() => {});
+      }
+      this.backlogs.delete(tab.id);
+      this.outputSubs.delete(tab.id);
+    }
+    this.state.tabs = [];
+    this.state.activeTabId = null;
+    this.state.workspaceOpen = false;
     this.emit();
   }
 
@@ -477,6 +613,10 @@ class SshClientStore {
     const tab = this.state.tabs.find((t) => t.id === tabId);
     if (!tab || tab.sid == null) return "";
     return await invoke<string>("ssh_exec_quick", { sid: tab.sid, cmd }).catch(() => "");
+  }
+
+  async discoverTailscale(): Promise<DiscoveredSshHost[]> {
+    return await invoke<DiscoveredSshHost[]>("ssh_discover_tailscale");
   }
 }
 

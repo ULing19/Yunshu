@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -41,6 +44,8 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -54,12 +59,14 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +83,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -143,6 +151,8 @@ import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
+import app.airhand.android.ui.SshConnectTabPanel
+import app.airhand.android.ui.SshDevicesSectionContent
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
@@ -238,7 +248,8 @@ fun ConnectTab(
     val phase = session?.phase?.collectAsState()?.value
 
     var code by rememberSaveable { mutableStateOf("") }
-    var directMode by rememberSaveable { mutableStateOf(app.settings.value.server.isBlank()) }
+    // 0 = 连接码（中转 / P2P），1 = 局域网 / Tailscale 直连，2 = SSH 终端
+    var connectMode by rememberSaveable { mutableStateOf(if (app.settings.value.server.isBlank()) 1 else 0) }
     var directAddr by rememberSaveable { mutableStateOf("") }
     var scanningLan by remember { mutableStateOf(false) }
     var lanScanned by remember { mutableStateOf(false) }
@@ -247,6 +258,21 @@ fun ConnectTab(
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
+    var groupingDevice by remember { mutableStateOf<SavedDevice?>(null) }
+    var renamingDeviceGroup by remember { mutableStateOf<String?>(null) }
+    val groupPrefs = remember { ctx.getSharedPreferences("airhand_ui_prefs", Context.MODE_PRIVATE) }
+    val collapsedDeviceGroups = remember {
+        mutableStateMapOf<String, Boolean>().apply {
+            val saved = groupPrefs.getStringSet("collapsed_device_groups", emptySet()).orEmpty()
+            saved.forEach { put(it, true) }
+        }
+    }
+    fun toggleDeviceGroup(key: String) {
+        val next = !(collapsedDeviceGroups[key] ?: false)
+        collapsedDeviceGroups[key] = next
+        val set = collapsedDeviceGroups.filterValues { it }.keys
+        groupPrefs.edit().putStringSet("collapsed_device_groups", set).apply()
+    }
     var unlocking by remember { mutableStateOf<SavedDevice?>(null) }
     val vaultRev by app.unlockVault.revision.collectAsState()
     // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）
@@ -410,6 +436,7 @@ fun ConnectTab(
             devices.filter { d ->
                 d.title().contains(q, ignoreCase = true) ||
                     d.hostName.contains(q, ignoreCase = true) ||
+                    (d.group?.contains(q, ignoreCase = true) == true) ||
                     (digits.isNotEmpty() && d.code.contains(digits))
             }
         }
@@ -449,12 +476,16 @@ fun ConnectTab(
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
                             Text(
-                                stringResource(if (directMode) R.string.connect_direct_hint else R.string.connect_hint),
+                                when (connectMode) {
+                                    1 -> stringResource(R.string.connect_direct_hint)
+                                    2 -> "连接 Tailscale / 局域网 / 公网 Linux SSH 终端"
+                                    else -> stringResource(R.string.connect_hint)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (!directMode && busyCode == null && clipHasText) {
+                        if (connectMode == 0 && busyCode == null && clipHasText) {
                             TextButton(
                                 onClick = {
                                     val found = Code.find(app.clipboard.read())
@@ -472,27 +503,6 @@ fun ConnectTab(
                                 Text(stringResource(R.string.connect_paste))
                             }
                         }
-                        Surface(
-                            onClick = { app.ssh.openWorkspace() },
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Outlined.Terminal, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                                Text(
-                                    if (app.ssh.tabs.isNotEmpty()) "SSH(${app.ssh.tabs.size})" else "SSH",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
                         if (busyCode == null && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
                             IconButton(
                                 onClick = { importQrOpen = true },
@@ -503,41 +513,53 @@ fun ConnectTab(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!directMode) {
-                            Button(
-                                onClick = { directMode = false },
-                                enabled = busyCode == null,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            OutlinedButton(
-                                onClick = { directMode = true },
-                                enabled = busyCode == null,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                        } else {
-                            OutlinedButton(
-                                onClick = { directMode = false },
-                                enabled = busyCode == null,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_relay), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            Button(
-                                onClick = { directMode = true },
-                                enabled = busyCode == null,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text(stringResource(R.string.connect_mode_direct), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    // 与桌面端对齐的三分段栏：连接码 | 局域网 / Tailscale 直连 | SSH 终端
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            val tabs = listOf(
+                                0 to stringResource(R.string.connect_mode_relay),
+                                1 to stringResource(R.string.connect_mode_direct),
+                                2 to "SSH 终端",
+                            )
+                            tabs.forEach { (idx, label) ->
+                                val selected = connectMode == idx
+                                Surface(
+                                    onClick = { if (busyCode == null) connectMode = idx },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    if (!directMode) {
+                    if (connectMode == 2) {
+                        SshConnectTabPanel(app.ssh)
+                    } else if (connectMode == 0) {
                         CodeInput(
                             value = code,
                             onValueChange = {
@@ -755,7 +777,7 @@ fun ConnectTab(
         }
 
         item { SectionTitle(stringResource(R.string.my_devices), modifier = Modifier.widthIn(max = ContentMaxWidth), count = devices.size.takeIf { it > 0 }) }
-        if (devices.size >= 5) {
+        if (devices.size + app.ssh.hosts.size >= 5) {
             item {
                 OutlinedTextField(
                     value = deviceQuery,
@@ -785,72 +807,241 @@ fun ConnectTab(
                 }
             }
         } else {
-            item {
-                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
-                    filteredDevices.forEachIndexed { idx, d ->
-                        if (idx > 0) {
-                            HorizontalDivider(
-                                Modifier.padding(start = 66.dp, end = 16.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            val grouped = LinkedHashMap<String, MutableList<SavedDevice>>()
+            filteredDevices.forEach { d ->
+                val g = d.group?.trim().orEmpty()
+                grouped.getOrPut(g) { ArrayList() }.add(d)
+            }
+            val groupKeys = grouped.keys.sortedWith(compareBy<String> { it.isEmpty() }.thenBy { it.lowercase() })
+            val hasNamedGroup = groupKeys.any { it.isNotEmpty() }
+            groupKeys.forEach { gKey ->
+                val list = grouped[gKey].orEmpty()
+                val colKey = gKey.ifEmpty { "__default__" }
+                val collapsed = collapsedDeviceGroups[colKey] == true
+                item(key = "dev-group-hdr-$colKey") {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = ContentMaxWidth)
+                            .fillMaxWidth()
+                            .clickable { toggleDeviceGroup(colKey) }
+                            .padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
                             )
+                            Text(
+                                gKey.ifEmpty { if (hasNamedGroup) "未分组" else stringResource(R.string.my_devices) },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            ) {
+                                Text(
+                                    list.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
                         }
-                        DeviceRow(
-                            d = d,
-                            connecting = busyCode == d.code,
-                            waiting = waitingCode == d.code,
-                            error = if (errorCode == d.code && code != d.code) error else null,
-                            onClick = {
-                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                                connect(d.code, monitorMode = false, viewOnly = false)
-                            },
-                            onViewOnly = {
-                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                                connect(d.code, monitorMode = false, viewOnly = true)
-                            },
-                            onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                {
-                                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                                    connect(d.code, monitorMode = true)
+                        if (gKey.isNotEmpty()) {
+                            IconButton(
+                                onClick = { renamingDeviceGroup = gKey },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Edit,
+                                    contentDescription = "编辑分组",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!collapsed) {
+                    item(key = "dev-group-body-$colKey") {
+                        SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                            list.forEachIndexed { idx, d ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        Modifier.padding(start = 66.dp, end = 16.dp),
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                    )
                                 }
-                            } else {
-                                null
-                            },
-                            onCancel = { app.endSession() },
-                            onRename = { renaming = d },
-                            onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
-                            onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                { explorerDevice = d }
-                            } else {
-                                null
-                            },
-                            onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                { terminalDevice = d to null }
-                            } else {
-                                null
-                            },
-                            onPower = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) {
-                                { action ->
-                                    if (action == "lock") {
-                                        executeDevicePower(d, action)
+                                DeviceRow(
+                                    d = d,
+                                    connecting = busyCode == d.code,
+                                    waiting = waitingCode == d.code,
+                                    error = if (errorCode == d.code && code != d.code) error else null,
+                                    onClick = {
+                                        if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                        connect(d.code, monitorMode = false, viewOnly = false)
+                                    },
+                                    onViewOnly = {
+                                        if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                        connect(d.code, monitorMode = false, viewOnly = true)
+                                    },
+                                    onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                        {
+                                            if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                            connect(d.code, monitorMode = true)
+                                        }
                                     } else {
-                                        confirmingPower = d to action
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                            onCopy = {
-                                app.clipboard.write(Code.format(d.code))
-                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                            },
-                            onShareQr = { sharingDevice = d },
-                            onDelete = { deleting = d },
-                        )
+                                        null
+                                    },
+                                    onCancel = { app.endSession() },
+                                    onRename = { renaming = d },
+                                    onGroup = { groupingDevice = d },
+                                    onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
+                                    onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                        { explorerDevice = d }
+                                    } else {
+                                        null
+                                    },
+                                    onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                        { terminalDevice = d to null }
+                                    } else {
+                                        null
+                                    },
+                                    onPower = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) {
+                                        { action ->
+                                            if (action == "lock") {
+                                                executeDevicePower(d, action)
+                                            } else {
+                                                confirmingPower = d to action
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onCopy = {
+                                        app.clipboard.write(Code.format(d.code))
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                                    },
+                                    onShareQr = { sharingDevice = d },
+                                    onDelete = { deleting = d },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+        item {
+            SshDevicesSectionContent(
+                mgr = app.ssh,
+                query = deviceQuery,
+                modifier = Modifier.widthIn(max = ContentMaxWidth),
+            )
+        }
+    }
+
+    // 设置设备分组对话框（含已有分组快捷选择）
+    groupingDevice?.let { d ->
+        val existingGroups = remember(devices) {
+            devices.mapNotNull { it.group?.trim()?.takeIf { g -> g.isNotEmpty() } }.distinct().sorted()
+        }
+        var input by remember(d.code) { mutableStateOf(d.group.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { groupingDevice = null },
+            title = { Text("设置分组 · ${d.title().ifBlank { Code.format(d.code) }}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        singleLine = true,
+                        label = { Text("分组名称") },
+                        placeholder = { Text("如 公司 / 家里 / 实验室，留空为未分组") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (existingGroups.isNotEmpty()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            existingGroups.forEach { g ->
+                                FilterChip(
+                                    selected = input.trim() == g,
+                                    onClick = { input = g },
+                                    label = { Text(g, fontSize = 12.sp) },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!d.group.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                app.devices.setGroup(d.code, null)
+                                groupingDevice = null
+                            },
+                        ) { Text("移出分组") }
+                    }
+                    Button(
+                        onClick = {
+                            app.devices.setGroup(d.code, input.trim().ifEmpty { null })
+                            groupingDevice = null
+                        },
+                    ) { Text(stringResource(R.string.save)) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { groupingDevice = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    // 重命名 / 解散设备分组对话框
+    renamingDeviceGroup?.let { oldGroup ->
+        var input by remember(oldGroup) { mutableStateOf(oldGroup) }
+        AlertDialog(
+            onDismissRequest = { renamingDeviceGroup = null },
+            title = { Text("编辑分组「$oldGroup」") },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    label = { Text("新的分组名称") },
+                    placeholder = { Text("留空则解散分组") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            app.devices.renameGroup(oldGroup, null)
+                            renamingDeviceGroup = null
+                        },
+                    ) { Text("解散分组") }
+                    Button(
+                        onClick = {
+                            app.devices.renameGroup(oldGroup, input.trim().ifEmpty { null })
+                            renamingDeviceGroup = null
+                        },
+                    ) { Text(stringResource(R.string.save)) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { renamingDeviceGroup = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
@@ -1123,6 +1314,7 @@ private fun DeviceRow(
     onMonitor: (() -> Unit)?,
     onCancel: () -> Unit,
     onRename: () -> Unit,
+    onGroup: () -> Unit,
     onUnlock: (() -> Unit)?,
     onExplorer: (() -> Unit)?,
     onTerminal: (() -> Unit)?,
@@ -1239,6 +1431,11 @@ private fun DeviceRow(
                                 onClick = { menu = false; onUnlock() },
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text(if (d.group.isNullOrBlank()) "设置分组" else "分组：${d.group}") },
+                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                            onClick = { menu = false; onGroup() },
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.copy_code)) },
                             leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },

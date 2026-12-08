@@ -273,6 +273,8 @@ pub struct SyncDevice {
     pub unlock_auto_submit: bool,
     #[serde(default)]
     pub unlock_method: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl SyncDevice {
@@ -290,6 +292,7 @@ impl SyncDevice {
             auto_unlock: false,
             unlock_auto_submit: true,
             unlock_method: None,
+            group: d.group.clone(),
         }
     }
 
@@ -326,6 +329,10 @@ impl SyncDevice {
                 .or_else(|| existing.and_then(|e| e.mouse.clone())),
             swap_ctrl_command: self.swap_ctrl_command,
             server: existing.and_then(|e| e.server.clone()),
+            group: self
+                .group
+                .clone()
+                .or_else(|| existing.and_then(|e| e.group.clone())),
         }
     }
 }
@@ -359,6 +366,12 @@ pub struct DeviceProfile {
     /// 本机直连地址（含 Tailscale 100.x 与局域网 IP:port），供同账号其他设备零配置扫描发现
     #[serde(default)]
     pub direct_addrs: Vec<String>,
+    /// 已保存的 SSH / Linux 服务器列表（随账号 / WebDAV 跨端同步）
+    #[serde(default)]
+    pub ssh_hosts: Vec<crate::ssh::StoredSshHost>,
+    /// 本机主动删除过的 SSH 主机 ID（用于跨端合并防复活）
+    #[serde(default)]
+    pub deleted_ssh_hosts: BTreeMap<String, i64>,
 }
 
 /// 前端传来的桌面偏好快照（保存在 WebView localStorage 的项）
@@ -1034,6 +1047,9 @@ pub fn select_devices(
                     if cur.alias.is_none() {
                         cur.alias = prev.alias;
                     }
+                    if cur.group.is_none() {
+                        cur.group = prev.group;
+                    }
                     if cur.host_key.is_none() {
                         cur.host_key = prev.host_key;
                     }
@@ -1049,6 +1065,9 @@ pub fn select_devices(
                 } else {
                     if cur.alias.is_none() {
                         cur.alias = cand.alias.clone();
+                    }
+                    if cur.group.is_none() {
+                        cur.group = cand.group.clone();
                     }
                     if cur.host_key.is_none() {
                         cur.host_key = cand.host_key.clone();
@@ -1096,6 +1115,7 @@ pub fn select_devices(
                 auto_unlock: false,
                 unlock_auto_submit: true,
                 unlock_method: None,
+                group: None,
             });
         }
     }
@@ -1145,6 +1165,9 @@ pub fn select_devices(
                     if cur.alias.is_none() {
                         cur.alias = converted.alias.clone();
                     }
+                    if cur.group.is_none() {
+                        cur.group = converted.group.clone();
+                    }
                     if cur.host_key.is_none() {
                         cur.host_key = converted.host_key.clone();
                     }
@@ -1154,6 +1177,87 @@ pub fn select_devices(
     }
 
     devices::normalize(out_map.into_values().collect())
+}
+
+/// 从远端文档合并 SSH / Linux 主机列表（按 ID 及 `username@host:port` 去重，尊重删除墓碑 `deleted_ssh_hosts`）
+pub fn select_ssh_hosts(
+    doc: &SyncDocument,
+    source_profile: &str,
+    local_hosts: &[crate::ssh::StoredSshHost],
+    local_deleted: &BTreeMap<String, i64>,
+    merge_with_local: bool,
+) -> (Vec<crate::ssh::StoredSshHost>, BTreeMap<String, i64>) {
+    let selected_profiles: Vec<&DeviceProfile> = if source_profile == SOURCE_ALL {
+        doc.profiles.values().collect()
+    } else if let Some(p) = doc.profiles.get(source_profile) {
+        vec![p]
+    } else if let Some(p) = doc.profiles.get(&doc.latest_profile_id) {
+        vec![p]
+    } else {
+        doc.profiles.values().collect()
+    };
+
+    let mut all_deleted: BTreeMap<String, i64> = if merge_with_local {
+        local_deleted.clone()
+    } else {
+        BTreeMap::new()
+    };
+    let mut by_id: HashMap<String, crate::ssh::StoredSshHost> = HashMap::new();
+
+    if merge_with_local {
+        for h in local_hosts {
+            if !h.id.trim().is_empty() && !h.host.trim().is_empty() {
+                by_id.insert(h.id.clone(), h.clone());
+            }
+        }
+    }
+
+    for prof in &selected_profiles {
+        for (id, ts) in &prof.deleted_ssh_hosts {
+            all_deleted
+                .entry(id.clone())
+                .and_modify(|v| *v = (*v).max(*ts))
+                .or_insert(*ts);
+        }
+        for h in &prof.ssh_hosts {
+            if h.id.trim().is_empty() || h.host.trim().is_empty() {
+                continue;
+            }
+            by_id
+                .entry(h.id.clone())
+                .and_modify(|cur| {
+                    if h.effective_ts() > cur.effective_ts() {
+                        *cur = h.clone();
+                    }
+                })
+                .or_insert_with(|| h.clone());
+        }
+    }
+
+    // 过滤已被删除墓碑覆盖的条目
+    if merge_with_local {
+        by_id.retain(|id, h| match all_deleted.get(id) {
+            Some(&del_ts) => h.effective_ts() >= del_ts,
+            None => true,
+        });
+    }
+
+    // 若两台设备独立添加了同一 `username@host:port`，保留最新修改的一条
+    let mut by_endpoint: HashMap<String, crate::ssh::StoredSshHost> = HashMap::new();
+    for h in by_id.into_values() {
+        let ep = h.endpoint_key();
+        by_endpoint
+            .entry(ep)
+            .and_modify(|cur| {
+                if h.effective_ts() > cur.effective_ts() {
+                    *cur = h.clone();
+                }
+            })
+            .or_insert(h);
+    }
+
+    let merged = crate::ssh::normalize_ssh_hosts(by_endpoint.into_values().collect());
+    (merged, all_deleted)
 }
 
 /// 从所选来源档案中提取可复用的服务器与设置（跨平台共享 `shared`，同平台额外复用 `desktop`）
@@ -1262,6 +1366,8 @@ pub fn build_local_profile(
         .map(SyncDevice::from_desktop)
         .collect();
 
+    let ssh_store = crate::ssh::load_hosts_store();
+
     DeviceProfile {
         profile_id: cfg.profile_id.clone(),
         device_name: hostname,
@@ -1289,6 +1395,8 @@ pub fn build_local_profile(
         direct_addrs: airhand_link::direct::local_direct_addrs(
             airhand_link::direct_listen::DEFAULT_DIRECT_PORT,
         ),
+        ssh_hosts: ssh_store.hosts,
+        deleted_ssh_hosts: ssh_store.deleted,
     }
 }
 
@@ -1430,6 +1538,19 @@ pub fn pull_or_sync(
         .or_else(crate::config::saved_host_code_digits);
 
     let applied_devices = if selection.sync_devices {
+        // 同步合并 SSH / Linux 主机库并立即落盘，确保后续上传的本地档案包含最新合并结果
+        let local_ssh = crate::ssh::load_hosts_store();
+        let (merged_ssh, merged_ssh_del) = select_ssh_hosts(
+            &source_doc,
+            &selection.source_profile,
+            &local_ssh.hosts,
+            &local_ssh.deleted,
+            upload_after_merge,
+        );
+        let _ = crate::ssh::save_hosts_store(&crate::ssh::SshHostsFile {
+            hosts: merged_ssh,
+            deleted: merged_ssh_del,
+        });
         Some(select_devices(
             &source_doc,
             &selection.source_profile,
@@ -1537,6 +1658,7 @@ mod tests {
             auto_unlock: false,
             unlock_auto_submit: true,
             unlock_method: None,
+            group: None,
         }
     }
 
@@ -1639,6 +1761,7 @@ mod tests {
             mouse: Some("game".into()),
             swap_ctrl_command: false,
             server: None,
+            group: None,
         }];
 
         let merged = select_devices(
@@ -1755,6 +1878,7 @@ mod tests {
                 mouse: None,
                 swap_ctrl_command: false,
                 server: None,
+                group: None,
             },
             Device {
                 code: "333333".into(),
@@ -1768,6 +1892,7 @@ mod tests {
                 mouse: None,
                 swap_ctrl_command: false,
                 server: None,
+                group: None,
             },
         ];
         let a_res = backup_now(
@@ -1800,6 +1925,7 @@ mod tests {
                 mouse: None,
                 swap_ctrl_command: false,
                 server: None,
+                group: None,
             },
             Device {
                 code: "333333".into(),
@@ -1813,6 +1939,7 @@ mod tests {
                 mouse: None,
                 swap_ctrl_command: false,
                 server: None,
+                group: None,
             },
         ];
         let b_res = backup_now(
@@ -1882,5 +2009,59 @@ mod tests {
         assert!(codes.contains(&"111111"), "should include A from B's list");
         assert!(codes.contains(&"222222"), "should include source device B itself");
         assert!(!codes.contains(&"333333"), "should auto-exclude C itself");
+    }
+
+    #[test]
+    fn select_ssh_hosts_merges_dedups_and_respects_tombstones() {
+        let mk = |id: &str, name: &str, host: &str, ts: i64| crate::ssh::StoredSshHost {
+            id: id.into(),
+            name: name.into(),
+            host: host.into(),
+            port: 22,
+            username: "root".into(),
+            auth_type: "password".into(),
+            password: "pw".into(),
+            private_key: String::new(),
+            passphrase: String::new(),
+            jump: None,
+            group: Some("生产环境".into()),
+            last_used: ts,
+            updated_at: ts,
+        };
+        let mut doc = SyncDocument {
+            schema_version: SCHEMA_VERSION,
+            updated_at: 5000,
+            latest_profile_id: "android-b".into(),
+            profiles: BTreeMap::new(),
+            backups: Vec::new(),
+        };
+        let mut remote_del = BTreeMap::new();
+        remote_del.insert("old-del".to_string(), 4000);
+        doc.profiles.insert(
+            "android-b".into(),
+            DeviceProfile {
+                profile_id: "android-b".into(),
+                updated_at: 5000,
+                ssh_hosts: vec![
+                    mk("h-remote", "ProdBox", "100.88.1.10", 3000),
+                    mk("h-dup-2", "SameEpNew", "100.88.1.20", 3500),
+                ],
+                deleted_ssh_hosts: remote_del,
+                ..Default::default()
+            },
+        );
+        let local = vec![
+            mk("old-del", "DeletedOnPhone", "100.88.1.99", 1000),
+            mk("h-dup-1", "SameEpOld", "100.88.1.20", 2000),
+            mk("h-local", "LocalBox", "192.168.1.50", 2500),
+        ];
+        let (merged, del) = select_ssh_hosts(&doc, SOURCE_ALL, &local, &BTreeMap::new(), true);
+        let names: Vec<&str> = merged.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(merged.len(), 3);
+        assert!(names.contains(&"ProdBox"));
+        assert!(names.contains(&"SameEpNew"));
+        assert!(names.contains(&"LocalBox"));
+        assert!(!names.contains(&"DeletedOnPhone"));
+        assert_eq!(del.get("old-del"), Some(&4000));
     }
 }

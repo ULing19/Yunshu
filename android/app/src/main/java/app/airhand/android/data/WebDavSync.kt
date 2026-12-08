@@ -9,6 +9,7 @@ import app.airhand.android.core.DirectNetwork
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import app.airhand.android.host.HostState
+import app.airhand.android.ui.SshHostProfile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -449,6 +450,8 @@ object WebDavSync {
         localDevices: List<SavedDevice>,
         deletedDevices: Map<String, Long>,
         nowMs: Long = System.currentTimeMillis(),
+        sshHosts: List<SshHostProfile> = emptyList(),
+        deletedSshHosts: Map<String, Long> = emptyMap(),
     ): JSONObject {
         val serverObj = if (BuildConfig.LOCK_SERVERS) {
             null
@@ -517,12 +520,18 @@ object WebDavSync {
                     .put("swapCtrlCommand", d.swapCtrlCommand)
                     .put("autoUnlock", d.autoUnlock)
                     .put("unlockAutoSubmit", d.unlockAutoSubmit)
-                    .put("unlockMethod", d.unlockMethod.wire),
+                    .put("unlockMethod", d.unlockMethod.wire)
+                    .put("group", d.group ?: JSONObject.NULL),
             )
         }
 
         val delObj = JSONObject()
         deletedDevices.forEach { (k, v) -> delObj.put(k, v) }
+
+        val sshArr = JSONArray()
+        for (h in sshHosts) sshArr.put(h.toJson())
+        val sshDelObj = JSONObject()
+        deletedSshHosts.forEach { (k, v) -> sshDelObj.put(k, v) }
 
         val localDirectAddrs = collectLocalDirectAddrs()
 
@@ -539,6 +548,8 @@ object WebDavSync {
             .put("devices", devArr)
             .put("deletedDevices", delObj)
             .put("directAddrs", JSONArray(localDirectAddrs))
+            .put("sshHosts", sshArr)
+            .put("deletedSshHosts", sshDelObj)
     }
 
     private fun collectLocalDirectAddrs(): List<String> = runCatching {
@@ -637,6 +648,7 @@ object WebDavSync {
             } else if (cand.lastUsed > existing.lastUsed) {
                 candidates[cand.code] = cand.copy(
                     alias = cand.alias ?: existing.alias,
+                    group = cand.group ?: existing.group,
                     hostKey = cand.hostKey ?: existing.hostKey,
                     hostName = cand.hostName.ifBlank { existing.hostName },
                     hostOs = cand.hostOs.ifBlank { existing.hostOs },
@@ -644,6 +656,7 @@ object WebDavSync {
             } else {
                 candidates[cand.code] = existing.copy(
                     alias = existing.alias ?: cand.alias,
+                    group = existing.group ?: cand.group,
                     hostKey = existing.hostKey ?: cand.hostKey,
                     hostName = existing.hostName.ifBlank { cand.hostName },
                     hostOs = existing.hostOs.ifBlank { cand.hostOs },
@@ -681,6 +694,8 @@ object WebDavSync {
                             unlockMethod = o.optStringOrNull("unlockMethod")?.let { UnlockMethod.of(it) }
                                 ?: localMap[code]?.unlockMethod
                                 ?: UnlockMethod.AUTO,
+                            group = o.optStringOrNull("group")?.trim()?.ifEmpty { null }
+                                ?: localMap[code]?.group,
                         ),
                     )
                 }
@@ -702,6 +717,7 @@ object WebDavSync {
                         autoUnlock = localDev?.autoUnlock ?: false,
                         unlockAutoSubmit = localDev?.unlockAutoSubmit ?: true,
                         unlockMethod = localDev?.unlockMethod ?: UnlockMethod.AUTO,
+                        group = localDev?.group,
                     ),
                 )
             }
@@ -730,6 +746,7 @@ object WebDavSync {
                 remote.copy(
                     resume = cur.resume,
                     alias = remote.alias ?: cur.alias,
+                    group = remote.group ?: cur.group,
                     hostKey = remote.hostKey ?: cur.hostKey,
                     autoUnlock = if (mergeWithLocal) cur.autoUnlock else remote.autoUnlock,
                     unlockAutoSubmit = if (mergeWithLocal) cur.unlockAutoSubmit else remote.unlockAutoSubmit,
@@ -738,12 +755,94 @@ object WebDavSync {
             } else {
                 cur.copy(
                     alias = cur.alias ?: remote.alias,
+                    group = cur.group ?: remote.group,
                     hostKey = cur.hostKey ?: remote.hostKey,
                 )
             }
         }
 
         return out.values.sortedByDescending { it.lastUsed }.take(DeviceStore.MAX)
+    }
+
+    /** 从远端文档按所选来源档案合并 SSH / Linux 服务器列表（与桌面端 `webdav.rs::select_ssh_hosts` 完全一致） */
+    fun selectSshHosts(
+        doc: JSONObject,
+        sourceProfile: String,
+        localHosts: List<SshHostProfile>,
+        localDeleted: Map<String, Long>,
+        mergeWithLocal: Boolean,
+    ): Pair<List<SshHostProfile>, Map<String, Long>> {
+        val profilesObj = doc.optJSONObject("profiles") ?: return localHosts to localDeleted
+        val selected = ArrayList<JSONObject>()
+        if (sourceProfile == SOURCE_ALL) {
+            val keys = profilesObj.keys()
+            while (keys.hasNext()) {
+                profilesObj.optJSONObject(keys.next())?.let { selected += it }
+            }
+        } else {
+            val direct = profilesObj.optJSONObject(sourceProfile)
+                ?: doc.optStringOrNull("latestProfileId")?.let { profilesObj.optJSONObject(it) }
+            if (direct != null) {
+                selected += direct
+            } else {
+                val keys = profilesObj.keys()
+                while (keys.hasNext()) {
+                    profilesObj.optJSONObject(keys.next())?.let { selected += it }
+                }
+            }
+        }
+
+        val allDeleted = HashMap<String, Long>()
+        if (mergeWithLocal) allDeleted.putAll(localDeleted)
+
+        val byId = HashMap<String, SshHostProfile>()
+        if (mergeWithLocal) {
+            for (h in localHosts) {
+                if (h.id.isNotBlank() && h.host.isNotBlank()) byId[h.id] = h
+            }
+        }
+
+        for (prof in selected) {
+            prof.optJSONObject("deletedSshHosts")?.let { del ->
+                val dk = del.keys()
+                while (dk.hasNext()) {
+                    val id = dk.next()
+                    val ts = del.optLong(id, 0L)
+                    allDeleted[id] = maxOf(allDeleted[id] ?: 0L, ts)
+                }
+            }
+            val arr = prof.optJSONArray("sshHosts") ?: continue
+            for (i in 0 until arr.length()) {
+                val h = arr.optJSONObject(i)?.let { SshHostProfile.parse(it) } ?: continue
+                val cur = byId[h.id]
+                if (cur == null || h.effectiveTs() > cur.effectiveTs()) {
+                    byId[h.id] = h
+                }
+            }
+        }
+
+        if (mergeWithLocal) {
+            val it = byId.entries.iterator()
+            while (it.hasNext()) {
+                val (id, h) = it.next()
+                val delTs = allDeleted[id]
+                if (delTs != null && delTs > h.effectiveTs()) {
+                    it.remove()
+                }
+            }
+        }
+
+        val byEndpoint = HashMap<String, SshHostProfile>()
+        for (h in byId.values) {
+            val ep = h.endpointKey()
+            val cur = byEndpoint[ep]
+            if (cur == null || h.effectiveTs() > cur.effectiveTs()) {
+                byEndpoint[ep] = h
+            }
+        }
+
+        val merged = byEndpoint.values.sortedByDescending { it.effectiveTs() }.take(100)
+        return merged to allDeleted
     }
 
     /** 按勾选范围把远端档案中的服务器与配置合并到本地 Settings（保留本地 WebDAV 凭据、identity 等私密字段） */
@@ -885,6 +984,7 @@ object WebDavSync {
         val hostCode = HostState.flow.value.code?.takeIf { isValidCode(it) }
             ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
             ?: profiles.optJSONObject(pid)?.optStringOrNull("hostCode")?.takeIf { isValidCode(it) }
+        val (sshHosts, deletedSshHosts) = app.ssh.snapshotForSync()
         val localProf = buildLocalProfile(
             profileId = pid,
             deviceName = app.settings.deviceName(),
@@ -892,6 +992,8 @@ object WebDavSync {
             s = s,
             localDevices = app.devices.flow.value,
             deletedDevices = app.devices.deletedMap(),
+            sshHosts = sshHosts,
+            deletedSshHosts = deletedSshHosts,
             nowMs = now,
         )
         profiles.put(pid, localProf)
@@ -995,6 +1097,15 @@ object WebDavSync {
                 nowMs = now,
             )
             app.devices.replaceAll(merged)
+            val (localSsh, localSshDel) = app.ssh.snapshotForSync()
+            val (mergedSsh, mergedSshDel) = selectSshHosts(
+                doc = sourceDoc,
+                sourceProfile = selection.sourceProfile,
+                localHosts = localSsh,
+                localDeleted = localSshDel,
+                mergeWithLocal = uploadAfterMerge,
+            )
+            app.ssh.replaceFromSync(mergedSsh, mergedSshDel)
             appliedCount = merged.size
         }
         val shouldApplySettings = if (!uploadAfterMerge) {
@@ -1015,6 +1126,7 @@ object WebDavSync {
         if (uploadAfterMerge) {
             val profiles = doc.optJSONObject("profiles") ?: JSONObject().also { doc.put("profiles", it) }
             val latest = app.settings.value
+            val (sshHosts, deletedSshHosts) = app.ssh.snapshotForSync()
             val localProf = buildLocalProfile(
                 profileId = pid,
                 deviceName = app.settings.deviceName(),
@@ -1022,6 +1134,8 @@ object WebDavSync {
                 s = latest,
                 localDevices = app.devices.flow.value,
                 deletedDevices = app.devices.deletedMap(),
+                sshHosts = sshHosts,
+                deletedSshHosts = deletedSshHosts,
                 nowMs = now,
             )
             profiles.put(pid, localProf)

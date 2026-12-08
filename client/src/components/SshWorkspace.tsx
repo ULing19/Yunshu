@@ -1,10 +1,11 @@
-// LumeTerm 风格多标签 SSH 终端工作台（基于真实 @xterm/xterm + Fit/WebLinks/Search 插件 + 纯 Rust russh/SFTP/无代理探针）。
-// 支持同时连接多台 Linux / macOS / Windows 主机（Tailscale / 局域网 / 公网 / JumpHost 跳板机），
-// 切换远控标签或其他页面时保持所有 SSH 会话后台常驻运行，支持随时瞬时恢复。
+// LumeTerm 风格 SSH 终端组件集（全面同步全局深色/浅色主题，无独立侧栏菜单）：
+// 1. SshQuickConnectPanel：与「连接码」「直连」并列的第三分段，内置快捷连接 + Tailscale SSH 扫描一键直连；
+// 2. SshDevicesSection：原生融入「设备列表」(.st-section / .st-card / .st-row) 的 SSH/Linux 主机管理区；
+// 3. GlobalSshDock：挂载于 App 根节点的全局多标签 @xterm/xterm 终端模态窗 + 挂起后台悬浮恢复胶囊。
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { b64ToBytes, bytesToB64, fmtBytes } from "../lib/remoteTools";
@@ -13,12 +14,14 @@ import {
   parseQuickSshTarget,
   sshStore,
   useSshStore,
+  type DiscoveredSshHost,
   type SftpEntry,
   type SshAuthType,
   type SshHostProfile,
   type SshNetworkKind,
   type SshTabSession,
 } from "../lib/sshClient";
+import { useStore } from "../lib/store";
 import {
   computeInlineGhost,
   computeTerminalSuggestions,
@@ -27,15 +30,24 @@ import {
   type RemoteDirEntry,
   type TermSuggestion,
 } from "../lib/terminalCompletion";
-import { IconClose, IconRefresh, IconTerminal } from "./Icons";
+import { resolveTheme } from "../lib/theme";
+import { IconBolt, IconClose, IconRefresh, IconTerminal } from "./Icons";
 
-const NET_BADGE: Record<SshNetworkKind, { label: string; bg: string; fg: string }> = {
-  tailscale: { label: "Tailscale", bg: "rgba(139, 92, 246, 0.22)", fg: "#c4b5fd" },
-  lan: { label: "局域网", bg: "rgba(34, 197, 94, 0.2)", fg: "#86efac" },
-  public: { label: "公网", bg: "rgba(59, 130, 246, 0.22)", fg: "#93c5fd" },
-};
+function useIsDarkTheme(): boolean {
+  const mode = useStore((s) => s.themeMode);
+  const [dark, setDark] = useState(() => resolveTheme(mode) === "dark");
+  useEffect(() => {
+    const update = () => setDark(resolveTheme(mode) === "dark");
+    update();
+    if (mode !== "auto" || typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, [mode]);
+  return dark;
+}
 
-const XTERM_THEME = {
+const XTERM_DARK: ITheme = {
   background: "#0d1117",
   foreground: "#e6edf3",
   cursor: "#60a5fa",
@@ -59,27 +71,89 @@ const XTERM_THEME = {
   brightWhite: "#ffffff",
 };
 
-export function SshWorkspace() {
+const XTERM_LIGHT: ITheme = {
+  background: "#ffffff",
+  foreground: "#1f2328",
+  cursor: "#2563eb",
+  cursorAccent: "#ffffff",
+  selectionBackground: "rgba(37, 99, 235, 0.22)",
+  black: "#24292f",
+  red: "#cf222e",
+  green: "#116329",
+  yellow: "#9a6700",
+  blue: "#0969da",
+  magenta: "#8250df",
+  cyan: "#1b7c83",
+  white: "#6e7781",
+  brightBlack: "#57606a",
+  brightRed: "#a40e26",
+  brightGreen: "#1a7f37",
+  brightYellow: "#bf8700",
+  brightBlue: "#218bff",
+  brightMagenta: "#a475f9",
+  brightCyan: "#3192aa",
+  brightWhite: "#8c959f",
+};
+
+function netBadgeStyle(kind: SshNetworkKind, dark: boolean): { label: string; bg: string; fg: string } {
+  if (kind === "tailscale") {
+    return dark
+      ? { label: "Tailscale", bg: "rgba(139, 92, 246, 0.22)", fg: "#d8b4fe" }
+      : { label: "Tailscale", bg: "rgba(124, 58, 237, 0.12)", fg: "#6d28d9" };
+  }
+  if (kind === "lan") {
+    return dark
+      ? { label: "局域网", bg: "rgba(34, 197, 94, 0.2)", fg: "#86efac" }
+      : { label: "局域网", bg: "rgba(5, 150, 105, 0.12)", fg: "#047857" };
+  }
+  return dark
+    ? { label: "公网", bg: "rgba(59, 130, 246, 0.22)", fg: "#93c5fd" }
+    : { label: "公网", bg: "rgba(37, 99, 235, 0.12)", fg: "#1d4ed8" };
+}
+
+/** 1. 嵌入「远程连接」卡片第三分段的 SSH 快捷连接 + Tailscale SSH 一键扫描面板 */
+export function SshQuickConnectPanel() {
+  const dark = useIsDarkTheme();
   const hosts = useSshStore((s) => s.hosts);
   const tabs = useSshStore((s) => s.tabs);
-  const activeTabId = useSshStore((s) => s.activeTabId);
-  const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
-  const [editingHost, setEditingHost] = useState<Partial<SshHostProfile> | null>(null);
   const [quickTarget, setQuickTarget] = useState("");
   const [quickAuth, setQuickAuth] = useState<SshAuthType>("password");
   const [quickPassword, setQuickPassword] = useState("");
   const [quickKey, setQuickKey] = useState("");
-  const [quickError, setQuickError] = useState<string | null>(null);
-  const [hostFilter, setHostFilter] = useState("");
+  const [quickErr, setQuickErr] = useState<string | null>(null);
+  const [editorHost, setEditorHost] = useState<Partial<SshHostProfile> | null>(null);
 
-  const handleQuickConnect = async () => {
+  // Tailscale SSH 节点扫描
+  const [scanningTs, setScanningTs] = useState(false);
+  const [tsPeers, setTsPeers] = useState<DiscoveredSshHost[]>([]);
+  const [tsScanned, setTsScanned] = useState(false);
+  const [tsErr, setTsErr] = useState<string | null>(null);
+  const [tsDefaultUser, setTsDefaultUser] = useState("root");
+
+  const runTailscaleScan = async () => {
+    setScanningTs(true);
+    setTsErr(null);
+    try {
+      const list = await sshStore.discoverTailscale();
+      setTsPeers(list);
+      setTsScanned(true);
+    } catch (e) {
+      setTsErr(e instanceof Error ? e.message : String(e));
+      setTsPeers([]);
+      setTsScanned(true);
+    } finally {
+      setScanningTs(false);
+    }
+  };
+
+  const connectQuick = async () => {
     const parsed = parseQuickSshTarget(quickTarget);
     if (!parsed) {
-      setQuickError("请输入有效地址，例如 root@100.88.1.2 或 ubuntu@myhost.ts.net:2222");
+      setQuickErr("请输入有效目标，如 root@100.88.1.2 或 ubuntu@box.ts.net:2222");
       return;
     }
-    setQuickError(null);
+    setQuickErr(null);
     const saved = sshStore.saveHost({
       name: `${parsed.username}@${parsed.host}`,
       host: parsed.host,
@@ -94,379 +168,251 @@ export function SshWorkspace() {
     await sshStore.openTab(saved);
   };
 
-  const filteredHosts = useMemo(() => {
-    const q = hostFilter.trim().toLowerCase();
-    if (!q) return hosts;
-    return hosts.filter(
-      (h) =>
-        h.name.toLowerCase().includes(q) ||
-        h.host.toLowerCase().includes(q) ||
-        h.username.toLowerCase().includes(q) ||
-        classifyHostNetwork(h.host).includes(q),
+  const oneClickConnectPeer = (peer: DiscoveredSshHost) => {
+    // 若设备列表里已保存该主机，直接用已保存的凭据一键直连！
+    const existing = hosts.find(
+      (h) => h.host === peer.host || (peer.dnsName && h.host.toLowerCase() === peer.dnsName.toLowerCase()),
     );
-  }, [hosts, hostFilter]);
+    if (existing) {
+      void sshStore.openTab(existing);
+      return;
+    }
+    const user = tsDefaultUser.trim() || "root";
+    if (peer.tailscaleSsh) {
+      // Tailscale SSH 已开启：直接免密一键连接并保存到设备列表
+      const saved = sshStore.saveHost({
+        name: peer.hostname || peer.host,
+        host: peer.host,
+        port: peer.port,
+        username: user,
+        authType: "none",
+      });
+      void sshStore.openTab(saved);
+      return;
+    }
+    // 标准 OpenSSH：打开预填好 IP/名称/用户名的轻量连接弹窗，输密码或选私钥一键连接
+    setEditorHost({
+      name: peer.hostname || peer.host,
+      host: peer.host,
+      port: peer.port,
+      username: user,
+      authType: "password",
+    });
+  };
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        width: "100%",
-        minHeight: 0,
-        background: "#0d1117",
-        color: "#e6edf3",
-      }}
-    >
-      {/* LumeTerm 顶部多会话标签栏 */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 4,
-          padding: "6px 10px",
-          background: "#161b22",
-          borderBottom: "1px solid #30363d",
-          overflowX: "auto",
-          flexShrink: 0,
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => sshStore.selectTab(null)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "5px 11px",
-            borderRadius: 8,
-            border: `1px solid ${activeTabId === null ? "#3b82f6" : "#30363d"}`,
-            background: activeTabId === null ? "#1e3a5f" : "#21262d",
-            color: activeTabId === null ? "#93c5fd" : "#e6edf3",
-            fontSize: 12,
-            fontWeight: 600,
-            cursor: "pointer",
-            whiteSpace: "nowrap",
-          }}
-        >
-          <span>+ 主机 / 新建</span>
-        </button>
-
-        {tabs.map((tab) => {
-          const isActive = tab.id === activeTabId;
-          const dotColor =
-            tab.status === "open" ? "#22c55e" : tab.status === "connecting" ? "#f59e0b" : "#ef4444";
-          const net = NET_BADGE[tab.network];
-          return (
-            <div
-              key={tab.id}
-              onClick={() => sshStore.selectTab(tab.id)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 7,
-                padding: "5px 8px 5px 10px",
-                borderRadius: 8,
-                border: `1px solid ${isActive ? "#3b82f6" : "#30363d"}`,
-                background: isActive ? "#0d1117" : "#21262d",
-                color: isActive ? "#ffffff" : "#c9d1d9",
-                fontSize: 12,
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-                maxWidth: 240,
-              }}
-            >
-              <span style={{ width: 7, height: 7, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
-              <span
-                style={{
-                  fontSize: 10,
-                  padding: "1px 5px",
-                  borderRadius: 4,
-                  background: net.bg,
-                  color: net.fg,
-                  flexShrink: 0,
-                }}
-              >
-                {net.label}
-              </span>
-              <span className="ellipsis" style={{ fontWeight: isActive ? 600 : 400 }}>
-                {tab.title}
-              </span>
-              {tab.unread && !isActive && (
-                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#38bdf8", flexShrink: 0 }} />
-              )}
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div className="nt-field">
+        <div className="nt-label">
+          <span>SSH 主机地址（Tailscale / 局域网 / 公网）</span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {tabs.length > 0 && (
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 20, height: 20, color: "#8b949e" }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  sshStore.closeTab(tab.id);
-                }}
-                title="关闭标签"
+                className="text-btn uu-inline-link"
+                onClick={() => sshStore.openWorkspace()}
               >
-                <IconClose size={12} />
+                恢复已打开的 {tabs.length} 个 SSH
               </button>
-            </div>
-          );
-        })}
+            )}
+            <button
+              type="button"
+              className="text-btn uu-inline-link"
+              onClick={() =>
+                setEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
+              }
+            >
+              + 高级 / 跳板机
+            </button>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            className="pairing-input mono"
+            style={{ textAlign: "left", letterSpacing: 0, flex: 1, fontSize: 13 }}
+            value={quickTarget}
+            onChange={(e) => {
+              setQuickTarget(e.target.value);
+              setQuickErr(null);
+            }}
+            onKeyDown={(e) => e.key === "Enter" && void connectQuick()}
+            placeholder="root@100.88.1.2 或 ubuntu@server.ts.net:2222"
+          />
+          <select
+            value={quickAuth}
+            onChange={(e) => setQuickAuth(e.target.value as SshAuthType)}
+            className="input"
+            style={{ width: 124, height: 40, borderRadius: 10, padding: "0 8px", fontSize: 12.5 }}
+          >
+            <option value="password">密码认证</option>
+            <option value="none">Tailscale 免密</option>
+            <option value="key">私钥 PEM</option>
+          </select>
+        </div>
       </div>
 
-      {/* 主体：新建/主机管理视图 或 活跃 LumeTerm xterm.js 终端视图 */}
-      {activeTab ? (
-        <SshTabTerminalPane key={activeTab.id} tab={activeTab} />
-      ) : (
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            overflowY: "auto",
-            padding: "20px 24px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 18,
-          }}
-        >
-          {/* 快速直连卡片（兼容 Tailscale / 局域网 / 公网 / 免密 SSH） */}
-          <div
-            style={{
-              background: "#161b22",
-              border: "1px solid #30363d",
-              borderRadius: 12,
-              padding: 16,
-              display: "flex",
-              flexDirection: "column",
-              gap: 12,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <IconTerminal size={18} />
-                <strong style={{ fontSize: 14.5 }}>快速 SSH 连接（支持 Tailscale / 局域网 / 公网）</strong>
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() =>
-                  setEditingHost({
-                    name: "",
-                    host: "",
-                    port: 22,
-                    username: "root",
-                    authType: "password",
-                  })
-                }
-              >
-                + 添加主机（含跳板机/私钥）
-              </button>
-            </div>
-
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <input
-                className="mono"
-                value={quickTarget}
-                onChange={(e) => setQuickTarget(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && void handleQuickConnect()}
-                placeholder="user@host[:port]  例如 root@100.88.1.2 或 ubuntu@box.ts.net"
-                style={{
-                  flex: "2 1 280px",
-                  height: 36,
-                  borderRadius: 8,
-                  background: "#0d1117",
-                  color: "#f9fafb",
-                  border: "1px solid #30363d",
-                  padding: "0 12px",
-                  fontSize: 13,
-                }}
-              />
-              <select
-                value={quickAuth}
-                onChange={(e) => setQuickAuth(e.target.value as SshAuthType)}
-                style={{
-                  height: 36,
-                  borderRadius: 8,
-                  background: "#0d1117",
-                  color: "#e6edf3",
-                  border: "1px solid #30363d",
-                  padding: "0 10px",
-                  fontSize: 12.5,
-                }}
-              >
-                <option value="password">密码认证</option>
-                <option value="none">Tailscale 免密</option>
-                <option value="key">私钥 PEM</option>
-              </select>
-              {quickAuth === "password" && (
-                <input
-                  type="password"
-                  value={quickPassword}
-                  onChange={(e) => setQuickPassword(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && void handleQuickConnect()}
-                  placeholder="SSH 密码"
-                  style={{
-                    flex: "1 1 160px",
-                    height: 36,
-                    borderRadius: 8,
-                    background: "#0d1117",
-                    color: "#f9fafb",
-                    border: "1px solid #30363d",
-                    padding: "0 12px",
-                    fontSize: 13,
-                  }}
-                />
-              )}
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ height: 36, padding: "0 18px" }}
-                onClick={() => void handleQuickConnect()}
-              >
-                连接
-              </button>
-            </div>
-
-            {quickAuth === "key" && (
-              <textarea
-                className="mono"
-                rows={3}
-                value={quickKey}
-                onChange={(e) => setQuickKey(e.target.value)}
-                placeholder="粘贴 OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY----- ...）"
-                style={{
-                  width: "100%",
-                  borderRadius: 8,
-                  background: "#0d1117",
-                  color: "#e6edf3",
-                  border: "1px solid #30363d",
-                  padding: 10,
-                  fontSize: 12,
-                }}
-              />
-            )}
-
-            {quickError && <div style={{ color: "#f87171", fontSize: 12 }}>{quickError}</div>}
-          </div>
-
-          {/* 已保存 SSH 主机网格 */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <strong style={{ fontSize: 14 }}>已保存 SSH 主机 ({hosts.length})</strong>
-            <input
-              value={hostFilter}
-              onChange={(e) => setHostFilter(e.target.value)}
-              placeholder="搜索主机名 / IP / Tailscale / 局域网..."
-              style={{
-                width: 240,
-                height: 32,
-                borderRadius: 8,
-                background: "#161b22",
-                color: "#e6edf3",
-                border: "1px solid #30363d",
-                padding: "0 10px",
-                fontSize: 12.5,
-              }}
-            />
-          </div>
-
-          {filteredHosts.length === 0 ? (
-            <div
-              style={{
-                background: "#161b22",
-                border: "1px dashed #30363d",
-                borderRadius: 12,
-                padding: 28,
-                textAlign: "center",
-                color: "#8b949e",
-                fontSize: 13,
-              }}
-            >
-              暂无已保存的 SSH 主机。可在上方直接输入 <code>root@100.x.y.z</code> 或点击「+ 添加主机」保存常用 Linux 服务器。
-            </div>
-          ) : (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(270px, 1fr))",
-                gap: 12,
-              }}
-            >
-              {filteredHosts.map((h) => {
-                const netKind = classifyHostNetwork(h.host);
-                const net = NET_BADGE[netKind];
-                return (
-                  <div
-                    key={h.id}
-                    style={{
-                      background: "#161b22",
-                      border: "1px solid #30363d",
-                      borderRadius: 12,
-                      padding: 14,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 10,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <strong className="ellipsis" style={{ fontSize: 13.5 }}>
-                        {h.name}
-                      </strong>
-                      <span
-                        style={{
-                          fontSize: 10.5,
-                          padding: "2px 7px",
-                          borderRadius: 999,
-                          background: net.bg,
-                          color: net.fg,
-                          fontWeight: 600,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {net.label}
-                      </span>
-                    </div>
-                    <div className="mono ellipsis" style={{ fontSize: 12, color: "#8b949e" }}>
-                      {h.username}@{h.host}:{h.port}
-                      {h.jump ? ` ⇢ via ${h.jump.host}` : ""}
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2 }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        style={{ flex: 1 }}
-                        onClick={() => void sshStore.openTab(h)}
-                      >
-                        打开终端
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ background: "#21262d", color: "#c9d1d9", borderColor: "#30363d" }}
-                        onClick={() => setEditingHost(h)}
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ background: "#3f1d24", color: "#fca5a5", borderColor: "rgba(239,68,68,0.4)" }}
-                        onClick={() => sshStore.deleteHost(h.id)}
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+      {quickAuth === "password" && (
+        <div className="nt-field">
+          <input
+            type="password"
+            className="pairing-input"
+            style={{ textAlign: "left", letterSpacing: 0, fontSize: 13 }}
+            value={quickPassword}
+            onChange={(e) => setQuickPassword(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void connectQuick()}
+            placeholder="SSH 密码（连接后将自动保存到设备列表）"
+          />
         </div>
       )}
 
-      {editingHost && (
+      {quickAuth === "key" && (
+        <textarea
+          rows={3}
+          className="input mono"
+          style={{ width: "100%", padding: 10, borderRadius: 10, fontSize: 11.5 }}
+          value={quickKey}
+          onChange={(e) => setQuickKey(e.target.value)}
+          placeholder="粘贴 OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY----- ...）"
+        />
+      )}
+
+      {quickErr && <div style={{ color: "var(--bad)", fontSize: 12 }}>{quickErr}</div>}
+
+      {/* Tailscale 可 SSH 服务器自动发现区 */}
+      <div
+        style={{
+          borderRadius: 12,
+          border: "1px solid var(--line-2)",
+          background: "var(--surface-code)",
+          padding: "10px 12px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text)" }}>
+            扫描 Tailscale 可 SSH 主机
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <input
+              value={tsDefaultUser}
+              onChange={(e) => setTsDefaultUser(e.target.value)}
+              className="input mono"
+              title="一键连接默认用户名"
+              placeholder="用户名"
+              style={{ width: 82, height: 28, fontSize: 11.5, padding: "0 8px", borderRadius: 7 }}
+            />
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={scanningTs}
+              onClick={() => void runTailscaleScan()}
+            >
+              <IconRefresh size={13} />
+              <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
+            </button>
+          </div>
+        </div>
+
+        {tsErr && <div style={{ fontSize: 11.5, color: "var(--bad)" }}>{tsErr}</div>}
+
+        {tsScanned && !tsErr && tsPeers.length === 0 && (
+          <div style={{ fontSize: 12, color: "var(--text-3)" }}>
+            未发现其他在线的 Tailscale 桌面/Linux 节点。
+          </div>
+        )}
+
+        {tsPeers.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 190, overflowY: "auto" }}>
+            {tsPeers.map((peer) => {
+              const saved = hosts.some((h) => h.host === peer.host);
+              const badge = netBadgeStyle("tailscale", dark);
+              return (
+                <div
+                  key={peer.host}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "7px 10px",
+                    borderRadius: 9,
+                    background: "var(--surface-card)",
+                    border: "1px solid var(--line)",
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: "50%",
+                          background: peer.sshOpen ? "var(--good)" : "var(--text-3)",
+                          flexShrink: 0,
+                        }}
+                      />
+                      <strong className="ellipsis" style={{ fontSize: 12.5, color: "var(--text)" }}>
+                        {peer.hostname}
+                      </strong>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: "1px 6px",
+                          borderRadius: 999,
+                          background: peer.tailscaleSsh ? badge.bg : "var(--glass-2)",
+                          color: peer.tailscaleSsh ? badge.fg : "var(--text-2)",
+                          fontWeight: 600,
+                        }}
+                      >
+                        {peer.tailscaleSsh ? "Tailscale SSH 免密" : peer.sshOpen ? "SSH 22 开放" : "22 未开放"}
+                      </span>
+                      {peer.os && (
+                        <span style={{ fontSize: 10.5, color: "var(--text-3)" }}>{peer.os}</span>
+                      )}
+                      {peer.rttMs != null && (
+                        <span className="mono" style={{ fontSize: 10.5, color: "var(--good)" }}>
+                          {peer.rttMs}ms
+                        </span>
+                      )}
+                    </div>
+                    <div className="mono ellipsis" style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
+                      {peer.host}
+                      {peer.dnsName ? ` · ${peer.dnsName}` : ""}
+                      {peer.banner ? ` · ${peer.banner}` : ""}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${peer.sshOpen ? "btn-primary" : ""}`}
+                    onClick={() => oneClickConnectPeer(peer)}
+                  >
+                    {saved ? "一键直连" : peer.tailscaleSsh ? "免密连接" : "连接"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        className="primary-btn uu-connect-btn"
+        disabled={!quickTarget.trim()}
+        onClick={() => void connectQuick()}
+      >
+        <IconBolt size={17} />
+        <span>连接 SSH 终端</span>
+      </button>
+
+      {editorHost && (
         <SshHostEditorModal
-          initial={editingHost}
-          onClose={() => setEditingHost(null)}
+          initial={editorHost}
+          onClose={() => setEditorHost(null)}
           onSave={(saved, connectNow) => {
-            setEditingHost(null);
+            setEditorHost(null);
             if (connectNow) void sshStore.openTab(saved);
           }}
         />
@@ -475,8 +421,769 @@ export function SshWorkspace() {
   );
 }
 
-/** 单个 LumeTerm xterm.js 终端标签页：实时系统探针 + xterm.js + SFTP 抽屉 + Fish/Fig 智能补全栏 */
-function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
+/** 2. 原生融入「设备列表」页面的 SSH / Linux 主机分组（同步全局深浅色，含 Tailscale 扫描与一键连接） */
+export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }) {
+  const dark = useIsDarkTheme();
+  const hosts = useSshStore((s) => s.hosts);
+  const tabs = useSshStore((s) => s.tabs);
+  const [editorHost, setEditorHost] = useState<Partial<SshHostProfile> | null>(null);
+  const [scanningTs, setScanningTs] = useState(false);
+  const [tsPeers, setTsPeers] = useState<DiscoveredSshHost[]>([]);
+  const [tsErr, setTsErr] = useState<string | null>(null);
+  const [groupEditHost, setGroupEditHost] = useState<SshHostProfile | null>(null);
+  const [groupEditInput, setGroupEditInput] = useState("");
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const [renameGroupInput, setRenameGroupInput] = useState("");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("airhand.sshGroups.collapsed.v1");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const toggleGroup = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem("airhand.sshGroups.collapsed.v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const existingGroups = useMemo(
+    () => Array.from(new Set(hosts.map((h) => h.group?.trim() || "").filter(Boolean))).sort((a, b) => a.localeCompare(b, "zh-CN")),
+    [hosts],
+  );
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return hosts;
+    return hosts.filter(
+      (h) =>
+        h.name.toLowerCase().includes(q) ||
+        h.host.toLowerCase().includes(q) ||
+        h.username.toLowerCase().includes(q) ||
+        (h.group?.toLowerCase().includes(q) ?? false) ||
+        classifyHostNetwork(h.host).includes(q),
+    );
+  }, [hosts, searchQuery]);
+
+  const scanTailscale = async () => {
+    setScanningTs(true);
+    setTsErr(null);
+    try {
+      const list = await sshStore.discoverTailscale();
+      setTsPeers(list.filter((p) => p.sshOpen || p.tailscaleSsh));
+      if (list.length === 0) setTsErr("未发现其他在线 Tailscale 节点");
+    } catch (e) {
+      setTsErr(e instanceof Error ? e.message : String(e));
+      setTsPeers([]);
+    } finally {
+      setScanningTs(false);
+    }
+  };
+
+  return (
+    <section className="st-section" style={{ marginTop: 18 }}>
+      <div
+        className="st-section-title"
+        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+      >
+        <span>SSH / Linux 主机 · {filtered.length}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {tabs.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => sshStore.openWorkspace()}
+            >
+              <IconTerminal size={13} />
+              <span>运行中 ({tabs.length})</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={scanningTs}
+            onClick={() => void scanTailscale()}
+          >
+            <IconRefresh size={13} />
+            <span>{scanningTs ? "扫描中..." : "扫描 Tailscale SSH"}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() =>
+              setEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
+            }
+          >
+            + 添加 SSH 主机
+          </button>
+        </div>
+      </div>
+
+      {tsErr && (
+        <div className="undo-bar err" role="status" style={{ marginBottom: 8 }}>
+          <span>{tsErr}</span>
+          <button type="button" className="text-btn" onClick={() => setTsErr(null)}>
+            ✕
+          </button>
+        </div>
+      )}
+
+      {tsPeers.length > 0 && (
+        <div className="st-card" style={{ marginBottom: 10 }}>
+          {tsPeers.map((peer) => {
+            const existing = hosts.find((h) => h.host === peer.host);
+            const badge = netBadgeStyle("tailscale", dark);
+            return (
+              <div
+                key={`ts-${peer.host}`}
+                className="st-row"
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--good)" }} />
+                    <strong style={{ color: "var(--text)" }}>{peer.hostname}</strong>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        padding: "1px 7px",
+                        borderRadius: 999,
+                        background: badge.bg,
+                        color: badge.fg,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {peer.tailscaleSsh ? "Tailscale SSH 免密" : "Tailscale · 22 开放"}
+                    </span>
+                    {peer.rttMs != null && (
+                      <span className="mono" style={{ fontSize: 11, color: "var(--good)" }}>
+                        {peer.rttMs}ms
+                      </span>
+                    )}
+                  </div>
+                  <div className="mono ellipsis" style={{ fontSize: 12, color: "var(--text-3)", marginTop: 2 }}>
+                    {peer.host}
+                    {peer.dnsName ? ` · ${peer.dnsName}` : ""}
+                    {peer.banner ? ` · ${peer.banner}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    if (existing) {
+                      void sshStore.openTab(existing);
+                    } else if (peer.tailscaleSsh) {
+                      const saved = sshStore.saveHost({
+                        name: peer.hostname || peer.host,
+                        host: peer.host,
+                        port: peer.port,
+                        username: "root",
+                        authType: "none",
+                      });
+                      void sshStore.openTab(saved);
+                    } else {
+                      setEditorHost({
+                        name: peer.hostname || peer.host,
+                        host: peer.host,
+                        port: peer.port,
+                        username: "root",
+                        authType: "password",
+                      });
+                    }
+                  }}
+                >
+                  {existing ? "一键直连" : peer.tailscaleSsh ? "免密直连" : "配置并连接"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {filtered.length === 0 ? (
+        <div className="st-card st-empty-box">
+          <p className="nt-empty muted small">
+            暂无已保存的 SSH 主机。点击右上角「扫描 Tailscale SSH」或「+ 添加 SSH 主机」即可纳入设备列表统一管理，并随账号自动跨端同步。
+          </p>
+        </div>
+      ) : (
+        (() => {
+          const grouped = new Map<string, SshHostProfile[]>();
+          for (const h of filtered) {
+            const g = h.group?.trim() || "";
+            const arr = grouped.get(g);
+            if (arr) arr.push(h);
+            else grouped.set(g, [h]);
+          }
+          const keys = Array.from(grouped.keys()).sort((a, b) => {
+            if (!a) return 1;
+            if (!b) return -1;
+            return a.localeCompare(b, "zh-CN");
+          });
+          const hasNamed = keys.some((k) => k !== "");
+          return (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {keys.map((gKey) => {
+                const items = grouped.get(gKey) ?? [];
+                const colKey = gKey || "__default__";
+                const collapsed = !!collapsedGroups[colKey];
+                const title = gKey || (hasNamed ? "未分组" : "全部 SSH 主机");
+                return (
+                  <div key={colKey}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        marginBottom: 5,
+                        padding: "0 2px",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="text-btn"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          fontSize: 12,
+                          fontWeight: 600,
+                          color: "var(--text-2)",
+                          padding: "2px 4px",
+                        }}
+                        onClick={() => toggleGroup(colKey)}
+                      >
+                        <span style={{ fontSize: 10.5, opacity: 0.85 }}>{collapsed ? "▸" : "▾"}</span>
+                        <span>{title} · {items.length}</span>
+                      </button>
+                      {gKey && (
+                        <button
+                          type="button"
+                          className="text-btn"
+                          style={{ fontSize: 11.5, color: "var(--text-3)" }}
+                          onClick={() => {
+                            setRenamingGroup(gKey);
+                            setRenameGroupInput(gKey);
+                          }}
+                        >
+                          编辑分组
+                        </button>
+                      )}
+                    </div>
+                    {!collapsed && (
+                      <div className="st-card device-row-list">
+                        {items.map((h) => {
+                          const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
+                          const liveTab = tabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
+                          return (
+                            <div
+                              key={h.id}
+                              className="st-row"
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 12,
+                                padding: "12px 16px",
+                              }}
+                            >
+                              <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0, flex: 1 }}>
+                                <div
+                                  style={{
+                                    width: 36,
+                                    height: 36,
+                                    borderRadius: 10,
+                                    background: "var(--glass-2)",
+                                    border: "1px solid var(--line-2)",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    color: "var(--accent)",
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  <IconTerminal size={18} />
+                                </div>
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                                    {liveTab && (
+                                      <span
+                                        style={{
+                                          width: 7,
+                                          height: 7,
+                                          borderRadius: "50%",
+                                          background: liveTab.status === "open" ? "var(--good)" : "var(--ok)",
+                                          flexShrink: 0,
+                                        }}
+                                      />
+                                    )}
+                                    <strong className="ellipsis" style={{ fontSize: 13.5, color: "var(--text)" }}>
+                                      {h.name}
+                                    </strong>
+                                    <span
+                                      style={{
+                                        fontSize: 10.5,
+                                        padding: "1px 7px",
+                                        borderRadius: 999,
+                                        background: net.bg,
+                                        color: net.fg,
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      {net.label}
+                                    </span>
+                                    {h.authType === "none" && (
+                                      <span style={{ fontSize: 10.5, color: "var(--text-3)" }}>免密</span>
+                                    )}
+                                  </div>
+                                  <div className="mono ellipsis" style={{ fontSize: 12, color: "var(--text-3)", marginTop: 2 }}>
+                                    {h.username}@{h.host}:{h.port}
+                                    {h.jump ? ` ⇢ via ${h.jump.host}` : ""}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  onClick={() => {
+                                    if (liveTab) sshStore.openWorkspace(liveTab.id);
+                                    else void sshStore.openTab(h);
+                                  }}
+                                >
+                                  {liveTab ? "切回终端" : "SSH 终端"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => {
+                                    setGroupEditHost(h);
+                                    setGroupEditInput(h.group?.trim() || "");
+                                  }}
+                                >
+                                  分组
+                                </button>
+                                <button type="button" className="btn btn-sm" onClick={() => setEditorHost(h)}>
+                                  编辑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{ color: "var(--bad)" }}
+                                  onClick={() => sshStore.deleteHost(h.id)}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()
+      )}
+
+      {groupEditHost && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1260 }}
+          onPointerDown={(e) => e.target === e.currentTarget && setGroupEditHost(null)}
+        >
+          <div
+            className="modal"
+            style={{
+              width: "min(400px, 92vw)",
+              background: "var(--surface-modal)",
+              color: "var(--text)",
+              border: "1px solid var(--line-3)",
+              borderRadius: 14,
+              padding: 18,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              textAlign: "left",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>设置 SSH 分组 · {groupEditHost.name}</strong>
+              <button type="button" className="icon-btn" onClick={() => setGroupEditHost(null)}>
+                <IconClose size={14} />
+              </button>
+            </div>
+            <input
+              className="input"
+              autoFocus
+              maxLength={40}
+              value={groupEditInput}
+              onChange={(e) => setGroupEditInput(e.target.value)}
+              placeholder="输入分组名（如 生产环境 / Tailscale 节点，留空为未分组）"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  sshStore.setHostGroup(groupEditHost.id, groupEditInput.trim() || null);
+                  setGroupEditHost(null);
+                }
+              }}
+            />
+            {existingGroups.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {existingGroups.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    className={`chip-btn ${groupEditInput.trim() === g ? "accent" : ""}`}
+                    onClick={() => setGroupEditInput(g)}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              {groupEditHost.group && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    sshStore.setHostGroup(groupEditHost.id, null);
+                    setGroupEditHost(null);
+                  }}
+                >
+                  移出分组
+                </button>
+              )}
+              <button type="button" className="btn" onClick={() => setGroupEditHost(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  sshStore.setHostGroup(groupEditHost.id, groupEditInput.trim() || null);
+                  setGroupEditHost(null);
+                }}
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {renamingGroup && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1260 }}
+          onPointerDown={(e) => e.target === e.currentTarget && setRenamingGroup(null)}
+        >
+          <div
+            className="modal"
+            style={{
+              width: "min(380px, 92vw)",
+              background: "var(--surface-modal)",
+              color: "var(--text)",
+              border: "1px solid var(--line-3)",
+              borderRadius: 14,
+              padding: 18,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              textAlign: "left",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>编辑分组「{renamingGroup}」</strong>
+              <button type="button" className="icon-btn" onClick={() => setRenamingGroup(null)}>
+                <IconClose size={14} />
+              </button>
+            </div>
+            <input
+              className="input"
+              autoFocus
+              maxLength={40}
+              value={renameGroupInput}
+              onChange={(e) => setRenameGroupInput(e.target.value)}
+              placeholder="新的分组名称（留空则解散分组）"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  sshStore.renameHostGroup(renamingGroup, renameGroupInput);
+                  setRenamingGroup(null);
+                }
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  sshStore.renameHostGroup(renamingGroup, "");
+                  setRenamingGroup(null);
+                }}
+              >
+                解散分组
+              </button>
+              <button type="button" className="btn" onClick={() => setRenamingGroup(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  sshStore.renameHostGroup(renamingGroup, renameGroupInput);
+                  setRenamingGroup(null);
+                }}
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editorHost && (
+        <SshHostEditorModal
+          initial={editorHost}
+          onClose={() => setEditorHost(null)}
+          onSave={(saved, connectNow) => {
+            setEditorHost(null);
+            if (connectNow) void sshStore.openTab(saved);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+/** 3. 全局多标签 LumeTerm SSH 终端覆盖窗 + 挂起悬浮胶囊（同步全局深浅色，可覆盖在任意远控/页面之上） */
+export function GlobalSshDock() {
+  const dark = useIsDarkTheme();
+  const tabs = useSshStore((s) => s.tabs);
+  const activeTabId = useSshStore((s) => s.activeTabId);
+  const workspaceOpen = useSshStore((s) => s.workspaceOpen);
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  const [editorHost, setEditorHost] = useState<Partial<SshHostProfile> | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  if (tabs.length === 0 && !workspaceOpen) return null;
+
+  // 挂起状态：右下角悬浮快捷恢复胶囊（同步深浅色）
+  if (!workspaceOpen && tabs.length > 0) {
+    const unread = tabs.some((t) => t.unread);
+    const title = activeTab?.title ?? "SSH";
+    const dotColor = activeTab?.status === "open" ? "var(--good)" : activeTab?.status === "connecting" ? "var(--ok)" : "var(--bad)";
+    return (
+      <div
+        data-tauri-drag-region="false"
+        onClick={() => sshStore.openWorkspace()}
+        style={{
+          position: "fixed",
+          right: 20,
+          bottom: 20,
+          zIndex: 1220,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "8px 10px 8px 13px",
+          borderRadius: 999,
+          background: "var(--pop)",
+          backdropFilter: "var(--blur)",
+          color: "var(--text)",
+          border: `1px solid ${unread ? "var(--accent)" : "var(--line-3)"}`,
+          boxShadow: "var(--shadow-soft)",
+          cursor: "pointer",
+        }}
+      >
+        <span style={{ width: 8, height: 8, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
+        <IconTerminal size={15} />
+        <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+          SSH{tabs.length > 1 ? `(${tabs.length})` : ""} · {title}
+        </span>
+        {unread && (
+          <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--accent)", flexShrink: 0 }} />
+        )}
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 22, height: 22, color: "var(--text-3)" }}
+          title="关闭全部 SSH"
+          onClick={(e) => {
+            e.stopPropagation();
+            sshStore.closeAllTabs();
+          }}
+        >
+          <IconClose size={13} />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="modal-backdrop"
+      data-tauri-drag-region="false"
+      onPointerDown={(e) => e.target === e.currentTarget && sshStore.minimizeWorkspace()}
+      style={{ zIndex: 1220 }}
+    >
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        style={{
+          width: expanded ? "98vw" : "min(1120px, 94vw)",
+          height: expanded ? "94vh" : "min(740px, 88vh)",
+          maxWidth: "none",
+          padding: 0,
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          background: "var(--surface-card)",
+          color: "var(--text)",
+          border: "1px solid var(--line-3)",
+          borderRadius: expanded ? 8 : 14,
+          boxShadow: "var(--shadow)",
+        }}
+      >
+        {/* LumeTerm 顶部多会话标签栏（同步深浅色） */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "8px 12px",
+            background: "var(--surface-toolbar)",
+            borderBottom: "1px solid var(--line-2)",
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 5, overflowX: "auto", flex: 1, minWidth: 0 }}>
+            {tabs.map((tab) => {
+              const isActive = tab.id === activeTab?.id;
+              const dotColor =
+                tab.status === "open" ? "var(--good)" : tab.status === "connecting" ? "var(--ok)" : "var(--bad)";
+              const net = netBadgeStyle(tab.network, dark);
+              return (
+                <div
+                  key={tab.id}
+                  onClick={() => sshStore.selectTab(tab.id)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "5px 8px 5px 10px",
+                    borderRadius: 8,
+                    border: `1px solid ${isActive ? "var(--accent)" : "var(--line-2)"}`,
+                    background: isActive ? "var(--surface-card)" : "var(--glass-1)",
+                    color: isActive ? "var(--text)" : "var(--text-2)",
+                    fontSize: 12,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    maxWidth: 240,
+                  }}
+                >
+                  <span style={{ width: 7, height: 7, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: "1px 5px",
+                      borderRadius: 4,
+                      background: net.bg,
+                      color: net.fg,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {net.label}
+                  </span>
+                  <span className="ellipsis" style={{ fontWeight: isActive ? 600 : 400 }}>
+                    {tab.title}
+                  </span>
+                  {tab.unread && !isActive && (
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--accent)" }} />
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 18, height: 18, color: "var(--text-3)" }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      sshStore.closeTab(tab.id);
+                    }}
+                    title="关闭标签"
+                  >
+                    <IconClose size={11} />
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ whiteSpace: "nowrap" }}
+              onClick={() =>
+                setEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
+              }
+            >
+              + 新建 SSH
+            </button>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button type="button" className="btn btn-sm" onClick={() => setExpanded((v) => !v)}>
+              {expanded ? "还原" : "放大"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ color: "var(--accent)" }}
+              onClick={() => sshStore.minimizeWorkspace()}
+            >
+              挂起后台
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="关闭当前标签"
+              onClick={() => (activeTab ? sshStore.closeTab(activeTab.id) : sshStore.minimizeWorkspace())}
+            >
+              <IconClose size={15} />
+            </button>
+          </div>
+        </div>
+
+        {activeTab && <SshTabTerminalPane key={activeTab.id} tab={activeTab} dark={dark} />}
+      </div>
+
+      {editorHost && (
+        <SshHostEditorModal
+          initial={editorHost}
+          onClose={() => setEditorHost(null)}
+          onSave={(saved, connectNow) => {
+            setEditorHost(null);
+            if (connectNow) void sshStore.openTab(saved);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** 单个 LumeTerm xterm.js 终端标签页（实时响应全局深浅色切换） */
+function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -498,12 +1205,12 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
     if (!container) return;
 
     const term = new Terminal({
-      fontFamily: "ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace",
+      fontFamily: "var(--mono), ui-monospace, 'Cascadia Mono', Consolas, monospace",
       fontSize,
       lineHeight: 1.32,
       cursorBlink: true,
       scrollback: 5000,
-      theme: XTERM_THEME,
+      theme: dark ? XTERM_DARK : XTERM_LIGHT,
       allowProposedApi: true,
     });
     const fit = new FitAddon();
@@ -520,17 +1227,9 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
     fitRef.current = fit;
     searchRef.current = search;
 
-    const onDataDisp = term.onData((data) => {
-      sshStore.sendInput(tab.id, data);
-    });
-    const onResizeDisp = term.onResize(({ cols, rows }) => {
-      sshStore.resizeTab(tab.id, cols, rows);
-    });
-
-    // 订阅并自动重放历史缓冲，切回标签零丢字
-    const unsubOut = sshStore.subscribeOutput(tab.id, (bytes) => {
-      term.write(bytes);
-    });
+    const onDataDisp = term.onData((data) => sshStore.sendInput(tab.id, data));
+    const onResizeDisp = term.onResize(({ cols, rows }) => sshStore.resizeTab(tab.id, cols, rows));
+    const unsubOut = sshStore.subscribeOutput(tab.id, (bytes) => term.write(bytes));
 
     const ro = new ResizeObserver(() => {
       try {
@@ -540,8 +1239,6 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
       }
     });
     ro.observe(container);
-
-    // 初始同步一次尺寸
     sshStore.resizeTab(tab.id, term.cols, term.rows);
 
     return () => {
@@ -556,6 +1253,13 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
     };
   }, [tab.id]);
 
+  // 动态同步全局深浅色到 xterm.js 画布
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.theme = dark ? XTERM_DARK : XTERM_LIGHT;
+  }, [dark]);
+
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
@@ -563,7 +1267,6 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
     fitRef.current?.fit();
   }, [fontSize]);
 
-  // 远端 SFTP 路径实时补全
   const pathQuery = useMemo(
     () => extractRemotePathQuery(cmdInput, tab.cwd === "~" ? "." : tab.cwd, false),
     [cmdInput, tab.cwd],
@@ -639,31 +1342,31 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
           justifyContent: "space-between",
           gap: 8,
           padding: "6px 12px",
-          background: "#11161d",
-          borderBottom: "1px solid #30363d",
+          background: "var(--surface-foot)",
+          borderBottom: "1px solid var(--line)",
           fontSize: 11.5,
           flexWrap: "wrap",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
-          <span className="mono" style={{ color: "#93c5fd" }}>
+          <span className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
             {tab.profile.username}@{tab.profile.host}:{tab.profile.port}
           </span>
           {probe ? (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "#c9d1d9" }} className="mono">
-              <span style={{ color: probe.cpuPct > 80 ? "#f87171" : "#4ade80" }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--text-2)" }} className="mono">
+              <span style={{ color: probe.cpuPct > 80 ? "var(--bad)" : "var(--good)", fontWeight: 600 }}>
                 CPU {probe.cpuPct.toFixed(0)}%
               </span>
-              <span style={{ color: memPct > 85 ? "#f87171" : "#60a5fa" }}>
+              <span style={{ color: memPct > 85 ? "var(--bad)" : "var(--accent)" }}>
                 RAM {(probe.memUsedMb / 1024).toFixed(1)}/{(probe.memTotalMb / 1024).toFixed(1)}G
               </span>
-              <span style={{ color: "#facc15" }}>Load {probe.load1.toFixed(2)}</span>
-              <span style={{ color: probe.diskPct > 85 ? "#f87171" : "#c084fc" }}>Disk {probe.diskPct}%</span>
-              <span style={{ color: "#8b949e" }}>Up {probe.uptime}</span>
+              <span style={{ color: "var(--ok)" }}>Load {probe.load1.toFixed(2)}</span>
+              <span>Disk {probe.diskPct}%</span>
+              <span style={{ color: "var(--text-3)" }}>Up {probe.uptime}</span>
             </div>
           ) : (
-            <span style={{ color: "#8b949e" }}>
-              {tab.status === "connecting" ? "正在建立 SSH 连接..." : tab.error ? tab.error : "已连接"}
+            <span style={{ color: tab.error ? "var(--bad)" : "var(--text-3)" }}>
+              {tab.status === "connecting" ? "正在建立 SSH 连接..." : tab.error || "已连接"}
             </span>
           )}
         </div>
@@ -671,50 +1374,27 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <button
             type="button"
-            className="btn btn-sm"
-            style={{
-              background: sftpOpen ? "#1e3a5f" : "#21262d",
-              color: sftpOpen ? "#93c5fd" : "#e6edf3",
-              borderColor: sftpOpen ? "#3b82f6" : "#30363d",
-              fontSize: 11.5,
-            }}
+            className={`btn btn-sm ${sftpOpen ? "btn-primary" : ""}`}
             onClick={() => setSftpOpen((v) => !v)}
           >
             SFTP 文件
           </button>
           <button
             type="button"
-            className="btn btn-sm"
-            style={{
-              background: smartBarOpen ? "#14532d" : "#21262d",
-              color: smartBarOpen ? "#86efac" : "#8b949e",
-              borderColor: smartBarOpen ? "#22c55e" : "#30363d",
-              fontSize: 11.5,
-            }}
+            className={`btn btn-sm ${smartBarOpen ? "btn-primary" : ""}`}
             onClick={() => setSmartBarOpen((v) => !v)}
           >
-            智能补全栏
+            补全栏
           </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            style={{ background: "#21262d", color: "#e6edf3", borderColor: "#30363d", fontSize: 11.5 }}
-            onClick={() => setSearchOpen((v) => !v)}
-          >
+          <button type="button" className="btn btn-sm" onClick={() => setSearchOpen((v) => !v)}>
             查找
           </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            style={{ background: "#21262d", color: "#e6edf3", borderColor: "#30363d", fontSize: 11.5 }}
-            onClick={() => setFontSize((s) => (s >= 17 ? 11 : s + 1))}
-          >
+          <button type="button" className="btn btn-sm" onClick={() => setFontSize((s) => (s >= 17 ? 11 : s + 1))}>
             {fontSize}px
           </button>
           <button
             type="button"
             className="btn btn-sm"
-            style={{ background: "#21262d", color: "#e6edf3", borderColor: "#30363d", fontSize: 11.5 }}
             onClick={() => {
               termRef.current?.clear();
               sshStore.clearBacklog(tab.id);
@@ -726,7 +1406,6 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
           <button
             type="button"
             className="icon-btn"
-            style={{ color: "#e6edf3" }}
             title="重连 SSH"
             onClick={() => void sshStore.reconnectTab(tab.id, termRef.current?.cols ?? 110, termRef.current?.rows ?? 32)}
           >
@@ -735,7 +1414,6 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
         </div>
       </div>
 
-      {/* 查找条 */}
       {searchOpen && (
         <div
           style={{
@@ -743,8 +1421,8 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
             alignItems: "center",
             gap: 6,
             padding: "5px 12px",
-            background: "#161b22",
-            borderBottom: "1px solid #30363d",
+            background: "var(--surface-toolbar)",
+            borderBottom: "1px solid var(--line)",
           }}
         >
           <input
@@ -762,16 +1440,8 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
               }
             }}
             placeholder="在终端输出中搜索..."
-            style={{
-              width: 240,
-              height: 28,
-              borderRadius: 6,
-              background: "#0d1117",
-              color: "#f9fafb",
-              border: "1px solid #30363d",
-              padding: "0 8px",
-              fontSize: 12,
-            }}
+            className="input"
+            style={{ width: 240, height: 28, fontSize: 12, padding: "0 8px" }}
           />
           <button type="button" className="btn btn-sm" onClick={() => searchRef.current?.findPrevious(searchQuery)}>
             上一个
@@ -785,7 +1455,7 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
         </div>
       )}
 
-      {/* 中间区域：xterm.js 终端 + 可选 SFTP 侧边抽屉 */}
+      {/* 中间区域：xterm.js 终端（跟随全局深浅色） + 可选 SFTP 侧边抽屉 */}
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <div
           ref={hostRef}
@@ -794,7 +1464,7 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
             minWidth: 0,
             minHeight: 0,
             padding: "8px 10px",
-            background: "#0d1117",
+            background: dark ? XTERM_DARK.background : XTERM_LIGHT.background,
           }}
         />
         {sftpOpen && (
@@ -809,9 +1479,9 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
         )}
       </div>
 
-      {/* Fish + Fig 成熟智能补全与快捷命令栏（可折叠，也可直接点击上方 xterm 键盘直输） */}
+      {/* Fish + Fig 成熟智能补全栏（同步深浅色） */}
       {smartBarOpen && (
-        <div style={{ borderTop: "1px solid #30363d", background: "#161b22" }}>
+        <div style={{ borderTop: "1px solid var(--line-2)", background: "var(--surface-toolbar)" }}>
           {suggestions.length > 0 && (
             <div
               style={{
@@ -820,23 +1490,23 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
                 gap: 6,
                 padding: "5px 10px",
                 overflowX: "auto",
-                background: "#11161d",
-                borderBottom: "1px solid #21262d",
+                background: "var(--surface-foot)",
+                borderBottom: "1px solid var(--line)",
               }}
             >
               {suggestions.map((s) => {
                 const badge =
                   s.kind === "dir"
-                    ? { label: "DIR", bg: "#1e3a5f", fg: "#93c5fd" }
+                    ? { label: "DIR", bg: dark ? "#1e3a5f" : "#dbeafe", fg: dark ? "#93c5fd" : "#1d4ed8" }
                     : s.kind === "file"
-                      ? { label: "FILE", bg: "#164e63", fg: "#67e8f9" }
+                      ? { label: "FILE", bg: dark ? "#164e63" : "#cffafe", fg: dark ? "#67e8f9" : "#0e7490" }
                       : s.kind === "history"
-                        ? { label: "HIST", bg: "#451a03", fg: "#fcd34d" }
+                        ? { label: "HIST", bg: dark ? "#451a03" : "#fef3c7", fg: dark ? "#fcd34d" : "#b45309" }
                         : s.kind === "flag"
-                          ? { label: "FLAG", bg: "#064e3b", fg: "#6ee7b7" }
+                          ? { label: "FLAG", bg: dark ? "#064e3b" : "#d1fae5", fg: dark ? "#6ee7b7" : "#047857" }
                           : s.kind === "subcmd"
-                            ? { label: "SUB", bg: "#3b0764", fg: "#d8b4fe" }
-                            : { label: "CMD", bg: "#1f2937", fg: "#9ca3af" };
+                            ? { label: "SUB", bg: dark ? "#3b0764" : "#ede9fe", fg: dark ? "#d8b4fe" : "#6d28d9" }
+                            : { label: "CMD", bg: "var(--glass-2)", fg: "var(--text-2)" };
                 return (
                   <button
                     key={`${s.kind}-${s.insertText}`}
@@ -851,9 +1521,9 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
                       gap: 5,
                       padding: "3px 8px",
                       borderRadius: 7,
-                      background: "#21262d",
-                      border: "1px solid #30363d",
-                      color: "#e6edf3",
+                      background: "var(--surface-card)",
+                      border: "1px solid var(--line-2)",
+                      color: "var(--text)",
                       cursor: "pointer",
                       whiteSpace: "nowrap",
                       fontSize: 11.5,
@@ -873,7 +1543,7 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
                     </span>
                     <span className="mono">{s.label}</span>
                     {s.hint && s.kind !== "history" && (
-                      <span style={{ color: "#8b949e", fontSize: 10.5 }}>{s.hint}</span>
+                      <span style={{ color: "var(--text-3)", fontSize: 10.5 }}>{s.hint}</span>
                     )}
                   </button>
                 );
@@ -893,11 +1563,10 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
               padding: "7px 10px",
             }}
           >
-            <span className="mono" style={{ color: "#4ade80", fontWeight: 700, fontSize: 12 }}>
+            <span className="mono" style={{ color: "var(--good)", fontWeight: 700, fontSize: 12 }}>
               $
             </span>
             <div style={{ position: "relative", flex: 1, height: 34 }}>
-              {/* Fish / zsh-autosuggestions 风格行内幽灵提示 */}
               {inlineGhost && (
                 <div
                   className="mono"
@@ -915,7 +1584,7 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
                   }}
                 >
                   <span style={{ visibility: "hidden" }}>{cmdInput}</span>
-                  <span style={{ color: "#6e7681" }}>{inlineGhost}</span>
+                  <span style={{ color: "var(--text-3)" }}>{inlineGhost}</span>
                 </div>
               )}
               <input
@@ -953,9 +1622,9 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
                   position: "relative",
                   width: "100%",
                   height: "100%",
-                  background: "rgba(13,17,23,0.7)",
-                  color: "#f9fafb",
-                  border: "1px solid #30363d",
+                  background: "var(--well)",
+                  color: "var(--text)",
+                  border: "1px solid var(--line-2)",
                   borderRadius: 7,
                   padding: "0 10px",
                   fontSize: 12.5,
@@ -978,7 +1647,7 @@ function SshTabTerminalPane({ tab }: { tab: SshTabSession }) {
   );
 }
 
-/** 嵌入式 SFTP 侧边文件管理器（复用同一条 SSH 连接） */
+/** 嵌入式 SFTP 侧边文件管理器（同步深浅色） */
 function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) => void }) {
   const [cwd, setCwd] = useState("~");
   const [entries, setEntries] = useState<SftpEntry[]>([]);
@@ -1071,8 +1740,8 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
     <div
       style={{
         width: 300,
-        borderLeft: "1px solid #30363d",
-        background: "#11161d",
+        borderLeft: "1px solid var(--line-2)",
+        background: "var(--surface-toolbar)",
         display: "flex",
         flexDirection: "column",
         minHeight: 0,
@@ -1084,14 +1753,14 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
           alignItems: "center",
           gap: 6,
           padding: "8px 10px",
-          borderBottom: "1px solid #30363d",
+          borderBottom: "1px solid var(--line)",
           fontSize: 12,
         }}
       >
         <button type="button" className="btn btn-sm" onClick={() => void loadDir(parentDir())}>
           上级
         </button>
-        <span className="mono ellipsis" style={{ flex: 1, color: "#93c5fd" }} title={cwd}>
+        <span className="mono ellipsis" style={{ flex: 1, color: "var(--accent)" }} title={cwd}>
           {cwd}
         </span>
         <button type="button" className="btn btn-sm" onClick={() => onCd(cwd)} title="终端切换到此目录">
@@ -1112,10 +1781,10 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
         />
       </div>
 
-      {err && <div style={{ padding: "6px 10px", color: "#f87171", fontSize: 11.5 }}>{err}</div>}
+      {err && <div style={{ padding: "6px 10px", color: "var(--bad)", fontSize: 11.5 }}>{err}</div>}
       <div style={{ flex: 1, overflowY: "auto", padding: 6, display: "flex", flexDirection: "column", gap: 3 }}>
         {loading && entries.length === 0 && (
-          <div style={{ padding: 12, color: "#8b949e", fontSize: 12 }}>加载中...</div>
+          <div style={{ padding: 12, color: "var(--text-3)", fontSize: 12 }}>加载中...</div>
         )}
         {entries.map((entry) => (
           <div
@@ -1127,18 +1796,19 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
               gap: 6,
               padding: "5px 8px",
               borderRadius: 6,
-              background: "#161b22",
+              background: "var(--surface-card)",
+              border: "1px solid var(--line)",
               fontSize: 12,
               cursor: entry.isDir ? "pointer" : "default",
             }}
             onClick={() => entry.isDir && void loadDir(entry.path)}
           >
-            <span className="mono ellipsis" style={{ flex: 1, color: entry.isDir ? "#93c5fd" : "#e6edf3" }}>
+            <span className="mono ellipsis" style={{ flex: 1, color: entry.isDir ? "var(--accent)" : "var(--text)" }}>
               {entry.isDir ? `📁 ${entry.name}` : entry.name}
             </span>
             {!entry.isDir && (
               <>
-                <span style={{ color: "#8b949e", fontSize: 10.5, flexShrink: 0 }}>{fmtBytes(entry.size)}</span>
+                <span style={{ color: "var(--text-3)", fontSize: 10.5, flexShrink: 0 }}>{fmtBytes(entry.size)}</span>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -1159,8 +1829,8 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
   );
 }
 
-/** 新增/编辑 SSH 主机弹窗（支持 Tailscale/局域网/公网 + 密码/私钥 + 可选 JumpHost 跳板机） */
-function SshHostEditorModal({
+/** 新增/编辑 SSH 主机弹窗（完全使用全局主题变量） */
+export function SshHostEditorModal({
   initial,
   onClose,
   onSave,
@@ -1170,6 +1840,7 @@ function SshHostEditorModal({
   onSave: (saved: SshHostProfile, connectNow: boolean) => void;
 }) {
   const [name, setName] = useState(initial.name ?? "");
+  const [group, setGroup] = useState(initial.group ?? "");
   const [host, setHost] = useState(initial.host ?? "");
   const [port, setPort] = useState(String(initial.port ?? 22));
   const [username, setUsername] = useState(initial.username ?? "root");
@@ -1188,6 +1859,7 @@ function SshHostEditorModal({
     const saved = sshStore.saveHost({
       id: initial.id,
       name: name.trim() || `${username.trim() || "root"}@${host.trim()}`,
+      group: group.trim() || null,
       host: host.trim(),
       port: Number.parseInt(port, 10) || 22,
       username: username.trim() || "root",
@@ -1209,15 +1881,15 @@ function SshHostEditorModal({
   };
 
   return (
-    <div className="modal-backdrop" style={{ zIndex: 1250 }} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" style={{ zIndex: 1260 }} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         className="modal"
         style={{
           width: "min(520px, 92vw)",
-          background: "#161b22",
-          color: "#e6edf3",
-          border: "1px solid #30363d",
-          borderRadius: 12,
+          background: "var(--surface-modal)",
+          color: "var(--text)",
+          border: "1px solid var(--line-3)",
+          borderRadius: 14,
           padding: 18,
           display: "flex",
           flexDirection: "column",
@@ -1232,6 +1904,7 @@ function SshHostEditorModal({
         </div>
 
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="备注名称（如 生产 Linux / Tailscale 开发机）" className="input" />
+        <input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="分组（可选，如 生产环境 / 实验室 / 家用服务器）" maxLength={40} className="input" />
         <div style={{ display: "flex", gap: 8 }}>
           <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="主机 IP / *.ts.net / 域名" className="input mono" style={{ flex: 1 }} />
           <input value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" className="input mono" style={{ width: 84 }} />
@@ -1262,12 +1935,12 @@ function SshHostEditorModal({
           </>
         )}
 
-        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "#c9d1d9", cursor: "pointer" }}>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-2)", cursor: "pointer" }}>
           <input type="checkbox" checked={useJump} onChange={(e) => setUseJump(e.target.checked)} />
           <span>通过跳板机 (JumpHost / ProxyJump) 连接</span>
         </label>
         {useJump && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, borderRadius: 8, background: "#0d1117", border: "1px solid #30363d" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, borderRadius: 8, background: "var(--surface-code)", border: "1px solid var(--line-2)" }}>
             <div style={{ display: "flex", gap: 8 }}>
               <input value={jumpHost} onChange={(e) => setJumpHost(e.target.value)} placeholder="跳板机 Host" className="input mono" style={{ flex: 1 }} />
               <input value={jumpPort} onChange={(e) => setJumpPort(e.target.value)} placeholder="22" className="input mono" style={{ width: 76 }} />

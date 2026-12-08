@@ -53,7 +53,7 @@ export interface Recent {
 export type Confirm = null | { kind: "close" | "toHost"; sessions: number };
 
 /** 桌面控制台主页面导航（左侧边栏切换） */
-export type NavPage = "remote" | "devices" | "ssh" | "drop" | "settings";
+export type NavPage = "remote" | "devices" | "drop" | "settings";
 
 /** 设置中心当前激活的分类子页签 */
 export type SettingsSection = "general" | "host" | "server" | "sync";

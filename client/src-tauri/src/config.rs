@@ -2491,6 +2491,7 @@ mod tests {
             swap_ctrl_command: false,
             host_key: None,
             server: None,
+            group: None,
         }
     }
 

@@ -3,7 +3,7 @@
 // - MyDevices（设备列表页）：采用和设置中心一致的一行一行圆角分组列表（st-card + 细分割线），右侧配清晰操作按钮。
 import { useEffect, useId, useRef, useState } from "react";
 import { api, toProblem, type DiscoveredHost, type PowerAction, type SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openDirectSession, openHostQrModal, openSession, renameDevice, resetDraft, restoreDevice, sendDevicePower } from "../lib/actions";
+import { fmtCode, forgetDevice, openDirectSession, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup } from "../lib/actions";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { errorText, problemText, sessionStateText } from "../lib/messages";
@@ -37,6 +37,7 @@ import {
 import { Popover } from "./Popover";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
+import { SshDevicesSection, SshQuickConnectPanel } from "./SshWorkspace";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 
 /** 根据主机系统名归类，用于设备行头像差异化色彩与分类筛选 */
@@ -475,7 +476,7 @@ export function ConnectView() {
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importNotice, setImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [connectMode, setConnectMode] = useState<"relay" | "direct">(() =>
+  const [connectMode, setConnectMode] = useState<"relay" | "direct" | "ssh">(() =>
     store.get().skipRelayOnboarding ? "direct" : "relay",
   );
   const [directAddr, setDirectAddr] = useState("");
@@ -737,7 +738,9 @@ export function ConnectView() {
             <div>
               <h2 className="uu-panel-title">{t("connect.title")}</h2>
               <p className="uu-panel-sub">
-                {t(connectMode === "direct" ? "connect.directShortHint" : "connect.shortHint")}
+                {connectMode === "ssh"
+                  ? "连接 Tailscale / 局域网 / 公网 Linux 服务器，支持扫描可 SSH 节点一键直连"
+                  : t(connectMode === "direct" ? "connect.directShortHint" : "connect.shortHint")}
               </p>
             </div>
           </div>
@@ -774,9 +777,21 @@ export function ConnectView() {
             >
               {t("connect.modeDirect")}
             </button>
+            {api.kind !== "web" && (
+              <button
+                type="button"
+                className={connectMode === "ssh" ? "active" : ""}
+                disabled={busy}
+                onClick={() => setConnectMode("ssh")}
+              >
+                SSH 终端
+              </button>
+            )}
           </div>
 
-          {connectMode === "relay" ? (
+          {connectMode === "ssh" ? (
+            <SshQuickConnectPanel />
+          ) : connectMode === "relay" ? (
             <div className="nt-field">
               <div className="nt-label">
                 <span>
@@ -922,7 +937,7 @@ export function ConnectView() {
             </div>
           )}
 
-          {(showPairing || connectMode === "direct") && (
+          {connectMode !== "ssh" && (showPairing || connectMode === "direct") && (
             <div className="nt-field">
               <div className="nt-label">
                 <span>{t("connect.pairing")}</span>
@@ -946,20 +961,22 @@ export function ConnectView() {
             </div>
           )}
 
-          <QualitySlider
-            preset={preset}
-            codec={codec}
-            disabled={busy}
-            onChange={(id) => store.patchDraft({ preset: id })}
-          />
+          {connectMode !== "ssh" && (
+            <QualitySlider
+              preset={preset}
+              codec={codec}
+              disabled={busy}
+              onChange={(id) => store.patchDraft({ preset: id })}
+            />
+          )}
 
-          {error && (
+          {connectMode !== "ssh" && error && (
             <div className="error-box left" role="alert">
               <IconWarn size={15} />
               <span>{problemText(error)}</span>
             </div>
           )}
-          {!online && serverProblem && (
+          {connectMode !== "ssh" && !online && serverProblem && (
             <div className="error-box soft" role="status">
               <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
               <span>
@@ -1006,25 +1023,27 @@ export function ConnectView() {
           )}
         </div>
 
-        <div className="uu-panel-foot">
-          <button
-            type="button"
-            className="primary-btn uu-connect-btn"
-            disabled={connectMode === "direct" ? !directReady || busy : !ready || busy || !online}
-            onClick={connect}
-          >
-            {busy ? <span className="spinner" /> : <IconBolt size={17} />}
-            <span>
-              {busy
-                ? t("connect.busy")
-                : connectMode === "direct"
-                  ? t("connect.directGo")
-                  : !online
-                    ? t("connect.waitServer")
-                    : t("connect.go")}
-            </span>
-          </button>
-        </div>
+        {connectMode !== "ssh" && (
+          <div className="uu-panel-foot">
+            <button
+              type="button"
+              className="primary-btn uu-connect-btn"
+              disabled={connectMode === "direct" ? !directReady || busy : !ready || busy || !online}
+              onClick={connect}
+            >
+              {busy ? <span className="spinner" /> : <IconBolt size={17} />}
+              <span>
+                {busy
+                  ? t("connect.busy")
+                  : connectMode === "direct"
+                    ? t("connect.directGo")
+                    : !online
+                      ? t("connect.waitServer")
+                      : t("connect.go")}
+              </span>
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );
@@ -1313,6 +1332,34 @@ export function MyDevices({
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerTarget, setExplorerTarget] = useState<RemoteTarget | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<{ target: RemoteTarget; cwd?: string } | null>(null);
+  const [groupEditDevice, setGroupEditDevice] = useState<SavedDevice | null>(null);
+  const [groupEditInput, setGroupEditInput] = useState("");
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const [renameGroupInput, setRenameGroupInput] = useState("");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("airhand.deviceGroups.collapsed.v1");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const toggleGroupCollapsed = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem("airhand.deviceGroups.collapsed.v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const existingGroups = Array.from(
+    new Set(devices.map((d) => d.group?.trim() || "").filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b, "zh-CN"));
 
   useEffect(() => {
     if (!removed) return;
@@ -1355,11 +1402,14 @@ export function MyDevices({
 
   if (devices.length === 0 && !removed) {
     return (
-      <div className="st-card st-empty-box">
-        <div className="nt-empty-icon">
-          <IconMonitor size={22} />
+      <div className="st-stack">
+        <div className="st-card st-empty-box">
+          <div className="nt-empty-icon">
+            <IconMonitor size={22} />
+          </div>
+          <p className="nt-empty muted small">{t(saved ? "devices.empty" : "devices.hintWeb")}</p>
         </div>
-        <p className="nt-empty muted small">{t(saved ? "devices.empty" : "devices.hintWeb")}</p>
+        {api.kind !== "web" && <SshDevicesSection searchQuery={query} />}
       </div>
     );
   }
@@ -1439,45 +1489,264 @@ export function MyDevices({
           <p className="nt-empty muted small">{t("devices.noMatch")}</p>
         </div>
       ) : (
-        <section className="st-section">
-          <div className="st-section-title">{t("devices.title")} · {filtered.length}</div>
-          <div className="st-card device-row-list">
-            {filtered.map((d) => (
-              <DeviceRowItem
-                key={d.code}
-                d={d}
-                session={open.get(d.code)}
-                disabled={disabled}
-                editing={editing === d.code}
-                menuOpen={menuCode === d.code}
-                powerBusy={powerBusy}
-                onToggleMenu={() => setMenuCode((cur) => (cur === d.code ? null : d.code))}
-                onCloseMenu={() => setMenuCode((cur) => (cur === d.code ? null : cur))}
-                onOpen={() => onOpen(d)}
-                onViewOnly={() => {
-                  setMenuCode(null);
-                  onViewOnly(d);
-                }}
-                onExplorer={() => {
-                  setMenuCode(null);
-                  setExplorerTarget(targetFromDevice(d));
-                }}
-                onTerminal={() => {
-                  setMenuCode(null);
-                  setTerminalTarget({ target: targetFromDevice(d) });
-                }}
-                onPower={(action) => requestPower(d, action)}
-                onShare={() => onShare(d)}
-                onEdit={(on) => setEditing(on ? d.code : null)}
-                onForget={() => {
-                  forgetDevice(d.code);
-                  setRemoved(d);
-                }}
-              />
-            ))}
-          </div>
-        </section>
+        (() => {
+          const grouped = new Map<string, SavedDevice[]>();
+          for (const d of filtered) {
+            const g = d.group?.trim() || "";
+            const arr = grouped.get(g);
+            if (arr) arr.push(d);
+            else grouped.set(g, [d]);
+          }
+          const keys = Array.from(grouped.keys()).sort((a, b) => {
+            if (!a) return 1;
+            if (!b) return -1;
+            return a.localeCompare(b, "zh-CN");
+          });
+          const hasNamedGroup = keys.some((k) => k !== "");
+          return keys.map((gKey) => {
+            const items = grouped.get(gKey) ?? [];
+            const collapsed = !!collapsedGroups[gKey || "__default__"];
+            const label = gKey || (hasNamedGroup ? "未分组" : t("devices.title"));
+            return (
+              <section className="st-section" key={gKey || "__default__"}>
+                <div
+                  className="st-section-title"
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+                >
+                  <button
+                    type="button"
+                    className="text-btn"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "2px 4px",
+                      fontSize: "inherit",
+                      fontWeight: 600,
+                      color: "inherit",
+                    }}
+                    onClick={() => toggleGroupCollapsed(gKey || "__default__")}
+                  >
+                    <span style={{ fontSize: 11, opacity: 0.8 }}>{collapsed ? "▸" : "▾"}</span>
+                    <span>{label} · {items.length}</span>
+                  </button>
+                  {gKey && (
+                    <button
+                      type="button"
+                      className="text-btn"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5 }}
+                      onClick={() => {
+                        setRenamingGroup(gKey);
+                        setRenameGroupInput(gKey);
+                      }}
+                    >
+                      <IconPencil size={12} />
+                      <span>编辑分组</span>
+                    </button>
+                  )}
+                </div>
+                {!collapsed && (
+                  <div className="st-card device-row-list">
+                    {items.map((d) => (
+                      <DeviceRowItem
+                        key={d.code}
+                        d={d}
+                        session={open.get(d.code)}
+                        disabled={disabled}
+                        editing={editing === d.code}
+                        menuOpen={menuCode === d.code}
+                        powerBusy={powerBusy}
+                        onToggleMenu={() => setMenuCode((cur) => (cur === d.code ? null : d.code))}
+                        onCloseMenu={() => setMenuCode((cur) => (cur === d.code ? null : cur))}
+                        onOpen={() => onOpen(d)}
+                        onViewOnly={() => {
+                          setMenuCode(null);
+                          onViewOnly(d);
+                        }}
+                        onExplorer={() => {
+                          setMenuCode(null);
+                          setExplorerTarget(targetFromDevice(d));
+                        }}
+                        onTerminal={() => {
+                          setMenuCode(null);
+                          setTerminalTarget({ target: targetFromDevice(d) });
+                        }}
+                        onGroup={() => {
+                          setMenuCode(null);
+                          setGroupEditDevice(d);
+                          setGroupEditInput(d.group?.trim() || "");
+                        }}
+                        onPower={(action) => requestPower(d, action)}
+                        onShare={() => onShare(d)}
+                        onEdit={(on) => setEditing(on ? d.code : null)}
+                        onForget={() => {
+                          forgetDevice(d.code);
+                          setRemoved(d);
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          });
+        })()
       )}
+      {groupEditDevice && (
+        <div
+          className="modal-backdrop"
+          data-tauri-drag-region="false"
+          onPointerDown={(e) => e.target === e.currentTarget && setGroupEditDevice(null)}
+        >
+          <div
+            className="modal"
+            style={{
+              width: "min(400px, 92vw)",
+              background: "var(--surface-modal)",
+              color: "var(--text)",
+              border: "1px solid var(--line-3)",
+              borderRadius: 14,
+              padding: 18,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              textAlign: "left",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>设置设备分组 · {deviceTitle(groupEditDevice)}</strong>
+              <button type="button" className="icon-btn" onClick={() => setGroupEditDevice(null)}>
+                <IconClose size={14} />
+              </button>
+            </div>
+            <input
+              className="input"
+              autoFocus
+              maxLength={40}
+              value={groupEditInput}
+              onChange={(e) => setGroupEditInput(e.target.value)}
+              placeholder="输入分组名（如 公司 / 家里 / 实验室，留空为未分组）"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  setDeviceGroup(groupEditDevice.code, groupEditInput.trim() || null);
+                  setGroupEditDevice(null);
+                }
+              }}
+            />
+            {existingGroups.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {existingGroups.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    className={`chip-btn ${groupEditInput.trim() === g ? "accent" : ""}`}
+                    onClick={() => setGroupEditInput(g)}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              {groupEditDevice.group && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setDeviceGroup(groupEditDevice.code, null);
+                    setGroupEditDevice(null);
+                  }}
+                >
+                  移出分组
+                </button>
+              )}
+              <button type="button" className="btn" onClick={() => setGroupEditDevice(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setDeviceGroup(groupEditDevice.code, groupEditInput.trim() || null);
+                  setGroupEditDevice(null);
+                }}
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {renamingGroup && (
+        <div
+          className="modal-backdrop"
+          data-tauri-drag-region="false"
+          onPointerDown={(e) => e.target === e.currentTarget && setRenamingGroup(null)}
+        >
+          <div
+            className="modal"
+            style={{
+              width: "min(380px, 92vw)",
+              background: "var(--surface-modal)",
+              color: "var(--text)",
+              border: "1px solid var(--line-3)",
+              borderRadius: 14,
+              padding: 18,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              textAlign: "left",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>编辑分组「{renamingGroup}」</strong>
+              <button type="button" className="icon-btn" onClick={() => setRenamingGroup(null)}>
+                <IconClose size={14} />
+              </button>
+            </div>
+            <input
+              className="input"
+              autoFocus
+              maxLength={40}
+              value={renameGroupInput}
+              onChange={(e) => setRenameGroupInput(e.target.value)}
+              placeholder="新的分组名称（留空则解散分组）"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  renameDeviceGroup(renamingGroup, renameGroupInput);
+                  setRenamingGroup(null);
+                }
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  renameDeviceGroup(renamingGroup, "");
+                  setRenamingGroup(null);
+                }}
+              >
+                解散分组
+              </button>
+              <button type="button" className="btn" onClick={() => setRenamingGroup(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  renameDeviceGroup(renamingGroup, renameGroupInput);
+                  setRenamingGroup(null);
+                }}
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {api.kind !== "web" && <SshDevicesSection searchQuery={query} />}
       {explorerTarget && (
         <RemoteExplorerModal
           target={explorerTarget}
@@ -1545,6 +1814,7 @@ function DeviceRowItem({
   onViewOnly,
   onExplorer,
   onTerminal,
+  onGroup,
   onPower,
   onShare,
   onEdit,
@@ -1562,6 +1832,7 @@ function DeviceRowItem({
   onViewOnly: () => void;
   onExplorer: () => void;
   onTerminal: () => void;
+  onGroup: () => void;
   onPower: (action: PowerAction) => void;
   onShare: () => void;
   onEdit: (on: boolean) => void;
@@ -1661,6 +1932,12 @@ function DeviceRowItem({
                     </button>
                   </>
                 )}
+                <button type="button" className="dd-item" onClick={onGroup}>
+                  <span className="dd-main">
+                    <IconFolder size={14} />
+                    <span>{d.group ? `分组：${d.group}` : "设置分组"}</span>
+                  </span>
+                </button>
                 {isWin && (
                   <>
                     <div className="dd-sep" />

@@ -45,6 +45,7 @@ function mergePair(newest: SavedDevice, older: SavedDevice): SavedDevice {
   return {
     code: keepCode,
     alias: newest.alias?.trim() || older.alias?.trim() || null,
+    group: newest.group?.trim() || older.group?.trim() || null,
     name: newest.name.trim() || older.name.trim() || "",
     os: newest.os.trim() || older.os.trim() || "",
     resume: keepResume,
@@ -96,6 +97,7 @@ export function remember(
   const d: SavedDevice = {
     code: keepCode,
     alias: old?.alias ?? null,
+    group: old?.group ?? null,
     name: seen.name.trim() || old?.name || "",
     os: seen.os.trim() || old?.os || "",
     resume: seen.resume ?? old?.resume ?? null,
@@ -113,7 +115,7 @@ export function remember(
 export function patchDevice(
   list: SavedDevice[],
   code: string,
-  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand">>,
+  patch: Partial<Pick<SavedDevice, "alias" | "group" | "quality" | "mouse" | "swapCtrlCommand">>,
   hostKey?: string | null,
 ) {
   const probe = { code, hostKey };
@@ -127,6 +129,18 @@ export function renameDevice(list: SavedDevice[], code: string, name: string) {
   if (!d) return list;
   const n = name.trim();
   return patchDevice(list, code, { alias: n && n !== d.name ? n : null });
+}
+
+export function setDeviceGroup(list: SavedDevice[], code: string, group: string | null) {
+  const clean = group?.trim() || null;
+  return patchDevice(list, code, { group: clean });
+}
+
+export function renameDeviceGroup(list: SavedDevice[], oldGroup: string, newGroup: string) {
+  const src = oldGroup.trim();
+  const dst = newGroup.trim() || null;
+  if (!src) return list;
+  return list.map((d) => ((d.group?.trim() || "") === src ? { ...d, group: dst } : d));
 }
 
 export const forgetDevice = (list: SavedDevice[], code: string) => list.filter((d) => d.code !== code);
@@ -143,6 +157,7 @@ export function matchDevice(d: SavedDevice, query: string): boolean {
   return (
     deviceTitle(d).toLowerCase().includes(q) ||
     d.name.toLowerCase().includes(q) ||
+    (d.group?.toLowerCase().includes(q) ?? false) ||
     (/^\d+$/.test(digits) && d.code.includes(digits))
   );
 }
