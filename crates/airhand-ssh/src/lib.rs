@@ -45,14 +45,14 @@ pub struct DiscoveredSshHost {
 pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, String, Option<u32>) {
     let addr = format_host_port(&host, port);
     let started = std::time::Instant::now();
-    let timeout = Duration::from_millis(timeout_ms.clamp(250, 4000));
+    let timeout = Duration::from_millis(timeout_ms.clamp(300, 5000));
     let Ok(Ok(mut stream)) = tokio::time::timeout(timeout, TcpStream::connect(&addr)).await else {
         return (false, String::new(), None);
     };
     let rtt = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     let _ = stream.set_nodelay(true);
     let mut buf = [0u8; 128];
-    let banner = match tokio::time::timeout(Duration::from_millis(550), stream.read(&mut buf)).await {
+    let banner = match tokio::time::timeout(Duration::from_millis(950), stream.read(&mut buf)).await {
         Ok(Ok(n)) if n > 0 => String::from_utf8_lossy(&buf[..n])
             .lines()
             .next()
@@ -64,13 +64,13 @@ pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, 
     (true, banner, Some(rtt))
 }
 
-/// 并发探测一组候选主机（Android 与桌面端均可用），只返回可达或带详细横幅的结果。
+/// 并发探测一组候选主机（Android 与桌面端均可用），采用足够宽裕的超时以兼容海外/冷启动 Tailscale DERP 握手。
 pub async fn probe_ssh_targets(targets: Vec<(String, String, String, u16)>) -> Vec<DiscoveredSshHost> {
     let mut handles = Vec::with_capacity(targets.len());
-    for (host, dns_name, os, port) in targets.into_iter().take(48) {
+    for (host, dns_name, os, port) in targets.into_iter().take(128) {
         let p = if port == 0 { 22 } else { port };
         handles.push(tokio::spawn(async move {
-            let (open, banner, rtt_ms) = probe_ssh_host(host.clone(), p, 950).await;
+            let (open, banner, rtt_ms) = probe_ssh_host(host.clone(), p, 3000).await;
             let ts_ssh = banner.to_ascii_lowercase().contains("tailscale");
             let hostname = if !dns_name.is_empty() {
                 dns_name.split('.').next().unwrap_or(&host).to_string()
@@ -106,6 +106,62 @@ pub async fn probe_ssh_targets(targets: Vec<(String, String, String, u16)>) -> V
     out
 }
 
+/// 快速列出本机 Tailscale 组网中的在线非手机节点（仅读 `tailscale status --json`，不做 TCP 探测），
+/// 供账号云同步共享给 Android 等无法直接执行 `tailscale` CLI 的设备。
+pub fn list_tailscale_peers_sync() -> Vec<DiscoveredSshHost> {
+    let candidates: &[&str] = if cfg!(windows) {
+        &[
+            "tailscale",
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+        ]
+    } else {
+        &["tailscale", "/usr/bin/tailscale", "/usr/local/bin/tailscale"]
+    };
+
+    for bin in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["status", "--json"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(out) = cmd.output()
+            && out.status.success()
+        {
+            let raw = String::from_utf8_lossy(&out.stdout);
+            if let Ok(parsed) = parse_tailscale_status_peers(&raw) {
+                return parsed
+                    .into_iter()
+                    .take(128)
+                    .map(|p| DiscoveredSshHost {
+                        host: p.ip,
+                        dns_name: p.dns_name,
+                        hostname: p.hostname,
+                        os: p.os,
+                        port: 22,
+                        network: "tailscale".to_string(),
+                        ssh_open: p.has_ssh_keys,
+                        tailscale_ssh: p.has_ssh_keys,
+                        banner: String::new(),
+                        rtt_ms: None,
+                    })
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// 桌面端扫描本机 Tailscale 组网中所有在线节点并并发探测 22 端口，发现可直接 SSH 的 Linux/macOS/Windows 服务器。
 pub async fn discover_tailscale_ssh() -> Result<Vec<DiscoveredSshHost>> {
     let raw_json = run_tailscale_status_json().await?;
@@ -114,9 +170,10 @@ pub async fn discover_tailscale_ssh() -> Result<Vec<DiscoveredSshHost>> {
         return Ok(Vec::new());
     }
     let mut handles = Vec::with_capacity(parsed.len());
-    for peer in parsed.into_iter().take(48) {
+    for peer in parsed.into_iter().take(128) {
         handles.push(tokio::spawn(async move {
-            let (open, banner, rtt_ms) = probe_ssh_host(peer.ip.clone(), 22, 1000).await;
+            // 海外/DERP 冷启动 WireGuard 握手 + TCP SYN + SSH Banner 常需 1.2~2.5s，给足 3s 避免漏扫
+            let (open, banner, rtt_ms) = probe_ssh_host(peer.ip.clone(), 22, 3000).await;
             let ts_ssh = peer.has_ssh_keys || banner.to_ascii_lowercase().contains("tailscale");
             DiscoveredSshHost {
                 host: peer.ip,

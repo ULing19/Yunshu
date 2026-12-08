@@ -372,6 +372,9 @@ pub struct DeviceProfile {
     /// 本机主动删除过的 SSH 主机 ID（用于跨端合并防复活）
     #[serde(default)]
     pub deleted_ssh_hosts: BTreeMap<String, i64>,
+    /// 桌面端通过 `tailscale status --json` 发现的在线非手机节点列表，供同账号 Android 端自动补全 Tailscale SSH 扫描
+    #[serde(default)]
+    pub tailscale_peers: Vec<airhand_ssh::DiscoveredSshHost>,
 }
 
 /// 前端传来的桌面偏好快照（保存在 WebView localStorage 的项）
@@ -1367,6 +1370,7 @@ pub fn build_local_profile(
         .collect();
 
     let ssh_store = crate::ssh::load_hosts_store();
+    let tailscale_peers = airhand_ssh::list_tailscale_peers_sync();
 
     DeviceProfile {
         profile_id: cfg.profile_id.clone(),
@@ -1397,6 +1401,7 @@ pub fn build_local_profile(
         ),
         ssh_hosts: ssh_store.hosts,
         deleted_ssh_hosts: ssh_store.deleted,
+        tailscale_peers,
     }
 }
 

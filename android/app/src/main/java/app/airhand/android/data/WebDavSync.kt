@@ -593,6 +593,30 @@ object WebDavSync {
         return out.take(64)
     }
 
+    /** 汇总同账号桌面端上报的 Tailscale 在线节点清单，去重后以 JSON 数组缓存供 Android 完整扫描 SSH */
+    fun collectTailscalePeersJson(doc: JSONObject): String {
+        val profiles = doc.optJSONObject("profiles") ?: return ""
+        val byHost = LinkedHashMap<String, JSONObject>()
+        val keys = profiles.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            val p = profiles.optJSONObject(id) ?: continue
+            val arr = p.optJSONArray("tailscalePeers") ?: continue
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val host = o.optString("host", "").trim()
+                if (host.isEmpty()) continue
+                if (!byHost.containsKey(host)) {
+                    byHost[host] = o
+                }
+            }
+        }
+        if (byHost.isEmpty()) return ""
+        val out = JSONArray()
+        byHost.values.take(128).forEach { out.put(it) }
+        return out.toString()
+    }
+
     private fun isValidCode(code: String): Boolean =
         code.length == 6 && code.all { it in '0'..'9' } && !code.startsWith('0')
 
@@ -1002,7 +1026,14 @@ object WebDavSync {
         doc.put("latestProfileId", pid)
         val backups = archiveAndPrune(s, mainUrl, prevDoc, doc, createSnapshot = true)
         val peerDirects = collectPeerDirectAddrs(doc, pid)
-        app.settings.update { it.copy(webdavLastSyncAt = now, cachedPeerDirectAddrs = peerDirects) }
+        val tsPeersJson = collectTailscalePeersJson(doc)
+        app.settings.update {
+            it.copy(
+                webdavLastSyncAt = now,
+                cachedPeerDirectAddrs = peerDirects,
+                cachedTailscalePeersJson = tsPeersJson.ifEmpty { it.cachedTailscalePeersJson },
+            )
+        }
         SyncResult(
             ok = true,
             message = "backup_ok",
@@ -1147,7 +1178,14 @@ object WebDavSync {
             backups = archiveAndPrune(latest, mainUrl, prevDoc, doc, createSnapshot = shouldArchive)
         }
         val peerDirects = collectPeerDirectAddrs(doc, pid)
-        app.settings.update { it.copy(webdavLastSyncAt = now, cachedPeerDirectAddrs = peerDirects) }
+        val tsPeersJson = collectTailscalePeersJson(doc)
+        app.settings.update {
+            it.copy(
+                webdavLastSyncAt = now,
+                cachedPeerDirectAddrs = peerDirects,
+                cachedTailscalePeersJson = tsPeersJson.ifEmpty { it.cachedTailscalePeersJson },
+            )
+        }
         SyncResult(
             ok = true,
             message = if (uploadAfterMerge) "sync_ok" else "restore_ok",

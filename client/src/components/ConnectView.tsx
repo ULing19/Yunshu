@@ -38,6 +38,7 @@ import { Popover } from "./Popover";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
 import { SshDevicesSection, SshQuickConnectPanel } from "./SshWorkspace";
+import { classifyHostNetwork, useSshStore } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 
 /** 根据主机系统名归类，用于设备行头像差异化色彩与分类筛选 */
@@ -1400,7 +1401,10 @@ export function MyDevices({
     }
   };
 
-  if (devices.length === 0 && !removed) {
+  const sshHosts = useSshStore((s) => s.hosts);
+  const desktopSshEnabled = api.kind !== "web";
+
+  if (devices.length === 0 && !removed && (!desktopSshEnabled || sshHosts.length === 0)) {
     return (
       <div className="st-stack">
         <div className="st-card st-empty-box">
@@ -1409,7 +1413,7 @@ export function MyDevices({
           </div>
           <p className="nt-empty muted small">{t(saved ? "devices.empty" : "devices.hintWeb")}</p>
         </div>
-        {api.kind !== "web" && <SshDevicesSection searchQuery={query} />}
+        {desktopSshEnabled && <SshDevicesSection searchQuery={query} />}
       </div>
     );
   }
@@ -1422,6 +1426,22 @@ export function MyDevices({
     if (osFilter === "mobile") return k === "android" || k === "ios";
     return k === osFilter;
   });
+  const showSshSection = desktopSshEnabled && (osFilter === "all" || osFilter === "linux");
+  const qLower = query.trim().toLowerCase();
+  const matchedSshCount = showSshSection
+    ? sshHosts.filter(
+        (h) =>
+          !qLower ||
+          h.name.toLowerCase().includes(qLower) ||
+          h.host.toLowerCase().includes(qLower) ||
+          h.username.toLowerCase().includes(qLower) ||
+          (h.group?.toLowerCase().includes(qLower) ?? false) ||
+          classifyHostNetwork(h.host).includes(qLower),
+      ).length
+    : 0;
+  const totalCount = devices.length + (desktopSshEnabled ? sshHosts.length : 0);
+  const linuxCount =
+    devices.filter((d) => osKey(d.os) === "linux").length + (desktopSshEnabled ? sshHosts.length : 0);
 
   return (
     <div className="st-stack">
@@ -1429,10 +1449,10 @@ export function MyDevices({
         <div className="ws-subtabs" role="tablist">
           {(
             [
-              { id: "all", label: t("devices.filterAll", { count: devices.length }) },
+              { id: "all", label: t("devices.filterAll", { count: totalCount }) },
               { id: "win", label: "Windows" },
               { id: "mac", label: "macOS" },
-              { id: "linux", label: "Linux" },
+              { id: "linux", label: linuxCount > 0 ? `Linux (${linuxCount})` : "Linux" },
               { id: "mobile", label: t("devices.filterMobile") },
             ] as { id: OsFilter; label: string }[]
           ).map((item) => (
@@ -1485,9 +1505,11 @@ export function MyDevices({
       )}
 
       {filtered.length === 0 ? (
-        <div className="st-card st-empty-box">
-          <p className="nt-empty muted small">{t("devices.noMatch")}</p>
-        </div>
+        !(showSshSection && matchedSshCount > 0) && (
+          <div className="st-card st-empty-box">
+            <p className="nt-empty muted small">{t("devices.noMatch")}</p>
+          </div>
+        )
       ) : (
         (() => {
           const grouped = new Map<string, SavedDevice[]>();
@@ -1620,7 +1642,7 @@ export function MyDevices({
               </button>
             </div>
             <input
-              className="input"
+              className="sp-input"
               autoFocus
               maxLength={40}
               value={groupEditInput}
@@ -1705,7 +1727,7 @@ export function MyDevices({
               </button>
             </div>
             <input
-              className="input"
+              className="sp-input"
               autoFocus
               maxLength={40}
               value={renameGroupInput}
@@ -1746,7 +1768,7 @@ export function MyDevices({
           </div>
         </div>
       )}
-      {api.kind !== "web" && <SshDevicesSection searchQuery={query} />}
+      {showSshSection && <SshDevicesSection searchQuery={query} />}
       {explorerTarget && (
         <RemoteExplorerModal
           target={explorerTarget}

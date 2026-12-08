@@ -232,6 +232,8 @@ data class Settings(
     val webdavLastSyncAt: Long = 0L,
     /** 账号云同步缓存的其他设备直连地址（含 Tailscale 100.x IP:port，供无 Root Android 扫描发现） */
     val cachedPeerDirectAddrs: List<String> = emptyList(),
+    /** 账号云同步缓存的桌面端 Tailscale 在线节点清单（JSON 字符串），供无 Root Android 完整扫描 Tailscale SSH 主机 */
+    val cachedTailscalePeersJson: String = "",
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -311,6 +313,7 @@ data class Settings(
         .put("webdavSourceProfile", webdavSourceProfile)
         .put("webdavLastSyncAt", webdavLastSyncAt)
         .put("cachedPeerDirectAddrs", JSONArray(cachedPeerDirectAddrs))
+        .put("cachedTailscalePeersJson", cachedTailscalePeersJson)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -416,6 +419,7 @@ data class Settings(
                 cachedPeerDirectAddrs = o.optJSONArray("cachedPeerDirectAddrs")?.let { arr ->
                     (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").trim().takeIf { it.isNotEmpty() } }
                 } ?: emptyList(),
+                cachedTailscalePeersJson = o.optString("cachedTailscalePeersJson", ""),
             )
         }
     }

@@ -212,9 +212,11 @@ data class DiscoveredSshPeer(
     val host: String,
     val port: Int = 22,
     val sshOpen: Boolean = false,
+    val tailscaleSsh: Boolean = false,
     val banner: String? = null,
     val rttMs: Int? = null,
     val network: String = "tailscale",
+    val os: String = "",
 )
 
 private fun extractBareHostFromAddr(raw: String): String {
@@ -230,8 +232,10 @@ private fun extractBareHostFromAddr(raw: String): String {
 
 /**
  * 并发探测 Tailscale / 局域网 / 已缓存节点中开放 SSH (22) 端口的服务器：
- * 结合 Airhand 直连缓存、局域网/Tailscale 发现结果、已保存 SSH 主机与用户输入目标，
- * 由 Rust `sshProbeTargets` 并发 TCP 握手并抓取 `SSH-2.0-...` Banner 与 RTT。
+ * 1. 优先读取同账号桌面端云同步共享的完整 Tailscale 节点清单（`cachedTailscalePeersJson`），
+ *    彻底解决无 Root Android 无法直接调用 `tailscale status --json` 导致的漏扫；
+ * 2. 合并已保存 SSH 主机、Airhand 直连缓存、局域网/Tailscale 发现结果与用户输入目标；
+ * 3. 由 Rust `sshProbeTargets` 并发 TCP 握手（3s 超时兼容海外 DERP）并抓取 `SSH-2.0-...` Banner 与 RTT。
  */
 suspend fun discoverAndroidSshPeers(
     app: AirhandApp,
@@ -239,14 +243,26 @@ suspend fun discoverAndroidSshPeers(
 ): List<DiscoveredSshPeer> = withContext(Dispatchers.IO) {
     val labelByHost = LinkedHashMap<String, String>()
     val portByHost = LinkedHashMap<String, Int>()
+    val tsSshHint = HashSet<String>()
+    val osByHost = HashMap<String, String>()
 
-    fun addCandidate(rawHost: String, label: String? = null, port: Int = 22) {
+    fun addCandidate(
+        rawHost: String,
+        label: String? = null,
+        port: Int = 22,
+        isTsSsh: Boolean = false,
+        os: String = "",
+    ) {
         val h = extractBareHostFromAddr(rawHost)
         if (h.isBlank() || h == "127.0.0.1" || h == "::1" || h.equals("localhost", ignoreCase = true)) return
         if (!labelByHost.containsKey(h)) {
             labelByHost[h] = label?.takeIf { it.isNotBlank() } ?: h
             portByHost[h] = port.coerceIn(1, 65535)
+        } else if (!label.isNullOrBlank() && labelByHost[h] == h) {
+            labelByHost[h] = label
         }
+        if (isTsSsh) tsSshHint.add(h)
+        if (os.isNotBlank() && !osByHost.containsKey(h)) osByHost[h] = os
     }
 
     // 1. 用户当前输入（支持 user@host[:port] 或逗号/空格分隔的多个 IP）
@@ -254,33 +270,51 @@ suspend fun discoverAndroidSshPeers(
         val parsed = parseQuickSshTarget(token)
         if (parsed != null) addCandidate(parsed.second, parsed.second, parsed.third)
     }
-    // 2. 已保存的 SSH 主机
-    app.ssh.hosts.forEach { addCandidate(it.host, it.name, it.port) }
-    // 3. 缓存的 Tailscale / 局域网直连地址
+    // 2. 同账号桌面端同步上来的完整 Tailscale 在线节点清单（解决 Android 无 Tailscale CLI 问题）
+    val cachedTs = app.settings.value.cachedTailscalePeersJson
+    if (cachedTs.isNotBlank()) {
+        runCatching {
+            val arr = JSONArray(cachedTs)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val host = o.optString("host", "").trim()
+                if (host.isEmpty()) continue
+                val hostname = o.optString("hostname", "").trim().ifEmpty { host }
+                val port = o.optInt("port", 22).coerceIn(1, 65535)
+                val tsSsh = o.optBoolean("tailscaleSsh", false)
+                val os = o.optString("os", "")
+                addCandidate(host, hostname, port, isTsSsh = tsSsh, os = os)
+            }
+        }
+    }
+    // 3. 已保存的 SSH 主机
+    app.ssh.hosts.forEach { addCandidate(it.host, it.name, it.port, isTsSsh = it.authType == "none") }
+    // 4. 缓存的 Tailscale / 局域网直连地址
     app.settings.value.cachedPeerDirectAddrs.forEach { addCandidate(it) }
-    // 4. 实时 LAN / Tailscale 发现（650ms 快速探测）
+    // 5. 实时 LAN / Tailscale 发现（650ms 快速探测）
     val hints = buildList {
         addAll(app.settings.value.cachedPeerDirectAddrs)
         app.devices.flow.value.forEach { d -> d.hostName.trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
     }.distinct()
     runCatching { app.controller.discoverLan(650, hints) }.getOrNull().orEmpty().forEach { h ->
-        h.addrs.forEach { addr -> addCandidate(addr, h.hostName, 22) }
+        h.addrs.forEach { addr -> addCandidate(addr, h.hostName, 22, os = h.os) }
     }
-    // 5. 已知设备主机名（在开启 Tailscale MagicDNS 时可直接解析）
+    // 6. 已知设备主机名（在开启 Tailscale MagicDNS 时可直接解析）
     app.devices.flow.value.forEach { d ->
         val hn = d.hostName.trim()
-        if (hn.isNotEmpty() && !hn.contains(' ')) addCandidate(hn, d.title().ifBlank { hn }, 22)
+        if (hn.isNotEmpty() && !hn.contains(' ')) addCandidate(hn, d.title().ifBlank { hn }, 22, os = d.hostOs)
     }
 
     if (labelByHost.isEmpty()) return@withContext emptyList()
 
     val targetsArr = JSONArray()
-    labelByHost.keys.take(40).forEach { host ->
+    labelByHost.keys.take(128).forEach { host ->
         targetsArr.put(
             JSONObject()
                 .put("host", host)
                 .put("port", portByHost[host] ?: 22)
-                .put("hostname", labelByHost[host] ?: host),
+                .put("hostname", labelByHost[host] ?: host)
+                .put("os", osByHost[host] ?: ""),
         )
     }
 
@@ -293,19 +327,26 @@ suspend fun discoverAndroidSshPeers(
             if (host.isBlank()) continue
             val banner = if (o.isNull("banner")) null else o.optString("banner").takeIf { it.isNotBlank() }
             val rtt = if (o.isNull("rttMs")) null else o.optInt("rttMs")
+            val tsSsh = o.optBoolean("tailscaleSsh", false) || tsSshHint.contains(host)
             add(
                 DiscoveredSshPeer(
-                    hostname = o.optString("hostname", host).ifBlank { host },
+                    hostname = labelByHost[host] ?: o.optString("hostname", host).ifBlank { host },
                     host = host,
                     port = o.optInt("port", 22),
                     sshOpen = o.optBoolean("sshOpen", false),
+                    tailscaleSsh = tsSsh,
                     banner = banner,
                     rttMs = rtt,
                     network = classifySshNetwork(host),
+                    os = osByHost[host] ?: o.optString("os", ""),
                 ),
             )
         }
-    }.sortedWith(compareByDescending<DiscoveredSshPeer> { it.sshOpen }.thenBy { it.rttMs ?: Int.MAX_VALUE })
+    }.sortedWith(
+        compareByDescending<DiscoveredSshPeer> { it.sshOpen }
+            .thenByDescending { it.tailscaleSsh }
+            .thenBy { it.rttMs ?: Int.MAX_VALUE },
+    )
 }
 
 data class SshJumpHost(
@@ -1159,13 +1200,16 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
                                             )
                                             Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
                                                 Text(
-                                                    netLabel,
+                                                    if (peer.tailscaleSsh) "TS 免密" else netLabel,
                                                     color = netFg,
                                                     fontSize = 9.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                                 )
                                             }
@@ -1174,6 +1218,8 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                                     "${rtt}ms",
                                                     fontFamily = Mono,
                                                     fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
                                                 )
                                             }
@@ -1400,12 +1446,28 @@ fun SshDevicesSectionContent(
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                                 Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
-                                    Text(netLabel, color = netFg, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                    Text(
+                                        if (peer.tailscaleSsh) "TS 免密" else netLabel,
+                                        color = netFg,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
                                 }
                                 peer.rttMs?.let {
-                                    Text("${it}ms", fontFamily = Mono, fontSize = 10.sp, color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D))
+                                    Text(
+                                        "${it}ms",
+                                        fontFamily = Mono,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                                    )
                                 }
                             }
                             Text(
@@ -1533,17 +1595,30 @@ fun SshDevicesSectionContent(
                                                 Icon(Icons.Outlined.Terminal, null, tint = netFg, modifier = Modifier.size(20.dp))
                                             }
                                         }
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
                                                 Text(
                                                     h.name,
                                                     style = MaterialTheme.typography.bodyLarge,
                                                     fontWeight = FontWeight.Medium,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                 )
                                                 Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
-                                                    Text(netLabel, color = netFg, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                    Text(
+                                                        netLabel,
+                                                        color = netFg,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
                                                 }
                                                 if (activeCount > 0) {
                                                     Surface(color = if (isDark) Color(0xFF14532D) else Color(0xFFDCFCE7), shape = RoundedCornerShape(5.dp)) {
@@ -1552,6 +1627,8 @@ fun SshDevicesSectionContent(
                                                             color = if (isDark) Color(0xFF86EFAC) else Color(0xFF15803D),
                                                             fontSize = 9.5.sp,
                                                             fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            softWrap = false,
                                                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                                         )
                                                     }
@@ -1893,10 +1970,30 @@ private fun SshHostsHomePane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(h.name, color = pal.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    h.name,
+                                    color = pal.text,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
                                 Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
-                                    Text(netLabel, color = netFg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                    Text(
+                                        netLabel,
+                                        color = netFg,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
                                 }
                             }
                             Text(

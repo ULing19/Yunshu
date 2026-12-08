@@ -298,21 +298,12 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Airhand v0.9.1 — Native Light/Dark SSH UI, 3-Way Connect Bar, Devices List Integration & Tailscale SSH Scanner**:
-            - **Unified 3-Way Connect Bar (`连接码` | `局域网 / Tailscale 直连` | `SSH 终端`)**:
-              - Removed the standalone SSH sidebar/header button on both Desktop and Android; **SSH 终端** now sits directly alongside Relay/P2P and LAN/Tailscale Direct in the main Connect card.
-            - **Native Devices List Integration & Collapsible Editable Groups**:
-              - Saved SSH / Linux hosts live directly inside **设备列表 / 我的设备** with matching cards, search filtering, network badges (`Tailscale` / `局域网` / `公网`), active session counters, and 1-click connect/edit/delete.
-              - Both Airhand devices and SSH hosts support **custom editable groups** with quick-pick chips, group rename/dissolve, and persistent **expand / collapse** toggles.
-            - **Account & WebDAV Cloud Sync for SSH Hosts & Groups**:
-              - Saved SSH host profiles (including JumpHost, auth config, and group) and Airhand device groups now sync automatically across Windows and Android via Account Cloud Sync / WebDAV with tombstone deletion (`deletedSshHosts`) and endpoint deduplication.
-            - **Global Light / Dark Theme Synchronization**:
-              - Desktop SSH panels, modal workbench, `@xterm/xterm` terminal palette, and floating quick-resume pill automatically track the app's Light/Dark/Auto theme via CSS variables.
-              - Android SSH workspace, `VtScreen` ANSI 16-color light/dark contrast mapping, status/navigation bars, and suspended session dock pills seamlessly sync with `LocalAirhandDark` and Material3.
-            - **Tailscale SSH Discovery & 1-Click Connect**:
-              - Desktop reads `tailscale status --json` and concurrently probes TCP port 22 + `SSH-2.0` banners & RTT (`ms`), identifying passwordless **Tailscale SSH** nodes (`sshHostKeys`) for instant 1-click connect.
-              - Android concurrently probes cached/discovered Tailscale & LAN peers over Rust JNI (`sshProbeTargets`) with live RTT & SSH banner badges and 1-tap connect.
-            - Includes all **v0.9.0** features: pure-Rust `airhand-ssh` (SFTP, Linux live probe, JumpHost), Fish+Fig inline ghost & flag autocomplete, multi-session/multi-controller `InputArbiter`, Windows Admin terminal, and upstream video rate-control fixes.
+          - **Airhand v0.9.2 — Complete Android Tailscale SSH Discovery & Polished SSH Host List Layout**:
+            - **Full Android Tailscale SSH Discovery**:
+              - Desktop now automatically shares its online `tailscale status --json` peer roster (`tailscalePeers`) via Account Cloud Sync / WebDAV so non-root Android devices can discover and probe **all** Tailscale SSH servers (including overseas / DERP nodes with a 3s probe timeout and `TS 免密` badge).
+            - **Fixed Android SSH Host List Overflow / Vertical Badge Squeeze**:
+              - Fixed Jetpack Compose `Row` title + badge layout (`Modifier.weight(1f, fill = false)` + `softWrap = false`) so long hostnames / IPv6 addresses truncate cleanly with ellipsis and never crush the `Tailscale` / `局域网` pill into a vertical bar.
+            - Includes all **v0.9.1 / v0.9.0** features: Light/Dark synced SSH workbench, 3-way connect bar, collapsible editable device/SSH groups, SFTP, live Linux probe, Fish+Fig autocomplete, and multi-session/multi-controller support.
 
           EOF
           cat >> notes.md <<EOF

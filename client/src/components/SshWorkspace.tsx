@@ -129,7 +129,21 @@ export function SshQuickConnectPanel() {
   const [tsPeers, setTsPeers] = useState<DiscoveredSshHost[]>([]);
   const [tsScanned, setTsScanned] = useState(false);
   const [tsErr, setTsErr] = useState<string | null>(null);
-  const [tsDefaultUser, setTsDefaultUser] = useState("root");
+
+  const inferPeerUsername = (peer: DiscoveredSshHost): string => {
+    const existing = hosts.find(
+      (h) => h.host === peer.host || (peer.dnsName && h.host.toLowerCase() === peer.dnsName.toLowerCase()),
+    );
+    if (existing?.username) return existing.username;
+    const lowerName = (peer.hostname || "").toLowerCase();
+    const lowerOs = (peer.os || "").toLowerCase();
+    if (lowerName.includes("azure")) return "azureuser";
+    if (lowerName.includes("ubuntu")) return "ubuntu";
+    if (lowerName.includes("debian")) return "debian";
+    if (lowerName.includes("ec2") || lowerName.includes("aws")) return "ec2-user";
+    if (lowerOs.includes("macos") || lowerOs.includes("darwin")) return "admin";
+    return "root";
+  };
 
   const runTailscaleScan = async () => {
     setScanningTs(true);
@@ -177,9 +191,9 @@ export function SshQuickConnectPanel() {
       void sshStore.openTab(existing);
       return;
     }
-    const user = tsDefaultUser.trim() || "root";
+    const user = inferPeerUsername(peer);
     if (peer.tailscaleSsh) {
-      // Tailscale SSH 已开启：直接免密一键连接并保存到设备列表
+      // Tailscale SSH 已开启：直接按节点名称与推断用户名免密一键连接并保存
       const saved = sshStore.saveHost({
         name: peer.hostname || peer.host,
         host: peer.host,
@@ -190,7 +204,7 @@ export function SshQuickConnectPanel() {
       void sshStore.openTab(saved);
       return;
     }
-    // 标准 OpenSSH：打开预填好 IP/名称/用户名的轻量连接弹窗，输密码或选私钥一键连接
+    // 标准 OpenSSH：打开预填好节点名称与 IP 的连接弹窗
     setEditorHost({
       name: peer.hostname || peer.host,
       host: peer.host,
@@ -226,28 +240,40 @@ export function SshQuickConnectPanel() {
             </button>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input
-            className="pairing-input mono"
-            style={{ textAlign: "left", letterSpacing: 0, flex: 1, fontSize: 13 }}
-            value={quickTarget}
-            onChange={(e) => {
-              setQuickTarget(e.target.value);
-              setQuickErr(null);
-            }}
-            onKeyDown={(e) => e.key === "Enter" && void connectQuick()}
-            placeholder="root@100.88.1.2 或 ubuntu@server.ts.net:2222"
-          />
-          <select
-            value={quickAuth}
-            onChange={(e) => setQuickAuth(e.target.value as SshAuthType)}
-            className="input"
-            style={{ width: 124, height: 40, borderRadius: 10, padding: "0 8px", fontSize: 12.5 }}
-          >
-            <option value="password">密码认证</option>
-            <option value="none">Tailscale 免密</option>
-            <option value="key">私钥 PEM</option>
-          </select>
+        <input
+          className="uu-direct-input mono"
+          value={quickTarget}
+          autoComplete="off"
+          onChange={(e) => {
+            setQuickTarget(e.target.value);
+            setQuickErr(null);
+          }}
+          onKeyDown={(e) => e.key === "Enter" && void connectQuick()}
+          placeholder="root@100.88.1.2 或 ubuntu@server.ts.net:2222"
+        />
+      </div>
+
+      <div className="nt-field">
+        <div className="nt-label">
+          <span>认证方式</span>
+        </div>
+        <div className="segmented">
+          {(
+            [
+              { id: "password", label: "密码认证" },
+              { id: "none", label: "Tailscale 免密" },
+              { id: "key", label: "私钥 PEM" },
+            ] as { id: SshAuthType; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={quickAuth === opt.id ? "active" : ""}
+              onClick={() => setQuickAuth(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -255,8 +281,7 @@ export function SshQuickConnectPanel() {
         <div className="nt-field">
           <input
             type="password"
-            className="pairing-input"
-            style={{ textAlign: "left", letterSpacing: 0, fontSize: 13 }}
+            className="uu-direct-input"
             value={quickPassword}
             onChange={(e) => setQuickPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void connectQuick()}
@@ -268,8 +293,8 @@ export function SshQuickConnectPanel() {
       {quickAuth === "key" && (
         <textarea
           rows={3}
-          className="input mono"
-          style={{ width: "100%", padding: 10, borderRadius: 10, fontSize: 11.5 }}
+          className="sp-input mono"
+          style={{ width: "100%", padding: "10px 12px", borderRadius: 10, fontSize: 11.5 }}
           value={quickKey}
           onChange={(e) => setQuickKey(e.target.value)}
           placeholder="粘贴 OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY----- ...）"
@@ -278,41 +303,50 @@ export function SshQuickConnectPanel() {
 
       {quickErr && <div style={{ color: "var(--bad)", fontSize: 12 }}>{quickErr}</div>}
 
-      {/* Tailscale 可 SSH 服务器自动发现区 */}
+      {/* Tailscale 可 SSH 服务器自动发现区（无冗余输入框，直接按节点名展示与一键连接） */}
       <div
         style={{
           borderRadius: 12,
-          border: "1px solid var(--line-2)",
-          background: "var(--surface-code)",
+          border: "1px solid var(--line)",
+          background: "var(--well)",
           padding: "10px 12px",
           display: "flex",
           flexDirection: "column",
           gap: 8,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text)" }}>
-            扫描 Tailscale 可 SSH 主机
-          </span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <input
-              value={tsDefaultUser}
-              onChange={(e) => setTsDefaultUser(e.target.value)}
-              className="input mono"
-              title="一键连接默认用户名"
-              placeholder="用户名"
-              style={{ width: 82, height: 28, fontSize: 11.5, padding: "0 8px", borderRadius: 7 }}
-            />
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={scanningTs}
-              onClick={() => void runTailscaleScan()}
-            >
-              <IconRefresh size={13} />
-              <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
-            </button>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text)" }}>
+              Tailscale 可 SSH 主机
+            </span>
+            {tsPeers.length > 0 && (
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: "0 7px",
+                  height: 19,
+                  lineHeight: "19px",
+                  borderRadius: 999,
+                  background: "var(--glass-2)",
+                  color: "var(--text-2)",
+                  fontWeight: 600,
+                }}
+              >
+                {tsPeers.length}
+              </span>
+            )}
           </div>
+          <button
+            type="button"
+            className="chip-btn"
+            style={{ height: 28, padding: "0 11px", fontSize: 12 }}
+            disabled={scanningTs}
+            onClick={() => void runTailscaleScan()}
+          >
+            <IconRefresh size={13} />
+            <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
+          </button>
         </div>
 
         {tsErr && <div style={{ fontSize: 11.5, color: "var(--bad)" }}>{tsErr}</div>}
@@ -324,9 +358,21 @@ export function SshQuickConnectPanel() {
         )}
 
         {tsPeers.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 190, overflowY: "auto" }}>
-            {tsPeers.map((peer) => {
-              const saved = hosts.some((h) => h.host === peer.host);
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              borderRadius: 10,
+              border: "1px solid var(--line)",
+              background: "var(--surface-card)",
+              maxHeight: 224,
+              overflowY: "auto",
+            }}
+          >
+            {tsPeers.map((peer, idx) => {
+              const savedHost = hosts.find(
+                (h) => h.host === peer.host || (peer.dnsName && h.host.toLowerCase() === peer.dnsName.toLowerCase()),
+              );
               const badge = netBadgeStyle("tailscale", dark);
               return (
                 <div
@@ -335,15 +381,13 @@ export function SshQuickConnectPanel() {
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: 8,
-                    padding: "7px 10px",
-                    borderRadius: 9,
-                    background: "var(--surface-card)",
-                    border: "1px solid var(--line)",
+                    gap: 10,
+                    padding: "9px 12px",
+                    borderTop: idx > 0 ? "1px solid var(--line)" : "none",
                   }}
                 >
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                       <span
                         style={{
                           width: 7,
@@ -353,8 +397,11 @@ export function SshQuickConnectPanel() {
                           flexShrink: 0,
                         }}
                       />
-                      <strong className="ellipsis" style={{ fontSize: 12.5, color: "var(--text)" }}>
-                        {peer.hostname}
+                      <strong
+                        className="ellipsis"
+                        style={{ fontSize: 13, color: "var(--text)", minWidth: 0, flex: "0 1 auto" }}
+                      >
+                        {savedHost?.name || peer.hostname}
                       </strong>
                       <span
                         style={{
@@ -364,31 +411,34 @@ export function SshQuickConnectPanel() {
                           background: peer.tailscaleSsh ? badge.bg : "var(--glass-2)",
                           color: peer.tailscaleSsh ? badge.fg : "var(--text-2)",
                           fontWeight: 600,
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
                         }}
                       >
-                        {peer.tailscaleSsh ? "Tailscale SSH 免密" : peer.sshOpen ? "SSH 22 开放" : "22 未开放"}
+                        {peer.tailscaleSsh ? "Tailscale 免密" : peer.sshOpen ? "SSH 22" : "22 关闭"}
                       </span>
-                      {peer.os && (
-                        <span style={{ fontSize: 10.5, color: "var(--text-3)" }}>{peer.os}</span>
-                      )}
                       {peer.rttMs != null && (
-                        <span className="mono" style={{ fontSize: 10.5, color: "var(--good)" }}>
+                        <span
+                          className="mono"
+                          style={{ fontSize: 10.5, color: "var(--good)", whiteSpace: "nowrap", flexShrink: 0 }}
+                        >
                           {peer.rttMs}ms
                         </span>
                       )}
                     </div>
                     <div className="mono ellipsis" style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
-                      {peer.host}
+                      {savedHost ? `${savedHost.username}@${peer.host}` : peer.host}
+                      {peer.os ? ` · ${peer.os}` : ""}
                       {peer.dnsName ? ` · ${peer.dnsName}` : ""}
-                      {peer.banner ? ` · ${peer.banner}` : ""}
                     </div>
                   </div>
                   <button
                     type="button"
                     className={`btn btn-sm ${peer.sshOpen ? "btn-primary" : ""}`}
+                    style={{ whiteSpace: "nowrap", flexShrink: 0, height: 27, padding: "0 11px", fontSize: 11.5 }}
                     onClick={() => oneClickConnectPeer(peer)}
                   >
-                    {saved ? "一键直连" : peer.tailscaleSsh ? "免密连接" : "连接"}
+                    {savedHost ? "直连" : peer.tailscaleSsh ? "免密连接" : "连接"}
                   </button>
                 </div>
               );
@@ -827,7 +877,7 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
               </button>
             </div>
             <input
-              className="input"
+              className="sp-input"
               autoFocus
               maxLength={40}
               value={groupEditInput}
@@ -913,7 +963,7 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
               </button>
             </div>
             <input
-              className="input"
+              className="sp-input"
               autoFocus
               maxLength={40}
               value={renameGroupInput}
@@ -1440,7 +1490,7 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
               }
             }}
             placeholder="在终端输出中搜索..."
-            className="input"
+            className="sp-input"
             style={{ width: 240, height: 28, fontSize: 12, padding: "0 8px" }}
           />
           <button type="button" className="btn btn-sm" onClick={() => searchRef.current?.findPrevious(searchQuery)}>
@@ -1880,6 +1930,15 @@ export function SshHostEditorModal({
     onSave(saved, connectNow);
   };
 
+  const allHosts = useSshStore((s) => s.hosts);
+  const existingGroups = useMemo(
+    () =>
+      Array.from(new Set(allHosts.map((h) => h.group?.trim() || "").filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b, "zh-CN"),
+      ),
+    [allHosts],
+  );
+
   return (
     <div className="modal-backdrop" style={{ zIndex: 1260 }} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
@@ -1889,77 +1948,234 @@ export function SshHostEditorModal({
           background: "var(--surface-modal)",
           color: "var(--text)",
           border: "1px solid var(--line-3)",
-          borderRadius: 14,
-          padding: 18,
+          borderRadius: 16,
+          padding: 20,
           display: "flex",
           flexDirection: "column",
-          gap: 10,
+          gap: 14,
+          textAlign: "left",
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <strong>{initial.id ? "编辑 SSH 主机" : "添加 SSH 主机"}</strong>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 10,
+                background: "var(--glass-2)",
+                border: "1px solid var(--line-2)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "var(--accent)",
+                flexShrink: 0,
+              }}
+            >
+              <IconTerminal size={17} />
+            </div>
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text)", lineHeight: 1.25 }}>
+                {initial.id ? "编辑 SSH 主机" : "添加 SSH 主机"}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
+                支持 Tailscale / 局域网 / 公网，保存后自动随账号跨端同步
+              </div>
+            </div>
+          </div>
           <button type="button" className="icon-btn" onClick={onClose}>
             <IconClose size={15} />
           </button>
         </div>
 
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="备注名称（如 生产 Linux / Tailscale 开发机）" className="input" />
-        <input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="分组（可选，如 生产环境 / 实验室 / 家用服务器）" maxLength={40} className="input" />
-        <div style={{ display: "flex", gap: 8 }}>
-          <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="主机 IP / *.ts.net / 域名" className="input mono" style={{ flex: 1 }} />
-          <input value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" className="input mono" style={{ width: 84 }} />
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <label className="sp-input-group">
+            <span style={{ color: "var(--text-2)", fontWeight: 500 }}>备注名称</span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="如 生产 Linux / 开发机"
+              className="sp-input"
+              style={{ height: 36 }}
+            />
+          </label>
+          <label className="sp-input-group">
+            <span style={{ color: "var(--text-2)", fontWeight: 500 }}>所属分组（可选）</span>
+            <input
+              value={group}
+              onChange={(e) => setGroup(e.target.value)}
+              placeholder="如 生产环境 / 实验室"
+              maxLength={40}
+              className="sp-input"
+              style={{ height: 36 }}
+            />
+          </label>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名 (root/ubuntu)" className="input mono" style={{ flex: 1 }} />
-          <select value={authType} onChange={(e) => setAuthType(e.target.value as SshAuthType)} className="input" style={{ width: 150 }}>
-            <option value="password">密码认证</option>
-            <option value="key">私钥 (PEM/PPK)</option>
-            <option value="none">Tailscale 免密</option>
-          </select>
+
+        {existingGroups.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: -6 }}>
+            {existingGroups.map((g) => (
+              <button
+                key={g}
+                type="button"
+                className={`chip-btn ${group.trim() === g ? "accent" : ""}`}
+                onClick={() => setGroup(g)}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 92px", gap: 10 }}>
+          <label className="sp-input-group">
+            <span style={{ color: "var(--text-2)", fontWeight: 500 }}>主机地址</span>
+            <input
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              placeholder="100.x.y.z / *.ts.net / 域名"
+              className="sp-input mono"
+              style={{ height: 36 }}
+            />
+          </label>
+          <label className="sp-input-group">
+            <span style={{ color: "var(--text-2)", fontWeight: 500 }}>端口</span>
+            <input
+              value={port}
+              onChange={(e) => setPort(e.target.value)}
+              placeholder="22"
+              className="sp-input mono"
+              style={{ height: 36 }}
+            />
+          </label>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <label className="sp-input-group">
+            <span style={{ color: "var(--text-2)", fontWeight: 500 }}>登录用户名</span>
+            <input
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="root / ubuntu / azureuser"
+              className="sp-input mono"
+              style={{ height: 36 }}
+            />
+          </label>
+          <div className="sp-input-group">
+            <span style={{ color: "var(--text-2)", fontWeight: 500 }}>认证方式</span>
+            <div className="segmented" style={{ height: 36, alignItems: "center" }}>
+              {(
+                [
+                  { id: "password", label: "密码" },
+                  { id: "none", label: "TS 免密" },
+                  { id: "key", label: "私钥" },
+                ] as { id: SshAuthType; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={authType === opt.id ? "active" : ""}
+                  style={{ padding: "4px 6px", fontSize: 12 }}
+                  onClick={() => setAuthType(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {authType === "password" && (
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="SSH 密码" className="input" />
+          <label className="sp-input-group">
+            <span style={{ color: "var(--text-2)", fontWeight: 500 }}>SSH 密码</span>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="输入登录密码"
+              className="sp-input"
+              style={{ height: 36 }}
+            />
+          </label>
         )}
         {authType === "key" && (
-          <>
-            <textarea
-              rows={4}
-              value={privateKey}
-              onChange={(e) => setPrivateKey(e.target.value)}
-              placeholder="粘贴 OpenSSH 私钥内容..."
-              className="input mono"
-              style={{ fontSize: 11.5 }}
-            />
-            <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} placeholder="私钥口令（无口令可留空）" className="input" />
-          </>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <label className="sp-input-group">
+              <span style={{ color: "var(--text-2)", fontWeight: 500 }}>OpenSSH 私钥 (PEM / PPK)</span>
+              <textarea
+                rows={4}
+                value={privateKey}
+                onChange={(e) => setPrivateKey(e.target.value)}
+                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                className="sp-input mono"
+                style={{ fontSize: 11.5 }}
+              />
+            </label>
+            <label className="sp-input-group">
+              <span style={{ color: "var(--text-2)", fontWeight: 500 }}>私钥口令（可选）</span>
+              <input
+                type="password"
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                placeholder="无口令可留空"
+                className="sp-input"
+                style={{ height: 36 }}
+              />
+            </label>
+          </div>
         )}
 
-        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-2)", cursor: "pointer" }}>
-          <input type="checkbox" checked={useJump} onChange={(e) => setUseJump(e.target.checked)} />
+        <label
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "8px 12px",
+            borderRadius: 10,
+            background: "var(--well)",
+            border: "1px solid var(--line)",
+            fontSize: 12.5,
+            color: "var(--text-2)",
+            cursor: "pointer",
+          }}
+        >
           <span>通过跳板机 (JumpHost / ProxyJump) 连接</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={useJump}
+            onChange={(e) => setUseJump(e.target.checked)}
+          />
         </label>
         {useJump && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, borderRadius: 8, background: "var(--surface-code)", border: "1px solid var(--line-2)" }}>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input value={jumpHost} onChange={(e) => setJumpHost(e.target.value)} placeholder="跳板机 Host" className="input mono" style={{ flex: 1 }} />
-              <input value={jumpPort} onChange={(e) => setJumpPort(e.target.value)} placeholder="22" className="input mono" style={{ width: 76 }} />
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 12, borderRadius: 10, background: "var(--well)", border: "1px solid var(--line)" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 84px", gap: 8 }}>
+              <input value={jumpHost} onChange={(e) => setJumpHost(e.target.value)} placeholder="跳板机 Host" className="sp-input mono" style={{ height: 34 }} />
+              <input value={jumpPort} onChange={(e) => setJumpPort(e.target.value)} placeholder="22" className="sp-input mono" style={{ height: 34 }} />
             </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input value={jumpUser} onChange={(e) => setJumpUser(e.target.value)} placeholder="跳板机用户" className="input mono" style={{ flex: 1 }} />
-              <input type="password" value={jumpPassword} onChange={(e) => setJumpPassword(e.target.value)} placeholder="跳板机密码" className="input" style={{ flex: 1 }} />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <input value={jumpUser} onChange={(e) => setJumpUser(e.target.value)} placeholder="跳板机用户" className="sp-input mono" style={{ height: 34 }} />
+              <input type="password" value={jumpPassword} onChange={(e) => setJumpPassword(e.target.value)} placeholder="跳板机密码" className="sp-input" style={{ height: 34 }} />
             </div>
           </div>
         )}
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "flex-end",
+            gap: 8,
+            paddingTop: 10,
+            borderTop: "1px solid var(--line)",
+          }}
+        >
           <button type="button" className="btn" onClick={onClose}>
             取消
           </button>
           <button type="button" className="btn" onClick={() => save(false)}>
             仅保存
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => save(true)}>
+          <button type="button" className="btn btn-primary" disabled={!host.trim()} onClick={() => save(true)}>
             保存并连接
           </button>
         </div>
