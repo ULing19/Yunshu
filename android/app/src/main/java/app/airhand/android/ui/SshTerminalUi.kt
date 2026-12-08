@@ -325,6 +325,9 @@ suspend fun discoverAndroidSshPeers(
             val o = arr.optJSONObject(i) ?: continue
             val host = o.optString("host")
             if (host.isBlank()) continue
+            val sshOpen = o.optBoolean("sshOpen", false)
+            // 仅返回真正在当前网络下验证通过 `SSH-` 协议横幅的可达节点（关闭 Tailscale 时不显示不可达缓存节点）
+            if (!sshOpen) continue
             val banner = if (o.isNull("banner")) null else o.optString("banner").takeIf { it.isNotBlank() }
             val rtt = if (o.isNull("rttMs")) null else o.optInt("rttMs")
             val tsSsh = o.optBoolean("tailscaleSsh", false) || tsSshHint.contains(host)
@@ -333,7 +336,7 @@ suspend fun discoverAndroidSshPeers(
                     hostname = labelByHost[host] ?: o.optString("hostname", host).ifBlank { host },
                     host = host,
                     port = o.optInt("port", 22),
-                    sshOpen = o.optBoolean("sshOpen", false),
+                    sshOpen = true,
                     tailscaleSsh = tsSsh,
                     banner = banner,
                     rttMs = rtt,

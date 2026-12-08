@@ -21,25 +21,25 @@ use super::{PathKind, Via};
 
 /// 多久探测一次
 pub const PROBE_EVERY: Duration = Duration::from_millis(250);
-/// 每条路取最近这么多次（约 10 秒）里最小的
-pub const SAMPLES: usize = 40;
+/// 每条路取最近这么多次（约 6 秒）里最小的，既能滤除单帧排队，也能在网络好转后更快收敛到新的低延迟基准
+pub const SAMPLES: usize = 24;
 /// 至少这么多次才算量出来了
 const MIN_SAMPLES: usize = 3;
-/// 局域网首轮探针直接秒切的安全 RTT 上限（毫秒）
-const LAN_FAST_SWITCH_MS: f64 = 8.0;
-/// 直连比中转慢不超过这么多（毫秒）也走直连（跨运营商直连虽可能比同城 BGP 中转多 30–70ms，但带宽远大于小水管自建中转）
-pub const PREFER_DIRECT_MS: f64 = 80.0;
+/// 局域网 / 超低延迟 P2P 首轮探针直接秒切的安全 RTT 上限（毫秒）
+const LAN_FAST_SWITCH_MS: f64 = 12.0;
+/// 直连比中转慢不超过这么多（毫秒）也走直连（兼顾直连高带宽与延迟优先，避免绕远路的慢直连拉高交互延迟）
+pub const PREFER_DIRECT_MS: f64 = 45.0;
 /// 直连一直不比中转慢这么久才换过去（第一次除外）
-pub const SWITCH_AFTER: Duration = Duration::from_secs(3);
+pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
 /// 中转一直明显更快这么久才换回中转
-pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(5);
+pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(3);
 /// 直连首次出问题之后这么久不换回去；若短时间内连续掉直连，则按 [`HOLD_BACKOFF`] 指数退避防抖
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
 const HOLD_BACKOFF: [Duration; 4] = [
     HOLD_AFTER_LOSS,
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-    Duration::from_secs(60),
+    Duration::from_secs(12),
+    Duration::from_secs(20),
+    Duration::from_secs(35),
 ];
 /// 在直连上连续稳定运行超过这么久，重置连续掉线退避计数
 const STABLE_DIRECT_RESET: Duration = Duration::from_secs(30);
@@ -51,15 +51,15 @@ pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     (rtt * 6).clamp(Duration::from_millis(2500), Duration::from_secs(6))
 }
 
-/// 中转要比直连快这么多（毫秒）才换回去：至少 120 ms，或者中转往返时延的 50%
+/// 中转要比直连快这么多（毫秒）才换回去：至少 75 ms，或者中转往返时延的 40%
 pub fn back_margin(relay_ms: f64) -> f64 {
-    (relay_ms * 0.5).max(120.0)
+    (relay_ms * 0.4).max(75.0)
 }
 
-/// Tailscale 疑退回 DERP 中继（直连基线 RTT > 80ms）时收紧回退门槛，避免死守慢 DERP
+/// Tailscale 疑退回 DERP 中继（直连基线 RTT > 60ms）时收紧回退门槛，避免死守慢 DERP
 fn back_margin_for(kind: PathKind, relay_ms: f64, direct_ms: f64) -> f64 {
-    if kind == PathKind::Tailscale && direct_ms > 80.0 {
-        (relay_ms * 0.3).max(35.0)
+    if kind == PathKind::Tailscale && direct_ms > 60.0 {
+        (relay_ms * 0.25).max(30.0)
     } else {
         back_margin(relay_ms)
     }
@@ -147,9 +147,9 @@ impl Selector {
         }
     }
 
-    /// 局域网首轮探测 <= 8ms 时，第 1 个 Echo 即可触发快速切换
+    /// 局域网或超低延迟 P2P 首轮探测 <= 12ms 时，第 1 个 Echo 即可触发快速切换
     pub fn can_fast_switch_lan(&self) -> bool {
-        self.direct_kind == PathKind::Lan
+        (self.direct_kind == PathKind::Lan || self.direct_kind == PathKind::P2p)
             && !self.used_direct
             && self.hold_until.is_none()
             && self
@@ -246,7 +246,8 @@ impl Selector {
                     None
                 } else {
                     self.direct.rtt().or_else(|| {
-                        (self.direct_kind == PathKind::Lan && !self.used_direct)
+                        ((self.direct_kind == PathKind::Lan || self.direct_kind == PathKind::P2p)
+                            && !self.used_direct)
                             .then(|| self.direct.latest_rtt().filter(|&r| r <= LAN_FAST_SWITCH_MS))
                             .flatten()
                     })
@@ -337,7 +338,7 @@ mod tests {
         assert_eq!(switches, [to(Via::Direct, false)]);
     }
 
-    /// 直连比中转慢很多（超过 PREFER_DIRECT_MS，例如严重绕路）：一直走中转；仅慢一点点（<= 80ms）则仍优先直连
+    /// 直连比中转慢很多（超过 PREFER_DIRECT_MS，例如严重绕路）：一直走中转；仅慢一点点（<= 45ms）则仍优先直连
     #[test]
     fn a_slower_direct_path_is_not_used() {
         let mut s = Selector::default();
@@ -345,9 +346,9 @@ mod tests {
         assert!(run(&mut s, &mut now, 40, Some(30.0), Some(130.0)).is_empty());
         assert_eq!(s.media(), Via::Relay);
 
-        // 跨运营商直连比同城 BGP 中转慢 55ms（<= 80ms）：依然优先切到高带宽直连
+        // 跨运营商直连比同城 BGP 中转慢 35ms（<= 45ms）：依然优先切到高带宽直连
         let mut s2 = Selector::default();
-        let switches = run(&mut s2, &mut now, 4, Some(20.0), Some(75.0));
+        let switches = run(&mut s2, &mut now, 4, Some(20.0), Some(55.0));
         assert_eq!(switches, [to(Via::Direct, false)]);
     }
 
@@ -372,9 +373,9 @@ mod tests {
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        // 慢一些但仍在 back_margin(50.0) = 120ms 之内（50 + 120 = 170）：不换
-        assert!(run(&mut s, &mut now, 60, Some(50.0), Some(150.0)).is_empty());
-        // 一直明显更慢（200 > 170）：最快的那次也比中转慢（旧的样本出了窗口）之后再等一会儿才换
+        // 慢一些但仍在 back_margin(50.0) = 75ms 之内（50 + 75 = 125）：不换
+        assert!(run(&mut s, &mut now, 60, Some(50.0), Some(115.0)).is_empty());
+        // 一直明显更慢（200 > 125）：最快的那次也比中转慢（旧的样本出了窗口）之后再等一会儿才换
         let ticks = SAMPLES + (SWITCH_BACK_AFTER.as_millis() / PROBE_EVERY.as_millis()) as usize;
         let early = run(&mut s, &mut now, SAMPLES - 1, Some(50.0), Some(200.0));
         assert!(early.is_empty(), "{early:?}");
@@ -423,9 +424,9 @@ mod tests {
         assert_eq!(run(&mut s, &mut now, 10, Some(50.0), None), [to(Via::Relay, true)]);
         let back1 = run(&mut s, &mut now, 36, Some(50.0), Some(20.0));
         assert_eq!(back1, [to(Via::Direct, false)]);
-        // 未稳定满 30s 再次掉直连：退避升至 15s（前 14s 绝不切回直连）
+        // 未稳定满 30s 再次掉直连：退避升至 12s（前 11s 绝不切回直连）
         assert_eq!(run(&mut s, &mut now, 10, Some(50.0), None), [to(Via::Relay, true)]);
-        assert!(run(&mut s, &mut now, 56, Some(50.0), Some(20.0)).is_empty());
+        assert!(run(&mut s, &mut now, 44, Some(50.0), Some(20.0)).is_empty());
         let back2 = run(&mut s, &mut now, 20, Some(50.0), Some(20.0));
         assert_eq!(back2, [to(Via::Direct, false)]);
     }
@@ -447,8 +448,8 @@ mod tests {
         assert_eq!(dead_after(Some(20.0)), Duration::from_millis(2500));
         assert_eq!(dead_after(Some(500.0)), Duration::from_secs(3));
         assert_eq!(dead_after(Some(2000.0)), Duration::from_secs(6));
-        assert_eq!(back_margin(20.0), 120.0);
-        assert_eq!(back_margin(300.0), 150.0);
+        assert_eq!(back_margin(20.0), 75.0);
+        assert_eq!(back_margin(300.0), 120.0);
     }
 
     #[test]

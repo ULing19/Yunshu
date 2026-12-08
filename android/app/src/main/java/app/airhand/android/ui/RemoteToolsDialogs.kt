@@ -2687,7 +2687,9 @@ private fun BoxScopeSuspendedSessionsDock(
     if (desktopPills.isEmpty() && !showTermPill && !showSshPill) return
 
     Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
+        modifier = modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2712,8 +2714,8 @@ private fun BoxScopeSuspendedSessionsDock(
                 },
                 shape = RoundedCornerShape(999.dp),
                 color = pillBg,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.65f else 0.45f)),
-                shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.55f else 0.32f)),
+                shadowElevation = if (isDark) 6.dp else 3.dp,
             ) {
                 Row(
                     Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -2755,10 +2757,10 @@ private fun BoxScopeSuspendedSessionsDock(
                     if (app.ssh.hasUnread) {
                         if (isDark) Color(0xFFA78BFA) else MaterialTheme.colorScheme.primary
                     } else {
-                        if (isDark) Color(0xFF7C3AED).copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        if (isDark) Color(0xFF7C3AED).copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                     },
                 ),
-                shadowElevation = 10.dp,
+                shadowElevation = if (isDark) 6.dp else 3.dp,
             ) {
                 Row(
                     Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -2810,7 +2812,7 @@ private fun BoxScopeSuspendedSessionsDock(
                     1.dp,
                     if (app.terminal.hasUnreadOutput) Color(0xFF22C55E).copy(alpha = 0.8f) else MaterialTheme.colorScheme.outlineVariant,
                 ),
-                shadowElevation = 10.dp,
+                shadowElevation = if (isDark) 6.dp else 3.dp,
             ) {
                 Row(
                     Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),

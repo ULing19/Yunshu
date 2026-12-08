@@ -95,8 +95,8 @@ pub const LOSS_CUT_EVERY: Duration = Duration::from_secs(1);
 const LOSS_TTL: Duration = Duration::from_secs(3);
 /// 历史拥塞容量上限过期时间：避免短暂拥塞或抖动把恢复速度永久锁死在 8%–12%/s
 const CAPACITY_TTL: Duration = Duration::from_secs(6);
-/// 距离上次真实拥塞/丢包降码率超过此时间且无排队时，启用高恢复斜率以加速偶尔短滚屏回升
-const CLEAN_RECOVERY_AFTER: Duration = Duration::from_secs(5);
+/// 距离上次真实拥塞/丢包降码率超过此时间且无排队时，启用高恢复斜率以加速回升
+const CLEAN_RECOVERY_AFTER: Duration = Duration::from_secs(4);
 /// 建连 / 换路冷启动缓启动起始封顶码率（kbps）：防止首帧直接以 40-150Mbps 冲爆冷启动 QUIC CWND
 const WARM_START_CAP_KBPS: u32 = 8_000;
 const WARM_START_INIT: Duration = Duration::from_millis(1200);

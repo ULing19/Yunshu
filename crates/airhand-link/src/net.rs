@@ -297,11 +297,27 @@ async fn resolve(addr: &str) -> Result<(Vec<SocketAddr>, String)> {
             .await
             .map_err(|_| anyhow!("DNS lookup timed out for {addr}"))?
             .with_context(|| format!("can't resolve {addr}"))?
+            .filter(|a| !is_proxy_fake_ip(a.ip()))
             .collect();
     if addrs.is_empty() {
-        bail!("{addr} has no usable IP address");
+        bail!("{addr} has no usable IP address (check proxy Fake-IP settings)");
     }
     Ok((interleave(addrs), sni))
+}
+
+/// 过滤 Clash / Mihomo / sing-box / Surge 等透明代理下发的 Fake-IP（`198.18.0.0/15`、`fc00::/18`），
+/// 确保 QUIC 中转与直连彻底绕过代理劫持。
+fn is_proxy_fake_ip(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 198 && (o[1] == 18 || o[1] == 19)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfc00 && (s[1] & 0xc000) == 0
+        }
+    }
 }
 
 /// RFC 8305：去掉重复的地址，IPv6 和 IPv4 交替排列，系统给的第一个地址的类型排在前面

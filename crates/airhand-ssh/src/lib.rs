@@ -41,7 +41,8 @@ pub struct DiscoveredSshHost {
     pub rtt_ms: Option<u32>,
 }
 
-/// 并发探测单个目标的 SSH 端口（默认 22），验证 TCP 连通性、测量 RTT 并读取 `SSH-2.0-...` 横幅。
+/// 并发探测单个目标的 SSH 端口（默认 22），验证 TCP 连通性、测量 RTT 并严格校验 `SSH-` 协议横幅：
+/// 避免手机关闭 Tailscale 时被 Clash/Mihomo 代理 TUN 假接管 TCP SYN-ACK 造成“22 端口开放”误报。
 pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, String, Option<u32>) {
     let addr = format_host_port(&host, port);
     let started = std::time::Instant::now();
@@ -52,7 +53,7 @@ pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, 
     let rtt = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     let _ = stream.set_nodelay(true);
     let mut buf = [0u8; 128];
-    let banner = match tokio::time::timeout(Duration::from_millis(950), stream.read(&mut buf)).await {
+    let banner = match tokio::time::timeout(Duration::from_millis(1200), stream.read(&mut buf)).await {
         Ok(Ok(n)) if n > 0 => String::from_utf8_lossy(&buf[..n])
             .lines()
             .next()
@@ -61,6 +62,10 @@ pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, 
             .to_string(),
         _ => String::new(),
     };
+    // 只有真正收到 `SSH-` 协议横幅才判定为 SSH 开放，过滤透明代理假握手（SYN-ACK 后无横幅/RST）
+    if !banner.starts_with("SSH-") {
+        return (false, String::new(), None);
+    }
     (true, banner, Some(rtt))
 }
 

@@ -47,14 +47,13 @@ const PUNCH_EVERY: Duration = Duration::from_millis(100);
 const PUNCHES: usize = 60;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通时持续后台静默指数退避重试（绝不永久放弃，网络切换或 NAT 变化后可自动无感升级为直连）
-const RETRY_BACKOFF: [Duration; 6] = [
-    Duration::from_secs(10),
-    Duration::from_secs(25),
+/// 打不通时持续后台静默退避重试（上限 45s，网络从差变好或切换 Wi-Fi/5G 后能尽快自动无感升级为低延迟 P2P 直连）
+const RETRY_BACKOFF: [Duration; 5] = [
+    Duration::from_secs(6),
+    Duration::from_secs(12),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
     Duration::from_secs(45),
-    Duration::from_secs(90),
-    Duration::from_secs(180),
-    Duration::from_secs(300),
 ];
 
 #[derive(Default)]
