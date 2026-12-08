@@ -33,7 +33,7 @@ import {
 import { resolveTheme } from "../lib/theme";
 import { IconBolt, IconClose, IconRefresh, IconTerminal } from "./Icons";
 
-function useIsDarkTheme(): boolean {
+export function useIsDarkTheme(): boolean {
   const mode = useStore((s) => s.themeMode);
   const [dark, setDark] = useState(() => resolveTheme(mode) === "dark");
   useEffect(() => {
@@ -95,7 +95,7 @@ const XTERM_LIGHT: ITheme = {
   brightWhite: "#8c959f",
 };
 
-function netBadgeStyle(kind: SshNetworkKind, dark: boolean): { label: string; bg: string; fg: string } {
+export function netBadgeStyle(kind: SshNetworkKind, dark: boolean): { label: string; bg: string; fg: string } {
   if (kind === "tailscale") {
     return dark
       ? { label: "Tailscale", bg: "rgba(139, 92, 246, 0.22)", fg: "#d8b4fe" }

@@ -38,8 +38,8 @@ import {
 import { Popover } from "./Popover";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
-import { SshDevicesSection, SshQuickConnectPanel } from "./SshWorkspace";
-import { classifyHostNetwork, useSshStore } from "../lib/sshClient";
+import { netBadgeStyle, SshHostEditorModal, SshQuickConnectPanel, useIsDarkTheme } from "./SshWorkspace";
+import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, type SshHostProfile } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 
 /** 根据主机系统名归类，用于设备行头像差异化色彩与分类筛选 */
@@ -1337,10 +1337,22 @@ export function MyDevices({
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerTarget, setExplorerTarget] = useState<RemoteTarget | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<{ target: RemoteTarget; cwd?: string } | null>(null);
-  const [groupEditDevice, setGroupEditDevice] = useState<SavedDevice | null>(null);
+  const [groupEditTarget, setGroupEditTarget] = useState<
+    | { kind: "device"; device: SavedDevice }
+    | { kind: "ssh"; host: SshHostProfile }
+    | null
+  >(null);
   const [groupEditInput, setGroupEditInput] = useState("");
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const [renameGroupInput, setRenameGroupInput] = useState("");
+  const [sshEditorHost, setSshEditorHost] = useState<Partial<SshHostProfile> | null>(null);
+  const [scanningTs, setScanningTs] = useState(false);
+  const [tsPeers, setTsPeers] = useState<DiscoveredSshHost[]>([]);
+  const [tsErr, setTsErr] = useState<string | null>(null);
+  const dark = useIsDarkTheme();
+  const sshHosts = useSshStore((s) => s.hosts);
+  const sshTabs = useSshStore((s) => s.tabs);
+  const desktopSshEnabled = api.kind !== "web";
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem("airhand.deviceGroups.collapsed.v1");
@@ -1363,8 +1375,27 @@ export function MyDevices({
   };
 
   const existingGroups = Array.from(
-    new Set(devices.map((d) => d.group?.trim() || "").filter(Boolean)),
+    new Set([
+      ...devices.map((d) => d.group?.trim() || ""),
+      ...(desktopSshEnabled ? sshHosts.map((h) => h.group?.trim() || "") : []),
+    ].filter(Boolean)),
   ).sort((a, b) => a.localeCompare(b, "zh-CN"));
+
+  const scanTailscaleSsh = async () => {
+    if (scanningTs) return;
+    setScanningTs(true);
+    setTsErr(null);
+    try {
+      const list = await sshStore.discoverTailscale();
+      setTsPeers(list.filter((p) => p.sshOpen || p.tailscaleSsh));
+      if (list.length === 0) setTsErr("未发现其他在线 Tailscale 节点");
+    } catch (e) {
+      setTsErr(e instanceof Error ? e.message : String(e));
+      setTsPeers([]);
+    } finally {
+      setScanningTs(false);
+    }
+  };
 
   useEffect(() => {
     if (!removed) return;
@@ -1405,9 +1436,6 @@ export function MyDevices({
     }
   };
 
-  const sshHosts = useSshStore((s) => s.hosts);
-  const desktopSshEnabled = api.kind !== "web";
-
   if (devices.length === 0 && !removed && (!desktopSshEnabled || sshHosts.length === 0)) {
     return (
       <div className="st-stack">
@@ -1416,23 +1444,56 @@ export function MyDevices({
             <IconMonitor size={22} />
           </div>
           <p className="nt-empty muted small">{t(saved ? "devices.empty" : "devices.hintWeb")}</p>
+          {desktopSshEnabled && (
+            <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "center" }}>
+              <button
+                type="button"
+                className="chip-btn"
+                style={{ height: 28, padding: "0 11px" }}
+                disabled={scanningTs}
+                onClick={() => void scanTailscaleSsh()}
+              >
+                <IconRefresh size={12} />
+                <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
+              </button>
+              <button
+                type="button"
+                className="chip-btn accent"
+                style={{ height: 28, padding: "0 12px" }}
+                onClick={() =>
+                  setSshEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
+                }
+              >
+                + 添加 SSH 主机
+              </button>
+            </div>
+          )}
         </div>
-        {desktopSshEnabled && <SshDevicesSection searchQuery={query} />}
+        {sshEditorHost && (
+          <SshHostEditorModal
+            initial={sshEditorHost}
+            onClose={() => setSshEditorHost(null)}
+            onSave={(s, connectNow) => {
+              setSshEditorHost(null);
+              if (connectNow) void sshStore.openTab(s);
+            }}
+          />
+        )}
       </div>
     );
   }
 
   const open = new Map(sessions.map((s) => [s.code, s]));
-  const filtered = devices.filter((d) => {
+  const filteredDevices = devices.filter((d) => {
     if (!matchDevice(d, query)) return false;
     if (osFilter === "all") return true;
     const k = osKey(d.os);
     if (osFilter === "mobile") return k === "android" || k === "ios";
     return k === osFilter;
   });
-  const showSshSection = desktopSshEnabled && (osFilter === "all" || osFilter === "linux");
+  const includeSsh = desktopSshEnabled && (osFilter === "all" || osFilter === "linux");
   const qLower = query.trim().toLowerCase();
-  const matchedSshCount = showSshSection
+  const filteredSsh = includeSsh
     ? sshHosts.filter(
         (h) =>
           !qLower ||
@@ -1441,8 +1502,8 @@ export function MyDevices({
           h.username.toLowerCase().includes(qLower) ||
           (h.group?.toLowerCase().includes(qLower) ?? false) ||
           classifyHostNetwork(h.host).includes(qLower),
-      ).length
-    : 0;
+      )
+    : [];
   const totalCount = devices.length + (desktopSshEnabled ? sshHosts.length : 0);
   const winCount = devices.filter((d) => osKey(d.os) === "win").length;
   const macCount = devices.filter((d) => osKey(d.os) === "mac").length;
@@ -1453,9 +1514,28 @@ export function MyDevices({
     return k === "android" || k === "ios";
   }).length;
 
+  type UnifiedEntry =
+    | { kind: "device"; key: string; group: string; item: SavedDevice }
+    | { kind: "ssh"; key: string; group: string; item: SshHostProfile };
+
+  const unifiedEntries: UnifiedEntry[] = [
+    ...filteredDevices.map((item) => ({
+      kind: "device" as const,
+      key: `dev:${item.code}`,
+      group: item.group?.trim() || "",
+      item,
+    })),
+    ...filteredSsh.map((item) => ({
+      kind: "ssh" as const,
+      key: `ssh:${item.id}`,
+      group: item.group?.trim() || "",
+      item,
+    })),
+  ];
+
   return (
     <div className="st-stack">
-      <div className="uu-dir-toolbar">
+      <div className="uu-dir-toolbar" style={{ flexWrap: "wrap", gap: 8 }}>
         <div className="ws-subtabs" role="tablist">
           {(
             [
@@ -1481,16 +1561,142 @@ export function MyDevices({
             </button>
           ))}
         </div>
-        <label className="nt-search uu-dir-search">
-          <IconSearch size={14} />
-          <input
-            value={query}
-            placeholder={t("devices.search")}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-          />
-        </label>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+          {desktopSshEnabled && sshTabs.length > 0 && (
+            <button
+              type="button"
+              className="chip-btn"
+              style={{ height: 28, padding: "0 10px" }}
+              onClick={() => sshStore.openWorkspace()}
+            >
+              <IconTerminal size={12} />
+              <span>SSH ({sshTabs.length})</span>
+            </button>
+          )}
+          {includeSsh && (
+            <>
+              <button
+                type="button"
+                className="chip-btn"
+                style={{ height: 28, padding: "0 10px" }}
+                disabled={scanningTs}
+                onClick={() => void scanTailscaleSsh()}
+              >
+                <IconRefresh size={12} />
+                <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
+              </button>
+              <button
+                type="button"
+                className="chip-btn accent"
+                style={{ height: 28, padding: "0 11px" }}
+                onClick={() =>
+                  setSshEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
+                }
+              >
+                + SSH
+              </button>
+            </>
+          )}
+          <label className="nt-search uu-dir-search">
+            <IconSearch size={14} />
+            <input
+              value={query}
+              placeholder={t("devices.search")}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            />
+          </label>
+        </div>
       </div>
+
+      {tsErr && (
+        <div className="undo-bar err" role="status">
+          <span>{tsErr}</span>
+          <button type="button" className="text-btn" onClick={() => setTsErr(null)}>
+            ✕
+          </button>
+        </div>
+      )}
+
+      {tsPeers.length > 0 && (
+        <div className="st-card">
+          {tsPeers.map((peer) => {
+            const existing = sshHosts.find((h) => h.host === peer.host);
+            const badge = netBadgeStyle("tailscale", dark);
+            return (
+              <div
+                key={`ts-${peer.host}`}
+                className="st-row"
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--good)" }} />
+                    <strong style={{ color: "var(--text)" }}>{existing?.name || peer.hostname}</strong>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        padding: "1px 7px",
+                        borderRadius: 999,
+                        background: badge.bg,
+                        color: badge.fg,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {peer.tailscaleSsh ? "Tailscale 免密" : "Tailscale · 22"}
+                    </span>
+                    {peer.rttMs != null && (
+                      <span className="mono" style={{ fontSize: 11, color: "var(--good)" }}>
+                        {peer.rttMs}ms
+                      </span>
+                    )}
+                  </div>
+                  <div className="mono ellipsis" style={{ fontSize: 12, color: "var(--text-3)", marginTop: 2 }}>
+                    {peer.host}
+                    {peer.dnsName ? ` · ${peer.dnsName}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    if (existing) {
+                      void sshStore.openTab(existing);
+                    } else if (peer.tailscaleSsh) {
+                      const lower = (peer.hostname || "").toLowerCase();
+                      const user = lower.includes("azure")
+                        ? "azureuser"
+                        : lower.includes("ubuntu")
+                          ? "ubuntu"
+                          : lower.includes("debian")
+                            ? "debian"
+                            : "root";
+                      const savedHost = sshStore.saveHost({
+                        name: peer.hostname || peer.host,
+                        host: peer.host,
+                        port: peer.port,
+                        username: user,
+                        authType: "none",
+                      });
+                      void sshStore.openTab(savedHost);
+                    } else {
+                      setSshEditorHost({
+                        name: peer.hostname || peer.host,
+                        host: peer.host,
+                        port: peer.port,
+                        username: "root",
+                        authType: "password",
+                      });
+                    }
+                  }}
+                >
+                  {existing ? "直连" : peer.tailscaleSsh ? "免密连接" : "连接"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {powerNotice && (
         <div className={`undo-bar ${powerNotice.ok ? "" : "err"}`} role="status">
@@ -1517,33 +1723,30 @@ export function MyDevices({
         </div>
       )}
 
-      {filtered.length === 0 ? (
-        !(showSshSection && matchedSshCount > 0) && (
-          <div className="st-card st-empty-box">
-            <p className="nt-empty muted small">{t("devices.noMatch")}</p>
-          </div>
-        )
+      {unifiedEntries.length === 0 ? (
+        <div className="st-card st-empty-box">
+          <p className="nt-empty muted small">{t("devices.noMatch")}</p>
+        </div>
       ) : (
         (() => {
-          const grouped = new Map<string, SavedDevice[]>();
-          for (const d of filtered) {
-            const g = d.group?.trim() || "";
-            const arr = grouped.get(g);
-            if (arr) arr.push(d);
-            else grouped.set(g, [d]);
+          const grouped = new Map<string, UnifiedEntry[]>();
+          for (const entry of unifiedEntries) {
+            const arr = grouped.get(entry.group);
+            if (arr) arr.push(entry);
+            else grouped.set(entry.group, [entry]);
           }
           const keys = Array.from(grouped.keys()).sort((a, b) => {
             if (!a) return 1;
             if (!b) return -1;
             return a.localeCompare(b, "zh-CN");
           });
-          const hasNamedGroup = keys.some((k) => k !== "");
           return keys.map((gKey) => {
             const items = grouped.get(gKey) ?? [];
-            const collapsed = !!collapsedGroups[gKey || "__default__"];
-            const label = gKey || (hasNamedGroup ? "未分组" : t("devices.title"));
+            const colKey = gKey || "__ungrouped__";
+            const collapsed = !!collapsedGroups[colKey];
+            const label = gKey || "未分类";
             return (
-              <section className="st-section" key={gKey || "__default__"}>
+              <section className="st-section" key={colKey}>
                 <div
                   className="st-section-title"
                   style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
@@ -1551,7 +1754,7 @@ export function MyDevices({
                   <button
                     type="button"
                     className="group-hdr-btn"
-                    onClick={() => toggleGroupCollapsed(gKey || "__default__")}
+                    onClick={() => toggleGroupCollapsed(colKey)}
                   >
                     <span style={{ fontSize: 10.5, opacity: 0.75 }}>{collapsed ? "▸" : "▾"}</span>
                     <span>{label}</span>
@@ -1574,44 +1777,147 @@ export function MyDevices({
                 </div>
                 {!collapsed && (
                   <div className="st-card device-row-list">
-                    {items.map((d) => (
-                      <DeviceRowItem
-                        key={d.code}
-                        d={d}
-                        session={open.get(d.code)}
-                        disabled={disabled}
-                        editing={editing === d.code}
-                        menuOpen={menuCode === d.code}
-                        powerBusy={powerBusy}
-                        onToggleMenu={() => setMenuCode((cur) => (cur === d.code ? null : d.code))}
-                        onCloseMenu={() => setMenuCode((cur) => (cur === d.code ? null : cur))}
-                        onOpen={() => onOpen(d)}
-                        onViewOnly={() => {
-                          setMenuCode(null);
-                          onViewOnly(d);
-                        }}
-                        onExplorer={() => {
-                          setMenuCode(null);
-                          setExplorerTarget(targetFromDevice(d));
-                        }}
-                        onTerminal={() => {
-                          setMenuCode(null);
-                          setTerminalTarget({ target: targetFromDevice(d) });
-                        }}
-                        onGroup={() => {
-                          setMenuCode(null);
-                          setGroupEditDevice(d);
-                          setGroupEditInput(d.group?.trim() || "");
-                        }}
-                        onPower={(action) => requestPower(d, action)}
-                        onShare={() => onShare(d)}
-                        onEdit={(on) => setEditing(on ? d.code : null)}
-                        onForget={() => {
-                          forgetDevice(d.code);
-                          setRemoved(d);
-                        }}
-                      />
-                    ))}
+                    {items.map((entry) => {
+                      if (entry.kind === "device") {
+                        const d = entry.item;
+                        return (
+                          <DeviceRowItem
+                            key={entry.key}
+                            d={d}
+                            session={open.get(d.code)}
+                            disabled={disabled}
+                            editing={editing === d.code}
+                            menuOpen={menuCode === d.code}
+                            powerBusy={powerBusy}
+                            onToggleMenu={() => setMenuCode((cur) => (cur === d.code ? null : d.code))}
+                            onCloseMenu={() => setMenuCode((cur) => (cur === d.code ? null : cur))}
+                            onOpen={() => onOpen(d)}
+                            onViewOnly={() => {
+                              setMenuCode(null);
+                              onViewOnly(d);
+                            }}
+                            onExplorer={() => {
+                              setMenuCode(null);
+                              setExplorerTarget(targetFromDevice(d));
+                            }}
+                            onTerminal={() => {
+                              setMenuCode(null);
+                              setTerminalTarget({ target: targetFromDevice(d) });
+                            }}
+                            onGroup={() => {
+                              setMenuCode(null);
+                              setGroupEditTarget({ kind: "device", device: d });
+                              setGroupEditInput(d.group?.trim() || "");
+                            }}
+                            onPower={(action) => requestPower(d, action)}
+                            onShare={() => onShare(d)}
+                            onEdit={(on) => setEditing(on ? d.code : null)}
+                            onForget={() => {
+                              forgetDevice(d.code);
+                              setRemoved(d);
+                            }}
+                          />
+                        );
+                      }
+                      const h = entry.item;
+                      const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
+                      const liveTab = sshTabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
+                      return (
+                        <div
+                          key={entry.key}
+                          className="st-row device-row-item"
+                          onClick={() => {
+                            if (liveTab) sshStore.openWorkspace(liveTab.id);
+                            else void sshStore.openTab(h);
+                          }}
+                        >
+                          <div className="device-row-left">
+                            <span
+                              className="avatar"
+                              data-os="linux"
+                              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                            >
+                              <IconTerminal size={17} />
+                            </span>
+                            <div className="device-meta">
+                              <span className="device-name" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                                {liveTab && (
+                                  <span
+                                    style={{
+                                      width: 7,
+                                      height: 7,
+                                      borderRadius: "50%",
+                                      background: liveTab.status === "open" ? "var(--good)" : "var(--ok)",
+                                      flexShrink: 0,
+                                    }}
+                                  />
+                                )}
+                                <span className="ellipsis">{h.name}</span>
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    padding: "1px 6px",
+                                    borderRadius: 999,
+                                    background: net.bg,
+                                    color: net.fg,
+                                    fontWeight: 600,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {net.label}
+                                </span>
+                                {h.authType === "none" && (
+                                  <span style={{ fontSize: 10.5, color: "var(--text-3)", fontWeight: 400 }}>免密</span>
+                                )}
+                              </span>
+                              <span className="device-sub mono">
+                                {h.username}@{h.host}:{h.port}
+                                {h.jump ? ` ⇢ via ${h.jump.host}` : ""}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="device-row-right" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="设置分组"
+                              onClick={() => {
+                                setGroupEditTarget({ kind: "ssh", host: h });
+                                setGroupEditInput(h.group?.trim() || "");
+                              }}
+                            >
+                              <IconFolder size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="编辑主机"
+                              onClick={() => setSshEditorHost(h)}
+                            >
+                              <IconPencil size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="删除主机"
+                              onClick={() => sshStore.deleteHost(h.id)}
+                            >
+                              <IconClose size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => {
+                                if (liveTab) sshStore.openWorkspace(liveTab.id);
+                                else void sshStore.openTab(h);
+                              }}
+                            >
+                              {liveTab ? "切回终端" : "SSH 终端"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -1619,11 +1925,11 @@ export function MyDevices({
           });
         })()
       )}
-      {groupEditDevice && (
+      {groupEditTarget && (
         <div
           className="modal-backdrop"
           data-tauri-drag-region="false"
-          onPointerDown={(e) => e.target === e.currentTarget && setGroupEditDevice(null)}
+          onPointerDown={(e) => e.target === e.currentTarget && setGroupEditTarget(null)}
         >
           <div
             className="modal"
@@ -1641,8 +1947,11 @@ export function MyDevices({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <strong>设置设备分组 · {deviceTitle(groupEditDevice)}</strong>
-              <button type="button" className="icon-btn" onClick={() => setGroupEditDevice(null)}>
+              <strong>
+                设置分组 ·{" "}
+                {groupEditTarget.kind === "device" ? deviceTitle(groupEditTarget.device) : groupEditTarget.host.name}
+              </strong>
+              <button type="button" className="icon-btn" onClick={() => setGroupEditTarget(null)}>
                 <IconClose size={14} />
               </button>
             </div>
@@ -1652,11 +1961,13 @@ export function MyDevices({
               maxLength={40}
               value={groupEditInput}
               onChange={(e) => setGroupEditInput(e.target.value)}
-              placeholder="输入分组名（如 公司 / 家里 / 实验室，留空为未分组）"
+              placeholder="输入分组名（如 公司 / 家里 / 路由器，留空为未分类）"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  setDeviceGroup(groupEditDevice.code, groupEditInput.trim() || null);
-                  setGroupEditDevice(null);
+                  const val = groupEditInput.trim() || null;
+                  if (groupEditTarget.kind === "device") setDeviceGroup(groupEditTarget.device.code, val);
+                  else sshStore.setHostGroup(groupEditTarget.host.id, val);
+                  setGroupEditTarget(null);
                 }
               }}
             />
@@ -1675,27 +1986,30 @@ export function MyDevices({
               </div>
             )}
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-              {groupEditDevice.group && (
+              {(groupEditTarget.kind === "device" ? groupEditTarget.device.group : groupEditTarget.host.group) && (
                 <button
                   type="button"
                   className="btn"
                   onClick={() => {
-                    setDeviceGroup(groupEditDevice.code, null);
-                    setGroupEditDevice(null);
+                    if (groupEditTarget.kind === "device") setDeviceGroup(groupEditTarget.device.code, null);
+                    else sshStore.setHostGroup(groupEditTarget.host.id, null);
+                    setGroupEditTarget(null);
                   }}
                 >
                   移出分组
                 </button>
               )}
-              <button type="button" className="btn" onClick={() => setGroupEditDevice(null)}>
+              <button type="button" className="btn" onClick={() => setGroupEditTarget(null)}>
                 取消
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={() => {
-                  setDeviceGroup(groupEditDevice.code, groupEditInput.trim() || null);
-                  setGroupEditDevice(null);
+                  const val = groupEditInput.trim() || null;
+                  if (groupEditTarget.kind === "device") setDeviceGroup(groupEditTarget.device.code, val);
+                  else sshStore.setHostGroup(groupEditTarget.host.id, val);
+                  setGroupEditTarget(null);
                 }}
               >
                 保存
@@ -1741,6 +2055,7 @@ export function MyDevices({
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   renameDeviceGroup(renamingGroup, renameGroupInput);
+                  sshStore.renameHostGroup(renamingGroup, renameGroupInput);
                   setRenamingGroup(null);
                 }
               }}
@@ -1751,6 +2066,7 @@ export function MyDevices({
                 className="btn"
                 onClick={() => {
                   renameDeviceGroup(renamingGroup, "");
+                  sshStore.renameHostGroup(renamingGroup, "");
                   setRenamingGroup(null);
                 }}
               >
@@ -1764,6 +2080,7 @@ export function MyDevices({
                 className="btn btn-primary"
                 onClick={() => {
                   renameDeviceGroup(renamingGroup, renameGroupInput);
+                  sshStore.renameHostGroup(renamingGroup, renameGroupInput);
                   setRenamingGroup(null);
                 }}
               >
@@ -1773,7 +2090,16 @@ export function MyDevices({
           </div>
         </div>
       )}
-      {showSshSection && <SshDevicesSection searchQuery={query} />}
+      {sshEditorHost && (
+        <SshHostEditorModal
+          initial={sshEditorHost}
+          onClose={() => setSshEditorHost(null)}
+          onSave={(s, connectNow) => {
+            setSshEditorHost(null);
+            if (connectNow) void sshStore.openTab(s);
+          }}
+        />
+      )}
       {explorerTarget && (
         <RemoteExplorerModal
           target={explorerTarget}

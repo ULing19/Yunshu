@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Settings
@@ -150,9 +152,10 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_TAB = "tab"
         const val TAB_CONNECT = 0
-        const val TAB_TRANSFER = 1
-        const val TAB_SHARE = 2
-        const val TAB_SETTINGS = 3
+        const val TAB_DEVICES = 1
+        const val TAB_TRANSFER = 2
+        const val TAB_SHARE = 3
+        const val TAB_SETTINGS = 4
     }
 }
 
@@ -339,8 +342,15 @@ private fun PhoneHome(
                         selected = tab == MainActivity.TAB_CONNECT,
                         onClick = { onTab(MainActivity.TAB_CONNECT) },
                         colors = navColors,
-                        icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
+                        icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt, null) },
                         label = { Text(stringResource(R.string.tab_connect)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_DEVICES,
+                        onClick = { onTab(MainActivity.TAB_DEVICES) },
+                        colors = navColors,
+                        icon = { Icon(if (tab == MainActivity.TAB_DEVICES) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
+                        label = { Text("设备") },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_TRANSFER,
@@ -397,6 +407,13 @@ private fun PhoneHome(
             label = "homeTabSharedAxis",
         ) { activeTab ->
             when (activeTab) {
+                MainActivity.TAB_DEVICES -> ConnectTab(
+                    modifier = m,
+                    snackbar = snackbar,
+                    onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
+                    onScannedInvite = handleInvite,
+                    devicesOnly = true,
+                )
                 MainActivity.TAB_TRANSFER -> TransferTab(
                     modifier = m,
                     snackbar = snackbar,
@@ -410,6 +427,7 @@ private fun PhoneHome(
                     snackbar = snackbar,
                     onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
                     onScannedInvite = handleInvite,
+                    devicesOnly = false,
                 )
             }
         }

@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -153,8 +155,15 @@ import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
+import app.airhand.android.ui.DiscoveredSshPeer
 import app.airhand.android.ui.SshConnectTabPanel
-import app.airhand.android.ui.SshDevicesSectionContent
+import app.airhand.android.ui.SshHostEditorDialog
+import app.airhand.android.ui.SshHostProfile
+import app.airhand.android.ui.classifySshNetwork
+import app.airhand.android.ui.discoverAndroidSshPeers
+import app.airhand.android.ui.sshNetColors
+import app.airhand.android.ui.theme.LocalAirhandDark
+import app.airhand.android.ui.theme.Mono
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
@@ -229,6 +238,7 @@ fun ConnectTab(
     snackbar: SnackbarHostState,
     onOpenSettings: () -> Unit,
     onScannedInvite: (AirhandInvite) -> String?,
+    devicesOnly: Boolean = false,
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
@@ -261,7 +271,13 @@ fun ConnectTab(
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
     var groupingDevice by remember { mutableStateOf<SavedDevice?>(null) }
+    var groupingSshHost by remember { mutableStateOf<SshHostProfile?>(null) }
+    var editingSshHost by remember { mutableStateOf<SshHostProfile?>(null) }
+    var sshEditorOpen by remember { mutableStateOf(false) }
+    var scanningSsh by remember { mutableStateOf(false) }
+    var discoveredSsh by remember { mutableStateOf<List<DiscoveredSshPeer>>(emptyList()) }
     var renamingDeviceGroup by remember { mutableStateOf<String?>(null) }
+    val isDark = LocalAirhandDark.current
     val groupPrefs = remember { ctx.getSharedPreferences("airhand_ui_prefs", Context.MODE_PRIVATE) }
     val collapsedDeviceGroups = remember {
         mutableStateMapOf<String, Boolean>().apply {
@@ -468,20 +484,50 @@ fun ConnectTab(
     ) {
         item {
             PageHeader(
-                title = stringResource(R.string.app_name),
-                leading = { Logo(30.dp) },
+                title = if (devicesOnly) "设备列表" else stringResource(R.string.app_name),
+                leading = if (devicesOnly) null else ({ Logo(30.dp) }),
                 actions = {
-                    IconButton(onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
-                        Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
+                    if (devicesOnly) {
+                        if (showSshSection) {
+                            IconButton(
+                                onClick = {
+                                    if (scanningSsh) return@IconButton
+                                    scanningSsh = true
+                                    scope.launch {
+                                        discoveredSsh = discoverAndroidSshPeers(app)
+                                        scanningSsh = false
+                                    }
+                                },
+                            ) {
+                                if (scanningSsh) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Outlined.Refresh, "扫描 Tailscale")
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    editingSshHost = null
+                                    sshEditorOpen = true
+                                },
+                            ) {
+                                Icon(Icons.Outlined.Add, "添加 SSH 主机")
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
+                            Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        ServerPill(server, onClick = if (BuildConfig.LOCK_SERVERS) null else ({ serverDetails = true }))
                     }
-                    Spacer(Modifier.width(4.dp))
-                    ServerPill(server, onClick = if (BuildConfig.LOCK_SERVERS) null else ({ serverDetails = true }))
                 },
             )
         }
 
-        item {
-            Card(
+        if (!devicesOnly) {
+            item {
+                Card(
                 Modifier
                     .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
@@ -786,7 +832,7 @@ fun ConnectTab(
 
         // 会话还在（例如按了主页键离开了远程画面）：一键回去
         val s = session
-        if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
+        if (!devicesOnly && s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
             item {
                 ActiveSessionCard(
                     name = s.hostName.collectAsState().value.ifBlank { s.directAddr ?: Code.format(s.code) },
@@ -798,7 +844,7 @@ fun ConnectTab(
             }
         }
 
-        if (server is ServerState.Disconnected) {
+        if (!devicesOnly && server is ServerState.Disconnected) {
             item {
                 ServerProblemCard(
                     text = (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
@@ -807,76 +853,188 @@ fun ConnectTab(
             }
         }
 
-        item {
-            SectionTitle(
-                stringResource(R.string.my_devices),
-                modifier = Modifier.widthIn(max = ContentMaxWidth),
-                count = totalCount.takeIf { it > 0 },
-            )
-        }
-        // 与桌面端统一的设备系统分类筛选条（全部 / Windows / macOS / Linux / 手机平板，均带括号数量）
-        if (totalCount > 0) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = ContentMaxWidth)
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val filters = listOf(
-                        "all" to "全部 ($totalCount)",
-                        "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
-                        "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
-                        "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
-                        "mobile" to if (mobileCount > 0) "手机/平板 ($mobileCount)" else "手机/平板",
-                    )
-                    filters.forEach { (id, label) ->
-                        val selected = osFilter == id
-                        Surface(
-                            onClick = { osFilter = id },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                        ) {
-                            Text(
-                                label,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
+        if (devicesOnly) {
+            // 与桌面端完全一致的系统分类筛选胶囊（全部 / Windows / macOS / Linux / 手机平板，均带括号数量）
+            if (totalCount > 0) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = ContentMaxWidth)
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val filters = listOf(
+                            "all" to "全部 ($totalCount)",
+                            "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
+                            "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
+                            "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
+                            "mobile" to if (mobileCount > 0) "手机/平板 ($mobileCount)" else "手机/平板",
+                        )
+                        filters.forEach { (id, label) ->
+                            val selected = osFilter == id
+                            Surface(
+                                onClick = { osFilter = id },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        if (totalCount >= 5) {
-            item {
-                OutlinedTextField(
-                    value = deviceQuery,
-                    onValueChange = { deviceQuery = it },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
-                    placeholder = { Text("搜索设备名、分组、IP 或控制码") },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .widthIn(max = ContentMaxWidth)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                )
+            if (totalCount >= 5) {
+                item {
+                    OutlinedTextField(
+                        value = deviceQuery,
+                        onValueChange = { deviceQuery = it },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
+                        placeholder = { Text("搜索设备名、分组、IP 或控制码") },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .widthIn(max = ContentMaxWidth)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
             }
-        }
-        val showEmptyDevices = devices.isEmpty() && (!showSshSection || app.ssh.hosts.isEmpty())
-        val showNoMatch = filteredDevices.isEmpty() && !(showSshSection && app.ssh.hosts.isNotEmpty())
-        if (showEmptyDevices) {
-            item { EmptyDevices() }
-        } else if (filteredDevices.isEmpty()) {
-            if (showNoMatch) {
+
+            if (showSshSection && discoveredSsh.isNotEmpty()) {
+                item {
+                    SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth).padding(top = 4.dp, bottom = 6.dp)) {
+                        discoveredSsh.forEachIndexed { idx, peer ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    Modifier.padding(start = 52.dp, end = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                )
+                            }
+                            val saved = app.ssh.hosts.firstOrNull { it.host.equals(peer.host, ignoreCase = true) && it.port == peer.port }
+                            val (netLabel, netBg, netFg) = sshNetColors(peer.network, isDark)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (saved != null) {
+                                            app.ssh.openTab(saved)
+                                        } else {
+                                            val low = peer.hostname.lowercase()
+                                            val u = when {
+                                                low.contains("azure") -> "azureuser"
+                                                low.contains("ubuntu") -> "ubuntu"
+                                                low.contains("debian") -> "debian"
+                                                else -> "root"
+                                            }
+                                            if (peer.tailscaleSsh) {
+                                                val sHost = app.ssh.saveHost(
+                                                    SshHostProfile(
+                                                        name = peer.hostname.ifBlank { peer.host },
+                                                        host = peer.host,
+                                                        port = peer.port,
+                                                        username = u,
+                                                        authType = "none",
+                                                    ),
+                                                )
+                                                app.ssh.openTab(sHost)
+                                            } else {
+                                                editingSshHost = SshHostProfile(
+                                                    name = peer.hostname.ifBlank { peer.host },
+                                                    host = peer.host,
+                                                    port = peer.port,
+                                                    username = u,
+                                                    authType = if (peer.network == "tailscale") "none" else "password",
+                                                )
+                                                sshEditorOpen = true
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(if (peer.sshOpen) Color(0xFF22C55E) else MaterialTheme.colorScheme.outline),
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            saved?.name ?: peer.hostname,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                            Text(
+                                                if (peer.tailscaleSsh) "TS 免密" else netLabel,
+                                                color = netFg,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                        peer.rttMs?.let {
+                                            Text("${it}ms", fontFamily = Mono, fontSize = 10.sp, maxLines = 1, softWrap = false, color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D))
+                                        }
+                                    }
+                                    Text(
+                                        "${peer.host}:${peer.port}" + (peer.banner?.let { " · $it" } ?: ""),
+                                        fontFamily = Mono,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    if (saved != null) "直连" else if (peer.tailscaleSsh) "免密连" else "连接",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 统一合并 Airhand 设备与 SSH 主机到「自定义分组 / 未分类」（去掉“我的设备”与“SSH / Linux”冗余标题）
+            val qTrim = deviceQuery.trim()
+            val filteredSsh = if (showSshSection) {
+                app.ssh.hosts.filter { h ->
+                    qTrim.isEmpty() ||
+                        h.name.contains(qTrim, ignoreCase = true) ||
+                        h.host.contains(qTrim, ignoreCase = true) ||
+                        h.username.contains(qTrim, ignoreCase = true) ||
+                        (h.group?.contains(qTrim, ignoreCase = true) == true)
+                }
+            } else {
+                emptyList()
+            }
+
+            if (totalCount == 0) {
+                item { EmptyDevices() }
+            } else if (filteredDevices.isEmpty() && filteredSsh.isEmpty()) {
                 item {
                     SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
                         Text(
@@ -887,157 +1045,266 @@ fun ConnectTab(
                         )
                     }
                 }
-            }
-        } else {
-            val grouped = LinkedHashMap<String, MutableList<SavedDevice>>()
-            filteredDevices.forEach { d ->
-                val g = d.group?.trim().orEmpty()
-                grouped.getOrPut(g) { ArrayList() }.add(d)
-            }
-            val groupKeys = grouped.keys.sortedWith(compareBy<String> { it.isEmpty() }.thenBy { it.lowercase() })
-            val hasNamedGroup = groupKeys.any { it.isNotEmpty() }
-            groupKeys.forEach { gKey ->
-                val list = grouped[gKey].orEmpty()
-                val colKey = gKey.ifEmpty { "__default__" }
-                val collapsed = collapsedDeviceGroups[colKey] == true
-                item(key = "dev-group-hdr-$colKey") {
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = ContentMaxWidth)
-                            .fillMaxWidth()
-                            .clickable { toggleDeviceGroup(colKey) }
-                            .padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+            } else {
+                val groupedDevs = LinkedHashMap<String, MutableList<SavedDevice>>()
+                val groupedSsh = LinkedHashMap<String, MutableList<SshHostProfile>>()
+                filteredDevices.forEach { d ->
+                    groupedDevs.getOrPut(d.group?.trim().orEmpty()) { ArrayList() }.add(d)
+                }
+                filteredSsh.forEach { h ->
+                    groupedSsh.getOrPut(h.group?.trim().orEmpty()) { ArrayList() }.add(h)
+                }
+                val groupKeys = (groupedDevs.keys + groupedSsh.keys)
+                    .distinct()
+                    .sortedWith(compareBy<String> { it.isEmpty() }.thenBy { it.lowercase() })
+
+                groupKeys.forEach { gKey ->
+                    val dList = groupedDevs[gKey].orEmpty()
+                    val sList = groupedSsh[gKey].orEmpty()
+                    val count = dList.size + sList.size
+                    val colKey = gKey.ifEmpty { "__ungrouped__" }
+                    val collapsed = collapsedDeviceGroups[colKey] == true
+                    item(key = "unified-grp-hdr-$colKey") {
                         Row(
+                            modifier = Modifier
+                                .widthIn(max = ContentMaxWidth)
+                                .fillMaxWidth()
+                                .clickable { toggleDeviceGroup(colKey) }
+                                .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(
-                                if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                gKey.ifEmpty { if (hasNamedGroup) "未分组" else stringResource(R.string.my_devices) },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                            ) {
-                                Text(
-                                    list.size.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        if (gKey.isNotEmpty()) {
-                            IconButton(
-                                onClick = { renamingDeviceGroup = gKey },
-                                modifier = Modifier.size(30.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    Icons.Outlined.Edit,
-                                    contentDescription = "编辑分组",
+                                    if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
-                            }
-                        }
-                    }
-                }
-                if (!collapsed) {
-                    item(key = "dev-group-body-$colKey") {
-                        SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
-                            list.forEachIndexed { idx, d ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        Modifier.padding(start = 66.dp, end = 16.dp),
-                                        thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                Text(
+                                    gKey.ifEmpty { "未分类" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                ) {
+                                    Text(
+                                        count.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                     )
                                 }
-                                DeviceRow(
-                                    d = d,
-                                    connecting = busyCode == d.code,
-                                    waiting = waitingCode == d.code,
-                                    error = if (errorCode == d.code && code != d.code) error else null,
-                                    onClick = {
-                                        if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                                        connect(d.code, monitorMode = false, viewOnly = false)
-                                    },
-                                    onViewOnly = {
-                                        if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                                        connect(d.code, monitorMode = false, viewOnly = true)
-                                    },
-                                    onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                        {
+                            }
+                            if (gKey.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { renamingDeviceGroup = gKey },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = "编辑分组",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!collapsed) {
+                        item(key = "unified-grp-body-$colKey") {
+                            SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                                var rendered = 0
+                                dList.forEach { d ->
+                                    if (rendered > 0) {
+                                        HorizontalDivider(
+                                            Modifier.padding(start = 66.dp, end = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                        )
+                                    }
+                                    rendered++
+                                    DeviceRow(
+                                        d = d,
+                                        connecting = busyCode == d.code,
+                                        waiting = waitingCode == d.code,
+                                        error = if (errorCode == d.code && code != d.code) error else null,
+                                        onClick = {
                                             if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                                            connect(d.code, monitorMode = true)
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onCancel = { app.endSession() },
-                                    onRename = { renaming = d },
-                                    onGroup = { groupingDevice = d },
-                                    onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
-                                    onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                        { explorerDevice = d }
-                                    } else {
-                                        null
-                                    },
-                                    onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                        { terminalDevice = d to null }
-                                    } else {
-                                        null
-                                    },
-                                    onPower = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) {
-                                        { action ->
-                                            if (action == "lock") {
-                                                executeDevicePower(d, action)
-                                            } else {
-                                                confirmingPower = d to action
+                                            connect(d.code, monitorMode = false, viewOnly = false)
+                                        },
+                                        onViewOnly = {
+                                            if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                            connect(d.code, monitorMode = false, viewOnly = true)
+                                        },
+                                        onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                            {
+                                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                                connect(d.code, monitorMode = true)
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onCancel = { app.endSession() },
+                                        onRename = { renaming = d },
+                                        onGroup = { groupingDevice = d },
+                                        onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
+                                        onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                            { explorerDevice = d }
+                                        } else {
+                                            null
+                                        },
+                                        onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                            { terminalDevice = d to null }
+                                        } else {
+                                            null
+                                        },
+                                        onPower = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) {
+                                            { action ->
+                                                if (action == "lock") {
+                                                    executeDevicePower(d, action)
+                                                } else {
+                                                    confirmingPower = d to action
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onCopy = {
+                                            app.clipboard.write(Code.format(d.code))
+                                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                                        },
+                                        onShareQr = { sharingDevice = d },
+                                        onDelete = { deleting = d },
+                                    )
+                                }
+                                sList.forEach { h ->
+                                    if (rendered > 0) {
+                                        HorizontalDivider(
+                                            Modifier.padding(start = 66.dp, end = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                        )
+                                    }
+                                    rendered++
+                                    val (netLabel, netBg, netFg) = sshNetColors(classifySshNetwork(h.host), isDark)
+                                    val activeCount = app.ssh.tabs.count { it.profile.id == h.id }
+                                    var sshMenu by remember(h.id) { mutableStateOf(false) }
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable { app.ssh.openTab(h) }
+                                            .padding(start = 16.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = netBg,
+                                            modifier = Modifier.size(38.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Outlined.Terminal, null, tint = netFg, modifier = Modifier.size(20.dp))
                                             }
                                         }
-                                    } else {
-                                        null
-                                    },
-                                    onCopy = {
-                                        app.clipboard.write(Code.format(d.code))
-                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                                    },
-                                    onShareQr = { sharingDevice = d },
-                                    onDelete = { deleting = d },
-                                )
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    h.name,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                                    Text(
+                                                        netLabel,
+                                                        color = netFg,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                                if (activeCount > 0) {
+                                                    Surface(color = if (isDark) Color(0xFF14532D) else Color(0xFFDCFCE7), shape = RoundedCornerShape(5.dp)) {
+                                                        Text(
+                                                            "运行中($activeCount)",
+                                                            color = if (isDark) Color(0xFF86EFAC) else Color(0xFF15803D),
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                "${h.username}@${h.host}:${h.port}" + (h.jump?.let { " ⇢ via ${it.host}" } ?: ""),
+                                                fontFamily = Mono,
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Box {
+                                            IconButton(onClick = { sshMenu = true }, modifier = Modifier.size(36.dp)) {
+                                                Icon(Icons.Outlined.MoreVert, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                                            }
+                                            DropdownMenu(expanded = sshMenu, onDismissRequest = { sshMenu = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text(if (h.group.isNullOrBlank()) "设置分组" else "分组：${h.group}") },
+                                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                                                    onClick = { sshMenu = false; groupingSshHost = h },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("编辑主机") },
+                                                    leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                                    onClick = {
+                                                        sshMenu = false
+                                                        editingSshHost = h
+                                                        sshEditorOpen = true
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.delete)) },
+                                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
+                                                    onClick = { sshMenu = false; app.ssh.deleteHost(h.id) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
-        if (showSshSection) {
-            item {
-                SshDevicesSectionContent(
-                    mgr = app.ssh,
-                    query = deviceQuery,
-                    modifier = Modifier.widthIn(max = ContentMaxWidth),
-                )
             }
         }
     }
 
+    val allExistingGroups = remember(devices, app.ssh.hosts.size) {
+        (devices.mapNotNull { it.group?.trim()?.takeIf { g -> g.isNotEmpty() } } +
+            app.ssh.hosts.mapNotNull { it.group?.trim()?.takeIf { g -> g.isNotEmpty() } })
+            .distinct()
+            .sorted()
+    }
+
     // 设置设备分组对话框（含已有分组快捷选择）
     groupingDevice?.let { d ->
-        val existingGroups = remember(devices) {
-            devices.mapNotNull { it.group?.trim()?.takeIf { g -> g.isNotEmpty() } }.distinct().sorted()
-        }
         var input by remember(d.code) { mutableStateOf(d.group.orEmpty()) }
         AlertDialog(
             onDismissRequest = { groupingDevice = null },
@@ -1049,17 +1316,17 @@ fun ConnectTab(
                         onValueChange = { input = it },
                         singleLine = true,
                         label = { Text("分组名称") },
-                        placeholder = { Text("如 公司 / 家里 / 实验室，留空为未分组") },
+                        placeholder = { Text("如 公司 / 家里 / 路由器，留空为未分类") },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (existingGroups.isNotEmpty()) {
+                    if (allExistingGroups.isNotEmpty()) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            existingGroups.forEach { g ->
+                            allExistingGroups.forEach { g ->
                                 FilterChip(
                                     selected = input.trim() == g,
                                     onClick = { input = g },
@@ -1092,7 +1359,63 @@ fun ConnectTab(
         )
     }
 
-    // 重命名 / 解散设备分组对话框
+    // 设置 SSH 主机分组对话框
+    groupingSshHost?.let { h ->
+        var input by remember(h.id) { mutableStateOf(h.group.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { groupingSshHost = null },
+            title = { Text("设置分组 · ${h.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        singleLine = true,
+                        label = { Text("分组名称") },
+                        placeholder = { Text("如 路由器 / 中转站 / AIAgent，留空为未分类") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (allExistingGroups.isNotEmpty()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            allExistingGroups.forEach { g ->
+                                FilterChip(
+                                    selected = input.trim() == g,
+                                    onClick = { input = g },
+                                    label = { Text(g, fontSize = 12.sp) },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!h.group.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                app.ssh.setHostGroup(h.id, null)
+                                groupingSshHost = null
+                            },
+                        ) { Text("移出分组") }
+                    }
+                    Button(
+                        onClick = {
+                            app.ssh.setHostGroup(h.id, input.trim().ifEmpty { null })
+                            groupingSshHost = null
+                        },
+                    ) { Text(stringResource(R.string.save)) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { groupingSshHost = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    // 重命名 / 解散分组对话框（同时作用于远程设备与 SSH 主机）
     renamingDeviceGroup?.let { oldGroup ->
         var input by remember(oldGroup) { mutableStateOf(oldGroup) }
         AlertDialog(
@@ -1113,18 +1436,34 @@ fun ConnectTab(
                     TextButton(
                         onClick = {
                             app.devices.renameGroup(oldGroup, null)
+                            app.ssh.renameHostGroup(oldGroup, null)
                             renamingDeviceGroup = null
                         },
                     ) { Text("解散分组") }
                     Button(
                         onClick = {
-                            app.devices.renameGroup(oldGroup, input.trim().ifEmpty { null })
+                            val dst = input.trim().ifEmpty { null }
+                            app.devices.renameGroup(oldGroup, dst)
+                            app.ssh.renameHostGroup(oldGroup, dst)
                             renamingDeviceGroup = null
                         },
                     ) { Text(stringResource(R.string.save)) }
                 }
             },
             dismissButton = { TextButton(onClick = { renamingDeviceGroup = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    if (sshEditorOpen) {
+        SshHostEditorDialog(
+            initial = editingSshHost,
+            existingGroups = allExistingGroups,
+            onDismiss = { sshEditorOpen = false },
+            onSave = { profile, connectNow ->
+                val saved = app.ssh.saveHost(profile)
+                sshEditorOpen = false
+                if (connectNow) app.ssh.openTab(saved)
+            },
         )
     }
 

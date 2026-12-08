@@ -992,7 +992,7 @@ class SshTerminalManager(private val app: AirhandApp) {
     }
 }
 
-private fun sshNetColors(net: String, isDark: Boolean): Triple<String, Color, Color> = when (net) {
+fun sshNetColors(net: String, isDark: Boolean): Triple<String, Color, Color> = when (net) {
     "tailscale" -> if (isDark) {
         Triple("Tailscale", Color(0xFF3B0764), Color(0xFFD8B4FE))
     } else {
@@ -2838,7 +2838,7 @@ private fun queryDocName(ctx: Context, uri: Uri): String? = runCatching {
 }.getOrNull()
 
 @Composable
-private fun SshHostEditorDialog(
+fun SshHostEditorDialog(
     initial: SshHostProfile?,
     existingGroups: List<String> = emptyList(),
     onDismiss: () -> Unit,
