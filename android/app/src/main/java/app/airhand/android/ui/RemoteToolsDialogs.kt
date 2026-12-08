@@ -153,6 +153,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.OsKind
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.session.SessionActivity
+import app.airhand.android.ui.theme.LocalAirhandDark
 import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -2666,7 +2667,7 @@ private fun BoxScopeSuspendedSessionsDock(
     modifier: Modifier,
 ) {
     val ctx = LocalContext.current
-    val isDark = app.airhand.android.ui.theme.LocalAirhandDark.current
+    val isDark = LocalAirhandDark.current
     val pillBg = if (isDark) Color(0xFF0F172A).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
     val sshPillBg = if (isDark) Color(0xFF1A1033).copy(alpha = 0.95f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f)
     val termPillBg = if (isDark) Color(0xFF0D1117).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
