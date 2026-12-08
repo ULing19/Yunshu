@@ -147,7 +147,6 @@ import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.LocalAirhandDark
-import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
