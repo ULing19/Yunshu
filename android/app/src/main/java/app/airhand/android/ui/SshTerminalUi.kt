@@ -1106,33 +1106,40 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
             value = quickTarget,
             onValueChange = { quickTarget = it },
             singleLine = true,
-            label = { Text("SSH 目标（user@host[:port]）") },
-            placeholder = { Text("root@100.88.1.2 / ubuntu@box.ts.net") },
+            label = { Text("SSH 目标", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+            placeholder = {
+                Text(
+                    "root@100.88.1.2 / box.ts.net",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             textStyle = TextStyle(fontFamily = Mono, fontSize = 13.5.sp),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
         // 精简分段式认证选择器
         Surface(
-            shape = RoundedCornerShape(11.dp),
+            shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                listOf("password" to "密码认证", "none" to "Tailscale 免密", "key" to "私钥 PEM").forEach { (k, label) ->
+                listOf("password" to "密码", "none" to "Tailscale 免密", "key" to "私钥").forEach { (k, label) ->
                     val sel = quickAuth == k
                     Surface(
                         onClick = { quickAuth = k },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(9.dp),
                         color = if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Box(Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                             Text(
                                 label,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1150,8 +1157,9 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                 onValueChange = { quickPassword = it },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                label = { Text("SSH 密码") },
-                shape = RoundedCornerShape(12.dp),
+                label = { Text("SSH 密码", maxLines = 1, softWrap = false) },
+                placeholder = { Text("输入登录密码", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
         } else if (quickAuth == "key") {
@@ -1159,45 +1167,73 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                 value = quickKey,
                 onValueChange = { quickKey = it },
                 maxLines = 3,
-                label = { Text("粘贴 OpenSSH 私钥 PEM") },
+                label = { Text("OpenSSH 私钥 PEM", maxLines = 1, softWrap = false) },
+                placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                 textStyle = TextStyle(fontFamily = Mono, fontSize = 11.5.sp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
         // Tailscale / 局域网 SSH 扫描与一键连接区
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        "Tailscale / 局域网 SSH 发现",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    OutlinedButton(
-                        onClick = { triggerScan() },
-                        enabled = !scanning,
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Tailscale / 局域网 SSH",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (peers.isNotEmpty()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    peers.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = { if (!scanning) triggerScan() },
                         shape = RoundedCornerShape(9.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
                     ) {
-                        if (scanning) {
-                            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(5.dp))
-                            Text("扫描中...", fontSize = 11.5.sp)
-                        } else {
-                            Icon(Icons.Outlined.Refresh, null, Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("扫描可 SSH 节点", fontSize = 11.5.sp)
+                        Row(
+                            Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (scanning) {
+                                CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                                Text("扫描中", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                            } else {
+                                Icon(Icons.Outlined.Refresh, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Text(
+                                    "扫描",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }

@@ -705,70 +705,115 @@ fun ConnectTab(
                             singleLine = true,
                             enabled = busyCode == null,
                             isError = error != null && errorCode == directAddr.trim(),
-                            label = { Text(stringResource(R.string.connect_direct_addr)) },
-                            placeholder = { Text("192.168.1.10 / pc.ts.net") },
+                            label = { Text("直连地址", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                            placeholder = {
+                                Text(
+                                    "192.168.1.10 / pc.ts.net",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            textStyle = androidx.compose.ui.text.TextStyle(fontFamily = Mono, fontSize = 13.5.sp),
                             trailingIcon = {
-                                TextButton(
-                                    onClick = { scanLanHosts() },
-                                    enabled = !scanningLan && busyCode == null,
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                Surface(
+                                    onClick = { if (!scanningLan && busyCode == null) scanLanHosts() },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier.padding(end = 6.dp),
                                 ) {
-                                    if (scanningLan) {
-                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(stringResource(R.string.connect_scanning_lan), style = MaterialTheme.typography.labelMedium)
-                                    } else {
-                                        Text(stringResource(R.string.connect_scan_lan), style = MaterialTheme.typography.labelMedium)
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (scanningLan) {
+                                            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                                            Text("扫描中", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                        } else {
+                                            Icon(Icons.Outlined.Refresh, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                            Text(
+                                                "扫描",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
                             },
-                            shape = RoundedCornerShape(13.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (lanHosts.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                lanHosts.forEach { h ->
-                                    val primary = h.addrs.firstOrNull()
-                                    val endpoint = primary?.let { formatDirectEndpoint(it, h.directPort) }.orEmpty()
-                                    val looksTailscale = primary?.let { addr ->
-                                        val clean = addr.trim().removePrefix("[").substringBefore("]")
-                                        val ipOnly = if (clean.count { it == ':' } == 1) clean.substringBefore(":") else clean
-                                        val parts = ipOnly.split(".")
-                                        (parts.size == 4 && parts[0] == "100" && (parts[1].toIntOrNull() ?: -1) in 64..127) ||
-                                            ipOnly.lowercase().startsWith("fd7a:115c:a1e0:")
-                                    } == true
-                                    val effectiveKind = if (looksTailscale) PathKind.TAILSCALE else h.pathKind
-                                    val kindRes = when (effectiveKind) {
-                                        PathKind.TAILSCALE -> R.string.path_tailscale
-                                        PathKind.LAN -> R.string.path_lan
-                                        PathKind.P2P -> R.string.path_p2p
-                                        PathKind.RELAY -> R.string.path_relayed
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable(enabled = endpoint.isNotEmpty() && busyCode == null) {
-                                                directAddr = endpoint
-                                                connectDirect(endpoint, hostKey = h.hostKey, hostOs = OsKind.of(h.os))
-                                            },
-                                    ) {
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column {
+                                    lanHosts.forEachIndexed { idx, h ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(
+                                                Modifier.padding(start = 52.dp, end = 12.dp),
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                            )
+                                        }
+                                        val primary = h.addrs.firstOrNull()
+                                        val endpoint = primary?.let { formatDirectEndpoint(it, h.directPort) }.orEmpty()
+                                        val looksTailscale = primary?.let { addr ->
+                                            val clean = addr.trim().removePrefix("[").substringBefore("]")
+                                            val ipOnly = if (clean.count { it == ':' } == 1) clean.substringBefore(":") else clean
+                                            val parts = ipOnly.split(".")
+                                            (parts.size == 4 && parts[0] == "100" && (parts[1].toIntOrNull() ?: -1) in 64..127) ||
+                                                ipOnly.lowercase().startsWith("fd7a:115c:a1e0:")
+                                        } == true
+                                        val effectiveKind = if (looksTailscale) PathKind.TAILSCALE else h.pathKind
+                                        val kindRes = when (effectiveKind) {
+                                            PathKind.TAILSCALE -> R.string.path_tailscale
+                                            PathKind.LAN -> R.string.path_lan
+                                            PathKind.P2P -> R.string.path_p2p
+                                            PathKind.RELAY -> R.string.path_relayed
+                                        }
                                         Row(
-                                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clickable(enabled = endpoint.isNotEmpty() && busyCode == null) {
+                                                    directAddr = endpoint
+                                                    connectDirect(endpoint, hostKey = h.hostKey, hostOs = OsKind.of(h.os))
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            OsAvatar(h.os, 30.dp)
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(h.hostName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            OsAvatar(h.os, 32.dp)
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(h.hostName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text(
-                                                    "$endpoint · ${stringResource(kindRes)}",
-                                                    style = MaterialTheme.typography.bodySmall,
+                                                    endpoint,
+                                                    fontFamily = Mono,
+                                                    fontSize = 11.5.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    stringResource(kindRes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                 )
                                             }
                                         }

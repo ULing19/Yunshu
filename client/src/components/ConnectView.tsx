@@ -1332,6 +1332,7 @@ export function MyDevices({
   const [editing, setEditing] = useState<string | null>(null);
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const [menuCode, setMenuCode] = useState<string | null>(null);
+  const [sshMenuId, setSshMenuId] = useState<string | null>(null);
   const [confirmPower, setConfirmPower] = useState<{ device: SavedDevice; action: PowerAction } | null>(null);
   const [powerNotice, setPowerNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
@@ -1877,33 +1878,66 @@ export function MyDevices({
                             </div>
                           </div>
                           <div className="device-row-right" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="设置分组"
-                              onClick={() => {
-                                setGroupEditTarget({ kind: "ssh", host: h });
-                                setGroupEditInput(h.group?.trim() || "");
-                              }}
-                            >
-                              <IconFolder size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="编辑主机"
-                              onClick={() => setSshEditorHost(h)}
-                            >
-                              <IconPencil size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="删除主机"
-                              onClick={() => sshStore.deleteHost(h.id)}
-                            >
-                              <IconClose size={14} />
-                            </button>
+                            <div className="menu-anchor">
+                              <button
+                                type="button"
+                                className={`icon-btn ${sshMenuId === h.id ? "on" : ""}`}
+                                title="更多操作"
+                                onClick={() => setSshMenuId((cur) => (cur === h.id ? null : h.id))}
+                              >
+                                <IconMore size={15} />
+                              </button>
+                              {sshMenuId === h.id && (
+                                <Popover
+                                  portal
+                                  className="dropdown"
+                                  onClose={() => setSshMenuId((cur) => (cur === h.id ? null : cur))}
+                                >
+                                  <button
+                                    type="button"
+                                    className="dd-item"
+                                    onClick={() => {
+                                      setSshMenuId(null);
+                                      setGroupEditTarget({ kind: "ssh", host: h });
+                                      setGroupEditInput(h.group?.trim() || "");
+                                    }}
+                                  >
+                                    <span className="dd-main">
+                                      <IconFolder size={14} />
+                                      <span>{h.group ? `分组：${h.group}` : "设置分组"}</span>
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="dd-item"
+                                    onClick={() => {
+                                      setSshMenuId(null);
+                                      setSshEditorHost(h);
+                                    }}
+                                  >
+                                    <span className="dd-main">
+                                      <IconPencil size={14} />
+                                      <span>编辑主机</span>
+                                    </span>
+                                  </button>
+                                  <div className="dd-sep" />
+                                  <button
+                                    type="button"
+                                    className="dd-item"
+                                    style={{ color: "var(--bad, #ef4444)" }}
+                                    onClick={() => {
+                                      setSshMenuId(null);
+                                      sshStore.deleteHost(h.id);
+                                    }}
+                                  >
+                                    <span className="dd-main">
+                                      <IconClose size={14} />
+                                      <span>删除主机</span>
+                                    </span>
+                                  </button>
+                                </Popover>
+                              )}
+                            </div>
                             <button
                               type="button"
                               className="btn btn-sm btn-primary"
@@ -2262,7 +2296,7 @@ function DeviceRowItem({
               <IconMore size={14} />
             </button>
             {menuOpen && (
-              <Popover className="dropdown" onClose={onCloseMenu}>
+              <Popover portal className="dropdown" onClose={onCloseMenu}>
                 <button type="button" className="dd-item" disabled={off} onClick={onViewOnly}>
                   <span className="dd-main">
                     <IconEye size={14} />
@@ -2285,10 +2319,37 @@ function DeviceRowItem({
                     </button>
                   </>
                 )}
+                <div className="dd-sep" />
                 <button type="button" className="dd-item" onClick={onGroup}>
                   <span className="dd-main">
                     <IconFolder size={14} />
                     <span>{d.group ? `分组：${d.group}` : "设置分组"}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="dd-item"
+                  onClick={() => {
+                    onCloseMenu();
+                    onShare();
+                  }}
+                >
+                  <span className="dd-main">
+                    <IconQr size={14} />
+                    <span>{t("qr.shareDevice")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="dd-item"
+                  onClick={() => {
+                    onCloseMenu();
+                    onEdit(true);
+                  }}
+                >
+                  <span className="dd-main">
+                    <IconPencil size={14} />
+                    <span>{t("devices.rename")}</span>
                   </span>
                 </button>
                 {isWin && (
@@ -2315,7 +2376,7 @@ function DeviceRowItem({
                     <button
                       type="button"
                       className="dd-item"
-                      style={{ color: "var(--err, #ef4444)" }}
+                      style={{ color: "var(--bad, #ef4444)" }}
                       disabled={off || powerBusy}
                       onClick={() => onPower("shutdown")}
                     >
@@ -2326,18 +2387,24 @@ function DeviceRowItem({
                     </button>
                   </>
                 )}
+                <div className="dd-sep" />
+                <button
+                  type="button"
+                  className="dd-item"
+                  style={{ color: "var(--bad, #ef4444)" }}
+                  onClick={() => {
+                    onCloseMenu();
+                    onForget();
+                  }}
+                >
+                  <span className="dd-main">
+                    <IconClose size={14} />
+                    <span>{t("devices.forget")}</span>
+                  </span>
+                </button>
               </Popover>
             )}
           </div>
-          <button type="button" className="icon-btn" title={t("qr.shareDevice")} onClick={onShare}>
-            <IconQr size={14} />
-          </button>
-          <button type="button" className="icon-btn" title={t("devices.rename")} onClick={() => onEdit(true)}>
-            <IconPencil size={14} />
-          </button>
-          <button type="button" className="icon-btn" title={t("devices.forget")} onClick={onForget}>
-            <IconClose size={14} />
-          </button>
           <button type="button" className="btn btn-sm btn-primary" disabled={off} onClick={onOpen}>
             <span>{session ? t("devices.open") : t("connect.go")}</span>
           </button>
