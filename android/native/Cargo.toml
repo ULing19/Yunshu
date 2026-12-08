@@ -20,7 +20,10 @@ airhand-proto = { path = "../../crates/airhand-proto" }
 airhand-link = { path = "../../crates/airhand-link" }
 # 和 iOS 共用的核心：控制端、被控端的网络部分（这里只是 JNI 的包装）
 airhand-mobile = { path = "../../crates/airhand-mobile" }
+# 共享纯 Rust SSH / SFTP / Linux 实时探针核心（Tailscale / 局域网 / 公网）
+airhand-ssh = { path = "../../crates/airhand-ssh" }
 anyhow = "1"
+base64 = "0.23"
 bytes = "1"
 jni = "0.21"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }

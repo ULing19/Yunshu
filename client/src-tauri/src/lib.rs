@@ -36,6 +36,7 @@ mod pointer;
 mod popout;
 mod scandrop;
 mod single_instance;
+mod ssh;
 pub mod status;
 mod sysinfo;
 mod tray;
@@ -2263,6 +2264,13 @@ pub fn run() {
             scandrop_p2p_binary,
             webdav_load_config,
             webdav_save_config,
+            ssh::ssh_connect,
+            ssh::ssh_input,
+            ssh::ssh_resize,
+            ssh::ssh_close,
+            ssh::ssh_sftp,
+            ssh::ssh_exec_quick,
+            ssh::ssh_classify_network,
             webdav_test,
             webdav_backup,
             webdav_restore,

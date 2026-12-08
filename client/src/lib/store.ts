@@ -52,8 +52,8 @@ export interface Recent {
 /** 等用户确认的操作：关闭控制台 / 切换为被控端都会断开所有会话 */
 export type Confirm = null | { kind: "close" | "toHost"; sessions: number };
 
-/** 桌面控制台主页面导航（左侧边栏切换，参考 UU 远程极简四分区，零重复入口） */
-export type NavPage = "remote" | "devices" | "drop" | "settings";
+/** 桌面控制台主页面导航（左侧边栏切换） */
+export type NavPage = "remote" | "devices" | "ssh" | "drop" | "settings";
 
 /** 设置中心当前激活的分类子页签 */
 export type SettingsSection = "general" | "host" | "server" | "sync";

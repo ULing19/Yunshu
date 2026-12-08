@@ -23,6 +23,8 @@ import {
 } from "./AppMenu";
 import { ConnectView, MyDevices } from "./ConnectView";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
+import { SshWorkspace } from "./SshWorkspace";
+import { useSshStore } from "../lib/sshClient";
 import {
   IconBolt,
   IconCloud,
@@ -32,6 +34,7 @@ import {
   IconServer,
   IconSettings,
   IconShield,
+  IconTerminal,
 } from "./Icons";
 import { Logo } from "./Logo";
 
@@ -55,6 +58,8 @@ export function DesktopWorkspace() {
   const devices = selfCode ? rawDevices.filter((d) => d.code !== selfCode) : rawDevices;
   const update = useStore((s) => s.update);
   const status = useStore(serverStatus);
+  const sshTabs = useSshStore((s) => s.tabs);
+  const sshUnread = sshTabs.some((tab) => tab.unread);
   const web = api.kind === "web";
 
   const hasDrop = !web && !!api.scandrop;
@@ -74,6 +79,14 @@ export function DesktopWorkspace() {
       icon: <IconGrid size={17} />,
       badge: devices.length > 0 ? devices.length : null,
       show: true,
+    },
+    {
+      id: "ssh",
+      label: "SSH 终端",
+      icon: <IconTerminal size={17} />,
+      badge: sshTabs.length > 0 ? sshTabs.length : null,
+      dot: sshUnread,
+      show: !web,
     },
     {
       id: "drop",
@@ -175,6 +188,7 @@ export function DesktopWorkspace() {
       <div className="ws-stage">
         {activePage === "remote" && <RemotePage />}
         {activePage === "devices" && <DevicesPage />}
+        {activePage === "ssh" && <SshWorkspace />}
         {activePage === "drop" && <DropPage />}
         {activePage === "settings" && <SettingsPage />}
       </div>

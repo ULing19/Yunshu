@@ -67,4 +67,14 @@ object Native {
     @JvmStatic external fun parseServerInvite(input: String): String
     /** 生成标准 `airhand://server?...` 配置码，返回 JSON */
     @JvmStatic external fun formatServerInvite(addr: String, fp: String, name: String): String
+
+    // ── 原生 SSH / SFTP / 实时探针（Tailscale / 局域网 / 公网） ──
+    @JvmStatic external fun sshConnect(configJson: String): Long
+    @JvmStatic external fun sshPollEvent(timeoutMs: Int): String?
+    @JvmStatic external fun sshInput(sid: Long, dataB64: String): Boolean
+    @JvmStatic external fun sshResize(sid: Long, cols: Int, rows: Int): Boolean
+    @JvmStatic external fun sshClose(sid: Long)
+    @JvmStatic external fun sshSftp(sid: Long, reqJson: String): String
+    @JvmStatic external fun sshExecQuick(sid: Long, cmd: String): String
+    @JvmStatic external fun sshClassifyNetwork(host: String): String
 }

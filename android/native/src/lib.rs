@@ -613,3 +613,153 @@ pub extern "system" fn Java_app_airhand_android_core_Native_formatServerInvite(
     let json = airhand_mobile::format_server_invite_json(&addr, &fp, name.as_deref());
     new_string(&mut env, Some(json))
 }
+
+// ───────────────────────────── 原生 SSH / SFTP / 实时探针 ─────────────────────────────
+
+static SSH_MGR: LazyLock<Arc<airhand_ssh::SshManager>> =
+    LazyLock::new(|| Arc::new(airhand_ssh::SshManager::new()));
+static SSH_EVENTS: LazyLock<queue::Queue<String>> = LazyLock::new(|| queue::Queue::new(1024));
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshConnect(
+    mut env: JNIEnv,
+    _: JClass,
+    config_json: JString,
+) -> jlong {
+    let Some(raw) = get_string(&mut env, &config_json) else {
+        throw(&mut env, "null ssh config");
+        return 0;
+    };
+    let cfg: airhand_ssh::SshConnectConfig = match serde_json::from_str(&raw) {
+        Ok(c) => c,
+        Err(e) => {
+            throw(&mut env, format!("bad ssh config: {e}"));
+            return 0;
+        }
+    };
+    guard(0, || {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SSH_MGR.clone();
+        let sid = rt::rt().block_on(async move {
+            let sid = mgr.connect(cfg, tx).await;
+            tokio::spawn(async move {
+                while let Some(ev) = rx.recv().await {
+                    if let Ok(line) = serde_json::to_string(&ev) {
+                        SSH_EVENTS.push(line);
+                    }
+                }
+            });
+            sid
+        });
+        sid as jlong
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshPollEvent(
+    mut env: JNIEnv,
+    _: JClass,
+    timeout_ms: jint,
+) -> jstring {
+    let ev = guard(None, || SSH_EVENTS.pop(timeout(timeout_ms)));
+    new_string(&mut env, ev)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshInput(
+    mut env: JNIEnv,
+    _: JClass,
+    sid: jlong,
+    data_b64: JString,
+) -> jboolean {
+    let Some(b64) = get_string(&mut env, &data_b64) else {
+        return JNI_FALSE;
+    };
+    use base64::Engine as _;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) else {
+        return JNI_FALSE;
+    };
+    let ok = guard(false, || {
+        rt::rt().block_on(SSH_MGR.send_input(sid as u64, bytes))
+    });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshResize(
+    _: JNIEnv,
+    _: JClass,
+    sid: jlong,
+    cols: jint,
+    rows: jint,
+) -> jboolean {
+    let ok = guard(false, || {
+        rt::rt().block_on(SSH_MGR.resize(sid as u64, cols.max(20) as u32, rows.max(6) as u32))
+    });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshClose(
+    _: JNIEnv,
+    _: JClass,
+    sid: jlong,
+) {
+    guard((), || {
+        rt::rt().block_on(SSH_MGR.close(sid as u64));
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshSftp(
+    mut env: JNIEnv,
+    _: JClass,
+    sid: jlong,
+    req_json: JString,
+) -> jstring {
+    let raw = get_string(&mut env, &req_json).unwrap_or_default();
+    let resp = guard(
+        airhand_ssh::SftpResp::Err {
+            message: "sftp panic".into(),
+        },
+        || {
+            let req: airhand_ssh::SftpReq = match serde_json::from_str(&raw) {
+                Ok(r) => r,
+                Err(e) => {
+                    return airhand_ssh::SftpResp::Err {
+                        message: format!("bad sftp req: {e}"),
+                    };
+                }
+            };
+            rt::rt().block_on(SSH_MGR.sftp_call(sid as u64, req))
+        },
+    );
+    let json = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"kind":"err","message":"serialize"}"#.into());
+    new_string(&mut env, Some(json))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshExecQuick(
+    mut env: JNIEnv,
+    _: JClass,
+    sid: jlong,
+    cmd: JString,
+) -> jstring {
+    let cmd = get_string(&mut env, &cmd).unwrap_or_default();
+    let out = guard(String::new(), || {
+        rt::rt()
+            .block_on(SSH_MGR.exec_quick(sid as u64, &cmd))
+            .unwrap_or_default()
+    });
+    new_string(&mut env, Some(out))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshClassifyNetwork(
+    mut env: JNIEnv,
+    _: JClass,
+    host: JString,
+) -> jstring {
+    let host = get_string(&mut env, &host).unwrap_or_default();
+    new_string(&mut env, Some(airhand_ssh::classify_network(&host).to_string()))
+}

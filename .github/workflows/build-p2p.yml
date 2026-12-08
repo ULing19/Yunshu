@@ -298,12 +298,18 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **TUI Rendering, Dual Input, History/Clear, Admin Terminal & Background Suspend (`v0.8.20`)**:
-            - **Upgraded TUI Engine (`VtScreen`)**: Full ANSI background colors (`40-47`, `100-107`, `48;5;n`, `48;2;r;g;b`), true `SGR 7` reverse-video highlight for `codex`/`vim` selections, live block cursor indicator (`?25h`/`?25l`), and expanded 1200-line scrollback buffer.
-            - **Dual Terminal Input Modes**: Seamless 1-tap switching between **Direct Terminal Input (`直输`)** (auto-enabled in TUI with live IME/Chinese composition support, hardware keys, and ~95dp taller viewport) and **Command Bar (`命令栏`)** (with remote path & subcommand autocomplete).
-            - **Smooth Drag Scroll, Command History & Clear Screen**: Single-finger vertical drag scrolling across 1200 lines of output (on-demand `选字` toggle for text selection), browsable **Command History** sheet (tap to fill or 1-tap re-run), and 1-tap Clear Screen.
-            - **Administrator / Elevated Terminal**: New `elevated` protocol flag + Windows UAC `TokenLinkedToken` elevated user token (with `SYSTEM` fallback) and `管理` toggle pill on Android & Desktop.
-            - **Suspend & Instant Resume for Both Remote Desktop & Terminal**: Minimize either Remote Desktop or Remote Terminal to keep sessions/`codex` running in the background and restore instantaneously from the floating quick-resume dock!
+          - **Airhand v0.9.0 — LumeTerm-Style SSH Workbench, Mature Autocomplete & Multi-Session/Multi-Controller**:
+            - **Cross-Platform Pure-Rust SSH / SFTP / Live Probe Core (`airhand-ssh`, Android & Desktop)**:
+              - Compatible with **Tailscale** (`100.x.y.z`, `*.ts.net` MagicDNS, passwordless Tailscale SSH), **LAN**, and **Public Internet** (`IP/domain:port`) with automatic network badge detection and TCP/SSH keepalive.
+              - Supports Password, OpenSSH Private Key (Ed25519 / ECDSA / RSA / encrypted PEM & PPK + passphrase), Keyboard-Interactive (PAM), and **JumpHost (`ProxyJump`)** multi-hop tunneling.
+              - **LumeTerm-Style Multi-Tab Terminal Workspace**: Powered by `@xterm/xterm` (Fit + WebLinks + Search) on Desktop and upgraded 256/TrueColor `VtScreen` on Android, with **agentless real-time Linux System Probe** (CPU / RAM / Load / Disk / Uptime) and **built-in SFTP File Browser** over the same multiplexed SSH connection.
+            - **Mature Fish + Fig Autocomplete Engine**:
+              - Inline dimmed **Ghost Text** (`→` / `Tab` to accept), **Fig-style Flag (`-`/`--`) & Subcommand specs** (`git`, `docker`, `systemctl`, `journalctl`, `kubectl`, `tmux`, `tailscale`, `nginx`, `apt`, `tar`, `rsync`, `cargo`, `npm`, `codex`, `claude`), fuzzy subsequence matching (`dk ps` -> `docker ps -a`), pipe/chain (`|`, `&&`) awareness, and live SFTP/Airhand FS remote path completion.
+            - **Multi-Controller & Multi-Session Concurrency**:
+              - **Host Input Arbiter (`InputArbiter`)**: Fair soft input lease (1.2s idle / 4s drag protection) with automatic modifier release on handoff so multiple controllers can safely collaborate on one host without mouse fighting or stuck keys (server default max concurrent sessions raised to 8).
+              - **Multi-Session Android & Desktop**: Keep multiple remote desktops + multiple SSH & P2P terminals alive simultaneously, suspend any window to background, and switch/restore instantaneously via the floating quick-resume dock.
+            - **Terminal UX & Upstream Video Fixes**:
+              - Windows Administrator (Elevated) terminal via UAC `TokenLinkedToken`, dual input (`直输`/`命令栏`), 1200-line smooth drag scroll, command history sheet, clear screen, and upstream rate-control fixes (prevent white-screen bitrate collapse & speed up post-static scroll recovery).
 
           EOF
           cat >> notes.md <<EOF

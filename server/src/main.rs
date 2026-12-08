@@ -6,7 +6,7 @@
 //! * `AIRHAND_KEY`           私钥路径，默认 `data/key.pem`（同上）
 //! * `AIRHAND_DB`            SQLite 数据库（固定控制码的绑定表、作废了的控制码，见 [`codes`]），默认和证书放在同一个目录（默认 `data/airhand.db`）
 //! * `AIRHAND_CERT_NAMES`    自动生成证书时的 SAN，逗号分隔，默认 `airhand,localhost`
-//! * `AIRHAND_MAX_SESSIONS`  每台被控端最多同时被几个控制端连接，默认 4
+//! * `AIRHAND_MAX_SESSIONS`  每台被控端最多同时被几个控制端连接，默认 8
 //! * `AIRHAND_MAX_CONNS_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时有几条连接，默认 128
 //!   （网页控制台每个标签页一条；公司出口 IP 后面可能有很多台被控端）
 //! * `AIRHAND_NEW_CODES_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码，默认 30
@@ -271,9 +271,9 @@ async fn main() -> Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let max_sessions: usize = env_or("AIRHAND_MAX_SESSIONS", "4")
+    let max_sessions: usize = env_or("AIRHAND_MAX_SESSIONS", "8")
         .parse()
-        .unwrap_or(4)
+        .unwrap_or(8)
         .max(1);
     let number = |key: &str, default: usize| -> usize {
         env_or(key, &default.to_string())

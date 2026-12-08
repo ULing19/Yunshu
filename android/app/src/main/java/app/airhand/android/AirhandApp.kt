@@ -75,23 +75,42 @@ class AirhandApp : Application() {
     lateinit var terminal: app.airhand.android.ui.LiveTerminalManager
         private set
 
+    /** 全局多标签 SSH 终端管理器（支持 Tailscale / 局域网 / 公网 Linux 主机并发连接与后台保活） */
+    lateinit var ssh: app.airhand.android.ui.SshTerminalManager
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
     private val autoSyncInFlight = AtomicBoolean(false)
 
+    private val _sessions = MutableStateFlow<List<RemoteSession>>(emptyList())
+
+    /** 同时保持连接的全部远程桌面会话列表（支持单台手机同时连接多台电脑并随时切换/挂起） */
+    val sessions: StateFlow<List<RemoteSession>> = _sessions.asStateFlow()
+
     private val _session = MutableStateFlow<RemoteSession?>(null)
 
-    /** 当前的远程会话（同一时间只有一个） */
+    /** 当前聚焦的远程会话 */
     val session: StateFlow<RemoteSession?> = _session.asStateFlow()
 
     private val _sessionSuspended = MutableStateFlow(false)
 
-    /** 远控会话是否处于用户主动挂起到后台的状态（点击浮窗可瞬时恢复窗口） */
+    /** 当前远程会话是否处于挂起到后台的状态（点击浮窗可瞬时恢复或切换任意一台） */
     val sessionSuspended: StateFlow<Boolean> = _sessionSuspended.asStateFlow()
 
     fun setSessionSuspended(suspended: Boolean) {
         _sessionSuspended.value = suspended && _session.value != null
+    }
+
+    /** 切换前台聚焦的远程桌面会话（其余已连接会话自动保持后台低功耗保活） */
+    fun focusSession(target: RemoteSession) {
+        for (other in _sessions.value) {
+            if (other !== target) other.setBackground(true)
+        }
+        _session.value = target
+        _sessionSuspended.value = false
+        target.setBackground(false)
     }
 
     override fun onCreate() {
@@ -133,6 +152,7 @@ class AirhandApp : Application() {
         scandrop = app.airhand.android.core.ScanDropClient(this)
         backgroundTransfer = app.airhand.android.core.BackgroundTransferManager(this)
         terminal = app.airhand.android.ui.LiveTerminalManager(this)
+        ssh = app.airhand.android.ui.SshTerminalManager(this)
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
 
@@ -194,8 +214,9 @@ class AirhandApp : Application() {
     fun onAccountLoggedOut() {
         autoSyncJob?.cancel()
         periodicSyncJob?.cancel()
-        endSession()
+        endAllSessions()
         if (::terminal.isInitialized) terminal.close()
+        if (::ssh.isInitialized) ssh.closeAll()
         backgroundTransfer.disconnect()
         HostService.stop(this)
         scandrop.disconnect()
@@ -270,8 +291,18 @@ class AirhandApp : Application() {
             "connecting to $code${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
         )
         backgroundTransfer.onRemoteSessionStarted()
+        // 若已有指向同一台设备的活跃会话，直接切换焦点恢复而不重连；
+        // 若是另一台新设备，将当前活跃会话转入后台低功耗保活，支持同时控制多台电脑！
+        val existing = _sessions.value.firstOrNull {
+            it.directAddr == null && it.code == code && it.monitorMode == monitorMode &&
+                it.phase.value !is RemoteSession.Phase.Failed && it.phase.value !is RemoteSession.Phase.Closed
+        }
+        if (existing != null) {
+            focusSession(existing)
+            return existing
+        }
+        _session.value?.setBackground(true)
         _sessionSuspended.value = false
-        _session.value?.close()
         val saved = devices.get(code)
         val s = RemoteSession(
             this,
@@ -283,6 +314,7 @@ class AirhandApp : Application() {
             monitorMode = monitorMode,
             initialExtend = initialExtend,
         )
+        _sessions.value = (_sessions.value.filterNot { it.phase.value is RemoteSession.Phase.Closed } + s).takeLast(6)
         _session.value = s
         appScope.launch {
             s.phase.collect {
@@ -309,8 +341,16 @@ class AirhandApp : Application() {
             "direct connecting to $addr${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
         )
         backgroundTransfer.onRemoteSessionStarted()
+        val existing = _sessions.value.firstOrNull {
+            it.directAddr == addr && it.monitorMode == monitorMode &&
+                it.phase.value !is RemoteSession.Phase.Failed && it.phase.value !is RemoteSession.Phase.Closed
+        }
+        if (existing != null) {
+            focusSession(existing)
+            return existing
+        }
+        _session.value?.setBackground(true)
         _sessionSuspended.value = false
-        _session.value?.close()
         val s = RemoteSession(
             this,
             code = addr,
@@ -322,6 +362,7 @@ class AirhandApp : Application() {
             initialExtend = initialExtend,
             directAddr = addr,
         )
+        _sessions.value = (_sessions.value.filterNot { it.phase.value is RemoteSession.Phase.Closed } + s).takeLast(6)
         _session.value = s
         appScope.launch {
             s.phase.collect {
@@ -334,12 +375,27 @@ class AirhandApp : Application() {
 
     fun endSession(s: RemoteSession? = _session.value) {
         s?.close()
-        if (s != null && _session.value === s) {
-            _sessionSuspended.value = false
-            _session.value = null
+        if (s != null) {
+            val remaining = _sessions.value.filter { it !== s }
+            _sessions.value = remaining
+            if (_session.value === s) {
+                val next = remaining.lastOrNull()
+                _session.value = next
+                _sessionSuspended.value = next != null
+            }
             app.airhand.android.core.TransferNotification.refresh(this)
-            backgroundTransfer.refresh()
+            if (remaining.isEmpty()) backgroundTransfer.refresh()
         }
+    }
+
+    fun endAllSessions() {
+        val all = _sessions.value
+        _sessions.value = emptyList()
+        _session.value = null
+        _sessionSuspended.value = false
+        for (s in all) s.close()
+        app.airhand.android.core.TransferNotification.refresh(this)
+        backgroundTransfer.refresh()
     }
 
     /**
@@ -415,7 +471,7 @@ class AirhandApp : Application() {
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
-            endSession()
+            endAllSessions()
             backgroundTransfer.disconnect()
             controller.restart()
             HostService.restartIfRunning(this)

@@ -1,40 +1,27 @@
-//! 无像素回读「内容自适应码率（Content-Adaptive Bitrate）」控制器（阶段 3）。
+//! 编码内容感知与码率上限守护（ContentRate）。
 //!
-//! 完全基于编码器零成本输出的每帧字节数（`bytes`）和平均量化参数（`avg_qp`）运行：
-//! * 连续 3.5 秒处于低负载（`ema_load <= 0.22`）且画面清晰（`ema_qp < 36`）时，将活跃码率平滑下调至
-//!   `max(1.25 * ema_output_kbps, 0.45 * ceiling_kbps)`（最低不低于 4 Mbps），显著降低静态桌面下的队列占用与功耗；
-//! * 连续 2 帧高负载（`ema_load >= 0.50`）、`avg_qp >= 36`、或收到键鼠操作突发信号时，下一帧立即无条件满血恢复 `ceiling_kbps`，零模糊感。
+//! 严格区分「信源熵（Source Entropy）」与「信道容量（Channel Capacity）」：
+//! * 在静止或大面积纯白/纯色桌面下，硬件编码器与增量采集自然只输出极小的 Skip 帧或 0 帧，
+//!   本身几乎不占用链路带宽；
+//! * 若因此人为压低编码器 `target_kbps`，既省不了额外流量，反而会缩水 VBV 码流突发池并触发
+//!   硬件编码器运行时 `reconfigure`，导致偶尔滚屏/切屏时首几帧骤糊或掉帧；
+//! * 因此 `ContentRate` 仅记录编码负荷与 QP 遥测，并始终将 `target_kbps` 保持为可用网络上限 `ceiling_kbps`，
+//!   让静态后的首次滚动无需等待降升恢复即可满清直出。
 
-use std::time::{Duration, Instant};
-
-/// 静态桌面持续低负载这么久后开始平滑降流
-const STATIC_HOLD: Duration = Duration::from_millis(3500);
-/// 收到键鼠操作后保持满码率这么久（防止刚开始滚动/打字/拖窗时偏糊）
-const INPUT_BURST_HOLD: Duration = Duration::from_millis(1500);
-/// 静态降流最低兜底码率（kbps）
-const FLOOR_KBPS: u32 = 4_000;
-/// 静态降流相对上限的最低比例
-const MIN_CEILING_RATIO: f64 = 0.45;
-/// 静态输出码率的安全余量倍数
-const OUTPUT_HEADROOM: f64 = 1.25;
-/// 进入低负载状态的 EMA 负载阈值
-const LOW_LOAD_THRESH: f64 = 0.22;
-/// 立即满血恢复的 EMA 负载阈值
-const HIGH_LOAD_THRESH: f64 = 0.50;
-/// 量化参数告警阈值（超过说明当前码率偏紧，立即恢复满血）
-const HIGH_QP_THRESH: f64 = 36.0;
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct ContentRate {
     ceiling_kbps: u32,
     target_kbps: u32,
+    #[allow(dead_code)]
     ema_load: f64,
+    #[allow(dead_code)]
     ema_output_kbps: f64,
+    #[allow(dead_code)]
     ema_qp: f64,
+    #[allow(dead_code)]
     has_qp: bool,
-    low_since: Option<Instant>,
-    high_streak: u32,
-    input_burst_until: Option<Instant>,
 }
 
 impl ContentRate {
@@ -46,30 +33,23 @@ impl ContentRate {
             ema_output_kbps: ceiling_kbps as f64,
             ema_qp: 24.0,
             has_qp: false,
-            low_since: None,
-            high_streak: 0,
-            input_burst_until: None,
         }
     }
 
-    /// 画质设置的码率上限变化时更新（重新满血）
+    /// 画质设置或网络拥塞控制给出的码率上限变化时立即同步
     pub fn set_ceiling(&mut self, ceiling_kbps: u32) {
         if self.ceiling_kbps != ceiling_kbps {
             self.ceiling_kbps = ceiling_kbps;
             self.target_kbps = ceiling_kbps;
-            self.low_since = None;
-            self.high_streak = 0;
         }
     }
 
-    /// 收到键鼠突发操作（点击/滚轮/按键）：立刻恢复满码率并在 `INPUT_BURST_HOLD` 内保持满血
-    pub fn on_input_activity(&mut self, now: Instant) {
-        self.input_burst_until = Some(now + INPUT_BURST_HOLD);
-        self.low_since = None;
+    /// 收到键鼠突发操作（点击/滚轮/按键）：确保立即处于当前上限
+    pub fn on_input_activity(&mut self, _now: Instant) {
         self.target_kbps = self.ceiling_kbps;
     }
 
-    /// 编码出一帧后更新状态，返回建议活跃码率（kbps）
+    /// 编码出一帧后更新内部遥测状态，并始终返回当前可用网络上限 `ceiling_kbps`
     pub fn on_frame(
         &mut self,
         bytes: usize,
@@ -77,72 +57,29 @@ impl ContentRate {
         key: bool,
         ceiling_kbps: u32,
         fps: u8,
-        now: Instant,
+        _now: Instant,
     ) -> u32 {
         self.set_ceiling(ceiling_kbps);
         let fps = fps.max(1) as f64;
-        let expected_bytes = (ceiling_kbps as f64 * 125.0 / fps).max(1.0);
-        let instant_load = (bytes as f64 / expected_bytes).clamp(0.0, 2.0);
+        let ceiling_expected_bytes = (ceiling_kbps as f64 * 125.0 / fps).max(1.0);
+        let ceiling_load = (bytes as f64 / ceiling_expected_bytes).clamp(0.0, 2.0);
         let instant_kbps = bytes as f64 * 8.0 * fps / 1000.0;
 
-        // 关键帧瞬时字节很大，不把关键帧当成普通运动污染稳态均值，但直接唤醒满血
-        if key {
-            self.low_since = None;
-            self.target_kbps = self.ceiling_kbps;
-            return self.target_kbps;
-        }
-
-        self.ema_load = self.ema_load * 0.80 + instant_load * 0.20;
-        self.ema_output_kbps = self.ema_output_kbps * 0.85 + instant_kbps * 0.15;
-        if let Some(qp) = avg_qp {
-            let qp = qp as f64;
-            if self.has_qp {
-                self.ema_qp = self.ema_qp * 0.75 + qp * 0.25;
-            } else {
-                self.ema_qp = qp;
-                self.has_qp = true;
-            }
-        }
-
-        let in_burst = self.input_burst_until.is_some_and(|until| now < until);
-        let qp_high = avg_qp.is_some_and(|q| q as f64 >= HIGH_QP_THRESH)
-            || (self.has_qp && self.ema_qp >= HIGH_QP_THRESH);
-
-        if instant_load >= HIGH_LOAD_THRESH || self.ema_load >= HIGH_LOAD_THRESH {
-            self.high_streak = self.high_streak.saturating_add(1);
-        } else {
-            self.high_streak = 0;
-        }
-
-        // 满血瞬间恢复条件：2 帧高负载、QP 偏高、或键鼠交互窗口内
-        if in_burst || qp_high || self.high_streak >= 2 {
-            self.low_since = None;
-            self.target_kbps = self.ceiling_kbps;
-            return self.target_kbps;
-        }
-
-        // 静态桌面平滑降流条件：低负载 + 清晰画质持续 3.5 秒以上
-        let qp_clean = !self.has_qp || self.ema_qp < HIGH_QP_THRESH;
-        if self.ema_load <= LOW_LOAD_THRESH && qp_clean && self.ceiling_kbps > FLOOR_KBPS {
-            let since = *self.low_since.get_or_insert(now);
-            if now.saturating_duration_since(since) >= STATIC_HOLD {
-                let desired = (self.ema_output_kbps * OUTPUT_HEADROOM)
-                    .max(self.ceiling_kbps as f64 * MIN_CEILING_RATIO)
-                    .max(FLOOR_KBPS as f64)
-                    .min(self.ceiling_kbps as f64)
-                    .round() as u32;
-                // 每次平滑向目标靠拢，避免单帧剧烈跳变
-                if desired < self.target_kbps {
-                    let step = ((self.target_kbps - desired) / 4).max(200);
-                    self.target_kbps = self.target_kbps.saturating_sub(step).max(desired);
+        if !key {
+            self.ema_load = self.ema_load * 0.80 + ceiling_load * 0.20;
+            self.ema_output_kbps = self.ema_output_kbps * 0.85 + instant_kbps * 0.15;
+            if let Some(qp) = avg_qp {
+                let qp = qp as f64;
+                if self.has_qp {
+                    self.ema_qp = self.ema_qp * 0.75 + qp * 0.25;
                 } else {
-                    self.target_kbps = desired;
+                    self.ema_qp = qp;
+                    self.has_qp = true;
                 }
             }
-        } else if self.ema_load > LOW_LOAD_THRESH * 1.35 {
-            self.low_since = None;
         }
 
+        self.target_kbps = self.ceiling_kbps;
         self.target_kbps
     }
 
@@ -159,52 +96,35 @@ impl ContentRate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
-    fn static_scene_lowers_bitrate_and_motion_restores_instantly() {
+    fn static_white_screen_preserves_full_ceiling_and_vbv_headroom() {
         let ceiling = 30_000u32;
         let fps = 60u8;
         let mut cr = ContentRate::new(ceiling);
         let t0 = Instant::now();
-        // Expected bytes per frame at 30 Mbps / 60 fps = 62,500 B.
-        // Static desktop emits ~3,000 B per frame (load ~0.048) with low QP = 20.
-        for i in 0..300 {
-            let t = t0 + Duration::from_millis(i * 20); // 6 seconds total
-            cr.on_frame(3_000, Some(20), false, ceiling, fps, t);
+        // 大面积静止纯白桌面：编码器每帧仅输出 ~1.5-3 KB（远低于 30 Mbps 均值）
+        for i in 0..600 {
+            let t = t0 + Duration::from_millis(i * 20); // 12 seconds total
+            cr.on_frame(1_800, Some(18), false, ceiling, fps, t);
         }
-        // Should drop toward 45% of 30,000 = 13,500 kbps
-        assert!(
-            cr.target_kbps() <= 15_000 && cr.target_kbps() >= 13_500,
-            "got {}",
-            cr.target_kbps()
-        );
-
-        // Sudden motion (2 high-load frames): restores immediately to full ceiling!
-        let t_move = t0 + Duration::from_secs(7);
-        cr.on_frame(45_000, Some(24), false, ceiling, fps, t_move);
-        cr.on_frame(45_000, Some(24), false, ceiling, fps, t_move + Duration::from_millis(16));
+        // 绝不因画面静态/低熵主动下调编码器码率上限，保留完整 VBV 池应对随时到来的滚屏
         assert_eq!(cr.target_kbps(), ceiling);
+        assert_eq!(cr.effective_kbps(ceiling), ceiling);
     }
 
     #[test]
-    fn high_qp_or_input_burst_restores_full_ceiling_immediately() {
-        let ceiling = 20_000u32;
-        let mut cr = ContentRate::new(ceiling);
+    fn network_ceiling_changes_propagate_immediately() {
+        let mut cr = ContentRate::new(30_000);
         let t0 = Instant::now();
-        for i in 0..300 {
-            cr.on_frame(1_500, Some(18), false, ceiling, 60, t0 + Duration::from_millis(i * 20));
-        }
-        assert!(cr.target_kbps() < ceiling);
-        // High QP restores in 1 frame
-        cr.on_frame(2_000, Some(38), false, ceiling, 60, t0 + Duration::from_secs(7));
-        assert_eq!(cr.target_kbps(), ceiling);
+        cr.on_frame(2_000, Some(18), false, 8_000, 60, t0);
+        assert_eq!(cr.target_kbps(), 8_000);
+        assert_eq!(cr.effective_kbps(8_000), 8_000);
 
-        // Drop again, then input burst restores immediately
-        for i in 0..300 {
-            cr.on_frame(1_500, Some(18), false, ceiling, 60, t0 + Duration::from_secs(8) + Duration::from_millis(i * 20));
-        }
-        assert!(cr.target_kbps() < ceiling);
-        cr.on_input_activity(t0 + Duration::from_secs(15));
-        assert_eq!(cr.target_kbps(), ceiling);
+        cr.set_ceiling(25_000);
+        assert_eq!(cr.target_kbps(), 25_000);
+        cr.on_input_activity(t0 + Duration::from_secs(1));
+        assert_eq!(cr.target_kbps(), 25_000);
     }
 }

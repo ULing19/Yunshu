@@ -409,7 +409,7 @@ impl Desktop {
         presence: ending::Slot,
         nic: Option<String>,
     ) -> Self {
-        let injector = InjectorThread::new();
+        let injector = InjectorThread::for_session(session_id);
         #[cfg(windows)]
         let click_rx = injector.click_receiver();
         Self {

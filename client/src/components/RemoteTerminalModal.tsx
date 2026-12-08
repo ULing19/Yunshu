@@ -5,6 +5,7 @@ import { useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
 import { b64ToBytes, bytesToB64, RemoteToolLink, type RemoteTarget } from "../lib/remoteTools";
 import {
+  computeInlineGhost,
   computeTerminalSuggestions,
   extractRemotePathQuery,
   predictCwdAfterCommand,
@@ -212,6 +213,7 @@ export function RemoteTerminalModal({
     () => computeTerminalSuggestions(cmdInput, isWin, history, pathQuery, remoteEntries, 10),
     [cmdInput, isWin, history, pathQuery, remoteEntries],
   );
+  const inlineGhost = useMemo(() => computeInlineGhost(cmdInput, suggestions), [cmdInput, suggestions]);
 
   useEffect(() => {
     setActiveSuggestIdx(0);
@@ -720,9 +722,11 @@ export function RemoteTerminalModal({
                     ? { label: "FILE", bg: "#164e63", fg: "#67e8f9" }
                     : s.kind === "history"
                       ? { label: "HIST", bg: "#451a03", fg: "#fcd34d" }
-                      : s.kind === "subcmd"
-                        ? { label: "SUB", bg: "#3b0764", fg: "#d8b4fe" }
-                        : { label: "CMD", bg: "#1f2937", fg: "#9ca3af" };
+                      : s.kind === "flag"
+                        ? { label: "FLAG", bg: "#064e3b", fg: "#6ee7b7" }
+                        : s.kind === "subcmd"
+                          ? { label: "SUB", bg: "#3b0764", fg: "#d8b4fe" }
+                          : { label: "CMD", bg: "#1f2937", fg: "#9ca3af" };
               const active = idx === activeSuggestIdx && cmdInput.trim().length > 0;
               return (
                 <button
@@ -786,28 +790,58 @@ export function RemoteTerminalModal({
           <span className="mono" style={{ color: "#60a5fa", fontWeight: 700, fontSize: 12.5 }}>
             {isWin && shellPref === "powershell" ? "PS>" : "$"}
           </span>
-          <input
-            ref={inputRef}
-            value={cmdInput}
-            onChange={(e) => {
-              setCmdInput(e.target.value);
-              setHistoryIdx(-1);
-            }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={t("terminal.inputPlaceholder")}
-            className="mono"
-            style={{
-              flex: 1,
-              height: 36,
-              background: "#0d1117",
-              color: "#f9fafb",
-              border: "1px solid #30363d",
-              borderRadius: 8,
-              padding: "0 11px",
-              fontSize: 13,
-              outline: "none",
-            }}
-          />
+          <div style={{ position: "relative", flex: 1, height: 36 }}>
+            {inlineGhost && (
+              <div
+                className="mono"
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  padding: "0 11px",
+                  fontSize: 13,
+                  pointerEvents: "none",
+                  whiteSpace: "pre",
+                  overflow: "hidden",
+                }}
+              >
+                <span style={{ visibility: "hidden" }}>{cmdInput}</span>
+                <span style={{ color: "#6e7681" }}>{inlineGhost}</span>
+              </div>
+            )}
+            <input
+              ref={inputRef}
+              value={cmdInput}
+              onChange={(e) => {
+                setCmdInput(e.target.value);
+                setHistoryIdx(-1);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" && inputRef.current?.selectionStart === cmdInput.length && inlineGhost) {
+                  e.preventDefault();
+                  setCmdInput(cmdInput + inlineGhost);
+                  return;
+                }
+                handleInputKeyDown(e);
+              }}
+              placeholder={t("terminal.inputPlaceholder")}
+              className="mono"
+              style={{
+                position: "relative",
+                width: "100%",
+                height: "100%",
+                background: "rgba(13,17,23,0.72)",
+                color: "#f9fafb",
+                border: "1px solid #30363d",
+                borderRadius: 8,
+                padding: "0 11px",
+                fontSize: 13,
+                outline: "none",
+              }}
+            />
+          </div>
           <button
             type="button"
             className="btn btn-sm"

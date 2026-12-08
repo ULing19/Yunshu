@@ -147,6 +147,7 @@ import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.LocalAirhandDark
+import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -339,7 +340,7 @@ fun ConnectTab(
         if (cur != null && cur.directAddr == null && cur.code == parsed && cur.monitorMode == monitorMode && cur.viewOnly == effViewOnly && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) {
             if (app.sessionSuspended.value) {
                 app.setSessionSuspended(false)
-                ctx.startActivity(Intent(ctx, app.airhand.android.ui.session.SessionActivity::class.java))
+                ctx.startActivity(Intent(ctx, SessionActivity::class.java))
             }
             return
         }
@@ -365,7 +366,7 @@ fun ConnectTab(
         if (cur != null && cur.directAddr == trimmed && cur.monitorMode == monitorMode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) {
             if (app.sessionSuspended.value) {
                 app.setSessionSuspended(false)
-                ctx.startActivity(Intent(ctx, app.airhand.android.ui.session.SessionActivity::class.java))
+                ctx.startActivity(Intent(ctx, SessionActivity::class.java))
             }
             return
         }
@@ -470,6 +471,27 @@ fun ConnectTab(
                                 Icon(Icons.Outlined.ContentPaste, null, Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(stringResource(R.string.connect_paste))
+                            }
+                        }
+                        Surface(
+                            onClick = { app.ssh.openWorkspace() },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Outlined.Terminal, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Text(
+                                    if (app.ssh.tabs.isNotEmpty()) "SSH(${app.ssh.tabs.size})" else "SSH",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                         if (busyCode == null && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
