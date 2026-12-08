@@ -445,7 +445,7 @@ fun ConnectTab(
             val k = OsKind.of(d.hostOs)
             when (osFilter) {
                 "win" -> k == OsKind.WINDOWS
-                "mac" -> k == OsKind.MACOS
+                "mac" -> k == OsKind.MAC
                 "linux" -> k == OsKind.LINUX
                 "mobile" -> k == OsKind.ANDROID || k == OsKind.IOS
                 else -> true
@@ -453,7 +453,7 @@ fun ConnectTab(
         }
     }
     val winCount = remember(devices) { devices.count { OsKind.of(it.hostOs) == OsKind.WINDOWS } }
-    val macCount = remember(devices) { devices.count { OsKind.of(it.hostOs) == OsKind.MACOS } }
+    val macCount = remember(devices) { devices.count { OsKind.of(it.hostOs) == OsKind.MAC } }
     val linuxCount = devices.count { OsKind.of(it.hostOs) == OsKind.LINUX } + app.ssh.hosts.size
     val mobileCount = remember(devices) {
         devices.count { OsKind.of(it.hostOs).let { k -> k == OsKind.ANDROID || k == OsKind.IOS } }
