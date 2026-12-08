@@ -392,7 +392,7 @@ export type FsResp =
   | { kind: "err"; message: string };
 
 export type TermCtrl =
-  | { op: "open"; termId: number; cols: number; rows: number; cwd?: string | null; shell?: string | null }
+  | { op: "open"; termId: number; cols: number; rows: number; cwd?: string | null; shell?: string | null; elevated?: boolean }
   | { op: "input"; termId: number; data: string }
   | { op: "resize"; termId: number; cols: number; rows: number }
   | { op: "close"; termId: number };

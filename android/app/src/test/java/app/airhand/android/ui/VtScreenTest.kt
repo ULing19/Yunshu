@@ -54,4 +54,24 @@ class VtScreenTest {
         val part2 = dec.decode(bytes.copyOfRange(4, bytes.size))
         assertEquals("─你好─", part1 + part2)
     }
+
+    @Test
+    fun rendersBackgroundColorsInverseHighlightAndLiveCursor() {
+        val vt = VtScreen(cols = 40, rows = 6)
+        vt.feed("\u001B[42mBG\u001B[0m \u001B[7mSEL\u001B[27m ")
+        val withoutCursor = vt.renderAnnotated(showCursor = false)
+        assertEquals("BG SEL", withoutCursor.text)
+        assertTrue(withoutCursor.spanStyles.any { it.item.background == androidx.compose.ui.graphics.Color(0xFF4ADE80) })
+
+        // 开启实时光标指示后，末尾光标格以蓝色背景块显示
+        val withCursor = vt.renderAnnotated(showCursor = true)
+        assertEquals("BG SEL  ", withCursor.text)
+        assertTrue(withCursor.spanStyles.any { it.item.background == androidx.compose.ui.graphics.Color(0xFF60A5FA) })
+
+        // 应用隐藏光标 (?25l) 后不渲染伪光标
+        vt.feed("\u001B[?25l")
+        assertFalse(vt.cursorVisible)
+        val hiddenCursor = vt.renderAnnotated(showCursor = true)
+        assertEquals("BG SEL", hiddenCursor.text)
+    }
 }

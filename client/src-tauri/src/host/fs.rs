@@ -80,6 +80,49 @@ impl ActiveUserLaunchContext {
     pub fn env_ptr(&self) -> *const std::ffi::c_void {
         self.env_utf16.as_ptr() as *const std::ffi::c_void
     }
+
+    /// 尝试查询当前活跃登录用户关联的 UAC 管理员提权令牌（`TokenLinkedToken`），
+    /// 并复制为主令牌供 `CreateProcessAsUserW` 以「真实用户 + 管理员权限」启动终端；
+    /// 调用方负责在不需要时 `CloseHandle`。
+    pub fn duplicate_elevated_token(&self) -> Option<windows::Win32::Foundation::HANDLE> {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TOKEN_ALL_ACCESS,
+            TOKEN_LINKED_TOKEN, TokenLinkedToken, TokenPrimary,
+        };
+        unsafe {
+            let mut linked = TOKEN_LINKED_TOKEN::default();
+            let mut ret_len = 0u32;
+            let ok = GetTokenInformation(
+                self.token,
+                TokenLinkedToken,
+                Some(&mut linked as *mut _ as *mut c_void),
+                std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32,
+                &mut ret_len,
+            )
+            .is_ok();
+            if !ok || linked.LinkedToken.is_invalid() || linked.LinkedToken.0.is_null() {
+                return None;
+            }
+            let mut primary = HANDLE::default();
+            let dup = DuplicateTokenEx(
+                linked.LinkedToken,
+                TOKEN_ALL_ACCESS,
+                None,
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut primary,
+            )
+            .is_ok();
+            let _ = CloseHandle(linked.LinkedToken);
+            if dup && !primary.is_invalid() && !primary.0.is_null() {
+                Some(primary)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 #[cfg(windows)]

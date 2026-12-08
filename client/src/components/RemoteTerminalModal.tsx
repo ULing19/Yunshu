@@ -26,6 +26,11 @@ export function RemoteTerminalModal({
   const t = useT();
   const isWin = /win/i.test(target.os || "");
   const [shellPref, setShellPref] = useState<string>(isWin ? "powershell" : "");
+  const [elevated, setElevated] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [hasUnread, setHasUnread] = useState(false);
+  const [screenFocused, setScreenFocused] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [shellLabel, setShellLabel] = useState("");
   const [cwdLabel, setCwdLabel] = useState(initialCwd ?? "");
   const [status, setStatus] = useState<"connecting" | "open" | "exited" | "error">("connecting");
@@ -43,6 +48,8 @@ export function RemoteTerminalModal({
 
   const linkRef = useRef<RemoteToolLink | null>(null);
   const termIdRef = useRef(1);
+  const minimizedRef = useRef(false);
+  minimizedRef.current = minimized;
   const screenRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const dirCacheRef = useRef<Map<string, RemoteDirEntry[]>>(new Map());
@@ -78,6 +85,7 @@ export function RemoteTerminalModal({
         const raw = decoderRef.current.decode(b64ToBytes(ev.data), { stream: true });
         vtRef.current.feed(raw);
         setVtRev((v) => v + 1);
+        if (minimizedRef.current) setHasUnread(true);
       } else if (ev.kind === "exited") {
         setStatus("exited");
         vtRef.current.feed(`\r\n\x1b[90m[process exited${ev.code != null ? ` (code ${ev.code})` : ""}]\x1b[0m\r\n`);
@@ -135,6 +143,7 @@ export function RemoteTerminalModal({
           rows: 32,
           cwd: targetCwd,
           shell: shellPref || null,
+          elevated: elevated || undefined,
         });
       } catch (e) {
         if (!alive) return;
@@ -151,7 +160,7 @@ export function RemoteTerminalModal({
       link.dispose();
       linkRef.current = null;
     };
-  }, [target, initialCwd, shellPref, restartTick]);
+  }, [target, initialCwd, shellPref, elevated, restartTick]);
 
   useEffect(() => {
     const el = screenRef.current;
@@ -220,7 +229,7 @@ export function RemoteTerminalModal({
     });
   }, []);
 
-  const spans = useMemo(() => vtRef.current.renderSpans(), [vtRev]);
+  const spans = useMemo(() => vtRef.current.renderSpans(screenFocused || vtRef.current.inAltScreen), [vtRev, screenFocused]);
   const inAltScreen = vtRef.current.inAltScreen;
 
   const handleScreenKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -334,11 +343,73 @@ export function RemoteTerminalModal({
 
   const statusColor = status === "open" ? "#22c55e" : status === "connecting" ? "#f59e0b" : "#ef4444";
 
+  if (minimized) {
+    return (
+      <div
+        data-tauri-drag-region="false"
+        style={{
+          position: "fixed",
+          right: 20,
+          bottom: 20,
+          zIndex: 1210,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "8px 10px 8px 12px",
+          borderRadius: 999,
+          background: "rgba(13, 17, 23, 0.95)",
+          color: "#e6edf3",
+          border: `1px solid ${hasUnread ? "rgba(34,197,94,0.8)" : "#30363d"}`,
+          boxShadow: "0 10px 30px rgba(0,0,0,0.45)",
+          cursor: "pointer",
+        }}
+        onClick={() => {
+          setMinimized(false);
+          setHasUnread(false);
+        }}
+      >
+        <span style={{ width: 8, height: 8, borderRadius: "50%", background: statusColor, flexShrink: 0 }} />
+        <IconTerminal size={15} />
+        <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+          {t("terminal.title")} · {target.name}
+        </span>
+        {elevated && (
+          <span
+            style={{
+              fontSize: 10,
+              padding: "1px 6px",
+              borderRadius: 999,
+              background: "#451a03",
+              color: "#fcd34d",
+            }}
+          >
+            管理
+          </span>
+        )}
+        {hasUnread && (
+          <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#38bdf8", flexShrink: 0 }} />
+        )}
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ color: "#9ca3af", width: 24, height: 24 }}
+          title={t("window.close")}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+        >
+          <IconClose size={14} />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       className="modal-backdrop"
       data-tauri-drag-region="false"
-      onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+      onPointerDown={(e) => e.target === e.currentTarget && setMinimized(true)}
       style={{ zIndex: 1210 }}
     >
       <div
@@ -407,26 +478,65 @@ export function RemoteTerminalModal({
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {isWin && (
-              <select
-                value={shellPref}
-                onChange={(e) => {
-                  termIdRef.current += 1;
-                  setShellPref(e.target.value);
-                }}
-                style={{
-                  height: 28,
-                  borderRadius: 6,
-                  background: "#21262d",
-                  color: "#e6edf3",
-                  border: "1px solid #30363d",
-                  fontSize: 12,
-                  padding: "0 8px",
-                }}
-              >
-                <option value="powershell">PowerShell</option>
-                <option value="cmd">CMD</option>
-              </select>
+              <>
+                <select
+                  value={shellPref}
+                  onChange={(e) => {
+                    termIdRef.current += 1;
+                    setShellPref(e.target.value);
+                  }}
+                  style={{
+                    height: 28,
+                    borderRadius: 6,
+                    background: "#21262d",
+                    color: "#e6edf3",
+                    border: "1px solid #30363d",
+                    fontSize: 12,
+                    padding: "0 8px",
+                  }}
+                >
+                  <option value="powershell">PowerShell</option>
+                  <option value="cmd">CMD</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{
+                    background: elevated ? "#451a03" : "#21262d",
+                    color: elevated ? "#fcd34d" : "#8b949e",
+                    borderColor: elevated ? "#f59e0b" : "#30363d",
+                    fontSize: 11.5,
+                  }}
+                  onClick={() => {
+                    termIdRef.current += 1;
+                    setElevated((v) => !v);
+                  }}
+                >
+                  {elevated ? "管理员 ✓" : "管理员"}
+                </button>
+              </>
             )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{
+                background: historyOpen ? "#1e3a5f" : "#21262d",
+                color: historyOpen ? "#93c5fd" : "#e6edf3",
+                borderColor: historyOpen ? "#3b82f6" : "#30363d",
+                fontSize: 11.5,
+              }}
+              onClick={() => setHistoryOpen((v) => !v)}
+            >
+              历史{history.length > 0 ? `(${history.length})` : ""}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ background: "#21262d", color: "#93c5fd", borderColor: "#30363d", fontSize: 11.5 }}
+              onClick={() => setMinimized(true)}
+            >
+              挂起
+            </button>
             <button
               type="button"
               className="btn btn-sm"
@@ -489,10 +599,71 @@ export function RemoteTerminalModal({
           </div>
         </div>
 
+        {/* 历史命令快捷面板 */}
+        {historyOpen && (
+          <div
+            style={{
+              maxHeight: 160,
+              overflowY: "auto",
+              padding: "8px 14px",
+              borderBottom: "1px solid #30363d",
+              background: "#11161d",
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+            }}
+          >
+            {history.length === 0 ? (
+              <span style={{ color: "#8b949e", fontSize: 12 }}>暂无命令历史</span>
+            ) : (
+              history.map((cmd) => (
+                <div
+                  key={cmd}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "4px 8px",
+                    borderRadius: 6,
+                    background: "#161b22",
+                    border: "1px solid #30363d",
+                  }}
+                >
+                  <span
+                    className="mono ellipsis"
+                    style={{ fontSize: 12, flex: 1, cursor: "pointer" }}
+                    onClick={() => {
+                      setCmdInput(cmd);
+                      setHistoryOpen(false);
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    {cmd}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ height: 24, padding: "0 8px", fontSize: 11, background: "#1e3a5f", color: "#93c5fd", borderColor: "#3b82f6" }}
+                    onClick={() => {
+                      setHistoryOpen(false);
+                      if (status === "open") sendRaw(`${cmd}\r`);
+                    }}
+                  >
+                    运行
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
         {/* 终端输出屏（点击聚焦可直接键盘交互） */}
         <div
           ref={screenRef}
           tabIndex={0}
+          onFocus={() => setScreenFocused(true)}
+          onBlur={() => setScreenFocused(false)}
           onKeyDown={handleScreenKeyDown}
           style={{
             flex: 1,
@@ -518,6 +689,7 @@ export function RemoteTerminalModal({
               key={i}
               style={{
                 color: sp.color,
+                backgroundColor: sp.bg,
                 fontWeight: sp.bold ? 600 : undefined,
                 opacity: sp.dim ? 0.65 : undefined,
               }}

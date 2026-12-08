@@ -40,8 +40,17 @@ impl TermManager {
                 rows,
                 cwd,
                 shell,
+                elevated,
             } => {
-                self.open(term_id, cols, rows, cwd, shell, out.clone());
+                self.open(
+                    term_id,
+                    cols,
+                    rows,
+                    cwd,
+                    shell,
+                    elevated.unwrap_or(false),
+                    out.clone(),
+                );
             }
             TermCtrl::Input { term_id, data } => {
                 let mut map = self.terms.lock().unwrap();
@@ -79,6 +88,7 @@ impl TermManager {
         rows: u16,
         cwd: Option<String>,
         shell: Option<String>,
+        elevated: bool,
         out: Outbox,
     ) {
         let open_gen = self
@@ -129,6 +139,7 @@ impl TermManager {
                     rows,
                     &work_dir,
                     shell.as_deref(),
+                    elevated,
                     out_bg.clone(),
                     terms.clone(),
                 ) {
@@ -203,10 +214,20 @@ fn spawn_terminal(
     rows: u16,
     cwd: &PathBuf,
     shell: Option<&str>,
+    elevated: bool,
     out: Outbox,
     registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
 ) -> Result<(Box<dyn TermInstance>, String), String> {
-    match win_conpty::spawn_conpty(term_id, cols, rows, cwd, shell, out.clone(), registry.clone()) {
+    match win_conpty::spawn_conpty(
+        term_id,
+        cols,
+        rows,
+        cwd,
+        shell,
+        elevated,
+        out.clone(),
+        registry.clone(),
+    ) {
         Ok(res) => Ok(res),
         Err(err) => {
             warn!(term_id, %err, "ConPTY unavailable, falling back to piped shell");
@@ -222,6 +243,7 @@ fn spawn_terminal(
     _rows: u16,
     cwd: &PathBuf,
     shell: Option<&str>,
+    _elevated: bool,
     out: Outbox,
     registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
 ) -> Result<(Box<dyn TermInstance>, String), String> {
@@ -1346,7 +1368,8 @@ mod win_conpty {
         shell: Option<&str>,
         out: Outbox,
         registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
-        user_ctx: &crate::host::fs::ActiveUserLaunchContext,
+        token: HANDLE,
+        env_ptr: *const c_void,
     ) -> Result<(Box<dyn TermInstance>, String), String> {
         enable_process_privilege("SeAssignPrimaryTokenPrivilege");
         enable_process_privilege("SeIncreaseQuotaPrivilege");
@@ -1381,14 +1404,14 @@ mod win_conpty {
 
         let created = unsafe {
             CreateProcessAsUserW(
-                Some(user_ctx.token),
+                Some(token),
                 &HSTRING::from(exe.as_os_str()),
                 Some(PWSTR(cmd_w.as_mut_ptr())),
                 None,
                 None,
                 false,
                 CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                Some(user_ctx.env_ptr()),
+                Some(env_ptr),
                 PCWSTR(cwd_w.as_ptr()),
                 &si,
                 &mut pi,
@@ -1535,10 +1558,57 @@ mod win_conpty {
         rows: u16,
         cwd: &PathBuf,
         shell: Option<&str>,
+        elevated: bool,
         out: Outbox,
         registry: Arc<Mutex<HashMap<u32, Box<dyn TermInstance>>>>,
     ) -> Result<(Box<dyn TermInstance>, String), String> {
+        let tag_label = |(inst, label): (Box<dyn TermInstance>, String)| {
+            let final_label = if elevated {
+                format!("{label} (管理员)")
+            } else {
+                label
+            };
+            (inst, final_label)
+        };
         if let Some(user_ctx) = crate::host::fs::active_user_launch_context() {
+            if elevated {
+                // 管理员终端：优先使用当前登录用户关联的 UAC 提权管理员令牌（TokenLinkedToken），
+                // 若账户未启用拆分令牌或提权启动失败，则回退到服务自身的高权限 SYSTEM 令牌 + 用户环境块
+                if let Some(elev_token) = user_ctx.duplicate_elevated_token() {
+                    let res = spawn_via_user_helper(
+                        term_id,
+                        cols,
+                        rows,
+                        cwd,
+                        shell,
+                        out.clone(),
+                        registry.clone(),
+                        elev_token,
+                        user_ctx.env_ptr(),
+                    );
+                    unsafe {
+                        let _ = CloseHandle(elev_token);
+                    }
+                    match res {
+                        Ok(pair) => return Ok(tag_label(pair)),
+                        Err(err) => {
+                            warn!(term_id, %err, "elevated user-token pty-helper failed, falling back to SYSTEM ConPTY");
+                        }
+                    }
+                }
+                return spawn_conpty_current_token(
+                    term_id,
+                    cols,
+                    rows,
+                    cwd,
+                    shell,
+                    out,
+                    registry,
+                    Some(user_ctx.env_ptr()),
+                )
+                .map(tag_label);
+            }
+
             match spawn_via_user_helper(
                 term_id,
                 cols,
@@ -1547,7 +1617,8 @@ mod win_conpty {
                 shell,
                 out.clone(),
                 registry.clone(),
-                &user_ctx,
+                user_ctx.token,
+                user_ctx.env_ptr(),
             ) {
                 Ok(res) => return Ok(res),
                 Err(err) => {
@@ -1566,6 +1637,7 @@ mod win_conpty {
             }
         }
         spawn_conpty_current_token(term_id, cols, rows, cwd, shell, out, registry, None)
+            .map(tag_label)
     }
 }
 

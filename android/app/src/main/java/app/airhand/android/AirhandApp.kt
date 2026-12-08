@@ -71,6 +71,10 @@ class AirhandApp : Application() {
     lateinit var backgroundTransfer: app.airhand.android.core.BackgroundTransferManager
         private set
 
+    /** 全局常驻远端终端管理器（支持挂起后台运行与跨页面瞬时恢复） */
+    lateinit var terminal: app.airhand.android.ui.LiveTerminalManager
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
@@ -80,6 +84,15 @@ class AirhandApp : Application() {
 
     /** 当前的远程会话（同一时间只有一个） */
     val session: StateFlow<RemoteSession?> = _session.asStateFlow()
+
+    private val _sessionSuspended = MutableStateFlow(false)
+
+    /** 远控会话是否处于用户主动挂起到后台的状态（点击浮窗可瞬时恢复窗口） */
+    val sessionSuspended: StateFlow<Boolean> = _sessionSuspended.asStateFlow()
+
+    fun setSessionSuspended(suspended: Boolean) {
+        _sessionSuspended.value = suspended && _session.value != null
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -119,6 +132,7 @@ class AirhandApp : Application() {
         app.airhand.android.core.TransferHistory.init(this)
         scandrop = app.airhand.android.core.ScanDropClient(this)
         backgroundTransfer = app.airhand.android.core.BackgroundTransferManager(this)
+        terminal = app.airhand.android.ui.LiveTerminalManager(this)
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
 
@@ -181,6 +195,7 @@ class AirhandApp : Application() {
         autoSyncJob?.cancel()
         periodicSyncJob?.cancel()
         endSession()
+        if (::terminal.isInitialized) terminal.close()
         backgroundTransfer.disconnect()
         HostService.stop(this)
         scandrop.disconnect()
@@ -255,6 +270,7 @@ class AirhandApp : Application() {
             "connecting to $code${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
         )
         backgroundTransfer.onRemoteSessionStarted()
+        _sessionSuspended.value = false
         _session.value?.close()
         val saved = devices.get(code)
         val s = RemoteSession(
@@ -293,6 +309,7 @@ class AirhandApp : Application() {
             "direct connecting to $addr${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
         )
         backgroundTransfer.onRemoteSessionStarted()
+        _sessionSuspended.value = false
         _session.value?.close()
         val s = RemoteSession(
             this,
@@ -318,6 +335,7 @@ class AirhandApp : Application() {
     fun endSession(s: RemoteSession? = _session.value) {
         s?.close()
         if (s != null && _session.value === s) {
+            _sessionSuspended.value = false
             _session.value = null
             app.airhand.android.core.TransferNotification.refresh(this)
             backgroundTransfer.refresh()

@@ -298,10 +298,12 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Fix Android Full-Screen Overlay Frozen Output & Status Dot (`v0.8.19`)**:
-            - Fixes the root cause of blank Android terminal output and frozen yellow status dot (`FullScreenModalContainer` used `rememberUpdatedState(content)`, whose structural equality dropped recompositions because the Compose compiler reuses the same `ComposableLambdaImpl` instance in place).
-            - Switches `FullScreenToolOverlayHost` / `FullScreenModalContainer` to `neverEqualPolicy()` + isolated sibling `FullScreenToolOverlaySlot` revision subscription, and computes live terminal output (`vt.renderAnnotated()`), `inAltScreen`, and status dot color directly inside the overlay scope.
-            - Automatically re-opens the remote terminal when Android `RemoteSession` recovers from sleep/network `Reconnecting` to `Live` on a new `sid`.
+          - **TUI Rendering, Dual Input, History/Clear, Admin Terminal & Background Suspend (`v0.8.20`)**:
+            - **Upgraded TUI Engine (`VtScreen`)**: Full ANSI background colors (`40-47`, `100-107`, `48;5;n`, `48;2;r;g;b`), true `SGR 7` reverse-video highlight for `codex`/`vim` selections, live block cursor indicator (`?25h`/`?25l`), and expanded 1200-line scrollback buffer.
+            - **Dual Terminal Input Modes**: Seamless 1-tap switching between **Direct Terminal Input (`直输`)** (auto-enabled in TUI with live IME/Chinese composition support, hardware keys, and ~95dp taller viewport) and **Command Bar (`命令栏`)** (with remote path & subcommand autocomplete).
+            - **Smooth Drag Scroll, Command History & Clear Screen**: Single-finger vertical drag scrolling across 1200 lines of output (on-demand `选字` toggle for text selection), browsable **Command History** sheet (tap to fill or 1-tap re-run), and 1-tap Clear Screen.
+            - **Administrator / Elevated Terminal**: New `elevated` protocol flag + Windows UAC `TokenLinkedToken` elevated user token (with `SYSTEM` fallback) and `管理` toggle pill on Android & Desktop.
+            - **Suspend & Instant Resume for Both Remote Desktop & Terminal**: Minimize either Remote Desktop or Remote Terminal to keep sessions/`codex` running in the background and restore instantaneously from the floating quick-resume dock!
 
           EOF
           cat >> notes.md <<EOF
