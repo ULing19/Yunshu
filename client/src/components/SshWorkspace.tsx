@@ -539,40 +539,46 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
   };
 
   return (
-    <section className="st-section" style={{ marginTop: 18 }}>
+    <section className="st-section" style={{ marginTop: 12 }}>
       <div
         className="st-section-title"
         style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
       >
-        <span>SSH / Linux 主机 · {filtered.length}</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span>SSH / Linux</span>
+          <span className="group-count-pill">{filtered.length}</span>
+        </span>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {tabs.length > 0 && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="chip-btn"
+              style={{ height: 27, padding: "0 10px" }}
               onClick={() => sshStore.openWorkspace()}
             >
-              <IconTerminal size={13} />
+              <IconTerminal size={12} />
               <span>运行中 ({tabs.length})</span>
             </button>
           )}
           <button
             type="button"
-            className="btn btn-sm"
+            className="chip-btn"
+            style={{ height: 27, padding: "0 10px" }}
             disabled={scanningTs}
             onClick={() => void scanTailscale()}
           >
-            <IconRefresh size={13} />
-            <span>{scanningTs ? "扫描中..." : "扫描 Tailscale SSH"}</span>
+            <IconRefresh size={12} />
+            <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-primary"
+            className="chip-btn accent"
+            style={{ height: 27, padding: "0 11px" }}
             onClick={() =>
               setEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
             }
           >
-            + 添加 SSH 主机
+            + 添加主机
           </button>
         </div>
       </div>
@@ -701,20 +707,12 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
                     >
                       <button
                         type="button"
-                        className="text-btn"
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 6,
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: "var(--text-2)",
-                          padding: "2px 4px",
-                        }}
+                        className="group-hdr-btn"
                         onClick={() => toggleGroup(colKey)}
                       >
-                        <span style={{ fontSize: 10.5, opacity: 0.85 }}>{collapsed ? "▸" : "▾"}</span>
-                        <span>{title} · {items.length}</span>
+                        <span style={{ fontSize: 10.5, opacity: 0.75 }}>{collapsed ? "▸" : "▾"}</span>
+                        <span>{title}</span>
+                        <span className="group-count-pill">{items.length}</span>
                       </button>
                       {gKey && (
                         <button

@@ -1070,11 +1070,32 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
             mgr.openTab(existing)
             return
         }
+        val lower = peer.hostname.lowercase()
+        val inferredUser = when {
+            lower.contains("azure") -> "azureuser"
+            lower.contains("ubuntu") -> "ubuntu"
+            lower.contains("debian") -> "debian"
+            lower.contains("ec2") || lower.contains("aws") -> "ec2-user"
+            else -> "root"
+        }
+        if (peer.tailscaleSsh) {
+            val saved = mgr.saveHost(
+                SshHostProfile(
+                    name = peer.hostname.ifBlank { peer.host },
+                    host = peer.host,
+                    port = peer.port,
+                    username = inferredUser,
+                    authType = "none",
+                ),
+            )
+            mgr.openTab(saved)
+            return
+        }
         editingHost = SshHostProfile(
             name = peer.hostname.ifBlank { peer.host },
             host = peer.host,
             port = peer.port,
-            username = "root",
+            username = inferredUser,
             authType = if (peer.network == "tailscale") "none" else "password",
         )
         editorOpen = true
@@ -1092,13 +1113,34 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("password" to "密码", "none" to "Tailscale免密", "key" to "私钥PEM").forEach { (k, label) ->
-                FilterChip(
-                    selected = quickAuth == k,
-                    onClick = { quickAuth = k },
-                    label = { Text(label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
-                )
+        // 精简分段式认证选择器
+        Surface(
+            shape = RoundedCornerShape(11.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                listOf("password" to "密码认证", "none" to "Tailscale 免密", "key" to "私钥 PEM").forEach { (k, label) ->
+                    val sel = quickAuth == k
+                    Surface(
+                        onClick = { quickAuth = k },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
         }
 

@@ -30,6 +30,7 @@ import {
   IconQr,
   IconRefresh,
   IconSearch,
+  IconServer,
   IconShield,
   IconTerminal,
   IconWarn,
@@ -761,14 +762,15 @@ export function ConnectView() {
         </div>
 
         <div className="uu-panel-body">
-          <div className="segmented" style={{ marginBottom: 10 }}>
+          <div className="segmented connect-modes" style={{ marginBottom: 12 }}>
             <button
               type="button"
               className={connectMode === "relay" ? "active" : ""}
               disabled={busy}
               onClick={() => setConnectMode("relay")}
             >
-              {t("connect.modeRelay")}
+              <IconBolt size={14} />
+              <span>连接码</span>
             </button>
             <button
               type="button"
@@ -776,7 +778,8 @@ export function ConnectView() {
               disabled={busy}
               onClick={() => setConnectMode("direct")}
             >
-              {t("connect.modeDirect")}
+              <IconServer size={14} />
+              <span>局域网 / Tailscale</span>
             </button>
             {api.kind !== "web" && (
               <button
@@ -785,7 +788,8 @@ export function ConnectView() {
                 disabled={busy}
                 onClick={() => setConnectMode("ssh")}
               >
-                SSH 终端
+                <IconTerminal size={14} />
+                <span>SSH 终端</span>
               </button>
             )}
           </div>
@@ -1440,8 +1444,14 @@ export function MyDevices({
       ).length
     : 0;
   const totalCount = devices.length + (desktopSshEnabled ? sshHosts.length : 0);
+  const winCount = devices.filter((d) => osKey(d.os) === "win").length;
+  const macCount = devices.filter((d) => osKey(d.os) === "mac").length;
   const linuxCount =
     devices.filter((d) => osKey(d.os) === "linux").length + (desktopSshEnabled ? sshHosts.length : 0);
+  const mobileCount = devices.filter((d) => {
+    const k = osKey(d.os);
+    return k === "android" || k === "ios";
+  }).length;
 
   return (
     <div className="st-stack">
@@ -1450,10 +1460,13 @@ export function MyDevices({
           {(
             [
               { id: "all", label: t("devices.filterAll", { count: totalCount }) },
-              { id: "win", label: "Windows" },
-              { id: "mac", label: "macOS" },
+              { id: "win", label: winCount > 0 ? `Windows (${winCount})` : "Windows" },
+              { id: "mac", label: macCount > 0 ? `macOS (${macCount})` : "macOS" },
               { id: "linux", label: linuxCount > 0 ? `Linux (${linuxCount})` : "Linux" },
-              { id: "mobile", label: t("devices.filterMobile") },
+              {
+                id: "mobile",
+                label: mobileCount > 0 ? `${t("devices.filterMobile")} (${mobileCount})` : t("devices.filterMobile"),
+              },
             ] as { id: OsFilter; label: string }[]
           ).map((item) => (
             <button
@@ -1537,20 +1550,12 @@ export function MyDevices({
                 >
                   <button
                     type="button"
-                    className="text-btn"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      padding: "2px 4px",
-                      fontSize: "inherit",
-                      fontWeight: 600,
-                      color: "inherit",
-                    }}
+                    className="group-hdr-btn"
                     onClick={() => toggleGroupCollapsed(gKey || "__default__")}
                   >
-                    <span style={{ fontSize: 11, opacity: 0.8 }}>{collapsed ? "▸" : "▾"}</span>
-                    <span>{label} · {items.length}</span>
+                    <span style={{ fontSize: 10.5, opacity: 0.75 }}>{collapsed ? "▸" : "▾"}</span>
+                    <span>{label}</span>
+                    <span className="group-count-pill">{items.length}</span>
                   </button>
                   {gKey && (
                     <button

@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -285,6 +287,8 @@ fun ConnectTab(
     var terminalDevice by remember { mutableStateOf<Pair<SavedDevice, String?>?>(null) }
     var powerBusy by remember { mutableStateOf(false) }
     var deviceQuery by rememberSaveable { mutableStateOf("") }
+    // 设备分类筛选：all | win | mac | linux | mobile（与桌面端完全对齐）
+    var osFilter by rememberSaveable { mutableStateOf("all") }
     val clipHasText = rememberClipHasText()
 
     fun devicePowerLabel(action: String): String = when (action) {
@@ -428,19 +432,34 @@ fun ConnectTab(
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
-    val filteredDevices = remember(devices, deviceQuery) {
+    val filteredDevices = remember(devices, deviceQuery, osFilter) {
         val q = deviceQuery.trim()
-        if (q.isEmpty()) devices
-        else {
-            val digits = q.filter(Char::isDigit)
-            devices.filter { d ->
+        val digits = q.filter(Char::isDigit)
+        devices.filter { d ->
+            val matchText = q.isEmpty() ||
                 d.title().contains(q, ignoreCase = true) ||
-                    d.hostName.contains(q, ignoreCase = true) ||
-                    (d.group?.contains(q, ignoreCase = true) == true) ||
-                    (digits.isNotEmpty() && d.code.contains(digits))
+                d.hostName.contains(q, ignoreCase = true) ||
+                (d.group?.contains(q, ignoreCase = true) == true) ||
+                (digits.isNotEmpty() && d.code.contains(digits))
+            if (!matchText) return@filter false
+            val k = OsKind.of(d.hostOs)
+            when (osFilter) {
+                "win" -> k == OsKind.WINDOWS
+                "mac" -> k == OsKind.MACOS
+                "linux" -> k == OsKind.LINUX
+                "mobile" -> k == OsKind.ANDROID || k == OsKind.IOS
+                else -> true
             }
         }
     }
+    val winCount = remember(devices) { devices.count { OsKind.of(it.hostOs) == OsKind.WINDOWS } }
+    val macCount = remember(devices) { devices.count { OsKind.of(it.hostOs) == OsKind.MACOS } }
+    val linuxCount = devices.count { OsKind.of(it.hostOs) == OsKind.LINUX } + app.ssh.hosts.size
+    val mobileCount = remember(devices) {
+        devices.count { OsKind.of(it.hostOs).let { k -> k == OsKind.ANDROID || k == OsKind.IOS } }
+    }
+    val totalCount = devices.size + app.ssh.hosts.size
+    val showSshSection = osFilter == "all" || osFilter == "linux"
 
     LazyColumn(
         modifier.fillMaxSize(),
@@ -513,42 +532,54 @@ fun ConnectTab(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    // 与桌面端对齐的三分段栏：连接码 | 局域网 / Tailscale 直连 | SSH 终端
+                    // 精简现代三分段栏（带图标）：连接码 | 直连 | SSH 终端
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             val tabs = listOf(
-                                0 to stringResource(R.string.connect_mode_relay),
-                                1 to stringResource(R.string.connect_mode_direct),
-                                2 to "SSH 终端",
+                                Triple(0, "连接码", Icons.Outlined.Bolt),
+                                Triple(1, "局域网/TS", Icons.Outlined.Lan),
+                                Triple(2, "SSH 终端", Icons.Outlined.Terminal),
                             )
-                            tabs.forEach { (idx, label) ->
+                            tabs.forEach { (idx, label, icon) ->
                                 val selected = connectMode == idx
+                                val bg by animateColorAsState(
+                                    targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    label = "modeBg",
+                                )
+                                val fg by animateColorAsState(
+                                    targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    label = "modeFg",
+                                )
                                 Surface(
                                     onClick = { if (busyCode == null) connectMode = idx },
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = bg,
+                                    shadowElevation = if (selected) 2.dp else 0.dp,
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Box(
-                                        Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
+                                    Row(
+                                        Modifier.padding(horizontal = 4.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        Icon(icon, null, tint = fg, modifier = Modifier.size(15.dp))
                                         Text(
                                             label,
-                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = fg,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -776,34 +807,85 @@ fun ConnectTab(
             }
         }
 
-        item { SectionTitle(stringResource(R.string.my_devices), modifier = Modifier.widthIn(max = ContentMaxWidth), count = devices.size.takeIf { it > 0 }) }
-        if (devices.size + app.ssh.hosts.size >= 5) {
+        item {
+            SectionTitle(
+                stringResource(R.string.my_devices),
+                modifier = Modifier.widthIn(max = ContentMaxWidth),
+                count = totalCount.takeIf { it > 0 },
+            )
+        }
+        // 与桌面端统一的设备系统分类筛选条（全部 / Windows / macOS / Linux / 手机平板，均带括号数量）
+        if (totalCount > 0) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = ContentMaxWidth)
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val filters = listOf(
+                        "all" to "全部 ($totalCount)",
+                        "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
+                        "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
+                        "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
+                        "mobile" to if (mobileCount > 0) "手机/平板 ($mobileCount)" else "手机/平板",
+                    )
+                    filters.forEach { (id, label) ->
+                        val selected = osFilter == id
+                        Surface(
+                            onClick = { osFilter = id },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        ) {
+                            Text(
+                                label,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (totalCount >= 5) {
             item {
                 OutlinedTextField(
                     value = deviceQuery,
                     onValueChange = { deviceQuery = it },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
-                    placeholder = { Text(stringResource(R.string.my_devices)) },
+                    placeholder = { Text("搜索设备名、分组、IP 或控制码") },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .widthIn(max = ContentMaxWidth)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
         }
-        if (devices.isEmpty()) {
+        val showEmptyDevices = devices.isEmpty() && (!showSshSection || app.ssh.hosts.isEmpty())
+        val showNoMatch = filteredDevices.isEmpty() && !(showSshSection && app.ssh.hosts.isNotEmpty())
+        if (showEmptyDevices) {
             item { EmptyDevices() }
         } else if (filteredDevices.isEmpty()) {
-            item {
-                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
-                    Text(
-                        stringResource(R.string.my_devices_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-                    )
+            if (showNoMatch) {
+                item {
+                    SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                        Text(
+                            stringResource(R.string.my_devices_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                        )
+                    }
                 }
             }
         } else {
@@ -940,12 +1022,14 @@ fun ConnectTab(
                 }
             }
         }
-        item {
-            SshDevicesSectionContent(
-                mgr = app.ssh,
-                query = deviceQuery,
-                modifier = Modifier.widthIn(max = ContentMaxWidth),
-            )
+        if (showSshSection) {
+            item {
+                SshDevicesSectionContent(
+                    mgr = app.ssh,
+                    query = deviceQuery,
+                    modifier = Modifier.widthIn(max = ContentMaxWidth),
+                )
+            }
         }
     }
 

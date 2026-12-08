@@ -298,12 +298,14 @@ jobs:
 
           EOF
           cat >> notes.md <<'EOF'
-          - **Airhand v0.9.2 — Complete Android Tailscale SSH Discovery & Polished SSH Host List Layout**:
-            - **Full Android Tailscale SSH Discovery**:
-              - Desktop now automatically shares its online `tailscale status --json` peer roster (`tailscalePeers`) via Account Cloud Sync / WebDAV so non-root Android devices can discover and probe **all** Tailscale SSH servers (including overseas / DERP nodes with a 3s probe timeout and `TS 免密` badge).
-            - **Fixed Android SSH Host List Overflow / Vertical Badge Squeeze**:
-              - Fixed Jetpack Compose `Row` title + badge layout (`Modifier.weight(1f, fill = false)` + `softWrap = false`) so long hostnames / IPv6 addresses truncate cleanly with ellipsis and never crush the `Tailscale` / `局域网` pill into a vertical bar.
-            - Includes all **v0.9.1 / v0.9.0** features: Light/Dark synced SSH workbench, 3-way connect bar, collapsible editable device/SSH groups, SFTP, live Linux probe, Fish+Fig autocomplete, and multi-session/multi-controller support.
+          - **Airhand v0.9.3 — Unified OS Category Tabs, Refined 3-Way Connect Bar & Streamlined Device Groups**:
+            - **Redesigned 3-Way Connect Bar (Desktop & Android)**:
+              - Upgraded `连接码` | `局域网 / Tailscale` | `SSH 终端` segmented bar with crisp icons, pill padding, smooth active transitions, and streamlined segmented auth selector.
+            - **Unified OS Category Filter Tabs (`全部` / `Windows` / `macOS` / `Linux` / `手机/平板`) with Counts**:
+              - Both Desktop and Android now share the same OS category filter bar with per-category counts (`(N)`) — including `手机/平板 (N)` and `Linux (N)` seamlessly unifying Airhand Linux hosts and SSH servers.
+            - **Clean Collapsible Device & SSH Groups**:
+              - Unified compact pill count badges, sleek expand/collapse headers, and streamlined Android remote tab layout with zero redundant cards.
+            - Includes all **v0.9.2 / v0.9.1 / v0.9.0** features: full Android Tailscale peer sync, Light/Dark synced SSH workbench, SFTP, live Linux probe, Fish+Fig autocomplete, and multi-session/multi-controller support.
 
           EOF
           cat >> notes.md <<EOF
