@@ -194,7 +194,7 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
   "VTVideoEncoderList", "objc2-core-media", "objc2-core-video",
 ] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 tempfile = "3"
 
 [profile.release]
