@@ -22,6 +22,8 @@ trait TermInstance: Send {
     fn write_input(&mut self, data: &[u8]) -> Result<(), String>;
     fn resize(&mut self, cols: u16, rows: u16);
     fn kill(&mut self);
+    fn process_key(&self) -> Option<usize> { None }
+    fn registered(&mut self) {}
 }
 
 #[derive(Default)]
@@ -72,8 +74,11 @@ impl TermManager {
             }
             TermCtrl::Close { term_id } => {
                 // 先递增代际使任何在途异步 open 作废，再关闭已打开实例
-                self.generations.lock().unwrap().remove(&term_id);
-                let removed = self.terms.lock().unwrap().remove(&term_id);
+                let removed = {
+                    let mut generations = self.generations.lock().unwrap();
+                    generations.remove(&term_id);
+                    self.terms.lock().unwrap().remove(&term_id)
+                };
                 if let Some(mut inst) = removed {
                     inst.kill();
                 }
@@ -96,20 +101,24 @@ impl TermManager {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         // 清理已存在的同 ID 终端，限制单会话最大并发终端数
-        {
+        let old = {
+            let mut generations = self.generations.lock().unwrap();
             let mut map = self.terms.lock().unwrap();
-            if let Some(mut old) = map.remove(&term_id) {
-                old.kill();
-            }
-            if map.len() >= MAX_TERMS_PER_SESSION {
+            let old = map.remove(&term_id);
+            if !generations.contains_key(&term_id) && map.len() + generations.len() >= MAX_TERMS_PER_SESSION {
+                drop(map);
+                drop(generations);
+                if let Some(mut old) = old { old.kill(); }
                 let _ = out.send(&HostMsg::Term(TermHost::Error {
                     term_id,
                     message: "too many open terminals".into(),
                 }));
                 return;
             }
-        }
-        self.generations.lock().unwrap().insert(term_id, open_gen);
+            generations.insert(term_id, open_gen);
+            old
+        };
+        if let Some(mut old) = old { old.kill(); }
 
         let terms = self.terms.clone();
         let generations = self.generations.clone();
@@ -144,33 +153,36 @@ impl TermManager {
                     terms.clone(),
                 ) {
                     Ok((mut inst, shell_label)) => {
-                        let still_current = generations
-                            .lock()
-                            .unwrap()
-                            .get(&term_id)
-                            .copied()
-                            == Some(open_gen);
-                        if !still_current {
+                        let mut current = generations.lock().unwrap();
+                        if current.get(&term_id).copied() != Some(open_gen) {
+                            drop(current);
                             inst.kill();
                             return;
                         }
-                        terms.lock().unwrap().insert(term_id, inst);
+                        let mut registry = terms.lock().unwrap();
+                        current.remove(&term_id);
+                        let instance = registry.entry(term_id).or_insert(inst);
                         info!(term_id, shell = %shell_label, cwd = %cwd_str, "remote terminal opened");
                         let _ = out_bg.send(&HostMsg::Term(TermHost::Opened {
                             term_id,
                             shell: shell_label,
                             cwd: cwd_str,
                         }));
+                        instance.registered();
+                        drop(registry);
+                        drop(current);
                     }
                     Err(message) => {
-                        let still_current = generations
-                            .lock()
-                            .unwrap()
-                            .get(&term_id)
-                            .copied()
-                            == Some(open_gen);
+                        let still_current = {
+                            let mut current = generations.lock().unwrap();
+                            if current.get(&term_id).copied() == Some(open_gen) {
+                                current.remove(&term_id);
+                                true
+                            } else {
+                                false
+                            }
+                        };
                         if still_current {
-                            generations.lock().unwrap().remove(&term_id);
                             warn!(term_id, %message, "failed to open remote terminal");
                             let _ = out_bg.send(&HostMsg::Term(TermHost::Error {
                                 term_id,
@@ -181,7 +193,11 @@ impl TermManager {
                 }
             });
         if let Err(e) = spawn_res {
-            self.generations.lock().unwrap().remove(&term_id);
+            let mut generations = self.generations.lock().unwrap();
+            if generations.get(&term_id).copied() == Some(open_gen) {
+                generations.remove(&term_id);
+            }
+            drop(generations);
             let _ = out.send(&HostMsg::Term(TermHost::Error {
                 term_id,
                 message: format!("spawn term-open thread: {e}"),
@@ -254,10 +270,19 @@ fn spawn_terminal(
 struct UnixPtyTerm {
     writer: Arc<Mutex<Option<std::fs::File>>>,
     child: Arc<Mutex<Option<std::process::Child>>>,
+    process_key: usize,
+    registered: Option<std::sync::mpsc::Sender<()>>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl TermInstance for UnixPtyTerm {
+    fn process_key(&self) -> Option<usize> { Some(self.process_key) }
+    fn registered(&mut self) {
+        if let Some(ready) = self.registered.take() {
+            let _ = ready.send(());
+        }
+    }
+
     fn write_input(&mut self, data: &[u8]) -> Result<(), String> {
         let mut writer = self.writer.lock().unwrap();
         let Some(writer) = writer.as_mut() else {
@@ -435,12 +460,12 @@ fn spawn_unix_pty(
 
     set_unix_controlling_tty(&mut command);
 
-    let child = command
-        .spawn()
-        .map_err(|error| format!("spawn terminal {program}: {error}"))?;
     let reader = master
         .try_clone()
         .map_err(|error| format!("duplicate PTY reader: {error}"))?;
+    let child = command
+        .spawn()
+        .map_err(|error| format!("spawn terminal {}: {error}", program.display()))?;
     let writer = Arc::new(Mutex::new(Some(master)));
     let child = Arc::new(Mutex::new(Some(child)));
 
@@ -489,9 +514,13 @@ fn spawn_unix_pty(
         })?;
 
     let wait_child = child.clone();
+    let process_key = Arc::as_ptr(&child) as usize;
+    let (registered, ready) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name(format!("airhand-term-wait-{term_id}"))
         .spawn(move || {
+            // Even a shell which exits during startup must be registered before it is removed.
+            if ready.recv().is_err() { return; }
             loop {
                 let code = {
                     let mut slot = wait_child.lock().unwrap();
@@ -511,8 +540,16 @@ fn spawn_unix_pty(
                     }
                 };
                 if let Some(code) = code {
-                    registry.lock().unwrap().remove(&term_id);
-                    let _ = out.send(&HostMsg::Term(TermHost::Exited { term_id, code }));
+                    let mut registry = registry.lock().unwrap();
+                    let is_current = registry.get(&term_id).and_then(|term| term.process_key())
+                        == Some(process_key);
+                    if is_current {
+                        registry.remove(&term_id);
+                    }
+                    drop(registry);
+                    if is_current {
+                        let _ = out.send(&HostMsg::Term(TermHost::Exited { term_id, code }));
+                    }
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(80));
@@ -526,7 +563,7 @@ fn spawn_unix_pty(
             format!("start PTY process monitor: {error}")
         })?;
 
-    Ok((Box::new(UnixPtyTerm { writer, child }), label))
+    Ok((Box::new(UnixPtyTerm { writer, child, process_key, registered: Some(registered) }), label))
 }
 
 // ───────────────────────────── Windows 管道回退终端 ─────────────────────────────
@@ -1965,6 +2002,7 @@ mod tests {
             .env("TERM", "xterm-256color");
         set_unix_controlling_tty(&mut command);
         let mut child = command.spawn().expect("launch interactive shell on PTY");
+        drop(command); // Release the parent's copies of the slave descriptors before waiting for EOF.
 
         set_unix_pty_size(&master, 83, 27);
         let output = std::thread::spawn(move || {
@@ -1984,7 +2022,7 @@ mod tests {
         });
 
         master
-            .write_all(b"test -t 0 && printf 'AIRHAND_PTY_IS_TTY\\n'; stty size; exit\n")
+            .write_all(b"test -t 0 && printf 'AIRHAND_%s\\n' PTY_IS_TTY; stty size; exit\n")
             .expect("write terminal test commands");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -2004,7 +2042,8 @@ mod tests {
             }
         }
 
-        let output = String::from_utf8_lossy(&output.join().expect("join PTY reader"));
+        let bytes = output.join().expect("join PTY reader");
+        let output = String::from_utf8_lossy(&bytes);
         assert!(
             output.contains("AIRHAND_PTY_IS_TTY"),
             "shell did not receive a controlling TTY: {output:?}"
