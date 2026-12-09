@@ -66,6 +66,9 @@ fn incoming(
         peer,
         kick,
         direct: None,
+        direct_only: false,
+        direct_cert_binding: None,
+        nic: host.nic.clone(),
         file_limit: host.file_limit,
     };
     (inc, kick_tx)
@@ -699,6 +702,8 @@ async fn unknown_video_codec_does_not_end_the_controller_session() {
                 height: 8,
                 capture_us: 0,
                 reference: None,
+                color: None,
+                timing: None,
             }
             .encode();
             if seq == 1 {
@@ -813,6 +818,8 @@ async fn two_video_streams_travel_through_the_relay() {
                     height: 8,
                     capture_us: 0,
                     reference: (seq > 1).then(|| seq - 1),
+                    color: None,
+                    timing: None,
                 }
                 .encode();
                 io.video[stream as usize]
@@ -1899,7 +1906,7 @@ async fn clipboard_files_cross_the_relay_both_ways() {
 
     // 被控端复制了一个文件夹：界面只收到清单，要内容时去取
     host_files.offer(Arc::new(LocalFs::new(&[dir.join("folder")])));
-    let SessionEvent::ClipboardFiles { clip, items } = next_event(&mut events, &|e| {
+    let SessionEvent::ClipboardFiles { clip, items, .. } = next_event(&mut events, &|e| {
         matches!(e, SessionEvent::ClipboardFiles { .. })
     })
     .await
@@ -1955,7 +1962,7 @@ async fn clipboard_files_cross_the_relay_both_ways() {
     // 只有中转、一次粘贴超过了上限：取不到，控制端的界面知道为什么
     std::fs::write(dir.join("huge.bin"), vec![1u8; 500_000]).unwrap();
     host_files.offer(Arc::new(LocalFs::new(&[dir.join("huge.bin")])));
-    let SessionEvent::ClipboardFiles { clip, items } = next_event(&mut events, &|e| {
+    let SessionEvent::ClipboardFiles { clip, items, .. } = next_event(&mut events, &|e| {
         matches!(e, SessionEvent::ClipboardFiles { .. })
     })
     .await
@@ -2331,6 +2338,8 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
                             height: 8,
                             capture_us: 0,
                             reference: None,
+                            color: None,
+                            timing: None,
                         }
                         .encode();
                         io.video[0]

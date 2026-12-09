@@ -253,6 +253,9 @@ pub(crate) fn manager() -> &'static Arc<SshManager> {
 
 #[tauri::command]
 pub async fn ssh_connect(app: tauri::AppHandle, config: SshConnectConfig) -> Result<u64, String> {
+    if !crate::account::is_authenticated_local() {
+        return Err("authentication required".into());
+    }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sid = manager().connect(config, tx).await;
     tokio::spawn(async move {

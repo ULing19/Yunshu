@@ -3,10 +3,10 @@ name: Build P2P Edition
 on:
   pull_request:
     branches: [main]
-    paths: ["client/**", "crates/**", "Cargo.*", ".github/scripts/**", ".github/workflows/build-p2p.yml"]
+    paths: ["client/**", "crates/**", "server/**", "android/**", "ios/**", "Cargo.*", ".github/scripts/**", ".github/workflows/build-p2p.yml"]
   push:
     branches: [main]
-    paths: ["client/**", "crates/**", "Cargo.*", ".github/scripts/**", ".github/workflows/build-p2p.yml"]
+    paths: ["client/**", "crates/**", "server/**", "android/**", "ios/**", "Cargo.*", ".github/scripts/**", ".github/workflows/build-p2p.yml"]
   workflow_dispatch:
     inputs:
       version:

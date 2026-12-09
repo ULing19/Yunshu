@@ -96,6 +96,17 @@ pub fn run() {
         .setup(|app| {
             config::ensure_file()?;
             activate_authenticated_services(app.handle());
+            if config::auth_required() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        if account::is_authenticated_local() {
+                            auth_verify(handle.clone()).await;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
