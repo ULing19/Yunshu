@@ -249,7 +249,7 @@ PY
     -p "$ssh_port" "$(id -un)@$fixture_host" 'printf apple-controller' > /dev/null
   stats_before="$fixture/$mode-stats-before.json"
   curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$stats_before"
-  SIMCTL_CHILD_AIRHAND_LOG=airhand_ssh=debug xcrun simctl launch --stderr="$fixture/$mode-app-stderr.log" "$udid" app.airhand.client
+  SIMCTL_CHILD_AIRHAND_LOG=info,airhand_ssh=debug xcrun simctl launch --stderr="$fixture/$mode-app-stderr.log" "$udid" app.airhand.client
   container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
   result="$container/Documents/controller-result.txt"
   if [[ $mode == account ]]; then

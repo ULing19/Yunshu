@@ -55,10 +55,6 @@ impl Gate {
         token_ok
             && origin.is_some_and(|o| {
                 CONSOLE_ORIGINS.contains(&o) || self.dev_origin.as_deref() == Some(o)
-                    // WKWebView serializes a custom-scheme module worker's origin
-                    // as opaque. The private per-launch token, loopback listener,
-                    // and account/session checks still apply to this connection.
-                    || (cfg!(target_os = "ios") && o == "null")
             })
     }
 }
@@ -222,7 +218,7 @@ mod tests {
         assert!(!gate.allows(&req("/0123abcd/x", Some("tauri://localhost"))));
         // 别的网页、不带 Origin 的（不是浏览器）
         assert!(!gate.allows(&req("/0123abcd", Some("https://evil.example"))));
-        assert_eq!(gate.allows(&req("/0123abcd", Some("null"))), cfg!(target_os = "ios"));
+        assert!(!gate.allows(&req("/0123abcd", Some("null"))));
         assert!(!gate.allows(&req("/wrong-token", Some("null"))));
         assert!(!gate.allows(&req("/0123abcd", None)));
         // 发布版没有开发服务器
