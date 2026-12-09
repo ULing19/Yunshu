@@ -20,7 +20,7 @@ on:
         default: "arm64-v8a,armeabi-v7a,x86_64"
         type: string
       publish_release:
-        description: "Publish all four platforms to GitHub Releases (manual only)"
+        description: "Publish all platforms to GitHub Releases (manual only)"
         required: true
         default: false
         type: boolean
@@ -279,6 +279,76 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  linux:
+    name: Linux (P2P Edition) / ${{ matrix.arch }}
+    if: ${{ inputs.reuse_run_id == '' }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # 在 Debian 12 里编译（glibc 2.36、PipeWire 0.3.65）：装得上 Debian 12+、Ubuntu 24.04+。
+    # Ubuntu 22.04 的 PipeWire 是 0.3.48，低于要求的 0.3.49，本来就不支持
+    container: debian:bookworm
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git file build-essential cmake pkg-config nasm \
+            libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libpulse-dev libpipewire-0.3-dev
+
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - name: Build
+        env:
+          AIRHAND_SERVER: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}
+          AIRHAND_SERVER_FP: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP) || '' }}
+          AIRHAND_SCANDROP_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
+          AIRHAND_AUTH_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
+          AIRHAND_LOCK_SERVERS: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build
+
+      - name: Verify Linux power mapping without executing actions
+        if: matrix.arch == 'x64'
+        run: cargo test --release --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/release/bundle/deb/*.deb "dist/Yunshu_${VERSION}_linux-${{ matrix.arch }}.deb"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
   macos:
     name: macOS (P2P Edition) / ${{ matrix.arch }}
     if: ${{ inputs.reuse_run_id == '' }}
@@ -445,8 +515,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
-    needs: [prepare, windows, android, macos, ios]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
+    needs: [prepare, windows, android, linux, macos, ios]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -475,7 +545,7 @@ jobs:
           echo "RELEASE_SHA=$(jq -r .head_sha <<< "$meta")" >> "$GITHUB_ENV"
           gh run download "$REUSE_RUN_ID" --repo "$GH_REPO" -D dist_raw
           mkdir -p dist
-          for artifact in windows-x64 android macos-arm64 macos-x64 ios; do
+          for artifact in windows-x64 android linux-x64 linux-arm64 macos-arm64 macos-x64 ios; do
             cp "dist_raw/$artifact/"* dist/
           done
           for legacy in dist/Airhand_*; do
@@ -490,7 +560,7 @@ jobs:
 
       - name: Verify all platform assets match the release version
         run: |
-          for suffix in windows-x64-setup.exe android.apk macos-arm64.dmg macos-arm64.app.zip macos-x64.dmg macos-x64.app.zip ios-unsigned.ipa; do
+          for suffix in windows-x64-setup.exe android.apk linux-x64.deb linux-arm64.deb macos-arm64.dmg macos-arm64.app.zip macos-x64.dmg macos-x64.app.zip ios-unsigned.ipa; do
             test -s "dist/Yunshu_${VERSION}_${suffix}"
           done
 
@@ -507,7 +577,7 @@ jobs:
           cat > notes.md <<EOF
           ## 云枢 $v
 
-          本版提供 Windows、Android、macOS 和 iOS 安装包。
+          本版提供 Windows、macOS、Linux、Android 和 iOS 安装包。
           EOF
           if [ "$v" = 0.9.8 ]; then
             echo 'v0.9.8 修复了 Android 8 及以上打开登录页、主页或远控菜单时的图标加载闪退，并修复了 macOS 从 Finder 打开或再次点击应用时没有显示控制台的问题。' >> notes.md
@@ -524,6 +594,7 @@ jobs:
           | 平台 | 安装包 |
           |---|---|
           | Windows 10 / 11 x64 | [云枢 Windows 安装程序]($url/Yunshu_${v}_windows-x64-setup.exe) |
+          | Linux · Debian 12+ / Ubuntu 24.04+ | [云枢 x64 DEB]($url/Yunshu_${v}_linux-x64.deb) · [云枢 arm64 DEB]($url/Yunshu_${v}_linux-arm64.deb) |
           | Android | [云枢 Android APK]($url/Yunshu_${v}_android.apk) |
           | macOS 13+ · Apple silicon | [云枢 DMG]($url/Yunshu_${v}_macos-arm64.dmg) · [云枢应用包]($url/Yunshu_${v}_macos-arm64.app.zip) |
           | macOS 13+ · Intel | [云枢 DMG]($url/Yunshu_${v}_macos-x64.dmg) · [云枢应用包]($url/Yunshu_${v}_macos-x64.app.zip) |
@@ -544,6 +615,8 @@ jobs:
           fi
           gh release upload "$TAG" --clobber \
             "dist/Yunshu_${v}_windows-x64-setup.exe#云枢 Windows 安装程序" \
+            "dist/Yunshu_${v}_linux-x64.deb#云枢 Linux x64 DEB" \
+            "dist/Yunshu_${v}_linux-arm64.deb#云枢 Linux arm64 DEB" \
             "dist/Yunshu_${v}_android.apk#云枢 Android APK" \
             "dist/Yunshu_${v}_macos-arm64.dmg#云枢 macOS Apple silicon DMG" \
             "dist/Yunshu_${v}_macos-arm64.app.zip#云枢 macOS Apple silicon 应用包" \
