@@ -65,6 +65,8 @@ async function testController() {
     await progress(authStage);
     authStage = "auth-appinfo-started";
     await progress(authStage);
+    const nativeState = await invoke("auth_state");
+    await progress(nativeState.loggedIn ? "auth-native-session-present" : "auth-native-session-missing");
     await Promise.race([
       api.appInfo(),
       new Promise((_, reject) => setTimeout(() => reject(new Error("AUTH_APPINFO_TIMEOUT")), 15000)),

@@ -281,6 +281,14 @@ PY
   fi
   if [[ $(cat "$result") != passed ]]; then
     find "$container/Documents" -type f -name 'step-*.txt' -exec basename {} \;
+    if [[ $mode == account ]]; then account_failure_diagnostics "$container"; fi
+    python3 - "$fixture/$mode-app-stderr.log" <<'PY'
+from pathlib import Path
+import sys
+text = Path(sys.argv[1]).read_text(errors='replace')
+for label in ('rejected a console connection', 'console connected', 'console disconnected', 'relay server changed'):
+    print('Native console ' + label + '=' + str(text.count(label)))
+PY
     echo "::error::The $mode simulator did not finish the functional checks"
     exit 1
   fi
