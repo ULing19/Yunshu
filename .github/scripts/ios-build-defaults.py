@@ -4,9 +4,7 @@ from pathlib import Path
 import sys
 
 root = Path(__file__).resolve().parents[2]
-config = root / "client/src-tauri/.cargo/config.toml"
-marker = "\n# Generated iOS build defaults\n"
-base = config.read_text(encoding="utf-8").split(marker, 1)[0]
+config = root / "client/src-tauri/.cargo/ios-build-defaults.json"
 keys = ("AIRHAND_SERVER", "AIRHAND_SERVER_FP", "AIRHAND_SCANDROP_URL",
         "AIRHAND_AUTH_URL", "AIRHAND_LOCK_SERVERS", "AIRHAND_UPDATE_REPO")
 
@@ -21,10 +19,11 @@ if len(sys.argv) == 2:
     print("Verified requested service defaults in the archived device executable")
 else:
     import json
-    entries = []
+    entries = {}
     for key in keys:
         value = os.environ.get(key, "").strip()
         if any(ord(c) < 32 for c in value):
             sys.exit(f"Invalid multiline build default for {key}")
-        entries.append(f"[env.{key}]\nvalue = {json.dumps(value, ensure_ascii=False)}\nforce = true\n")
-    config.write_text(base + marker + "\n".join(entries), encoding="utf-8")
+        entries[key] = value
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
