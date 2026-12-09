@@ -25,13 +25,13 @@ account_failure_diagnostics() {
   for marker in "$container"/Documents/step-auth-*.txt; do
     [[ -f $marker ]] || continue
       case "$(basename "$marker")" in
-      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt|step-auth-qr-polling.txt|step-auth-login-observed.txt|step-auth-appinfo-started.txt|step-auth-appinfo-complete.txt)
+      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt|step-auth-qr-polling.txt|step-auth-login-observed.txt|step-auth-native-session-present.txt|step-auth-native-session-missing.txt|step-auth-appinfo-started.txt|step-auth-appinfo-complete.txt)
         printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
     esac
   done
   if [[ -f "$container/Documents/controller-result.txt" ]]; then
     case "$(cat "$container/Documents/controller-result.txt")" in
-      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED)
+      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED)
         printf '  controller-result=%s\n' "$(cat "$container/Documents/controller-result.txt")" ;;
       *) echo '  controller-result=unrecognized' ;;
     esac

@@ -341,6 +341,7 @@ jobs:
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::term::tests::unix_pty_launches_an_interactive_shell_and_applies_resizes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib account::tests::
       - name: Open the distributed app with Launch Services
         env:
           EXPECT_LOGIN: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.apple_service_defaults) && (secrets.AIRHAND_AUTH_URL != '' || vars.AIRHAND_AUTH_URL != '') }}

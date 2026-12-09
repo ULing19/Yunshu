@@ -67,6 +67,7 @@ async function testController() {
     await progress(authStage);
     const nativeState = await invoke("auth_state");
     await progress(nativeState.loggedIn ? "auth-native-session-present" : "auth-native-session-missing");
+    if (!nativeState.loggedIn) throw new Error("AUTH_NATIVE_SESSION_MISSING");
     await Promise.race([
       api.appInfo(),
       new Promise((_, reject) => setTimeout(() => reject(new Error("AUTH_APPINFO_TIMEOUT")), 15000)),
@@ -146,7 +147,7 @@ testController().then(() => saveDownload(new Blob(["passed"]), "controller-resul
     const message = String(e?.message ?? "");
     const code = ["AUTH_RUNTIME_DISABLED", "AUTH_PERMISSION_STATE", "AUTH_PERMISSION_START",
       "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS",
-      "AUTH_APPINFO_TIMEOUT"].includes(message)
+      "AUTH_NATIVE_SESSION_MISSING", "AUTH_APPINFO_TIMEOUT"].includes(message)
       ? message : (fixture.authMode ? "AUTH_POSTAPPROVAL_FAILED" : "CONTROLLER_CHECK_FAILED");
     return saveDownload(new Blob(["failed:" + code]), "controller-result.txt");
   });
