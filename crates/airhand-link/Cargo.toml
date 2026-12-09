@@ -44,7 +44,7 @@ test-hooks = ["client"]
 # wire、udp 用的（总是有）
 airhand-proto = { path = "../airhand-proto" }
 # 调大 UDP socket 的收发缓冲区；客户端连中转的 socket 开成双栈的（绑定之前关掉 IPV6_V6ONLY，见 src/udp.rs）
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2"
 tokio = { version = "1", features = ["io-util"] }
 tracing = "0.1"

@@ -417,7 +417,7 @@ fn apply_dscp_ef(s: &Socket, is_v6: bool, dual: bool) {
     if !is_v6 || dual {
         let _ = s.set_tos_v4(DSCP_EF);
     }
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
     if is_v6 {
         let _ = s.set_tclass_v6(DSCP_EF);
     }

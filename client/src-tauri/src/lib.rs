@@ -128,7 +128,7 @@ pub struct AppState {
     #[cfg(not(target_os = "ios"))]
     open_host_qr: AtomicBool,
     /// 单实例锁：退出开始时立即释放，避免清理临时目录期间阻塞升级后刚拉起的新实例
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(windows)]
     single_instance: Mutex<Option<single_instance::Guard>>,
 }
 
@@ -2279,6 +2279,7 @@ pub fn run() {
             server_gen: tokio::sync::watch::Sender::new(0),
             open_server_panel: AtomicBool::new(false),
             open_host_qr: AtomicBool::new(false),
+            #[cfg(windows)]
             single_instance: Mutex::new(None),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
@@ -2516,7 +2517,12 @@ pub fn run() {
         .expect("can't initialize Tauri");
     // 单实例一直占到进程退出（或 RunEvent::Exit 开头立即释放，避免清理临时目录阻塞升级重启）。
     // 仅为当前用户安装时，如果运行中别的用户为所有用户安装了 Airhand，watch_service_installed 会提前从 AppState 取出释放
-    *app.state::<AppState>().single_instance.lock().unwrap() = Some(instance);
+    #[cfg(not(windows))]
+    let mut instance = Some(instance);
+    #[cfg(windows)]
+    {
+        *app.state::<AppState>().single_instance.lock().unwrap() = Some(instance);
+    }
     #[cfg(windows)]
     if user_install {
         watch_service_installed(app.handle().clone());
@@ -2530,7 +2536,7 @@ pub fn run() {
         app
     };
 
-    app.run(|app, event| match event {
+    app.run(move |app, event| match event {
         // 托盘程序：关闭所有窗口时不退出
         RunEvent::ExitRequested {
             code: None, api, ..
@@ -2539,7 +2545,11 @@ pub fn run() {
             EXITING.store(true, Ordering::Release);
             let state = app.state::<AppState>();
             // 先释放单实例互斥量，再清理 WebView2 临时目录（最多耗时数秒），防止升级后拉起的新实例误判重复退出
-            let _ = state.single_instance.lock().unwrap().take();
+            #[cfg(windows)]
+            drop(state.single_instance.lock().unwrap().take());
+            // The Mach port belongs to this event loop thread.
+            #[cfg(not(windows))]
+            drop(instance.take());
             {
                 let mut sv = state.services.lock().unwrap();
                 sv.host = None;

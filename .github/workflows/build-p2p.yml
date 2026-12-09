@@ -24,6 +24,10 @@ on:
         required: true
         default: false
         type: boolean
+      apple_service_defaults:
+        description: "Use repository relay and account settings in Apple packages (simulator uses public defaults)"
+        default: false
+        type: boolean
       reuse_run_id:
         description: "Optional existing Actions run ID whose compiled artifacts to publish directly without rebuilding"
         required: false
@@ -283,6 +287,12 @@ jobs:
           npm ci --prefix client --no-audit --no-fund
           node .github/scripts/set-version.mjs "$VERSION"
       - name: Build app and disk image
+        env:
+          AIRHAND_SERVER: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}
+          AIRHAND_SERVER_FP: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP) || '' }}
+          AIRHAND_SCANDROP_URL: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
+          AIRHAND_AUTH_URL: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
+          AIRHAND_LOCK_SERVERS: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
         working-directory: client
         run: npx tauri build --target "$TARGET" --bundles app,dmg
       - name: Verify and collect bundles
@@ -340,6 +350,12 @@ jobs:
           npx tauri ios init --ci
           cp -R ../ios/Airhand/Assets.xcassets/AppIcon.appiconset/. src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
       - name: Archive Release for iPhone and package unsigned IPA
+        env:
+          AIRHAND_SERVER: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}
+          AIRHAND_SERVER_FP: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP) || '' }}
+          AIRHAND_SCANDROP_URL: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
+          AIRHAND_AUTH_URL: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
+          AIRHAND_LOCK_SERVERS: ${{ inputs.apple_service_defaults && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
         working-directory: client
         run: |
           # Tauri passes CODE_SIGNING_ALLOWED=NO and CODE_SIGNING_REQUIRED=NO to xcodebuild.
