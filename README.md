@@ -13,7 +13,8 @@
 The same program is both the **host** (the device being controlled) and the **controller** (the device you control it from). The two sides meet through a **relay server** that you deploy yourself. It's small, and Docker Compose deploys it with one command. Enter the other side's 6-digit **control code** to connect.
 
 > [!NOTE]
-> Download the Windows, Android, macOS and iOS packages from [GitHub Releases](https://github.com/ULing19/airhand/releases/latest).
+> Download the Windows, Android, macOS and iOS packages from [GitHub Releases](https://github.com/ULing19/Yunshu/releases/latest).
+> Windows and Android users upgrading from v0.9.6 should install the new package over their existing installation once, because the older updater checks the former repository address.
 >
 > Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
@@ -89,8 +90,8 @@ You need:
 ### 1. Deploy the relay server
 
 ```bash
-git clone https://github.com/ULing19/airhand.git
-cd airhand
+git clone https://github.com/ULing19/Yunshu.git
+cd Yunshu
 docker compose up -d
 docker compose logs airhand | grep fingerprint   # note the certificate's SHA-256 fingerprint
 ```

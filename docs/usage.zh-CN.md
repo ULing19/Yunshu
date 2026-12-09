@@ -90,7 +90,7 @@ Windows 上用安装程序安装，可以为所有用户安装，也可以仅为
 
 ## 自动更新
 
-发布的 Airhand 从 GitHub Releases（[sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)）检查新版本，找到了就提示，点一下下载安装。托盘菜单（macOS 是菜单栏图标的菜单）里的**更新**子菜单、控制台右上角的设置里都有这些选项（Android、iOS 见 [Android](android.zh-CN.md#更新)、[iOS](ios.zh-CN.md#更新)）：
+发布的 Airhand 从 GitHub Releases（[ULing19/Yunshu](https://github.com/ULing19/Yunshu/releases)）检查新版本，找到了就提示，点一下下载安装。托盘菜单（macOS 是菜单栏图标的菜单）里的**更新**子菜单、控制台右上角的设置里都有这些选项（Android、iOS 见 [Android](android.zh-CN.md#更新)、[iOS](ios.zh-CN.md#更新)）：
 
 - **更新通道**：**正式版**（默认）只更新到正式发布的版本；**预发布版**也更新到正在测试的版本（`-rc.N`，GitHub 上标成 Pre-release 的），新功能来得早，可能不稳定。只往新版本升级：从预发布版换回正式版不会降级，等比现在新的正式版出来再升级
 - **自动检查更新**（默认打开）：启动 1 分钟后检查一次，之后每 6 小时一次；也可以随时点**立即检查更新**。用的是 GitHub 的 API，不用登录（每个 IP 每小时 60 次）。连 GitHub 要代理的话设置环境变量 `HTTPS_PROXY`，Windows 上也认系统的代理设置

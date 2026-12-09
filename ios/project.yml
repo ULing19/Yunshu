@@ -28,7 +28,7 @@ settings:
     AIRHAND_SERVER: ""
     AIRHAND_SERVER_FP: ""
     # 检查更新用的 GitHub 仓库（owner/repo，见 Airhand/Core/Updater.swift），默认指向本仓库
-    AIRHAND_UPDATE_REPO: "learning-kai/airhand"
+    AIRHAND_UPDATE_REPO: "ULing19/Yunshu"
     APP_GROUP: group.app.airhand.ios
 
 targets:

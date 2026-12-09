@@ -13,7 +13,8 @@
 同一个程序既是**被控端**（被远程控制的设备），也是**控制端**（你用来操作的设备）。两端通过你自己部署的**中转服务器**相连，服务器很小，用 Docker Compose 一条命令就能部署。输入对方的 6 位**控制码**就能连上。
 
 > [!NOTE]
-> Windows、Android、macOS 和 iOS 安装包可从 [GitHub Releases](https://github.com/ULing19/airhand/releases/latest) 下载。
+> Windows、Android、macOS 和 iOS 安装包可从 [GitHub Releases](https://github.com/ULing19/Yunshu/releases/latest) 下载。
+> 从 v0.9.6 升级时，请下载 Windows 安装包或 Android APK 覆盖安装一次。旧版更新器校验旧仓库地址，v0.9.7 起使用 Yunshu 获取后续更新。
 >
 > 中转服务器、客户端和网页服务须从同一版 v10 源码构建，不能混用早期构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
 
@@ -89,8 +90,8 @@ flowchart LR
 ### 1. 部署者：启动中转服务器并生成配置码
 
 ```bash
-git clone https://github.com/ULing19/airhand.git
-cd airhand
+git clone https://github.com/ULing19/Yunshu.git
+cd Yunshu
 docker compose up -d
 # 生成一键导入配置码（airhand://server?...）和终端二维码（只读，不影响运行中的服务）
 docker compose exec airhand airhand-server invite relay.example.com:4433 "我的节点"

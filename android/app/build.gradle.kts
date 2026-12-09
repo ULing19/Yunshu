@@ -80,10 +80,10 @@ run {
     }
 }
 
-// 自动更新默认指向本项目的 GitHub Releases（learning-kai/airhand，或私有定制版仓库，见 core/Update.kt）。
+// 自动更新默认指向本项目的 GitHub Releases（ULing19/Yunshu，或私有定制版仓库，见 core/Update.kt）。
 // 构建时可用 -Pairhand.updateRepo=... 或 AIRHAND_UPDATE_REPO 覆盖；设为 none/off 时禁用自动更新。
 val defaultUpdateRepo = editionProps["airhand.edition.updateRepo"]?.takeIf { v -> v.isNotEmpty() }
-    ?: "learning-kai/airhand"
+    ?: "ULing19/Yunshu"
 val rawUpdateRepo = setting("airhand.updateRepo", "AIRHAND_UPDATE_REPO")?.trim()
 val updateToken = setting("airhand.updateToken", "AIRHAND_UPDATE_TOKEN", "airhand.edition.updateToken")?.trim() ?: ""
 val updateRepo = when {
@@ -92,7 +92,7 @@ val updateRepo = when {
     else -> rawUpdateRepo
 }
 require(updateRepo.isEmpty() || Regex("""[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+""").matches(updateRepo)) {
-    "AIRHAND_UPDATE_REPO must be a GitHub repository like learning-kai/airhand, got $updateRepo"
+    "AIRHAND_UPDATE_REPO must be a GitHub repository like ULing19/Yunshu, got $updateRepo"
 }
 
 // 编译哪些 ABI 的 Rust 库：默认手机 / 电视常见的三种；调试时可以只编一种（-Pairhand.abis=x86_64）

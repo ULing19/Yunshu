@@ -109,7 +109,7 @@ Settings come in categories, each showing its main settings underneath; tap one 
 
 ## Updates
 
-Like on computers, Airhand checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
+Like on computers, Airhand checks GitHub Releases ([ULing19/Yunshu](https://github.com/ULing19/Yunshu/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
 
 - **Update channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`). Updates only go forward; switching back to stable doesn't downgrade
 - **Check automatically** (on by default): when Airhand opens, at most every 6 hours. When there's a new version, the phone's home screen says so once (tap Update to install it), and the TV shows it on the Settings button
