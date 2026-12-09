@@ -98,35 +98,7 @@ const FIRST_CHECK: Duration = Duration::from_secs(60);
 /// 之后多久自动检查一次
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// 更新通道
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Channel {
-    /// 只升级到正式版（默认）
-    #[default]
-    Stable,
-    /// 也升级到预发布版（`-rc.N`）
-    Prerelease,
-}
-
-impl Channel {
-    /// 配置文件里的写法（`update_channel`）
-    pub fn code(self) -> &'static str {
-        match self {
-            Channel::Stable => "stable",
-            Channel::Prerelease => "prerelease",
-        }
-    }
-
-    /// [`Channel::code`] 反过来，认不出来时为 `None`
-    pub fn from_code(code: &str) -> Option<Channel> {
-        match code.trim() {
-            "stable" => Some(Channel::Stable),
-            "prerelease" => Some(Channel::Prerelease),
-            _ => None,
-        }
-    }
-}
+pub use crate::update_channel::Channel;
 
 /// 找到的新版本
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

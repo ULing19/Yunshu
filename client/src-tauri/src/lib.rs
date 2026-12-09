@@ -19,53 +19,84 @@
 mod i18n;
 #[cfg(target_os = "macos")]
 mod awdl;
+#[cfg(not(target_os = "ios"))]
 mod clipboard;
+#[cfg(not(target_os = "ios"))]
 mod clipfiles;
 mod config;
 mod console;
 mod devices;
+#[cfg(not(target_os = "ios"))]
 mod drop_sink;
+#[cfg(not(target_os = "ios"))]
 #[cfg(test)]
 mod e2e;
+#[cfg(not(target_os = "ios"))]
 mod ephemeral;
+#[cfg(not(target_os = "ios"))]
 mod fullscreen;
+#[cfg(not(target_os = "ios"))]
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
+#[cfg(not(target_os = "ios"))]
 mod pointer;
+#[cfg(not(target_os = "ios"))]
 mod popout;
+#[cfg(not(target_os = "ios"))]
 mod scandrop;
+#[cfg(not(target_os = "ios"))]
 mod single_instance;
 mod ssh;
 pub mod status;
 mod sysinfo;
+#[cfg(not(target_os = "ios"))]
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod account;
+#[cfg(not(target_os = "ios"))]
 mod update;
 mod webdav;
 #[cfg(windows)]
 mod winsvc;
 
+#[cfg(not(target_os = "ios"))]
 use std::path::PathBuf;
 use std::sync::Mutex;
+#[cfg(not(target_os = "ios"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "ios"))]
 use std::time::Duration;
 
 use airhand_link::secure::Identity;
 use airhand_link::{Problem, ServerState};
 use serde::Serialize;
+#[cfg(not(target_os = "ios"))]
 use tauri::webview::{PermissionKind, PermissionResponse};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager};
+#[cfg(not(target_os = "ios"))]
+use tauri::{RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tracing::{info, warn};
 
+#[cfg(not(target_os = "ios"))]
 use host::{HostCmd, HostCode, HostService};
 use i18n::Lang;
-use status::{HostStatus, Mode, StatusHub};
+use status::{Mode, StatusHub};
+#[cfg(not(target_os = "ios"))]
+use status::HostStatus;
+
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::run;
+#[cfg(target_os = "ios")]
+use ios::{activate_authenticated_services, current_host_code_str, deactivate_authenticated_services};
+mod update_channel;
 
 const CONSOLE: &str = "main";
 
+#[cfg(not(target_os = "ios"))]
 /// 正在退出（或卸载）：关掉控制台时不再切回被控端（见 [`on_console_destroyed`]）
 static EXITING: AtomicBool = AtomicBool::new(false);
 
@@ -73,33 +104,43 @@ pub struct AppState {
     hub: StatusHub,
     services: Mutex<Services>,
     /// 本机的控制码：本进程里的被控端停下再启动（macOS / Linux 打开、关掉控制台）时接着用它
+    #[cfg(not(target_os = "ios"))]
     host_code: HostCode,
+    #[cfg(not(target_os = "ios"))]
     console_opening: AtomicBool,
+    #[cfg(not(target_os = "ios"))]
     webview_dirs: Mutex<Vec<PathBuf>>,
     /// Windows 安装版：被控端在系统服务里运行（托盘只负责显示和操作），切换模式不影响它
     #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(not(target_os = "ios"))]
     service_mode: bool,
     /// 控制台连过来的 WebSocket 地址（第一次要的时候开始监听，见 [`console`]）
     console: tokio::sync::OnceCell<String>,
     /// 自动更新（启动时开始；这个构建没有更新源时没有，见 [`update`]）
+    #[cfg(not(target_os = "ios"))]
     updater: std::sync::OnceLock<update::Updater>,
     /// 中转服务器配置代数：每次在控制台里保存新服务器时加 1，触发控制台 WebSocket 热重连
     server_gen: tokio::sync::watch::Sender<u64>,
     /// 从托盘菜单点击"中转服务器设置…"打开控制台时自动展开服务器面板
+    #[cfg(not(target_os = "ios"))]
     open_server_panel: AtomicBool,
     /// 从托盘菜单点击"本机配对二维码…"打开控制台时自动弹出本机配对二维码
+    #[cfg(not(target_os = "ios"))]
     open_host_qr: AtomicBool,
     /// 单实例锁：退出开始时立即释放，避免清理临时目录期间阻塞升级后刚拉起的新实例
+    #[cfg(not(target_os = "ios"))]
     single_instance: Mutex<Option<single_instance::Guard>>,
 }
 
 #[derive(Default)]
 struct Services {
+    #[cfg(not(target_os = "ios"))]
     host: Option<Hosting>,
     /// 控制端模式：控制台的身份（端到端加密）。控制端服务每个控制台连接一个，在 [`console`] 里
     controller: Option<Identity>,
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 被控端在哪里运行
 enum Hosting {
     /// 本进程里
@@ -109,6 +150,7 @@ enum Hosting {
     Service(winsvc::ipc::AgentLink),
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 托盘菜单里对配对的操作
 #[derive(Debug, Clone, Copy)]
 enum PairingCmd {
@@ -118,6 +160,7 @@ enum PairingCmd {
     Forget,
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Hosting {
     fn send(&self, cmd: HostCmd) {
         match self {
@@ -206,6 +249,7 @@ impl Hosting {
 
 // ───────────────────────────── 模式切换 ─────────────────────────────
 
+#[cfg(not(target_os = "ios"))]
 /// 切换后台服务（不涉及窗口）。Windows 上被控端一直运行（系统服务里，或者本进程里，见
 /// [`status::HOST_WITH_CONSOLE`]），只启停控制端；macOS / Linux 上本进程里的被控端和控制端轮流运行。
 fn switch_services(app: &AppHandle, mode: Mode) {
@@ -277,6 +321,7 @@ fn save_controller_key(sv: &Services, key: String) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 fn set_mode(app: &AppHandle, mode: Mode) {
     switch_services(app, mode);
     match mode {
@@ -301,6 +346,7 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
     let _ = app.set_activation_policy(policy);
 }
 
+#[cfg(not(target_os = "ios"))]
 fn open_console(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     show_in_dock(app, true);
@@ -376,6 +422,7 @@ fn open_console(app: &AppHandle) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 fn console_title() -> String {
     tr!("Airhand 控制台", "Airhand Console")
 }
@@ -388,6 +435,8 @@ fn set_lang(app: &AppHandle, lang: Lang) {
     }
     // 选的和现在的一样也记下：可能只是碰巧和系统语言一样，用户选的是它
     save_language(&state, lang);
+    #[cfg(target_os = "ios")]
+    let _ = app.emit_to(CONSOLE, "lang-changed", lang);
     // 总是通知状态循环刷新托盘菜单：勾选项被点击时系统会自动翻转勾选状态，需要重建菜单恢复
     state.hub.send_modify(|_| {});
 }
@@ -411,6 +460,7 @@ fn save_language(state: &AppState, lang: Lang) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 换更新通道 / 打开、关掉自动检查更新（托盘菜单、控制台），马上生效，记进 config.toml
 fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_check: Option<bool>) {
     let state = app.state::<AppState>();
@@ -431,6 +481,7 @@ fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_chec
     state.hub.send_modify(|_| {});
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 把更新的设置记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
 fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
     #[cfg(windows)]
@@ -449,6 +500,7 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 fn on_console_destroyed(app: &AppHandle) {
     // 关闭控制台 = 回到默认的被控端模式。退出、卸载时关掉的不算：不要再启动被控端
     //（卸载时它连上服务器会把控制码写回配置文件）
@@ -470,6 +522,7 @@ fn on_console_destroyed(app: &AppHandle) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn activate_authenticated_services(app: &AppHandle) {
     if !account::is_authenticated_local() {
         return;
@@ -520,6 +573,7 @@ pub(crate) fn activate_authenticated_services(app: &AppHandle) {
     let _ = app.emit_to(CONSOLE, "auth-changed", &st);
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn deactivate_authenticated_services(app: &AppHandle, auth_state: &account::AccountState) {
     let state = app.state::<AppState>();
     let (old_host, old_ctrl) = {
@@ -544,6 +598,7 @@ pub(crate) fn deactivate_authenticated_services(app: &AppHandle, auth_state: &ac
     open_console(app);
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     if !account::is_authenticated_local()
         && !matches!(id, "quit" | "lang_zh" | "lang_en")
@@ -798,12 +853,14 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn on_tray_left_click(app: &AppHandle) {
     set_mode(app, Mode::Controller);
 }
 
 // ───────────────────────────── 托盘与控制台同源同步 / 配置文本分享 ─────────────────────────────
 
+#[cfg(not(target_os = "ios"))]
 /// 托盘与控制台共享的单一状态快照（与 `tray::refresh` 完全同源于 `AppState.hub`）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -832,6 +889,7 @@ struct TraySnapshot {
     direct_addrs: Vec<String>,
 }
 
+#[cfg(not(target_os = "ios"))]
 fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
     #[cfg(windows)]
     let autostart = st.user_autostart.or_else(|| st.service.map(|s| s.autostart));
@@ -887,6 +945,7 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn tray_state(app: AppHandle) -> TraySnapshot {
     let st = app.state::<AppState>().hub.borrow().clone();
@@ -896,6 +955,7 @@ async fn tray_state(app: AppHandle) -> TraySnapshot {
         .unwrap_or_else(|_| build_tray_snapshot(&fallback))
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 控制台复用的托盘动作分发器：与右键托盘共用 `on_menu`，仅允许显式白名单动作 ID
 #[tauri::command]
 async fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
@@ -931,6 +991,7 @@ async fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 导出可安全分享给朋友的紧凑配置文本（Default-Deny 严格白名单：仅服务器列表/指纹与 ScanDrop 公共地址）
 #[tauri::command]
 fn export_share_config() -> Result<String, Problem> {
@@ -977,6 +1038,7 @@ fn export_share_config() -> Result<String, Problem> {
     payload.encode().map_err(Problem::failed)
 }
 
+#[cfg(not(target_os = "ios"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ShareImportResult {
@@ -985,6 +1047,7 @@ struct ShareImportResult {
     scandrop_updated: bool,
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 校验并安全导入分享配置文本：先全量校验再合并，绝不触碰本机控制码、配对密钥、设备列表或 WebDAV 账密
 #[tauri::command]
 async fn import_share_config(
@@ -1215,6 +1278,7 @@ async fn save_servers(
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
 
     if mem_changed || saved_changed {
+        #[cfg(not(target_os = "ios"))]
         if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
             h.reload_server();
         }
@@ -1272,6 +1336,7 @@ async fn save_server(
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
 
     if mem_changed || saved_changed {
+        #[cfg(not(target_os = "ios"))]
         if let Some(Hosting::InProcess(h)) = &state.services.lock().unwrap().host {
             h.reload_server();
         }
@@ -1280,18 +1345,21 @@ async fn save_server(
     Ok(app_info())
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 读取并消费"从托盘菜单请求打开中转服务器设置面板"的标记
 #[tauri::command]
 fn take_open_server_panel(state: tauri::State<'_, AppState>) -> bool {
     state.open_server_panel.swap(false, Ordering::AcqRel)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 读取并消费"从托盘菜单请求打开本机配对二维码"的标记
 #[tauri::command]
 fn take_open_host_qr(state: tauri::State<'_, AppState>) -> bool {
     state.open_host_qr.swap(false, Ordering::AcqRel)
 }
 
+#[cfg(not(target_os = "ios"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HostShareInfo {
@@ -1306,6 +1374,7 @@ struct HostShareInfo {
     sd_key: Option<String>,
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 本机作为被控端的配对信息（一码双联：自动附带本机活跃 ScanDrop 房间与密钥，扫码一次同时配对远控与文件快传）
 #[tauri::command]
 async fn host_share_info(state: tauri::State<'_, AppState>) -> Result<HostShareInfo, Problem> {
@@ -1348,6 +1417,7 @@ async fn host_share_info(state: tauri::State<'_, AppState>) -> Result<HostShareI
     })
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_join_room(
     room_id: String,
@@ -1430,9 +1500,11 @@ async fn devices_save(
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 控制台切换界面语言
 static THEME_MODE: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn current_theme_mode() -> String {
     THEME_MODE
         .get_or_init(|| Mutex::new("auto".to_string()))
@@ -1441,6 +1513,7 @@ pub(crate) fn current_theme_mode() -> String {
         .clone()
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn tauri_window_theme(mode: &str) -> Option<tauri::Theme> {
     match mode {
         "light" => Some(tauri::Theme::Light),
@@ -1449,6 +1522,7 @@ pub(crate) fn tauri_window_theme(mode: &str) -> Option<tauri::Theme> {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn set_theme_mode(app: AppHandle, window: tauri::WebviewWindow, mode: String) {
     let normalized = match mode.trim() {
@@ -1503,6 +1577,7 @@ async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
         .map_err(Problem::failed)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 读取本机剪贴板文本（用于"粘贴到远端"）
 #[tauri::command]
 async fn clipboard_text() -> Result<String, Problem> {
@@ -1512,24 +1587,28 @@ async fn clipboard_text() -> Result<String, Problem> {
         .map_err(|_| Problem::NoClipboardText)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 控制台窗口进入 / 退出全屏（各系统要额外处理的地方见 [`fullscreen`]）
 #[tauri::command]
 fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), Problem> {
     fullscreen::set(&window, on).map_err(Problem::failed)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 控制台窗口是不是全屏（包括 macOS 上自己铺满屏幕的全屏，见 [`fullscreen`]）
 #[tauri::command]
 fn window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, Problem> {
     fullscreen::is_on(&window).map_err(Problem::failed)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 把系统指针移到控制台网页里的 (x, y)（物理像素）。移不了时返回错误，界面改为持续滚动（见 [`pointer`]）
 #[tauri::command]
 fn warp_pointer(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Problem> {
     pointer::warp(&window, x, y).map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 弹出窗口进入 / 退出全屏（控制台调用，按 label 找窗口，见 [`popout`]）
 #[tauri::command]
 fn popout_set_fullscreen(app: AppHandle, label: String, on: bool) -> Result<(), Problem> {
@@ -1539,6 +1618,7 @@ fn popout_set_fullscreen(app: AppHandle, label: String, on: bool) -> Result<(), 
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 弹出窗口是不是全屏（已经关掉了的算不是）
 #[tauri::command]
 fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
@@ -1548,6 +1628,7 @@ fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 把弹出窗口拿到前面（最小化了的先还原）
 #[tauri::command]
 fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
@@ -1558,6 +1639,7 @@ fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 关掉弹出窗口
 #[tauri::command]
 fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
@@ -1567,12 +1649,14 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 自动更新的状态（控制台的设置里显示；之后的变化是 `update-changed` 事件）
 #[tauri::command]
 fn update_status(state: tauri::State<'_, AppState>) -> update::UpdateStatus {
     state.hub.borrow().update.clone()
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 马上检查更新
 #[tauri::command]
 fn update_check(state: tauri::State<'_, AppState>) {
@@ -1581,6 +1665,7 @@ fn update_check(state: tauri::State<'_, AppState>) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 下载、安装找到的新版本（这一份不能自己装时打开发布页面）
 #[tauri::command]
 fn update_install(state: tauri::State<'_, AppState>) {
@@ -1589,6 +1674,7 @@ fn update_install(state: tauri::State<'_, AppState>) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 在浏览器里打开发布页面（新版本的更新说明）
 #[tauri::command]
 fn update_open_page(state: tauri::State<'_, AppState>) {
@@ -1597,16 +1683,19 @@ fn update_open_page(state: tauri::State<'_, AppState>) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 fn update_set_channel(app: AppHandle, channel: update::Channel) {
     set_update_prefs(&app, Some(channel), None);
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 fn update_set_auto_check(app: AppHandle, on: bool) {
     set_update_prefs(&app, None, Some(on));
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn switch_to_host(app: AppHandle) -> Result<(), Problem> {
     let a = app.clone();
@@ -1614,6 +1703,7 @@ async fn switch_to_host(app: AppHandle) -> Result<(), Problem> {
         .map_err(Problem::failed)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn current_host_code_str(state: &AppState) -> Option<String> {
     let live = {
         let st = state.hub.borrow();
@@ -1991,22 +2081,27 @@ async fn apply_webdav_result(
                 set_lang(app, l);
             }
         }
+        #[cfg(not(target_os = "ios"))]
         if let Some(lock_on_end) = desk.get("lockOnEnd").and_then(|v| v.as_bool()) {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_lock_on_end(&state.hub, lock_on_end);
             }
         }
+        #[cfg(not(target_os = "ios"))]
         if let Some(prevent_sleep) = desk.get("preventSleep").and_then(|v| v.as_bool()) {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_prevent_sleep(&state.hub, prevent_sleep);
             }
         }
-        let chan = desk
-            .get("updateChannel")
-            .and_then(|v| serde_json::from_value::<update::Channel>(v.clone()).ok());
-        let auto_check = desk.get("checkUpdates").and_then(|v| v.as_bool());
-        if chan.is_some() || auto_check.is_some() {
-            set_update_prefs(app, chan, auto_check);
+        #[cfg(not(target_os = "ios"))]
+        {
+            let chan = desk
+                .get("updateChannel")
+                .and_then(|v| serde_json::from_value::<update::Channel>(v.clone()).ok());
+            let auto_check = desk.get("checkUpdates").and_then(|v| v.as_bool());
+            if chan.is_some() || auto_check.is_some() {
+                set_update_prefs(app, chan, auto_check);
+            }
         }
     }
 }
@@ -2061,6 +2156,7 @@ async fn webdav_sync(
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
+#[cfg(not(target_os = "ios"))]
 pub fn run() {
     // Windows：系统服务（--agent）以登录用户身份拉起的轻量 ConPTY 代理子进程（见 host::term::pty_helper_cli）
     #[cfg(windows)]
@@ -2481,6 +2577,7 @@ pub fn run() {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Windows 安装版：被控端在系统服务里运行。打开 Airhand 时服务没有运行就启动它；服务停止后托盘也退出。
 #[cfg(windows)]
 fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
@@ -2551,6 +2648,7 @@ fn watch_service_installed(app: AppHandle) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 #[cfg(not(windows))]
 fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
     unreachable!("the host only runs as a service on Windows")
@@ -2688,7 +2786,8 @@ fn init_logging() {
 /// 信号处理函数里只做一件事：往管道里写一个字节（异步信号安全），由单独的线程读到后通知事件循环退出。
 #[cfg(target_os = "linux")]
 fn exit_on_signals(app: AppHandle) {
-    use std::sync::atomic::{AtomicI32, Ordering};
+    #[cfg(not(target_os = "ios"))]
+use std::sync::atomic::{AtomicI32, Ordering};
     static PIPE: AtomicI32 = AtomicI32::new(-1);
 
     extern "C" fn on_signal(_: libc::c_int) {
@@ -2728,6 +2827,7 @@ fn exit_on_signals(app: AppHandle) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn enable_dpi_awareness() {
     #[cfg(windows)]
     unsafe {
@@ -2739,8 +2839,10 @@ pub(crate) fn enable_dpi_awareness() {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 static DROP_APP: std::sync::OnceLock<Mutex<Option<AppHandle>>> = std::sync::OnceLock::new();
 
+#[cfg(not(target_os = "ios"))]
 fn register_drop_hooks(app: &AppHandle) {
     *DROP_APP.get_or_init(Mutex::default).lock().unwrap() = Some(app.clone());
     drop_sink::set_hooks(drop_sink::PlatformHooks {
@@ -2751,6 +2853,7 @@ fn register_drop_hooks(app: &AppHandle) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 fn hook_mark_text_synced(hash: u64) {
     #[cfg(windows)]
     if let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone())
@@ -2762,6 +2865,7 @@ fn hook_mark_text_synced(hash: u64) {
     crate::clipboard::mark_hash_synced(hash);
 }
 
+#[cfg(not(target_os = "ios"))]
 fn hook_inject_paste() {
     #[cfg(windows)]
     if let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone())
@@ -2773,6 +2877,7 @@ fn hook_inject_paste() {
     host::input::inject_paste();
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 查询当前已连上本机被控端的远控控制端数量与首个设备名（供独立传文件悬浮窗显示与直传分流）
 pub(crate) fn remote_controllers_summary() -> (usize, Option<String>) {
     let Some(app) = DROP_APP.get().and_then(|m| m.lock().unwrap().clone()) else {
@@ -2792,6 +2897,7 @@ pub(crate) fn remote_controllers_summary() -> (usize, Option<String>) {
     (count, name)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 通过当前活跃远控会话向已连接控制端直接推送文件（无需额外扫描 ScanDrop 二维码）
 pub(crate) fn push_to_remote_controllers_files(paths: Vec<PathBuf>) -> bool {
     if paths.is_empty() {
@@ -2813,6 +2919,7 @@ pub(crate) fn push_to_remote_controllers_files(paths: Vec<PathBuf>) -> bool {
         .is_some_and(|h| h.push_files(paths))
 }
 
+#[cfg(not(target_os = "ios"))]
 /// 通过当前活跃远控会话向已连接控制端直接推送文本
 pub(crate) fn push_to_remote_controllers_text(text: String) -> bool {
     if text.is_empty() {
@@ -2834,6 +2941,7 @@ pub(crate) fn push_to_remote_controllers_text(text: String) -> bool {
         .is_some_and(|h| h.push_text(text))
 }
 
+#[cfg(not(target_os = "ios"))]
 fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let gs = app.global_shortcut();
@@ -2847,6 +2955,7 @@ fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 async fn apply_drop_settings(
     app: &AppHandle,
     scandrop_url: String,
@@ -2920,6 +3029,7 @@ async fn apply_drop_settings(
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_state() -> scandrop::ScanDropSnapshot {
     tauri::async_runtime::spawn_blocking(scandrop::current_snapshot)
@@ -2927,6 +3037,7 @@ async fn scandrop_state() -> scandrop::ScanDropSnapshot {
         .unwrap_or_else(|_| scandrop::current_snapshot())
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_ensure_room() -> scandrop::ScanDropSnapshot {
     if !account::is_authenticated_local() {
@@ -2939,6 +3050,7 @@ async fn scandrop_ensure_room() -> scandrop::ScanDropSnapshot {
         .unwrap_or_else(|_| scandrop::ensure_room_and_snapshot())
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_set_compact(app: AppHandle, compact: bool) -> Result<(), String> {
     let app_c = app.clone();
@@ -2948,6 +3060,7 @@ async fn scandrop_set_compact(app: AppHandle, compact: bool) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_open_window(app: AppHandle) -> Result<(), String> {
     if !account::is_authenticated_local() {
@@ -2957,12 +3070,14 @@ async fn scandrop_open_window(app: AppHandle) -> Result<(), String> {
     scandrop::open_or_focus(&app).map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_close_window(app: AppHandle) -> Result<(), String> {
     scandrop::close_window(&app);
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     let cur = config::drop_settings();
@@ -2978,6 +3093,7 @@ async fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(),
     res
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_save_settings(
     app: AppHandle,
@@ -2992,16 +3108,19 @@ async fn scandrop_save_settings(
     res
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_set_auto_send(on: bool) {
     let _ = tauri::async_runtime::spawn_blocking(move || scandrop::set_auto_send_on_join(on)).await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_refresh_clipboard() {
     scandrop::refresh_clipboard_preview();
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_send_clipboard() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(scandrop::send_clipboard_now)
@@ -3010,6 +3129,7 @@ async fn scandrop_send_clipboard() -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_send_text(text: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || scandrop::send_text_message(&text))
@@ -3018,6 +3138,7 @@ async fn scandrop_send_text(text: String) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(not(target_os = "ios"))]
 fn percent_decode_header(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -3040,6 +3161,7 @@ fn percent_decode_header(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let (name, mime, data) = match request.body() {
@@ -3088,6 +3210,7 @@ async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), Stri
         .map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
     let bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -3097,16 +3220,19 @@ async fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_clear_records() {
     let _ = tauri::async_runtime::spawn_blocking(drop_sink::clear_records).await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_remove_record(id: u64) {
     let _ = tauri::async_runtime::spawn_blocking(move || drop_sink::remove_record(id)).await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_refresh() -> scandrop::ScanDropSnapshot {
     tauri::async_runtime::spawn_blocking(|| {
@@ -3139,6 +3265,7 @@ fn shell_open_windows(target: &str) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_open_folder(path: String) {
     let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -3169,6 +3296,7 @@ async fn scandrop_open_folder(path: String) {
     .await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_open_file(path: String) {
     let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -3192,6 +3320,7 @@ async fn scandrop_open_file(path: String) {
     .await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_open_url(url: String) {
     if !drop_sink::is_pure_url(&url) {
@@ -3209,6 +3338,7 @@ async fn scandrop_open_url(url: String) {
     .await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_copy_record(id: u64) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -3241,11 +3371,13 @@ async fn scandrop_copy_record(id: u64) -> Result<(), String> {
     .map_err(|e| format!("{e:#}"))?
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_attach(on_out: tauri::ipc::Channel<tauri::ipc::Response>) {
     scandrop::attach_p2p_channel(on_out);
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_rtc_signal(raw: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || scandrop::send_rtc_signal(&raw))
@@ -3254,6 +3386,7 @@ async fn scandrop_rtc_signal(raw: String) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_state(
     room_id: String,
@@ -3267,11 +3400,13 @@ async fn scandrop_p2p_state(
     .await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_text(raw: String) {
     let _ = tauri::async_runtime::spawn_blocking(move || scandrop::handle_p2p_text(&raw)).await;
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_binary(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {

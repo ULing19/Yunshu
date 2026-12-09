@@ -1,17 +1,18 @@
-# Custom P2P-Enhanced Build (Windows x64 + Android APK)
-# Triggered manually via workflow_dispatch; does NOT hardcode any personal server IP/domain/fingerprint.
-# Users configure their relay server via config.toml (Windows) or Settings (Android),
-# or optionally inject AIRHAND_SERVER / AIRHAND_SCANDROP_URL / AIRHAND_AUTH_URL / AIRHAND_LOCK_SERVERS
-# via repository secrets (preferred, masked in logs) or repository variables.
-name: Build P2P Edition (Windows & Android)
+name: Build P2P Edition
 
 on:
+  pull_request:
+    branches: [main]
+    paths: ["client/**", "crates/**", "Cargo.*", ".github/scripts/**", ".github/workflows/build-p2p.yml"]
+  push:
+    branches: [main]
+    paths: ["client/**", "crates/**", "Cargo.*", ".github/scripts/**", ".github/workflows/build-p2p.yml"]
   workflow_dispatch:
     inputs:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.6.0"
+        default: "0.9.6"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -19,9 +20,9 @@ on:
         default: "arm64-v8a,armeabi-v7a"
         type: string
       publish_release:
-        description: "Publish Windows installer + Android APK to GitHub Releases"
+        description: "Publish all four platforms to GitHub Releases (manual only)"
         required: true
-        default: true
+        default: false
         type: boolean
       reuse_run_id:
         description: "Optional existing Actions run ID whose compiled artifacts to publish directly without rebuilding"
@@ -30,7 +31,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-p2p-${{ github.ref_name }}
@@ -59,7 +60,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.6' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -81,12 +82,12 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      OPT_SERVER: ${{ secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER }}
-      OPT_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP }}
-      OPT_SCANDROP_URL: ${{ secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL }}
-      OPT_AUTH_URL: ${{ secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL }}
-      OPT_LOCK_SERVERS: ${{ secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS }}
-      OPT_UPDATE_TOKEN: ${{ secrets.AIRHAND_UPDATE_TOKEN }}
+      OPT_SERVER: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}
+      OPT_SERVER_FP: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP) || '' }}
+      OPT_SCANDROP_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
+      OPT_AUTH_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
+      OPT_LOCK_SERVERS: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
+      OPT_UPDATE_TOKEN: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_UPDATE_TOKEN) || '' }}
     steps:
       - uses: actions/checkout@v6
 
@@ -158,13 +159,13 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      AIRHAND_ABIS: ${{ inputs.android_abis }}
-      OPT_SERVER: ${{ secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER }}
-      OPT_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP }}
-      OPT_SCANDROP_URL: ${{ secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL }}
-      OPT_AUTH_URL: ${{ secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL }}
-      OPT_LOCK_SERVERS: ${{ secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS }}
-      OPT_UPDATE_TOKEN: ${{ secrets.AIRHAND_UPDATE_TOKEN }}
+      AIRHAND_ABIS: ${{ inputs.android_abis || 'arm64-v8a,armeabi-v7a' }}
+      OPT_SERVER: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}
+      OPT_SERVER_FP: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP) || '' }}
+      OPT_SCANDROP_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
+      OPT_AUTH_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
+      OPT_LOCK_SERVERS: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
+      OPT_UPDATE_TOKEN: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_UPDATE_TOKEN) || '' }}
     steps:
       - uses: actions/checkout@v6
 
@@ -213,7 +214,7 @@ jobs:
 
       - name: Signing key
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ github.event_name == 'workflow_dispatch' && (secrets.ANDROID_KEYSTORE_BASE64) || '' }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
@@ -230,9 +231,9 @@ jobs:
       - name: Run Android Unit Tests & Build Release APK
         working-directory: android
         env:
-          AIRHAND_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          AIRHAND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          AIRHAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          AIRHAND_KEYSTORE_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && (secrets.ANDROID_KEYSTORE_PASSWORD) || '' }}
+          AIRHAND_KEY_ALIAS: ${{ github.event_name == 'workflow_dispatch' && (secrets.ANDROID_KEY_ALIAS) || '' }}
+          AIRHAND_KEY_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && (secrets.ANDROID_KEY_PASSWORD) || '' }}
         run: ./gradlew testDebugUnitTest assembleRelease -Pkotlin.compiler.execution.strategy=in-process
 
       - name: Collect & Verify Android artifact
@@ -249,10 +250,125 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  macos:
+    name: macOS (P2P Edition) / ${{ matrix.arch }}
+    if: ${{ inputs.reuse_run_id == '' }}
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, target: aarch64-apple-darwin, cpu: arm64 }
+          - { arch: x64, target: x86_64-apple-darwin, cpu: x86_64 }
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install frontend and set version
+        run: |
+          xcodebuild -version
+          npm ci --prefix client --no-audit --no-fund
+          node .github/scripts/set-version.mjs "$VERSION"
+      - name: Build app and disk image
+        working-directory: client
+        run: npx tauri build --target "$TARGET" --bundles app,dmg
+      - name: Verify and collect bundles
+        run: |
+          bundle="client/src-tauri/target/$TARGET/release/bundle"
+          app="$bundle/macos/Airhand.app"
+          prefix="dist/Airhand_${VERSION}_macos-${ARCH}"
+          mkdir -p dist
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          lipo -verify_arch '${{ matrix.cpu }}' "$app/Contents/MacOS/$exe"
+          codesign --verify --deep --strict "$app"
+          plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$prefix.app.zip"
+          cp "$bundle"/dmg/*.dmg "$prefix.dmg"
+          hdiutil verify "$prefix.dmg"
+      - name: Exercise shared network and macOS input code
+        if: matrix.arch == 'arm64'
+        run: |
+          cargo test --locked -p airhand-link --features console -p airhand-ssh
+          rustc --edition=2024 --test client/src-tauri/src/host/input/mackeys.rs -o "$RUNNER_TEMP/mackeys"
+          "$RUNNER_TEMP/mackeys"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  ios:
+    name: iOS (P2P Edition, Unsigned IPA)
+    if: ${{ inputs.reuse_run_id == '' }}
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VITE_AIRHAND_PLATFORM: ios
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Initialize the Tauri iOS controller
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          node .github/scripts/set-version.mjs "$VERSION"
+          cd client
+          npm ci --no-audit --no-fund
+          npm test
+          npx tauri ios init --ci
+          cp -R ../ios/Airhand/Assets.xcassets/AppIcon.appiconset/. src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+      - name: Archive Release for iPhone and package unsigned IPA
+        working-directory: client
+        run: |
+          # Tauri passes CODE_SIGNING_ALLOWED=NO and CODE_SIGNING_REQUIRED=NO to xcodebuild.
+          npx tauri ios build --ci --target aarch64 --no-sign
+      - name: Inspect device package
+        run: |
+          mkdir -p dist
+          ipa="dist/Airhand_${VERSION}_ios-unsigned.ipa"
+          cp client/src-tauri/gen/apple/build/arm64/*.ipa "$ipa"
+          unzip -q "$ipa" -d "$RUNNER_TEMP/device"
+          app="$RUNNER_TEMP/device/Payload/Airhand.app"
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+          lipo -verify_arch arm64 "$app/$exe"
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          plutil -extract NSLocalNetworkUsageDescription raw "$app/Info.plist"
+          test ! -e "$app/embedded.mobileprovision" && test ! -d "$app/_CodeSignature"
+          if codesign -dv "$app/$exe" 2>/dev/null; then echo 'Unexpected code signature'; exit 1; fi
+      - name: Launch controller and inspect onboarding on an iPhone simulator
+        run: bash .github/scripts/test-ios-controller.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: dist/*.ipa
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    if: ${{ always() && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success')) }}
-    needs: [prepare, windows, android]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
+    needs: [prepare, windows, android, macos, ios]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -276,12 +392,17 @@ jobs:
       - name: Download compiled artifacts from existing run
         if: ${{ inputs.reuse_run_id != '' }}
         run: |
-          mkdir -p dist_raw dist
           gh run download "$REUSE_RUN_ID" --repo "$GH_REPO" -D dist_raw
-          find dist_raw -type f -name '*-windows-x64-setup.exe' -o -name '*_windows-x64-setup.exe' | head -n 1 | xargs -r -I{} mv {} "dist/Airhand_${VERSION}_windows-x64-setup.exe"
-          find dist_raw -type f -name '*_android.apk' | head -n 1 | xargs -r -I{} mv {} "dist/Airhand_${VERSION}_android.apk"
-          find dist_raw -type f -exec mv {} dist/ \;
-          ls -lh dist
+          mkdir -p dist
+          for artifact in windows-x64 android macos-arm64 macos-x64 ios; do
+            cp "dist_raw/$artifact/"* dist/
+          done
+
+      - name: Verify all platform assets match the release version
+        run: |
+          for suffix in windows-x64-setup.exe android.apk macos-arm64.dmg macos-arm64.app.zip macos-x64.dmg macos-x64.app.zip ios-unsigned.ipa; do
+            test -s "dist/Airhand_${VERSION}_${suffix}"
+          done
 
       - name: Checksums
         working-directory: dist
@@ -297,25 +418,16 @@ jobs:
           ## Airhand $v
 
           EOF
-          cat >> notes.md <<'EOF'
-          - **Airhand v0.9.6 — Low-Latency P2P & Network Recovery, Proxy Fake-IP Bypass, Accurate SSH Scan & Dock Polish**:
-            - **Faster Dynamic P2P Upgrade & Low-Latency Network Recovery**:
-              - Capped background P2P retry backoff at `45s` (`6s -> 12s -> 20s -> 30s -> 45s`, down from `300s`) so sessions started on degraded networks quickly and seamlessly upgrade to direct P2P once conditions improve.
-              - Tightened `Selector` path-switching windows (`SAMPLES = 24`, `SWITCH_AFTER = 2s`, `SWITCH_BACK_AFTER = 3s`, `PREFER_DIRECT_MS = 45ms`, `back_margin = 75ms`, 12ms fast-switch for LAN & ultra-low-RTT P2P) and `Flow` clean recovery (`CLEAN_RECOVERY_AFTER = 4s`) to shed latency rapidly when networks clear up.
-              - Filtered transparent proxy Fake-IPs (`198.18.0.0/15`, `fc00::/18`) during QUIC DNS resolution for cleaner direct/proxy-bypass routing.
-            - **Accurate SSH Discovery Without Proxy False Positives**:
-              - `probe_ssh_host` now requires a genuine `SSH-` protocol banner and Android filters out unreachable cached nodes, eliminating false-positive Tailscale SSH hits when Tailscale is turned off behind a transparent VPN proxy.
-            - **Fixed Android Floating Dock Shadow Clipping**:
-              - Added vertical/horizontal shadow breathing room and softened light-mode elevation on `SuspendedSessionsDock` pills.
-            - Includes all **v0.9.5 / v0.9.4 / v0.9.3 / v0.9.2 / v0.9.1 / v0.9.0** features.
-
-          EOF
           cat >> notes.md <<EOF
           ### Downloads
           | Platform | File |
           |---|---|
           | Windows 10 / 11 (x64) | [Airhand_${v}_windows-x64-setup.exe]($url/Airhand_${v}_windows-x64-setup.exe) |
           | Android | [Airhand_${v}_android.apk]($url/Airhand_${v}_android.apk) |
+          | macOS Apple silicon | [DMG]($url/Airhand_${v}_macos-arm64.dmg) 路 [App ZIP]($url/Airhand_${v}_macos-arm64.app.zip) |
+          | macOS Intel | [DMG]($url/Airhand_${v}_macos-x64.dmg) 路 [App ZIP]($url/Airhand_${v}_macos-x64.app.zip) |
+          | iPhone / iPad (re-sign before installation) | [Unsigned IPA]($url/Airhand_${v}_ios-unsigned.ipa) |
+
 
           - **Windows**: installs in-place, preserves your existing \`config.toml\`, and automatically checks \`$GH_REPO\` for future updates.
           - **Android**: if upgrading from an older debug-signed or upstream APK, uninstall once before installing this release; **all future releases will install and auto-update in-place without uninstalling**.

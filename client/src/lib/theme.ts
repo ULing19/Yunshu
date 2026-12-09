@@ -1,3 +1,4 @@
+import { IOS } from "./ios";
 // 主题系统：支持跟随系统（auto）、浅色（light）、深色（dark），并在主窗口与 ScanDrop 浮窗之间实时同步。
 export const THEME_MODES = ["auto", "light", "dark"] as const;
 export type ThemeMode = (typeof THEME_MODES)[number];
@@ -44,6 +45,7 @@ export function applyThemeDom(mode: ThemeMode): ResolvedTheme {
 
 /** 同步主题设置到 Rust 后端（用于主窗口与独立快传浮窗跨进程/临时目录实时一致） */
 export function broadcastThemeToNative(mode: ThemeMode): void {
+  if (IOS) return;
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
   void import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke("set_theme_mode", { mode }))

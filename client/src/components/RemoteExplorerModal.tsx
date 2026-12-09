@@ -1,3 +1,4 @@
+import { saveDownload } from "../lib/download";
 // 远端资源管理器弹窗：支持盘符/快捷目录、任意路径直达、上传/下载/新建文件夹/重命名/删除，
 // 以及常见格式（图片、文本/代码/日志/Markdown、PDF、音频、视频）的直接在线预览。
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -205,14 +206,7 @@ export function RemoteExplorerModal({
         setBusyTask(t("explorer.downloading", { name: entry.name, pct }));
       });
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mimeForName(entry.name) });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = entry.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      await saveDownload(blob, entry.name);
       flashStatus(t("explorer.downloaded", { name: entry.name }));
     } catch (e) {
       setListError(errorText(e));

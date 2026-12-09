@@ -65,13 +65,7 @@ pub fn now_ms() -> i64 {
 
 /// 当前平台标识（与 Android / Desktop 跨端一致）
 pub fn current_platform() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
-    }
+    std::env::consts::OS
 }
 
 /// 本机 WebDAV 连接与同步偏好（本地保存，绝不上传至远端）
@@ -1370,6 +1364,9 @@ pub fn build_local_profile(
         .collect();
 
     let ssh_store = crate::ssh::load_hosts_store();
+    #[cfg(target_os = "ios")]
+    let tailscale_peers = Vec::new();
+    #[cfg(not(target_os = "ios"))]
     let tailscale_peers = airhand_ssh::list_tailscale_peers_sync();
 
     DeviceProfile {
@@ -1396,6 +1393,9 @@ pub fn build_local_profile(
         android: None,
         devices: self_devices,
         deleted_devices: cfg.deleted_devices.clone(),
+        #[cfg(target_os = "ios")]
+        direct_addrs: Vec::new(),
+        #[cfg(not(target_os = "ios"))]
         direct_addrs: airhand_link::direct::local_direct_addrs(
             airhand_link::direct_listen::DEFAULT_DIRECT_PORT,
         ),
@@ -1426,7 +1426,8 @@ pub fn backup_now(
                 .get(&cfg.profile_id)
                 .and_then(|p| p.host_code.clone())
         })
-        .or_else(crate::config::saved_host_code_digits);
+        .or_else(crate::config::saved_host_code_digits)
+        .filter(|_| !cfg!(target_os = "ios"));
     let mut profile = build_local_profile(cfg, local_devices, effective_host_code, frontend);
     // 若远端已有本机条目里的 android 透传字段（极少见），保留
     if let Some(prev) = doc.profiles.get(&cfg.profile_id) {
@@ -1540,7 +1541,8 @@ pub fn pull_or_sync(
                 .get(&cfg.profile_id)
                 .and_then(|p| p.host_code.clone())
         })
-        .or_else(crate::config::saved_host_code_digits);
+        .or_else(crate::config::saved_host_code_digits)
+        .filter(|_| !cfg!(target_os = "ios"));
 
     let applied_devices = if selection.sync_devices {
         // 同步合并 SSH / Linux 主机库并立即落盘，确保后续上传的本地档案包含最新合并结果

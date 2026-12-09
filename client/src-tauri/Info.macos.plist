@@ -12,5 +12,9 @@
 	<!-- 控制端：读取本机麦克风。 -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Airhand sends your voice to the remote computer when you turn on the microphone in a connection. 在连接里打开麦克风时，Airhand 把你的声音发给对方电脑。</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Share the selected display with a paired Airhand controller.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Discover and connect to Airhand and SSH devices on your local network.</string>
 </dict>
 </plist>

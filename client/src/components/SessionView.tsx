@@ -1,3 +1,4 @@
+import { IOS } from "../lib/ios";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform, type PowerAction, type VirtualDisplaySpec } from "../lib/api";
@@ -181,6 +182,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
   // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
+  const [inputText, setInputText] = useState("");
   const [pairing, setPairing] = useState("");
   const needsPairing =
     s.state === "closed" &&
@@ -542,6 +544,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "keys" && (
               <Dropdown onClose={closeMenu}>
+                {IOS && <form className="dd-item ios-text-entry" onSubmit={(e) => {
+                  e.preventDefault();
+                  if (inputText) { s.sendText(inputText); setInputText(""); closeMenu(); }
+                }}>
+                  <input aria-label={t("session.typeText")} placeholder={t("session.typeText")} value={inputText}
+                    onChange={(e) => setInputText(e.target.value)} />
+                  <button type="submit" disabled={!inputText}>{t("session.sendText")}</button>
+                </form>}
                 {s.hostActions.length > 0
                   ? // 手机：系统操作（返回、主页……），对方列出了哪些就显示哪些
                     s.hostActions.map((a) => (
@@ -603,6 +613,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "clipboard" && (
               <Dropdown onClose={closeMenu}>
+                {IOS && <label className="dd-item">{t("session.offerFiles")}
+                  <input hidden type="file" multiple onChange={(e) => {
+                    const files = LocalFiles.fromFiles(e.currentTarget.files);
+                    if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
+                    e.currentTarget.value = "";
+                    closeMenu();
+                  }} />
+                </label>}
                 <label className="dd-item toggle">
                   <span>
                     {t("session.clipSync")}

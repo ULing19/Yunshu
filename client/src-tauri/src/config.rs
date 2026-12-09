@@ -205,7 +205,7 @@ pub struct Settings {
     pub pause_awdl: bool,
     /// 更新通道（`update_channel`，见 [`crate::update`]）：正式版（默认）或者预发布版。模板里没有它：在托盘菜单、
     /// 控制台里切换时写入（[`save_update`]，马上生效）
-    pub update_channel: crate::update::Channel,
+    pub update_channel: crate::update_channel::Channel,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
     /// ScanDrop 服务地址（`scandrop_url`，默认空，首次开窗在浮窗填写并保存）
@@ -255,7 +255,7 @@ impl Default for Settings {
             lock_on_end: true,
             prevent_sleep: false,
             pause_awdl: false,
-            update_channel: crate::update::Channel::Stable,
+            update_channel: crate::update_channel::Channel::Stable,
             check_updates: true,
             scandrop_url: normalize_scandrop_url_default(DEFAULT_SCANDROP_URL),
             scandrop_hotkey: default_scandrop_hotkey().to_string(),
@@ -388,7 +388,7 @@ fn parse(text: &str) -> Result<Settings> {
         s.pause_awdl = v;
     }
     if let Some(v) = doc.get("update_channel").and_then(|v| v.as_str()) {
-        match crate::update::Channel::from_code(v) {
+        match crate::update_channel::Channel::from_code(v) {
             Some(c) => s.update_channel = c,
             None => warn!("config.toml: unknown update_channel {v:?}, using the stable channel"),
         }
@@ -1152,7 +1152,7 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(c) = old
         .get("update_channel")
         .and_then(Item::as_str)
-        .and_then(crate::update::Channel::from_code)
+        .and_then(crate::update_channel::Channel::from_code)
     {
         put_update_channel(&mut doc, c);
     }
@@ -1631,7 +1631,7 @@ fn pause_awdl_note() -> String {
 }
 
 /// 保存更新的设置：更新通道、要不要自动检查（托盘菜单、控制台里切换的，见 [`crate::update`]）
-pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
+pub fn save_update(channel: crate::update_channel::Channel, check: bool) -> Result<()> {
     edit(|doc| {
         put_update_channel(doc, channel);
         put_check_updates(doc, check);
@@ -1769,7 +1769,7 @@ fn drop_temp_days_note() -> String {
 }
 
 /// 写入 `update_channel`（模板里没有：默认正式版。加上时带一段说明）
-fn put_update_channel(doc: &mut DocumentMut, channel: crate::update::Channel) {
+fn put_update_channel(doc: &mut DocumentMut, channel: crate::update_channel::Channel) {
     put_setting(
         doc,
         "update_channel",
@@ -2440,7 +2440,7 @@ mod tests {
     /// 文件被删掉重新生成时接着用；认不出来的通道当作正式版
     #[test]
     fn update_settings_are_saved() {
-        use crate::update::Channel;
+        use crate::update_channel::Channel;
         let tpl = template();
         assert!(!tpl.contains("update_channel") && !tpl.contains("check_updates"));
         let s = parse(&tpl).unwrap();

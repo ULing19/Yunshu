@@ -23,7 +23,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tracing::{info, warn};
 
 use crate::status::{self, Mode};
-use crate::{AppState, clipboard, config};
+use crate::{AppState, config};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -132,7 +132,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         identity,
         info,
         report,
-        clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
+        #[cfg(not(target_os = "ios"))]
+        clipboard: Some(|| Box::new(crate::clipboard::ClipSync::new())),
+        #[cfg(target_os = "ios")]
+        clipboard: None,
         session: session_guard(),
     };
     tokio::select! {

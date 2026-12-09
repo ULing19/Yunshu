@@ -502,7 +502,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
         </section>
       )}
 
-      {!web && (
+      {api.frame && (
         <section className="st-section">
           <div className="st-section-title">{t("settings.section.lifecycle")}</div>
           <div className="st-card">

@@ -113,6 +113,7 @@ pub async fn probe_ssh_targets(targets: Vec<(String, String, String, u16)>) -> V
 
 /// 快速列出本机 Tailscale 组网中的在线非手机节点（仅读 `tailscale status --json`，不做 TCP 探测），
 /// 供账号云同步共享给 Android 等无法直接执行 `tailscale` CLI 的设备。
+#[cfg(not(target_os = "ios"))]
 pub fn list_tailscale_peers_sync() -> Vec<DiscoveredSshHost> {
     let candidates: &[&str] = if cfg!(windows) {
         &[
@@ -168,6 +169,7 @@ pub fn list_tailscale_peers_sync() -> Vec<DiscoveredSshHost> {
 }
 
 /// 桌面端扫描本机 Tailscale 组网中所有在线节点并并发探测 22 端口，发现可直接 SSH 的 Linux/macOS/Windows 服务器。
+#[cfg(not(target_os = "ios"))]
 pub async fn discover_tailscale_ssh() -> Result<Vec<DiscoveredSshHost>> {
     let raw_json = run_tailscale_status_json().await?;
     let parsed = parse_tailscale_status_peers(&raw_json)?;
@@ -218,6 +220,7 @@ struct TsPeerCandidate {
     has_ssh_keys: bool,
 }
 
+#[cfg(not(target_os = "ios"))]
 async fn run_tailscale_status_json() -> Result<String> {
     let candidates: &[&str] = if cfg!(windows) {
         &[

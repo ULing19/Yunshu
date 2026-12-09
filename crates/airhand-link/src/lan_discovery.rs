@@ -216,7 +216,7 @@ fn sanitize_dns_label(raw: &str) -> Option<String> {
 }
 
 /// 自动探测当前 Tailscale 组网内的所有对端节点 IPv4（全平台并行：桌面端 CLI + Quad100 MagicDNS + 账号/设备提示 + Windows ARP 表）。
-async fn discover_tailscale_peer_ips(hints: &[String]) -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
+pub async fn discover_tailscale_peer_ips(hints: &[String]) -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
     const QUAD100: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 100);
     let self_ts_ip = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .ok()
@@ -281,7 +281,7 @@ async fn discover_tailscale_peer_ips(hints: &[String]) -> (Vec<Ipv4Addr>, Vec<Ip
         Some(String::from_utf8_lossy(&resp).into_owned())
     };
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let cli_probe = async move {
         let task = tokio::task::spawn_blocking(move || {
             let candidates: &[&str] = if cfg!(windows) {
@@ -328,7 +328,7 @@ async fn discover_tailscale_peer_ips(hints: &[String]) -> (Vec<Ipv4Addr>, Vec<Ip
             .unwrap_or_default()
     };
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     let cli_probe = async { BTreeSet::<Ipv4Addr>::new() };
 
     let (quad_body, cli_ips) = tokio::join!(
