@@ -94,6 +94,7 @@ name = "airhand"
 version = "0.5.0"
 dependencies = [
  "aes-gcm 0.10.3",
+ "airhand-ios",
  "airhand-link",
  "airhand-proto",
  "airhand-ssh",
@@ -153,6 +154,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "airhand-ios"
+version = "0.5.0"
+dependencies = [
+ "airhand-link",
+ "airhand-mobile",
+ "airhand-proto",
+ "anyhow",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "airhand-link"
 version = "0.4.1"
 dependencies = [
@@ -178,6 +192,23 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "airhand-mobile"
+version = "0.4.1"
+dependencies = [
+ "airhand-link",
+ "airhand-proto",
+ "android_log-sys",
+ "anyhow",
+ "bytes",
+ "quinn",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -218,6 +249,12 @@ checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
 dependencies = [
  "alloc-no-stdlib",
 ]
+
+[[package]]
+name = "android_log-sys"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84521a3cf562bc62942e294181d9eef17eb38ceb8c68677bc49f144e4c3d4f8d"
 
 [[package]]
 name = "android_system_properties"

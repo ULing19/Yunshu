@@ -63,6 +63,7 @@ opus = "0.4"
 semver = "1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+airhand-ios = { path = "../../ios/native" }
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]

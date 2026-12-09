@@ -41,6 +41,8 @@ import { RemoteTerminalModal } from "./RemoteTerminalModal";
 import { netBadgeStyle, SshHostEditorModal, SshQuickConnectPanel, useIsDarkTheme } from "./SshWorkspace";
 import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, type SshHostProfile } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
+import { IOS } from "../lib/ios";
+import { IosScreenShare } from "./IosScreenShare";
 
 /** 根据主机系统名归类，用于设备行头像差异化色彩与分类筛选 */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
@@ -720,6 +722,7 @@ export function ConnectView() {
   return (
     <div className={`uu-workbench uu-workbench-fill ${showHostPanel ? "two-col" : "single-col"}`}>
       {showHostPanel && <ThisPcPanel onShowQr={() => void openHostQr()} />}
+      {IOS && <IosScreenShare />}
 
       <section className="st-card uu-panel uu-connect-panel">
         <div className="uu-panel-head">

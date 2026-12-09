@@ -386,6 +386,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
           npx tauri ios init --ci
+          bash ../.github/scripts/integrate-ios-foreground-share.sh
           cp -R ../ios/Airhand/Assets.xcassets/AppIcon.appiconset/. src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
       - name: Archive Release for iPhone and package unsigned IPA
         env:

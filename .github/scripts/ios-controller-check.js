@@ -19,6 +19,12 @@ async function until(check, label) {
 async function testController() {
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
   if (fixture.authMode) {
+    let statusDenied = false;
+    try { await invoke("ios_share_state"); } catch { statusDenied = true; }
+    if (!statusDenied) throw new Error("Screen sharing details visible before sign-in");
+    let shareDenied = false;
+    try { await invoke("ios_share_start"); } catch { shareDenied = true; }
+    if (!shareDenied) throw new Error("Screen sharing was allowed before account sign-in");
     const loginCard = await until(() => document.querySelector(".auth-card"), "authentication login gate");
     const loginTitle = loginCard.querySelector("h1")?.textContent?.trim() ?? "";
     const tabs = loginCard.querySelectorAll('[role="tab"]');
@@ -46,6 +52,10 @@ async function testController() {
       "mock QR account login");
     await api.appInfo();
     await progress("console");
+  }
+  const idleShare = await invoke("ios_share_state");
+  if (idleShare.running || idleShare.capturing || idleShare.code || idleShare.pairingCode) {
+    throw new Error("A fresh iPhone unexpectedly advertised an active share");
   }
   await until(async () => {
     const peers = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });

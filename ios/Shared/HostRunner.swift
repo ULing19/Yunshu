@@ -23,9 +23,11 @@ final class HostRunner {
     private var announced: Set<String> = []
     private var stopping = false
 
-    func start() {
+    func start(server: String? = nil, fingerprint: String? = nil) {
         Native.initialize()
-        let s = AppSettings.load()
+        var s = AppSettings.load()
+        if let server { s.server = server }
+        if let fingerprint { s.fingerprint = fingerprint }
         guard !s.server.trimmingCharacters(in: .whitespaces).isEmpty else {
             fail(L.t("share_ext_no_server"))
             return
@@ -81,8 +83,11 @@ final class HostRunner {
         heartbeat?.cancel()
         video?.stop()
         audio?.active = false
-        let h = host
-        host = 0
+        let h = stateQueue.sync { () -> Int64 in
+            let previous = host
+            host = 0
+            return previous
+        }
         if h != 0 { Native.hostStop(h) }
         stateQueue.sync {
             live.running = false
@@ -121,6 +126,7 @@ final class HostRunner {
 
     private func update(_ f: @escaping (inout HostLive) -> Void) {
         stateQueue.async {
+            guard self.live.running else { return }
             f(&self.live)
             self.live.updated = Date().timeIntervalSince1970
             self.live.save()
@@ -129,7 +135,7 @@ final class HostRunner {
     }
 
     private func pump(_ h: Int64) {
-        while host == h {
+        while stateQueue.sync(execute: { host == h }) {
             guard let text = Native.hostPollEvent(h, 500), let e = Json.parse(text) else { continue }
             switch e.str("type") {
             case "server":

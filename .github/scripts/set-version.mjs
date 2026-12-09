@@ -23,6 +23,7 @@ const targets = [
   // 桌面版 Rust（config.rs 的 VERSION = CARGO_PKG_VERSION）
   ["client/src-tauri/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
   ["client/src-tauri/Cargo.lock", /(^name = "airhand"\r?\nversion = ")([^"]*)(")/m, version],
+  ["client/src-tauri/Cargo.lock", /(^name = "airhand-ios"\r?\nversion = ")([^"]*)(")/m, version],
   // Android：versionName 和 APK 文件名
   ["android/app/build.gradle.kts", /^(val appVersion\s*=\s*")([^"]*)(")/m, version],
   ["android/native/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
