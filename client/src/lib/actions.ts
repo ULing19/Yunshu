@@ -1,5 +1,5 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
-import { api, toProblem, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SyncActionResult, type WebDavConfig } from "./api";
+import { api, toProblem, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type WebDavConfig } from "./api";
 import * as devices from "./devices";
 import { setLang, t } from "./i18n";
 import { OS } from "./platform";
@@ -174,6 +174,10 @@ export async function sendDevicePower(d: SavedDevice, action: PowerAction): Prom
     stats: () => {},
   });
   let sid: number | null = null;
+  let supported: boolean | null = null;
+  const onEvent = (event: SessionEvent) => {
+    if (event.type === "hello") supported = event.supportsPower ?? event.platform === "windows";
+  };
   try {
     const opts = {
       resume: d.resume,
@@ -185,9 +189,13 @@ export async function sendDevicePower(d: SavedDevice, action: PowerAction): Prom
     };
     const isDirect = d.code.includes(":");
     const info = isDirect
-      ? await api.connectDirect(d.code, opts, view, () => {}, false)
-      : await api.connect(d.code, opts, view, () => {}, false);
+      ? await api.connectDirect(d.code, opts, view, onEvent, false)
+      : await api.connect(d.code, opts, view, onEvent, false);
     sid = info.sid;
+    for (let wait = 0; supported === null && wait < 100; wait++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (!supported) throw new Error(t("power.unavailable"));
     await api.command({ cmd: "power", sid, action });
     await new Promise((r) => setTimeout(r, 380));
   } finally {

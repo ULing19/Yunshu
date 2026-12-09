@@ -891,6 +891,7 @@ const en: Record<MsgKey, Msg> = {
   "power.lock": "Lock",
   "power.sleep": "Sleep",
   "power.restart": "Restart",
+  "power.unavailable": "Power controls require a supported host and a control session.",
   "power.shutdown": "Shut down",
   "power.sending": "Sending {action} to {name}…",
   "power.sent": "Sent {action} to {name}",

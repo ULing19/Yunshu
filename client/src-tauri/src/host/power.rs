@@ -326,6 +326,220 @@ mod imp {
     }
 }
 
+/// Native desktop-session power operations on macOS. Apple Events are sent to
+/// System Events so macOS can apply the signed-in user's normal permissions
+/// and present any required authorization UI.
+#[cfg(target_os = "macos")]
+mod action_imp {
+    use std::process::{Command, Stdio};
+
+    use airhand_proto::session::PowerAction;
+    use tracing::{info, warn};
+
+    fn run(program: &str, args: &[&str]) -> bool {
+        match Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(out) if out.status.success() => true,
+            Ok(out) => {
+                warn!(program, args = ?args, status = ?out.status.code(), error = %String::from_utf8_lossy(&out.stderr).trim(), "macOS power operation was denied or failed");
+                false
+            }
+            Err(e) => {
+                warn!(program, args = ?args, error = %e, "can't start macOS power operation");
+                false
+            }
+        }
+    }
+
+    pub fn execute_action(action: PowerAction) {
+        info!(?action, "executing remote macOS power action");
+        let Some(spec) =
+            super::action_mapping::command(super::action_mapping::Platform::MacOs, action)
+        else {
+            if let PowerAction::Unknown(v) = action {
+                warn!(value = v, "ignoring unknown remote power action");
+            }
+            return;
+        };
+        run(spec.program, spec.args);
+    }
+}
+
+/// Pure command mapping shared by the native executors and host-independent tests.
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+mod action_mapping {
+    use airhand_proto::session::PowerAction;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Platform {
+        MacOs,
+        Linux,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct CommandSpec {
+        pub program: &'static str,
+        pub args: &'static [&'static str],
+    }
+
+    pub fn command(platform: Platform, action: PowerAction) -> Option<CommandSpec> {
+        use PowerAction::*;
+        match (platform, action) {
+            (Platform::MacOs, Lock) => Some(CommandSpec {
+                program: "/usr/bin/osascript",
+                args: &["-e", "tell application \"System Events\" to keystroke \"q\" using {control down, command down}"],
+            }),
+            (Platform::MacOs, Sleep) => Some(CommandSpec {
+                program: "/usr/bin/osascript",
+                args: &["-e", "tell application \"System Events\" to sleep"],
+            }),
+            (Platform::MacOs, Restart) => Some(CommandSpec {
+                program: "/usr/bin/osascript",
+                args: &["-e", "tell application \"System Events\" to restart"],
+            }),
+            (Platform::MacOs, Shutdown) => Some(CommandSpec {
+                program: "/usr/bin/osascript",
+                args: &["-e", "tell application \"System Events\" to shut down"],
+            }),
+            (Platform::Linux, Sleep) => Some(CommandSpec {
+                program: "systemctl",
+                args: &["suspend"],
+            }),
+            (Platform::Linux, Restart) => Some(CommandSpec {
+                program: "systemctl",
+                args: &["reboot"],
+            }),
+            (Platform::Linux, Shutdown) => Some(CommandSpec {
+                program: "systemctl",
+                args: &["poweroff"],
+            }),
+            (_, Lock | Unknown(_)) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod action_mapping_tests {
+    use super::action_mapping::{Platform, command};
+    use airhand_proto::session::PowerAction;
+
+    #[test]
+    fn maps_power_actions_without_executing_them() {
+        let cases = [
+            (
+                Platform::MacOs,
+                PowerAction::Lock,
+                Some((
+                    "/usr/bin/osascript",
+                    &["-e", "tell application \"System Events\" to keystroke \"q\" using {control down, command down}"][..],
+                )),
+            ),
+            (
+                Platform::MacOs,
+                PowerAction::Sleep,
+                Some((
+                    "/usr/bin/osascript",
+                    &["-e", "tell application \"System Events\" to sleep"][..],
+                )),
+            ),
+            (
+                Platform::MacOs,
+                PowerAction::Restart,
+                Some((
+                    "/usr/bin/osascript",
+                    &["-e", "tell application \"System Events\" to restart"][..],
+                )),
+            ),
+            (
+                Platform::MacOs,
+                PowerAction::Shutdown,
+                Some((
+                    "/usr/bin/osascript",
+                    &["-e", "tell application \"System Events\" to shut down"][..],
+                )),
+            ),
+            (
+                Platform::Linux,
+                PowerAction::Sleep,
+                Some(("systemctl", &["suspend"][..])),
+            ),
+            (
+                Platform::Linux,
+                PowerAction::Restart,
+                Some(("systemctl", &["reboot"][..])),
+            ),
+            (
+                Platform::Linux,
+                PowerAction::Shutdown,
+                Some(("systemctl", &["poweroff"][..])),
+            ),
+        ];
+        for (platform, action, expected) in cases {
+            assert_eq!(
+                command(platform, action).map(|c| (c.program, c.args)),
+                expected
+            );
+        }
+        assert_eq!(command(Platform::Linux, PowerAction::Lock), None);
+        assert_eq!(command(Platform::MacOs, PowerAction::Unknown(999)), None);
+    }
+}
+
+/// Linux delegates power requests to systemd-logind through systemctl. This
+/// uses the current desktop session's polkit authorization and reports denial.
+#[cfg(target_os = "linux")]
+mod action_imp {
+    use std::process::{Command, Stdio};
+
+    use airhand_proto::session::PowerAction;
+    use tracing::{info, warn};
+
+    fn run(program: &str, args: &[&str]) -> bool {
+        match Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(out) if out.status.success() => true,
+            Ok(out) => {
+                warn!(program, args = ?args, status = ?out.status.code(), error = %String::from_utf8_lossy(&out.stderr).trim(), "Linux power operation was denied or failed");
+                false
+            }
+            Err(e) => {
+                warn!(program, args = ?args, error = %e, "can't start Linux power operation");
+                false
+            }
+        }
+    }
+
+    pub fn execute_action(action: PowerAction) {
+        info!(?action, "executing remote Linux power action");
+        if action == PowerAction::Lock {
+            if run("loginctl", &["lock-session"]) || run("xdg-screensaver", &["lock"]) {
+                return;
+            }
+            warn!("can't lock the screen: loginctl and xdg-screensaver both failed");
+            return;
+        }
+        let Some(spec) =
+            super::action_mapping::command(super::action_mapping::Platform::Linux, action)
+        else {
+            if let PowerAction::Unknown(v) = action {
+                warn!(value = v, "ignoring unknown remote power action");
+            }
+            return;
+        };
+        run(spec.program, spec.args);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::ptr::NonNull;
@@ -632,11 +846,13 @@ pub fn nudge_display_on_current_thread(wake_monitor_power: bool) {
     let _ = wake_monitor_power;
 }
 
-/// 执行控制端经端到端加密会话发来的远程电源操作（锁屏 / 睡眠 / 重启 / 关机；当前仅 Windows 被控端支持）。
+/// 执行控制端经端到端加密会话发来的远程电源操作（锁屏 / 睡眠 / 重启 / 关机）。
 pub fn execute_action(action: airhand_proto::session::PowerAction) {
     #[cfg(windows)]
     imp::execute_action(action);
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    action_imp::execute_action(action);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         tracing::info!(?action, "ignoring remote power action on non-Windows host");
     }

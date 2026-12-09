@@ -20,5 +20,7 @@
 	<string>云枢需要访问你选择的显示器以与已配对的设备共享画面。 云枢 needs access to the display you select to share its screen with a paired device.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>在本地网络中发现和连接云枢设备及 SSH 主机。 Find and connect to 云枢 devices and SSH hosts on the local network.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>云枢需要通过系统事件在远程控制请求时锁定、睡眠、重启或关闭这台 Mac。</string>
 </dict>
 </plist>

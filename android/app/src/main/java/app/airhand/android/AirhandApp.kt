@@ -429,6 +429,10 @@ class AirhandApp : Application() {
                 while (android.os.SystemClock.elapsedRealtime() < deadline) {
                     when (val p = temp.phase.value) {
                         RemoteSession.Phase.Live -> {
+                            if (temp.hello.value == null) {
+                                kotlinx.coroutines.delay(50L)
+                                continue
+                            }
                             val ok = temp.sendPower(action)
                             kotlinx.coroutines.delay(400L)
                             return@withContext if (ok) Result.success(Unit)

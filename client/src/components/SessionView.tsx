@@ -235,7 +235,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
-  const isWinHost = s.hostPlatform === "windows" || (!s.hostPlatform && /windows/i.test(s.hostOs));
   const isDesktopHost = s.hostPlatform !== "android" && s.hostPlatform !== "ios";
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
 
@@ -833,7 +832,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <IconEye size={17} />
             {s.viewOnly && <span className="tb-dot" />}
           </button>
-          {live && isWinHost && (
+          {live && s.supportsPower && !s.viewOnly && (
             <div className="menu-anchor">
               <button
                 className={`tb-btn icon ${menu === "power" ? "on" : ""}`}

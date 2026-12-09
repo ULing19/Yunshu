@@ -38,6 +38,15 @@ use crate::files::{Files, LocalFs, RemoteOffer};
 use crate::tasks::OwnedTask;
 use airhand_proto::files::{FileEntry, FileError};
 
+fn desktop_power_available(platform: airhand_proto::session::Platform, caps: u32) -> bool {
+    use airhand_proto::session::{CAP_POWER_ACTIONS, Platform};
+    match platform {
+        Platform::Windows => true,
+        Platform::Mac | Platform::Linux => caps & CAP_POWER_ACTIONS != 0,
+        _ => false,
+    }
+}
+
 /// 这么久没有收到被控端的任何消息（它每秒回 Pong），或者控制流这么久写不进去，才算失联。
 /// 网络卡一下不断开：卡住期间排着的输入由命令队列丢掉（见 [`super::queue`]）
 const HOST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -253,6 +262,9 @@ pub enum SessionEvent {
         platform: Platform,
         touch: bool,
         actions: Vec<SystemAction>,
+        /// Host explicitly advertises support for remote power actions. Older peers default to false.
+        #[serde(default)]
+        supports_power: bool,
     },
     /// 第 `stream` 路画面的编码器（重新）建好了
     Encoder {
@@ -595,6 +607,7 @@ impl Arrivals {
 }
 
 pub(super) struct SessionIo {
+    pub power_available: Arc<AtomicBool>,
     /// 控制通道：发送的一半、加密（已经发过确认，计数接着往下数）
     pub control: (SendStream, Sealer),
     /// 大块通道（剪贴板）：发送的一半、排着队的消息（编码好的）、加密
@@ -650,6 +663,7 @@ pub(super) async fn run(
     rx: super::queue::Receiver,
 ) {
     let SessionIo {
+        power_available,
         control: (send, sealer),
         bulk: (bulk_send, bulk_rx, bulk_sealer),
         bulk_tx,
@@ -869,6 +883,8 @@ pub(super) async fn run(
             match msg {
                 HostMsg::Hello(h) => {
                     input_dgram.set_enabled(h.caps & CAP_INPUT_DATAGRAM != 0);
+                    let supports_power = desktop_power_available(h.platform, h.caps);
+                    power_available.store(supports_power, Ordering::Release);
                     let max_streams = h.max_streams();
                     let shown = shown_or_current(h.shown, h.current_display);
                     // 对方版本新增的编码格式、系统操作这里用不了；新的平台当作一台普通的电脑
@@ -884,6 +900,7 @@ pub(super) async fn run(
                         platform: h.platform.or_linux(),
                         touch: h.touch,
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
+                        supports_power,
                     });
                 }
                 HostMsg::Displays {
@@ -1243,6 +1260,19 @@ fn shown_or_current(shown: Vec<u8>, current: u8) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_supported_desktops_receive_power_commands() {
+        use airhand_proto::session::{CAP_POWER_ACTIONS, Platform::*};
+        assert!(super::desktop_power_available(Windows, 0));
+        for platform in [Mac, Linux] {
+            assert!(!super::desktop_power_available(platform, 0));
+            assert!(super::desktop_power_available(platform, CAP_POWER_ACTIONS));
+        }
+        for platform in [Android, Ios, Unknown(255)] {
+            assert!(!super::desktop_power_available(platform, u32::MAX));
+        }
+    }
+
     use super::*;
 
     fn ack(seq: u32) -> Option<ControllerDatagram> {
@@ -1435,10 +1465,12 @@ mod tests {
             platform: Platform::Android,
             touch: true,
             actions: vec![SystemAction::Back, SystemAction::QuickSettings],
+            supports_power: true,
         };
         let v = serde_json::to_value(&h).unwrap();
         assert_eq!(v["platform"], json!("android"));
         assert_eq!(v["touch"], json!(true));
+        assert_eq!(v["supportsPower"], json!(true));
         assert_eq!(v["actions"], json!(["back", "quickSettings"]));
         assert_eq!(v["codecs"], json!(["h265"]));
         assert_eq!((&v["shown"], &v["maxStreams"]), (&json!([0]), &json!(1)));

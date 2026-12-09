@@ -2,6 +2,10 @@
 
 [← 返回 README](../README.zh-CN.md) · [English](ios.md)
 
+GitHub Releases 的 P2P IPA 使用 `client/` 中的 Tauri 界面，要求 iOS / iPadOS 17.4 及以上。它包含账号登录、远控、SSH/SFTP、文件下载和云同步。在远控页点击**开始共享屏幕**并同意 iOS 的录屏提示后，配对设备可观看本机画面。共享期间可以继续控制其他设备，进入后台或退出账号会停止共享。iOS 限制全局触摸注入，因此本机共享提供观看能力。安装前需对未签名 IPA 自签。
+
+下方的屏幕广播扩展说明适用于 `ios/` 中的独立 SwiftUI 工程。Tauri 发布包使用前台 ReplayKit 采集，保存在应用自己的目录中。
+
 一个 App（`ios/`），iPhone 和 iPad 通用，iOS / iPadOS 17 及以上：
 
 | 页签 | 能做什么 |

@@ -20,6 +20,7 @@ let pidFile = URL(fileURLWithPath: CommandLine.arguments[1])
 let mode = CommandLine.arguments[2]
 let expectedPID = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap(Int32.init)
 let until = Date().addingTimeInterval(40)
+var hideRequested = false
 while Date() < until {
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
     if let app = apps.first(where: { expectedPID == nil || $0.processIdentifier == expectedPID }),
@@ -31,7 +32,16 @@ while Date() < until {
                   let width = bounds["Width"] as? NSNumber, let height = bounds["Height"] as? NSNumber else { return false }
             return width.doubleValue > 300 && height.doubleValue > 200
         }
-        if mode == "hide" && visible && app.hide() { exit(0) }
+        if mode == "hide" {
+            // hide() reports whether the request was accepted, not whether the
+            // app has completed the asynchronous hide transition. Keep polling
+            // the real window state instead of treating a transient false as
+            // a failed hide (which made the smoke test time out before reopen).
+            if visible && !hideRequested {
+                hideRequested = app.hide()
+            }
+            if app.isHidden || !visible { print("The cloud runner hid the console for the reopen check"); exit(0) }
+        }
         if mode == "visible" && visible && !app.isHidden && app.activationPolicy == .regular {
             if expectedPID == nil { try String(app.processIdentifier).write(to: pidFile, atomically: true, encoding: .utf8) }
             if let window = windows.first(where: { w in
@@ -47,19 +57,12 @@ while Date() < until {
     }
     Thread.sleep(forTimeInterval: 0.3)
 }
-fputs("Expected the same app process to own a visible console window\n", stderr)
+fputs("Console window check failed in \(mode) mode\n", stderr)
 exit(1)
 SWIFT
 swiftc "$working/window.swift" -o "$working/window"
-open "$app"
-"$working/window" "$working/pid" visible
-pid=$(cat "$working/pid")
-trap 'kill "$pid" 2>/dev/null || true; hdiutil detach "$working/volume" > /dev/null || true' EXIT
-"$working/window" "$working/pid" hide
-open "$app"
-"$working/window" "$working/pid" visible
-
-if [[ "${EXPECT_LOGIN:-false}" == true ]]; then
+verify_login() {
+  if [[ "${EXPECT_LOGIN:-false}" != true ]]; then return 0; fi
   cat > "$working/login.swift" <<'SWIFT'
 import Foundation
 import Vision
@@ -77,10 +80,21 @@ SWIFT
   for _ in {1..15}; do
     if screencapture -x -o -l "$id" "$working/login.png" && "$working/login" "$working/login.png"; then
       echo 'The shipped macOS app displayed the sign-in page and its authentication options.'
-      exit 0
+      return 0
     fi
     sleep 2
   done
   echo '::error::The shipped macOS app did not display the sign-in page.'
-  exit 1
-fi
+  return 1
+}
+
+open "$app"
+"$working/window" "$working/pid" visible
+pid=$(cat "$working/pid")
+trap 'kill "$pid" 2>/dev/null || true; hdiutil detach "$working/volume" > /dev/null || true' EXIT
+verify_login
+"$working/window" "$working/pid" hide
+open "$app"
+"$working/window" "$working/pid" visible
+
+verify_login

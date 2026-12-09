@@ -23,7 +23,7 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     CAP_CONTENT_ADAPTIVE, CAP_DIRECT_SINGLE_CRYPTO, CAP_HDR10, CAP_HIGH_RES_WHEEL,
-    CAP_INPUT_DATAGRAM, CAP_TRANSFER_ONLY, CAP_VIDEO_FEC, DisplayInfo, ExtendState, HostHello,
+    CAP_INPUT_DATAGRAM, CAP_POWER_ACTIONS, CAP_TRANSFER_ONLY, CAP_VIDEO_FEC, DisplayInfo, ExtendState, HostHello,
     HostMsg, MicState, Notice, PrivacyState, QualitySettings, StreamView, VirtualDisplaySpec,
     stricter_short,
 };
@@ -34,7 +34,8 @@ const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
     | CAP_CONTENT_ADAPTIVE
     | CAP_HIGH_RES_WHEEL
     | CAP_DIRECT_SINGLE_CRYPTO
-    | CAP_TRANSFER_ONLY;
+    | CAP_TRANSFER_ONLY
+    | CAP_POWER_ACTIONS;
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};

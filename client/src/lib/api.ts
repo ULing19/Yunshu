@@ -422,6 +422,7 @@ export type SessionEvent =
   | {
       type: "hello";
       hostname: string;
+      supportsPower?: boolean;
       os: string;
       version: string;
       displays: DisplayInfo[];

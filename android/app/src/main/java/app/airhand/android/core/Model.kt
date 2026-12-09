@@ -168,6 +168,8 @@ data class HostHello(
     val touch: Boolean,
     /** 支持的系统操作（返回、主页……） */
     val actions: List<SystemAction>,
+    /** 主机明确声明支持 lock / sleep / restart / shutdown。旧版仅 Windows 默认为支持。 */
+    val supportsPower: Boolean = platform == OsKind.WINDOWS,
 )
 
 /** 系统操作，与 Rust 的 `airhand_proto::session::SystemAction` 对应（JSON 里的名字是 camelCase） */
@@ -329,7 +331,8 @@ enum class OsKind(val wire: String) {
                 s.startsWith("ios") || s.startsWith("ipados") -> IOS
                 s.contains("windows") -> WINDOWS
                 s.contains("mac") || s.contains("os x") || s.contains("darwin") -> MAC
-                s.isNotBlank() -> LINUX
+                listOf("linux", "ubuntu", "debian", "fedora", "arch", "alpine", "nixos", "suse", "mint")
+                    .any { distro -> s.startsWith(distro) || s.contains(" $distro") } -> LINUX
                 else -> UNKNOWN
             }
         }

@@ -2,6 +2,10 @@
 
 [← Back to README](../README.md) · [简体中文](ios.zh-CN.md)
 
+The P2P IPA on GitHub Releases uses the Tauri interface in `client/` and requires iOS / iPadOS 17.4 or later. It includes account sign-in, remote control, SSH/SFTP, file downloads and cloud sync. Select **Start sharing screen** on the connection page and approve the iOS recording prompt to let paired devices view this screen. Outgoing control can continue during sharing. Backgrounding the app or signing out stops sharing. iOS restricts global touch injection, so incoming sharing provides viewing. Re-sign the unsigned IPA before installation.
+
+The broadcast extension instructions below apply to the separate SwiftUI project in `ios/`. The Tauri package uses foreground ReplayKit capture and the app's own storage.
+
 One app (`ios/`) for iPhone and iPad, iOS / iPadOS 17 or later:
 
 | Tab | What it does |

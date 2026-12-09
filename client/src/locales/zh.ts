@@ -902,6 +902,7 @@ export default {
   "power.lock": "锁屏",
   "power.sleep": "睡眠",
   "power.restart": "重启",
+  "power.unavailable": "电源操作需要支持该功能的被控端和具有操作权限的会话。",
   "power.shutdown": "关机",
   "power.sending": "正在向 {name} 发送「{action}」指令…",
   "power.sent": "已向 {name} 发送「{action}」指令",

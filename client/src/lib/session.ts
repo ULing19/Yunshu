@@ -51,6 +51,7 @@ import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput } from "./input";
+import { t } from "./i18n";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
 import type { MediaView } from "./console";
@@ -161,6 +162,7 @@ export class RemoteSession {
   hostName = "";
   hostOs = "";
   hostVersion = "";
+  supportsPower = false;
   displays: DisplayInfo[] = [];
   /** 第 0 路画面是哪个显示器 */
   currentDisplay = 0;
@@ -718,6 +720,7 @@ export class RemoteSession {
           this.pushSettings();
         }
         this.hostActions = ev.actions;
+        this.supportsPower = ev.supportsPower ?? ev.platform === "windows";
         // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
         if (ev.platform === "ios") this.notice = { kind: "iosViewOnly" };
         this.hostVersion = ev.version;
@@ -1546,6 +1549,7 @@ export class RemoteSession {
 
   /** 向远端被控端发送电源控制命令（锁屏 / 睡眠 / 重启 / 关机） */
   async sendPower(action: PowerAction): Promise<void> {
+    if (this.viewOnly || !this.supportsPower) throw new Error(t("power.unavailable"));
     if (this.sid === null || this.state !== "live") {
       throw new Error("session not live");
     }

@@ -2222,7 +2222,8 @@ function DeviceRowItem({
   useSession(session);
   const title = deviceTitle(d);
   const off = disabled && !session;
-  const isWin = osKey(d.os) === "win";
+  const platform = osKey(d.os);
+  const supportsPower = session?.state === "live" ? session.supportsPower : ["win", "mac", "linux"].includes(platform);
   const isDesktop = osKey(d.os) !== "android" && osKey(d.os) !== "ios";
   const status = session
     ? session.state === "live"
@@ -2345,7 +2346,7 @@ function DeviceRowItem({
                     <span>{t("devices.rename")}</span>
                   </span>
                 </button>
-                {isWin && (
+                {supportsPower && !session?.viewOnly && (
                   <>
                     <div className="dd-sep" />
                     <button type="button" className="dd-item" disabled={off || powerBusy} onClick={() => onPower("lock")}>

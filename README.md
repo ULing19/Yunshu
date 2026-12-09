@@ -61,7 +61,7 @@ See [How it works → Video](docs/architecture.md#video) for details.
 | Linux | ✅ | ✅ | The host supports X11 desktops only, with software encoding for now |
 | Android 7+ phones / tablets | ✅ | ✅ | Can only be watched until the accessibility service is turned on; the controller connects to one device at a time |
 | Android TV / Google TV | — | View only | Operated entirely with the remote |
-| iOS / iPadOS 17.4+ (P2P Edition) | — | ✅ | Device IPA, requires re-signing |
+| iOS / iPadOS 17.4+ (P2P Edition) | Foreground screen sharing | ✅ | Device IPA requires re-signing; user-approved sharing can run alongside outgoing control |
 | Browser (web console) | — | ✅ | Chrome / Edge, Safari 16.4+, Firefox 130+ |
 
 See [Known limitations](docs/limitations.md) for platform-specific caveats.

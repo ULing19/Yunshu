@@ -244,6 +244,12 @@ There's no startup entry and no system permission to clean up on Linux. The tray
 
 Uninstall the app in the system: the settings, saved devices and this phone's control code are all in the app's private directory, which the system deletes (see [Android → Where the data is stored](android.md#where-the-data-is-stored)); the accessibility service used for remote control goes with the app.
 
+## Remote power controls
+
+The device list and session menus can request lock, sleep, restart and shutdown on Windows, macOS and Linux desktop hosts. Current Mac and Linux hosts advertise this capability during the handshake. Controllers wait for that support before sending. Monitor and view-only sessions disable power controls. Restart and shutdown require confirmation.
+
+macOS can ask its local user to grant Automation or Accessibility access. Linux uses the desktop session's loginctl, systemctl and polkit permissions. The target system can decline a request due to authorization, unsaved work or power policy. The controller reports that it sent the request.
+
 ## Controller
 
 Choose **Open console** from the tray or menu bar. You can also double-click the Windows tray icon or open Yunshu in Finder on macOS. This brings the console to the front, where you can sign in or control another device. On Windows, macOS and Linux, opening or closing the console keeps incoming sessions connected. Each incoming controller still needs the host’s usual authorization.

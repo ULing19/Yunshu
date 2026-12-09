@@ -19,16 +19,23 @@ async function until(check, label) {
 async function testController() {
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
   if (fixture.authMode) {
+    // auth_state is a native pre-login command. appInfo is an authenticated
+    // console RPC and cannot be used to probe the logged-out gate.
+    const authEnabled = !!(await invoke("auth_state")).enabled;
+    await progress(authEnabled ? "auth-runtime-enabled" : "auth-runtime-disabled");
+    if (!authEnabled) throw new Error("AUTH_RUNTIME_DISABLED");
     let statusDenied = false;
     try { await invoke("ios_share_state"); } catch { statusDenied = true; }
-    if (!statusDenied) throw new Error("Screen sharing details visible before sign-in");
+    if (!statusDenied) throw new Error("AUTH_PERMISSION_STATE");
     let shareDenied = false;
     try { await invoke("ios_share_start"); } catch { shareDenied = true; }
-    if (!shareDenied) throw new Error("Screen sharing was allowed before account sign-in");
-    const loginCard = await until(() => document.querySelector(".auth-card"), "authentication login gate");
+    if (!shareDenied) throw new Error("AUTH_PERMISSION_START");
+    await progress("auth-permissions-verified");
+    const loginCard = await until(() => document.querySelector(".auth-card"), "AUTH_GATE_RENDER");
     const loginTitle = loginCard.querySelector("h1")?.textContent?.trim() ?? "";
     const tabs = loginCard.querySelectorAll('[role="tab"]');
-    if (!loginTitle || tabs.length !== 3) throw new Error("Authentication login gate markup");
+    if (!loginTitle || tabs.length !== 3) throw new Error("AUTH_GATE_MARKUP");
+    await progress("auth-gate-visible");
     tabs[2].click();
     await until(() => {
       const card = document.querySelector(".auth-card");
@@ -40,10 +47,11 @@ async function testController() {
         return !!bounds && bounds.width > 0 && bounds.height > 0 && bounds.bottom > 0 && bounds.top < innerHeight;
       };
       return visible(phone) && visible(password) && visible(submit);
-    }, "visible password login form");
+    }, "AUTH_PASSWORD_FORM");
+    await progress("auth-password-form-visible");
     if (!loginCard.querySelector('input[type="tel"]')?.getAttribute("placeholder") ||
         !loginCard.querySelector('input[type="password"]')?.getAttribute("placeholder")) {
-      throw new Error("Login form field labels and placeholders must be visible");
+      throw new Error("AUTH_FIELD_LABELS");
     }
     await progress("auth-login-form-visible");
     await new Promise(resolve => setTimeout(resolve, 20000));
@@ -111,4 +119,12 @@ async function testController() {
 }
 
 testController().then(() => saveDownload(new Blob(["passed"]), "controller-result.txt"))
-  .catch(e => saveDownload(new Blob(["failed: " + String(e?.message ?? e?.kind ?? e)]), "controller-result.txt"));
+  .catch(e => {
+    // Never persist exception text: network errors can contain fixture URLs or
+    // request details. The stage and fixed error code are sufficient to debug.
+    const message = String(e?.message ?? "");
+    const code = ["AUTH_RUNTIME_DISABLED", "AUTH_PERMISSION_STATE", "AUTH_PERMISSION_START",
+      "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS"].includes(message)
+      ? message : "CONTROLLER_CHECK_FAILED";
+    return saveDownload(new Blob(["failed:" + code]), "controller-result.txt");
+  });

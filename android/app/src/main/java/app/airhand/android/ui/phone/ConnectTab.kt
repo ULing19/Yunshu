@@ -1210,7 +1210,7 @@ fun ConnectTab(
                                         } else {
                                             null
                                         },
-                                        onPower = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) {
+                                        onPower = if (app.airhand.android.ui.session.PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
                                             { action ->
                                                 if (action == "lock") {
                                                     executeDevicePower(d, action)

@@ -15,6 +15,68 @@ cleanup() {
   rm -f client/src/ios-controller-check.js client/src/ios-fixture.json
 }
 trap cleanup EXIT
+# Failure evidence is limited to this disposable simulator's fake-account UI.
+account_failure_diagnostics() {
+  local container=$1
+  local screenshot="$RUNNER_TEMP/airhand-ios-account-failure.png"
+  xcrun simctl io "$udid" screenshot "$screenshot" >/dev/null 2>&1 || true
+  echo "::error::Account login fixture failed; simulator screenshot: $screenshot"
+  echo 'Account fixture checkpoints (fixed marker contents only):'
+  for marker in "$container"/Documents/step-auth-*.txt; do
+    [[ -f $marker ]] || continue
+    case "$(basename "$marker")" in
+      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt)
+        printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
+    esac
+  done
+  if [[ -f "$container/Documents/controller-result.txt" ]]; then
+    case "$(cat "$container/Documents/controller-result.txt")" in
+      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:CONTROLLER_CHECK_FAILED)
+        printf '  controller-result=%s\n' "$(cat "$container/Documents/controller-result.txt")" ;;
+      *) echo '  controller-result=unrecognized' ;;
+    esac
+  fi
+  # Service counters contain no account fields or endpoint data.
+  if curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$fixture/failure-stats.json" 2>/dev/null; then
+    python3 - "$fixture/failure-stats.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+keys = ('repoGets', 'repoPuts', 'davGets', 'davPuts')
+print('Account fixture counters: ' + ', '.join(f'{k}={d.get(k, 0)}' for k in keys))
+PY
+  else
+    echo 'Account fixture counters unavailable'
+  fi
+  # OCR only reports booleans for expected labels; recognized text is never logged.
+  swift - "$screenshot" <<'SWIFT' || echo 'Known-label OCR unavailable'
+import Foundation
+import Vision
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+let request = VNRecognizeTextRequest()
+request.recognitionLevel = .accurate
+request.usesLanguageCorrection = false
+request.recognitionLanguages = ["en-US", "zh-Hans"]
+do {
+    try VNImageRequestHandler(url: url).perform([request])
+    let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }
+    let joined = strings.joined(separator: " ")
+    let checks: [(String, [String])] = [
+        ("login_title", ["sign in", "登录云枢"]),
+        ("phone_label", ["mobile number", "手机号"]),
+        ("password_label", ["account password", "请输入登录密码"]),
+        ("submit_label", ["登录"]),
+        ("qr_label", ["scan to log in", "扫码登录"]),
+    ]
+    for (name, terms) in checks {
+        let found = terms.contains { joined.contains($0.lowercased()) }
+        print("Known OCR \(name)=\(found)")
+    }
+} catch {
+    fputs("Known-label OCR could not read screenshot\n", stderr)
+    exit(1)
+}
+SWIFT
+}
 # Generate isolated fixture credentials for this run. They stay on this disposable runner.
 interface=$(route -n get default | awk '/interface:/{print $2; exit}')
 fixture_host=$(ipconfig getifaddr "$interface")
@@ -183,13 +245,20 @@ PY
   result="$container/Documents/controller-result.txt"
   if [[ $mode == account ]]; then
     login_result="$container/Documents/step-auth-login-form-visible.txt"
-    for _ in {1..90}; do test -f "$login_result" && break; sleep 1; done
+    for _ in {1..90}; do
+      [[ -f $login_result || -f $result ]] && break
+      sleep 1
+    done
     if ! test -f "$login_result"; then
-      xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-before-auth.png"
-      echo 'The mock account service did not show the login gate' >&2; exit 1
+      account_failure_diagnostics "$container"
+      echo 'The mock account service did not complete the login-form checkpoint' >&2; exit 1
     fi
     xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/login-form.png"
-    swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png"
+    if ! swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png" > /dev/null 2>&1; then
+      account_failure_diagnostics "$container"
+      echo 'The native OCR login-form assertion failed' >&2
+      exit 1
+    fi
     curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
   fi
   for _ in {1..90}; do test -f "$result" && break; sleep 2; done

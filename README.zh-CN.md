@@ -61,7 +61,7 @@
 | Linux | ✅ | ✅ | 被控端只支持 X11 桌面，目前只有软件编码 |
 | Android 7+ 手机 / 平板 | ✅ | ✅ | 开启无障碍服务后才能被操作，否则只能被看；控制端同一时间连一台 |
 | Android TV / Google TV | — | 只看画面 | 全部用遥控器操作 |
-| iOS / iPadOS 17.4+（P2P 版） | — | ✅ | 真机 IPA，需自签安装 |
+| iOS / iPadOS 17.4+（P2P 版） | 前台屏幕共享 | ✅ | 真机 IPA，需自签安装；共享由用户确认，支持同时控制其他设备 |
 | 浏览器（网页控制台） | — | ✅ | Chrome / Edge、Safari 16.4+、Firefox 130+ |
 
 各平台的已知问题见[已知限制](docs/limitations.zh-CN.md)。
