@@ -140,10 +140,6 @@ Path('client/src/ios-fixture.json').write_text(json.dumps(config))
 PY
 cp .github/scripts/ios-controller-check.js client/src/
 printf '\nimport "./ios-controller-check.js";\n' >> client/src/main.tsx
-cd client
-AIRHAND_AUTH_URL="http://$fixture_host:$(cat "$fixture/auth.port")" npx tauri ios build --ci --target aarch64-sim --no-sign
-cd "$repo"
-app=client/src-tauri/gen/apple/build/arm64-sim/Airhand.app
 udid=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 for runtime, devices in reversed(list(json.load(sys.stdin)["devices"].items())):
@@ -153,46 +149,74 @@ for runtime, devices in reversed(list(json.load(sys.stdin)["devices"].items())):
 sys.exit("No iPhone simulator available")')
 xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid"
 xcrun simctl bootstatus "$udid" -b
-xcrun simctl uninstall "$udid" app.airhand.client 2>/dev/null || true
-xcrun simctl install "$udid" "$app"
-# Exercise the fixture again after the simulator has booted. Cold boots can take several minutes.
-ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
-  -o UserKnownHostsFile="$fixture/ssh-known-hosts" -o StrictHostKeyChecking=yes \
-  -p "$ssh_port" "$(id -un)@$fixture_host" 'printf apple-controller'
-SIMCTL_CHILD_AIRHAND_LOG=airhand_ssh=debug xcrun simctl launch --stderr="$fixture/app-stderr.log" "$udid" app.airhand.client
-container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
-result="$container/Documents/controller-result.txt"
-login_result="$container/Documents/step-auth-login-form-visible.txt"
-for _ in {1..90}; do
-  test -f "$login_result" && break
-  sleep 1
-done
-if ! test -f "$login_result"; then
-  xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-before-auth.png"
-  if [[ -f "$result" ]]; then
-    grep -E '^failed: (authentication login gate|Authentication login gate markup|visible password login form|Login form field labels)' "$result" || true
+for mode in account public; do
+  if [[ $mode == account ]]; then
+    auth_url="http://$fixture_host:$(cat "$fixture/auth.port")"
+    export AIRHAND_AUTH_URL="$auth_url"
+    auth_mode=true
+  else
+    unset AIRHAND_AUTH_URL
+    auth_url=
+    auth_mode=false
   fi
-  echo 'The mock account service did not show the login gate' >&2
-  exit 1
-fi
-xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/login-form.png"
-swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png"
-curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
-for _ in {1..90}; do
-  test -f "$result" && break
-  sleep 2
+  python3 - "$auth_mode" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path('client/src/ios-fixture.json')
+data = json.loads(p.read_text())
+data['authMode'] = sys.argv[1] == 'true'
+p.write_text(json.dumps(data))
+PY
+  (cd client && npx tauri ios build --ci --target aarch64-sim --no-sign)
+  app=client/src-tauri/gen/apple/build/arm64-sim/Airhand.app
+  xcrun simctl terminate "$udid" app.airhand.client 2>/dev/null || true
+  xcrun simctl uninstall "$udid" app.airhand.client 2>/dev/null || true
+  xcrun simctl install "$udid" "$app"
+  # Each build starts with a fresh app container so auth state cannot leak between modes.
+  ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o UserKnownHostsFile="$fixture/ssh-known-hosts" -o StrictHostKeyChecking=yes \
+    -p "$ssh_port" "$(id -un)@$fixture_host" 'printf apple-controller' > /dev/null
+  stats_before="$fixture/$mode-stats-before.json"
+  curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$stats_before"
+  SIMCTL_CHILD_AIRHAND_LOG=airhand_ssh=debug xcrun simctl launch --stderr="$fixture/$mode-app-stderr.log" "$udid" app.airhand.client
+  container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
+  result="$container/Documents/controller-result.txt"
+  if [[ $mode == account ]]; then
+    login_result="$container/Documents/step-auth-login-form-visible.txt"
+    for _ in {1..90}; do test -f "$login_result" && break; sleep 1; done
+    if ! test -f "$login_result"; then
+      xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-before-auth.png"
+      echo 'The mock account service did not show the login gate' >&2; exit 1
+    fi
+    xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/login-form.png"
+    swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png"
+    curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
+  fi
+  for _ in {1..90}; do test -f "$result" && break; sleep 2; done
+  if [[ ! -f "$result" ]]; then
+    xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-$mode.png"
+    echo "Timed out waiting for the $mode simulator controller" >&2; exit 1
+  fi
+  if [[ $(cat "$result") != passed ]]; then
+    find "$container/Documents" -type f -name 'step-*.txt' -exec basename {} \;
+    echo "::error::The $mode simulator did not finish the functional checks"
+    exit 1
+  fi
+  if [[ $mode == account ]]; then test "$(cat "$login_result")" = auth-login-form-visible; fi
+  cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
+  grep -Fq "Yunshu $mode input round trip" "$fixture/host.log"
+  curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$fixture/$mode-stats-after.json"
+  python3 - "$stats_before" "$fixture/$mode-stats-after.json" "$mode" <<'PY'
+import json, sys
+before, after = (json.load(open(p)) for p in sys.argv[1:3])
+delta = {k: after[k] - before[k] for k in after}
+mode = sys.argv[3]
+if mode == 'account':
+    ok = delta['repoGets'] > 0 and delta['repoPuts'] > 0 and delta['davGets'] == 0 and delta['davPuts'] == 0
+else:
+    ok = delta['davGets'] > 0 and delta['davPuts'] > 0 and delta['repoGets'] == 0 and delta['repoPuts'] == 0
+if not ok:
+    raise SystemExit(f'{mode} sync reached the wrong transport: {delta}')
+print(f'{mode} sync transport verified: {delta}')
+PY
 done
-if ! test -f "$result"; then
-  xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller.png"
-  find "$container/Documents" -name 'step-*.txt' -exec basename {} \;
-  echo 'Timed out waiting for the simulator controller' >&2
-  exit 1
-fi
-test "$(cat "$login_result")" = auth-login-form-visible
-cat "$result"
-if [[ $(cat "$result") != passed ]]; then
-  grep -E 'SSH probe|SSH handshake|connection failed' "$fixture/app-stderr.log" || true
-  exit 1
-fi
-cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
-grep -q 'Airhand input round trip' "$fixture/host.log"

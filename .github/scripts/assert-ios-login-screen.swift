@@ -20,14 +20,23 @@ do {
     fail("could not recognize text from the simulator screen")
 }
 
-let visibleText = (request.results ?? [])
+let observations = request.results ?? []
+let visibleText = observations
     .compactMap { $0.topCandidates(1).first?.string }
     .joined(separator: " ")
 let english = visibleText.lowercased()
 let hasTitle = english.contains("sign in") || visibleText.contains("登录云枢")
 let hasPhoneField = english.contains("mobile number") || visibleText.contains("手机号")
 let hasPasswordField = english.contains("account password") || visibleText.contains("请输入登录密码")
-let hasSubmitButton = english.contains("sign in") || visibleText.contains("登录")
+// OCR returns normalized coordinates with the origin at the lower left. Require a
+// separate sign-in label below the title so the title itself cannot satisfy the
+// submit-button assertion.
+let hasSubmitButton = observations.contains { observation in
+    guard let candidate = observation.topCandidates(1).first else { return false }
+    let text = candidate.string.lowercased()
+    let isSubmitLabel = text.contains("sign in") || text == "登录"
+    return isSubmitLabel && observation.boundingBox.midY < 0.55
+}
 
 guard hasTitle, hasPhoneField, hasPasswordField, hasSubmitButton else {
     print("Visible text: \(visibleText)")

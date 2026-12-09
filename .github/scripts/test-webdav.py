@@ -10,6 +10,10 @@ import sys
 
 class FixtureState:
     files: dict[str, bytes] = {}
+    dav_gets = 0
+    dav_puts = 0
+    repo_gets = 0
+    repo_puts = 0
     qr_creates = 0
     allow_qr_approval = False
 
@@ -35,6 +39,7 @@ class QuietHandler(BaseHTTPRequestHandler):
 
 class Collection(QuietHandler):
     def do_GET(self) -> None:
+        FixtureState.dav_gets += 1
         body = FixtureState.files.get(self.path)
         if body is None:
             self.reply(404)
@@ -42,6 +47,7 @@ class Collection(QuietHandler):
         self.reply(200, body)
 
     def do_PUT(self) -> None:
+        FixtureState.dav_puts += 1
         FixtureState.files[self.path] = self.rfile.read(int(self.headers["Content-Length"]))
         self.reply(201)
 
@@ -82,6 +88,10 @@ class AccountService(QuietHandler):
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/__test/stats":
+            self.json_reply(200, {"davGets": FixtureState.dav_gets, "davPuts": FixtureState.dav_puts,
+                                  "repoGets": FixtureState.repo_gets, "repoPuts": FixtureState.repo_puts})
+            return
         if path == "/v1/auth/qr/poll":
             if FixtureState.qr_creates == 0:
                 self.json_reply(400, {"error": "login_not_started"})
@@ -98,6 +108,7 @@ class AccountService(QuietHandler):
             self.json_reply(200, {"id": "ios-simulator-test-user", "phone": "13800000000", "password_set": True})
             return
         if path.startswith("/v1/repo/"):
+            FixtureState.repo_gets += 1
             body = FixtureState.files.get(path)
             if body is None:
                 self.reply(404)
@@ -107,6 +118,8 @@ class AccountService(QuietHandler):
         self.json_reply(404, {"error": "not_found"})
 
     def do_PUT(self) -> None:
+        if urlsplit(self.path).path.startswith("/v1/repo/"):
+            FixtureState.repo_puts += 1
         if not self.authorized():
             self.json_reply(401, {"error": "unauthorized"})
             return
