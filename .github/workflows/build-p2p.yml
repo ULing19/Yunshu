@@ -91,7 +91,6 @@ jobs:
       OPT_SCANDROP_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
       OPT_AUTH_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
       OPT_LOCK_SERVERS: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
-      OPT_UPDATE_TOKEN: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_UPDATE_TOKEN) || '' }}
     steps:
       - uses: actions/checkout@v6
 
@@ -111,9 +110,6 @@ jobs:
           fi
           if [ -n "$OPT_LOCK_SERVERS" ]; then
             echo "AIRHAND_LOCK_SERVERS=$OPT_LOCK_SERVERS" >> "$GITHUB_ENV"
-          fi
-          if [ -n "$OPT_UPDATE_TOKEN" ]; then
-            echo "AIRHAND_UPDATE_TOKEN=$OPT_UPDATE_TOKEN" >> "$GITHUB_ENV"
           fi
 
       - uses: actions/setup-node@v6
@@ -170,7 +166,6 @@ jobs:
       OPT_SCANDROP_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
       OPT_AUTH_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
       OPT_LOCK_SERVERS: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
-      OPT_UPDATE_TOKEN: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_UPDATE_TOKEN) || '' }}
     steps:
       - uses: actions/checkout@v6
 
@@ -190,9 +185,6 @@ jobs:
           fi
           if [ -n "$OPT_LOCK_SERVERS" ]; then
             echo "AIRHAND_LOCK_SERVERS=$OPT_LOCK_SERVERS" >> "$GITHUB_ENV"
-          fi
-          if [ -n "$OPT_UPDATE_TOKEN" ]; then
-            echo "AIRHAND_UPDATE_TOKEN=$OPT_UPDATE_TOKEN" >> "$GITHUB_ENV"
           fi
 
       - uses: actions/setup-java@v6
@@ -353,6 +345,8 @@ jobs:
           rustc --edition=2024 --test client/src-tauri/src/host/input/mackeys.rs -o "$RUNNER_TEMP/mackeys"
           "$RUNNER_TEMP/mackeys"
           cargo test --locked -p airhand-server video_takes_the_direct_path_and_falls_back_to_the_relay
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::term::tests::unix_pty_launches_an_interactive_shell_and_applies_resizes
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::mac_roots_and_permission_errors_use_the_current_user
       - name: Open the distributed app with Launch Services
         if: matrix.arch == 'arm64'
         env:
@@ -507,6 +501,7 @@ jobs:
           EOF
           if [ "$v" = 0.9.8 ]; then
             echo 'v0.9.8 修复了 Android 8 及以上打开登录页、主页或远控菜单时的图标加载闪退，并修复了 macOS 从 Finder 打开或再次点击应用时没有显示控制台的问题。' >> notes.md
+            echo '同网段的设备会优先尝试局域网直连。Mac 打开控制台时可以保持已有被控会话，Windows 和 Mac 的远控画面在解码积压时会跳过过时的画面。' >> notes.md
           fi
           cat >> notes.md <<EOF
 

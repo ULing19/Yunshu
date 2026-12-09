@@ -162,7 +162,7 @@ ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes
 SIMCTL_CHILD_AIRHAND_LOG=airhand_ssh=debug xcrun simctl launch --stderr="$fixture/app-stderr.log" "$udid" app.airhand.client
 container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
 result="$container/Documents/controller-result.txt"
-login_result="$container/Documents/auth-login-form-visible.txt"
+login_result="$container/Documents/step-auth-login-form-visible.txt"
 for _ in {1..90}; do
   test -f "$login_result" && break
   sleep 1

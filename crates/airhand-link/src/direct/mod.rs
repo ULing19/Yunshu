@@ -150,6 +150,7 @@ pub fn local_direct_addrs(port: u16) -> Vec<String> {
 pub(crate) struct Gathered {
     pub addrs: Vec<SocketAddr>,
     pub hard_symmetric: bool,
+    interfaces: Vec<if_addrs::Interface>,
 }
 
 /// 控制端每轮 P2P 打洞的本地诊断快照（通过 `SessionEvent::DirectDiag` 呈现给界面，不改变任何线上协议）
@@ -201,6 +202,7 @@ pub(crate) async fn candidates(
         return Gathered {
             addrs: vec![observed],
             hard_symmetric: false,
+            interfaces: Vec::new(),
         };
     };
     let relay_addr = canonical(relay.remote_address());
@@ -213,14 +215,7 @@ pub(crate) async fn candidates(
         upnp::cached_map_udp(local.port())
     };
     // 指定网卡时，STUN 与中转复用已绑定的 socket。UPnP 走 0ms 缓存 + 后台预热，绝不阻塞首轮候选发送。
-    let (stun_res, ifaces) = if bound {
-        let stun = if is_loopback {
-            stun::ProbeResult::default()
-        } else {
-            stun::probe(punch, endpoint, observed, relay_addr).await
-        };
-        (stun, None)
-    } else if is_loopback {
+    let (stun_res, ifaces) = if is_loopback {
         (
             stun::ProbeResult::default(),
             interfaces::enumerate().await,
@@ -243,6 +238,15 @@ pub(crate) async fn candidates(
             out.push(a);
         }
     };
+
+    // Reserve space for actual local interfaces even when many public addresses are offered.
+    if bound {
+        push_unique(local);
+    } else if let Some(ifaces) = &ifaces {
+        for lan in interfaces::private_lan_v4s(ifaces, local.port(), 2) {
+            push_unique(lan);
+        }
+    }
 
     // 1. 公网 IPv6 最高优先级（无 NAT，跨运营商也能秒通）
     for a in &stun_res.public_v6 {
@@ -273,11 +277,6 @@ pub(crate) async fn candidates(
         }));
     if !observed_looks_proxied {
         push_unique(observed);
-    }
-    if let Some(ifaces) = &ifaces {
-        for lan in interfaces::private_lan_v4s(ifaces, local.port(), 2) {
-            push_unique(lan);
-        }
     }
     for a in &stun_res.public_v4 {
         push_unique(*a);
@@ -310,9 +309,7 @@ pub(crate) async fn candidates(
     }
 
     // 4. 底层物理路由出口地址（Android 下经 android_setsocknetwork 绕过 VPN TUN 恢复真实 Wi-Fi LAN & 5G IPv6）
-    if bound {
-        push_unique(local);
-    } else {
+    if !bound {
         for to in [relay_addr, PUBLIC_V4, PUBLIC_V6] {
             if to.is_ipv6() && local.is_ipv4() {
                 continue;
@@ -326,8 +323,8 @@ pub(crate) async fn candidates(
     // 5. 活动网卡补全（为 NAT 预测候选保留少量槽位，同时优先保留公网 IPv6 / Tailscale / 物理 LAN）
     let reserve = stun_res.predicted_v4.len().min(12);
     out.truncate(MAX_DIRECT_ADDRS.saturating_sub(reserve));
-    if let Some(ifaces) = ifaces {
-        interfaces::append_with_reserve(&mut out, local, round, &ifaces, reserve);
+    if !bound && let Some(ifaces) = &ifaces {
+        interfaces::append_with_reserve(&mut out, local, round, ifaces, reserve);
     }
 
     // 6. 附加对称 NAT / 多出口 IP 池预测候选到剩余槽位
@@ -345,6 +342,7 @@ pub(crate) async fn candidates(
     Gathered {
         addrs: out,
         hard_symmetric: stun_res.hard_symmetric,
+        interfaces: ifaces.unwrap_or_default(),
     }
 }
 

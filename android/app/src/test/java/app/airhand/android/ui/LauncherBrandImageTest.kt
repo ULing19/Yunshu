@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import javax.imageio.ImageIO
+import java.nio.ByteBuffer
 
 class LauncherBrandImageTest {
     private val repo = File(System.getProperty("airhand.repo") ?: "../..")
@@ -13,9 +13,9 @@ class LauncherBrandImageTest {
     fun composeBrandingUsesBitmapInsteadOfTheAdaptiveLauncherResource() {
         val bitmap = File(repo, "android/app/src/main/res/drawable-nodpi/ic_yunshu_brand.png")
         assertTrue("Generated Compose brand bitmap is missing", bitmap.isFile)
-        val image = ImageIO.read(bitmap)
-        assertEquals(256, image.width)
-        assertEquals(256, image.height)
+        val png = bitmap.readBytes()
+        assertEquals(256, ByteBuffer.wrap(png, 16, 4).int)
+        assertEquals(256, ByteBuffer.wrap(png, 20, 4).int)
 
         val composeFiles = listOf(
             "android/app/src/main/java/app/airhand/android/ui/Common.kt",

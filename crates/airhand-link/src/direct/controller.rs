@@ -167,6 +167,9 @@ pub(crate) async fn run(s: Session) {
             None => (None, None),
         };
         let addrs = usable_with_mesh(&offer.addrs, &endpoint, mesh_ep.as_ref());
+        let on_link = endpoint.local_addr().map(|local|
+            super::interfaces::on_link_peers(&ours.interfaces, local.ip(), &addrs)
+        ).unwrap_or_default();
         let (ours_v6, ours_v4) = count_public_families(&ours.addrs);
         let (theirs_v6, theirs_v4) = count_public_families(&addrs);
         let relay_masked = punch.relay_is_masked();
@@ -214,6 +217,7 @@ pub(crate) async fn run(s: Session) {
                 offer.cert,
                 offer.round,
                 &addrs,
+                &on_link,
                 ours.hard_symmetric,
                 disco_rx,
                 birthday::Config::default(),
@@ -297,12 +301,8 @@ pub(crate) async fn run(s: Session) {
     }
 }
 
-/// 若双方均存在局域网私网 IPv4 候选，收到公网 Pong 时最多宽限这么久再拨公网，优先让物理私网 IPv4 胜出防 Hairpin 抢跑
-const LAN_PREFER_GRACE: Duration = Duration::from_millis(25);
-
-fn is_rfc1918_v4(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if v4.is_private())
-}
+/// Bound the head start for an advertised peer on the same physical subnet.
+const LAN_PREFER_GRACE: Duration = Duration::from_millis(200);
 
 fn is_local_or_mesh(ip: IpAddr) -> bool {
     match ip {
@@ -339,6 +339,7 @@ pub(super) async fn connect(
         host,
         round,
         addrs,
+        &[],
         hard_symmetric,
         disco_rx,
         birthday_cfg,
@@ -358,6 +359,7 @@ async fn connect_with_diag(
     host: [u8; 32],
     round: u32,
     addrs: &[SocketAddr],
+    on_link: &[SocketAddr],
     hard_symmetric: bool,
     mut disco_rx: mpsc::UnboundedReceiver<DiscoEvent>,
     birthday_cfg: birthday::Config,
@@ -380,8 +382,6 @@ async fn connect_with_diag(
     } else {
         BIRTHDAY_DELAY_NORMAL
     };
-    let local_has_lan = super::route_ip_physical(super::PUBLIC_V4).is_some_and(is_rfc1918_v4);
-    let has_lan_candidate = local_has_lan && addrs.iter().any(|a| is_rfc1918_v4(a.ip()));
     let started_at = Instant::now();
     let send_punch = |addr: SocketAddr| -> &Punch {
         if classify_peer(addr) == PathKind::Tailscale
@@ -413,7 +413,7 @@ async fn connect_with_diag(
         let mut birthday_started = false;
         let mut punch_count: usize = 1;
         let mut deferred_wan: Vec<SocketAddr> = Vec::new();
-        let mut lan_grace_done = !has_lan_candidate;
+        let mut lan_grace_done = on_link.is_empty();
 
         let dial = |attempts: &mut JoinSet<(Result<Connection, quinn::ConnectionError>, bool)>,
                     dialed_at: &mut HashMap<SocketAddr, Instant>,
@@ -443,6 +443,12 @@ async fn connect_with_diag(
                 attempts.spawn(async move { (connecting.await, via_mesh) });
             }
         };
+
+        // The offer already contains the peer certificate fingerprint. A normal QUIC
+        // handshake on the local link need not wait for a discovery reply or a public route.
+        for &addr in on_link {
+            dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, false);
+        }
 
         let punch_sleep = tokio::time::sleep(Duration::from_millis(25));
         tokio::pin!(punch_sleep);
@@ -506,8 +512,7 @@ async fn connect_with_diag(
                     if supports_mask {
                         send_punch(peer).enable_mask_for(peer);
                     }
-                    // 若是私网 IPv4 或宽限窗口已满，立即发起 QUIC；否则暂缓公网拨号 45ms 让私网优先抢跑
-                    if is_rfc1918_v4(peer.ip())
+                    if on_link.contains(&peer)
                         || lan_grace_done
                         || started_at.elapsed() >= LAN_PREFER_GRACE
                     {
@@ -640,5 +645,57 @@ async fn connect_with_diag(
             Some(detail) => anyhow::bail!("timed out connecting the direct path (last: {detail})"),
             None => anyhow::bail!("timed out connecting the direct path"),
         },
+    }
+}
+
+#[cfg(test)]
+mod lan_tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    // Two addresses belong to the same authenticated test host. The secondary address
+    // answers discovery first. The preferred address can complete TLS without discovery.
+    async fn race_advertised_paths(local_reachable: bool) -> Result<()> {
+        let host = Cert::generate()?;
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let cfg = super::super::tls::server_config(&host)?;
+        let lan = Endpoint::server(cfg.clone(), local)?;
+        let other = Endpoint::server(cfg, local)?;
+        let lan_addr = lan.local_addr()?;
+        let other_addr = other.local_addr()?;
+        if !local_reachable {
+            lan.close(0u32.into(), b"offline");
+        }
+        let (socket, punch, runtime) = super::super::bind_system_route(other_addr)?;
+        let client = Endpoint::new_with_abstract_socket(Default::default(), None, socket, runtime)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(DiscoEvent::Ping { from: other_addr, supports_mask: false, from_aux: false })?;
+        let addresses = [other_addr, lan_addr];
+        let preferred = [lan_addr];
+        let cert = Cert::generate()?;
+        let connect = connect_with_diag(&client, &punch, &cert, host.fingerprint, 1,
+            &addresses, &preferred, false, rx, birthday::Config::default(), None, None, None, None);
+        async fn accept(ep: &Endpoint) {
+            if let Some(incoming) = ep.accept().await {
+                if let Ok(conn) = incoming.await { conn.closed().await; }
+            }
+        }
+        let (conn, _) = tokio::select! {
+            conn = tokio::time::timeout(Duration::from_secs(4), connect) => conn??,
+            _ = async { tokio::join!(accept(&lan), accept(&other)); } => anyhow::bail!("both listeners closed"),
+        };
+        let expected = if local_reachable { lan_addr } else { other_addr };
+        assert_eq!(super::super::canonical(conn.remote_address()), expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prefers_on_link_peer_even_when_another_path_replies_first() -> Result<()> {
+        race_advertised_paths(true).await
+    }
+
+    #[tokio::test]
+    async fn unavailable_on_link_peer_allows_other_path_to_connect() -> Result<()> {
+        race_advertised_paths(false).await
     }
 }
