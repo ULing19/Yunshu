@@ -18,6 +18,7 @@ async function until(check, label) {
 
 async function testController() {
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
+  let authStage = "auth-runtime-enabled";
   if (fixture.authMode) {
     // auth_state is a native pre-login command. appInfo is an authenticated
     // console RPC and cannot be used to probe the logged-out gate.
@@ -55,10 +56,21 @@ async function testController() {
     }
     await progress("auth-login-form-visible");
     await new Promise(resolve => setTimeout(resolve, 20000));
+    authStage = "auth-qr-polling";
+    await progress(authStage);
     loginCard.querySelectorAll('[role="tab"]')[0].click();
     await until(() => store.get().account?.enabled && store.get().account.loggedIn,
       "mock QR account login");
-    await api.appInfo();
+    authStage = "auth-login-observed";
+    await progress(authStage);
+    authStage = "auth-appinfo-started";
+    await progress(authStage);
+    await Promise.race([
+      api.appInfo(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("AUTH_APPINFO_TIMEOUT")), 15000)),
+    ]);
+    authStage = "auth-appinfo-complete";
+    await progress(authStage);
     await progress("console");
   }
   const idleShare = await invoke("ios_share_state");
@@ -131,7 +143,8 @@ testController().then(() => saveDownload(new Blob(["passed"]), "controller-resul
     // request details. The stage and fixed error code are sufficient to debug.
     const message = String(e?.message ?? "");
     const code = ["AUTH_RUNTIME_DISABLED", "AUTH_PERMISSION_STATE", "AUTH_PERMISSION_START",
-      "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS"].includes(message)
-      ? message : "CONTROLLER_CHECK_FAILED";
+      "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS",
+      "AUTH_APPINFO_TIMEOUT"].includes(message)
+      ? message : (fixture.authMode ? "AUTH_POSTAPPROVAL_FAILED" : "CONTROLLER_CHECK_FAILED");
     return saveDownload(new Blob(["failed:" + code]), "controller-result.txt");
   });

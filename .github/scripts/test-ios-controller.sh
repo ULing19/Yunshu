@@ -24,14 +24,14 @@ account_failure_diagnostics() {
   echo 'Account fixture checkpoints (fixed marker contents only):'
   for marker in "$container"/Documents/step-auth-*.txt; do
     [[ -f $marker ]] || continue
-    case "$(basename "$marker")" in
-      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt)
+      case "$(basename "$marker")" in
+      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt|step-auth-qr-polling.txt|step-auth-login-observed.txt|step-auth-appinfo-started.txt|step-auth-appinfo-complete.txt)
         printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
     esac
   done
   if [[ -f "$container/Documents/controller-result.txt" ]]; then
     case "$(cat "$container/Documents/controller-result.txt")" in
-      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:CONTROLLER_CHECK_FAILED)
+      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED)
         printf '  controller-result=%s\n' "$(cat "$container/Documents/controller-result.txt")" ;;
       *) echo '  controller-result=unrecognized' ;;
     esac
@@ -41,7 +41,7 @@ account_failure_diagnostics() {
     python3 - "$fixture/failure-stats.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-keys = ('repoGets', 'repoPuts', 'davGets', 'davPuts')
+keys = ('repoGets', 'repoPuts', 'davGets', 'davPuts', 'qrCreates', 'qrPolls', 'profileGets')
 print('Account fixture counters: ' + ', '.join(f'{k}={d.get(k, 0)}' for k in keys))
 PY
   else
@@ -272,7 +272,11 @@ PY
   fi
   for _ in {1..90}; do test -f "$result" && break; sleep 2; done
   if [[ ! -f "$result" ]]; then
-    xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-$mode.png"
+    if [[ $mode == account ]]; then
+      account_failure_diagnostics "$container"
+    else
+      xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-$mode.png"
+    fi
     echo "Timed out waiting for the $mode simulator controller" >&2; exit 1
   fi
   if [[ $(cat "$result") != passed ]]; then

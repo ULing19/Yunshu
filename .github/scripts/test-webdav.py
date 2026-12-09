@@ -15,6 +15,8 @@ class FixtureState:
     repo_gets = 0
     repo_puts = 0
     qr_creates = 0
+    qr_polls = 0
+    profile_gets = 0
     allow_qr_approval = False
 
 
@@ -90,9 +92,12 @@ class AccountService(QuietHandler):
         path = urlsplit(self.path).path
         if path == "/__test/stats":
             self.json_reply(200, {"davGets": FixtureState.dav_gets, "davPuts": FixtureState.dav_puts,
-                                  "repoGets": FixtureState.repo_gets, "repoPuts": FixtureState.repo_puts})
+                                  "repoGets": FixtureState.repo_gets, "repoPuts": FixtureState.repo_puts,
+                                  "qrCreates": FixtureState.qr_creates, "qrPolls": FixtureState.qr_polls,
+                                  "profileGets": FixtureState.profile_gets})
             return
         if path == "/v1/auth/qr/poll":
+            FixtureState.qr_polls += 1
             if FixtureState.qr_creates == 0:
                 self.json_reply(400, {"error": "login_not_started"})
             elif FixtureState.allow_qr_approval:
@@ -105,6 +110,7 @@ class AccountService(QuietHandler):
             self.json_reply(401, {"error": "unauthorized"})
             return
         if path == "/v1/me":
+            FixtureState.profile_gets += 1
             self.json_reply(200, {"id": "ios-simulator-test-user", "phone": "13800000000", "password_set": True})
             return
         if path.startswith("/v1/repo/"):
