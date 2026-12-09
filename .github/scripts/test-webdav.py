@@ -33,6 +33,6 @@ class Collection(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-with HTTPServer(("localhost", 0), Collection) as server:
+with HTTPServer((sys.argv[2], 0), Collection) as server:
     Path(sys.argv[1]).write_text(str(server.server_port))
     server.serve_forever()

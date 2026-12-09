@@ -20,8 +20,10 @@ async function testController() {
   await api.appInfo();
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
   await progress("console");
-  const probe = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });
-  if (!probe[0]?.sshOpen) throw new Error(`SSH banner probe failed: ${JSON.stringify(probe)}`);
+  await until(async () => {
+    const peers = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });
+    return peers.some(peer => peer.sshOpen && peer.banner.startsWith("SSH-"));
+  }, "SSH banner probe");
   let sid;
   const shellOutput = [];
   const unlisten = await listen("ssh-event", event => {

@@ -16,7 +16,9 @@ cleanup() {
 }
 trap cleanup EXIT
 # Generate isolated fixture credentials for this run. They stay on this disposable runner.
-loopback=$(python3 -c 'import socket; print(socket.gethostbyname("localhost"))')
+interface=$(route -n get default | awk '/interface:/{print $2; exit}')
+fixture_host=$(ipconfig getifaddr "$interface")
+test -n "$fixture_host"
 ssh-keygen -q -N '' -t ed25519 -f "$fixture/client-key"
 ssh-keygen -q -N '' -t ed25519 -f "$fixture/host-key"
 python3 -m venv "$fixture/venv"
@@ -79,7 +81,7 @@ async def main():
 
 asyncio.run(main())
 PY
-"$fixture/venv/bin/python" "$fixture/ssh_fixture.py" "$loopback" "$fixture/host-key" "$fixture/client-key.pub" "$fixture/sftp-root" "$fixture/ssh.port" > "$fixture/ssh-server.log" 2>&1 &
+"$fixture/venv/bin/python" "$fixture/ssh_fixture.py" "$fixture_host" "$fixture/host-key" "$fixture/client-key.pub" "$fixture/sftp-root" "$fixture/ssh.port" > "$fixture/ssh-server.log" 2>&1 &
 ssh_server_pid=$!
 for _ in {1..40}; do
   if test -s "$fixture/ssh.port"; then break; fi
@@ -88,27 +90,27 @@ for _ in {1..40}; do
 done
 if ! test -s "$fixture/ssh.port"; then cat "$fixture/ssh-server.log" >&2; exit 1; fi
 ssh_port=$(cat "$fixture/ssh.port")
-if ! nc -z "$loopback" "$ssh_port" || ! ssh-keyscan -T 2 -p "$ssh_port" "$loopback" > "$fixture/ssh-known-hosts" 2> "$fixture/keyscan.log"; then
+if ! nc -z "$fixture_host" "$ssh_port" || ! ssh-keyscan -T 2 -p "$ssh_port" "$fixture_host" > "$fixture/ssh-known-hosts" 2> "$fixture/keyscan.log"; then
   cat "$fixture/ssh-server.log" "$fixture/keyscan.log" >&2
   exit 1
 fi
 if ! ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
   -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$ssh_port" \
-  "$(id -un)@$loopback" 'printf apple-controller' > "$fixture/ssh-cli.out" 2> "$fixture/ssh-cli.log"; then
+  "$(id -un)@$fixture_host" 'printf apple-controller' > "$fixture/ssh-cli.out" 2> "$fixture/ssh-cli.log"; then
   cat "$fixture/ssh-server.log" "$fixture/ssh-cli.log" >&2
   exit 1
 fi
 test "$(cat "$fixture/ssh-cli.out")" = apple-controller
-python3 .github/scripts/test-webdav.py "$fixture/dav.port" > "$fixture/dav.log" 2>&1 &
+python3 .github/scripts/test-webdav.py "$fixture/dav.port" "$fixture_host" > "$fixture/dav.log" 2>&1 &
 dav_pid=$!
 cargo build --locked -p airhand-server
 cargo build --locked --manifest-path ios/native/Cargo.toml --example fake_host
-relay="$loopback:14433"
+relay="$fixture_host:14433"
 AIRHAND_LISTEN="$relay" AIRHAND_CERT="$fixture/relay.pem" AIRHAND_KEY="$fixture/relay.key" target/debug/airhand-server > "$fixture/relay.log" 2>&1 &
 relay_pid=$!
 ios/native/target/debug/examples/fake_host --server "$relay" --state "$fixture/host.json" --secs 2400 > "$fixture/host.log" 2>&1 &
 host_pid=$!
-python3 - "$fixture" "$relay" "$loopback" <<'PY'
+python3 - "$fixture" "$relay" "$fixture_host" <<'PY'
 from pathlib import Path
 import getpass, json, sys, time
 root = Path(sys.argv[1])
@@ -125,7 +127,7 @@ for attempt in range(90):
 else:
     sys.exit('Test host did not register or create a pairing code')
 config = dict(sshHost=sys.argv[3], sshPort=int((root/'ssh.port').read_text()), user=getpass.getuser(), key=(root/'client-key').read_text(),
-              path='transfer', dav='http://localhost:'+(root/'dav.port').read_text(),
+              path='transfer', dav='http://'+sys.argv[3]+':'+(root/'dav.port').read_text(),
               relay=sys.argv[2], code=code, pairing=pairing)
 Path('client/src/ios-fixture.json').write_text(json.dumps(config))
 PY
@@ -145,7 +147,11 @@ sys.exit("No iPhone simulator available")')
 xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
-xcrun simctl launch "$udid" app.airhand.client
+# Exercise the fixture again after the simulator has booted. Cold boots can take several minutes.
+ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
+  -o UserKnownHostsFile="$fixture/ssh-known-hosts" -o StrictHostKeyChecking=yes \
+  -p "$ssh_port" "$(id -un)@$fixture_host" 'printf apple-controller'
+SIMCTL_CHILD_AIRHAND_LOG=airhand_ssh=debug xcrun simctl launch --stderr="$fixture/app-stderr.log" "$udid" app.airhand.client
 container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
 result="$container/Documents/controller-result.txt"
 for _ in {1..90}; do
@@ -159,6 +165,9 @@ if ! test -f "$result"; then
   exit 1
 fi
 cat "$result"
-test "$(cat "$result")" = passed
+if [[ $(cat "$result") != passed ]]; then
+  grep -E 'SSH probe|SSH handshake|connection failed' "$fixture/app-stderr.log" || true
+  exit 1
+fi
 cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
 grep -q 'Airhand input round trip' "$fixture/host.log"

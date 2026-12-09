@@ -465,8 +465,8 @@ jobs:
           |---|---|
           | Windows 10 / 11 (x64) | [Airhand_${v}_windows-x64-setup.exe]($url/Airhand_${v}_windows-x64-setup.exe) |
           | Android | [Airhand_${v}_android.apk]($url/Airhand_${v}_android.apk) |
-          | macOS Apple silicon | [DMG]($url/Airhand_${v}_macos-arm64.dmg) 路 [App ZIP]($url/Airhand_${v}_macos-arm64.app.zip) |
-          | macOS Intel | [DMG]($url/Airhand_${v}_macos-x64.dmg) 路 [App ZIP]($url/Airhand_${v}_macos-x64.app.zip) |
+          | macOS Apple silicon | [DMG]($url/Airhand_${v}_macos-arm64.dmg) / [App ZIP]($url/Airhand_${v}_macos-arm64.app.zip) |
+          | macOS Intel | [DMG]($url/Airhand_${v}_macos-x64.dmg) / [App ZIP]($url/Airhand_${v}_macos-x64.app.zip) |
           | iPhone / iPad (re-sign before installation) | [Unsigned IPA]($url/Airhand_${v}_ios-unsigned.ipa) |
 
 

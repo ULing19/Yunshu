@@ -44,21 +44,24 @@ pub struct DiscoveredSshHost {
 const SSH_BANNER_TIMEOUT: Duration = Duration::from_millis(1200);
 const SSH_BANNER_MAX_BYTES: usize = 8192;
 const SSH_BANNER_MAX_LINE_BYTES: usize = 255;
+const SSH_CLIENT_IDENTIFICATION: &[u8] = b"SSH-2.0-Airhand_Probe\r\n";
 
 /// Read the SSH identification line after any permitted pre-banner lines.
 /// SSH peers may split the identification string across TCP packets. Bound both
 /// the total preamble and each line so an arbitrary service cannot hold the
 /// probe open indefinitely or make it buffer an unbounded response.
-async fn read_ssh_banner(stream: &mut TcpStream) -> Option<String> {
+async fn exchange_ssh_identification(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
+    stream.write_all(SSH_CLIENT_IDENTIFICATION).await?;
+
     let mut reader = BufReader::new(stream);
     let mut consumed = 0;
     let mut line = Vec::with_capacity(SSH_BANNER_MAX_LINE_BYTES);
 
     loop {
-        let byte = reader.read_u8().await.ok()?;
+        let byte = reader.read_u8().await?;
         consumed += 1;
         if consumed > SSH_BANNER_MAX_BYTES {
-            return None;
+            return Ok(None);
         }
 
         if byte == b'\n' {
@@ -67,9 +70,9 @@ async fn read_ssh_banner(stream: &mut TcpStream) -> Option<String> {
             }
             if line.starts_with(b"SSH-") {
                 if !line.is_ascii() {
-                    return None;
+                    return Ok(None);
                 }
-                return String::from_utf8(line).ok();
+                return Ok(String::from_utf8(line).ok());
             }
             line.clear();
             continue;
@@ -77,7 +80,7 @@ async fn read_ssh_banner(stream: &mut TcpStream) -> Option<String> {
 
         line.push(byte);
         if line.len() > SSH_BANNER_MAX_LINE_BYTES {
-            return None;
+            return Ok(None);
         }
     }
 }
@@ -88,16 +91,41 @@ pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, 
     let addr = format_host_port(&host, port);
     let started = std::time::Instant::now();
     let timeout = Duration::from_millis(timeout_ms.clamp(300, 5000));
-    let Ok(Ok(mut stream)) = tokio::time::timeout(timeout, TcpStream::connect(&addr)).await else {
-        return (false, String::new(), None);
+    let mut stream = match tokio::time::timeout(timeout, TcpStream::connect(&addr)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            debug!(host = %host, port, error = %error, "SSH probe connection failed");
+            return (false, String::new(), None);
+        }
+        Err(_) => {
+            debug!(host = %host, port, "SSH probe connection timed out");
+            return (false, String::new(), None);
+        }
     };
     let rtt = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    let _ = stream.set_nodelay(true);
-    let banner = tokio::time::timeout(SSH_BANNER_TIMEOUT, read_ssh_banner(&mut stream))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    if let Err(error) = stream.set_nodelay(true) {
+        debug!(host = %host, port, error = %error, "SSH probe could not disable Nagle's algorithm");
+    }
+    let banner = match tokio::time::timeout(
+        SSH_BANNER_TIMEOUT,
+        exchange_ssh_identification(&mut stream),
+    )
+    .await
+    {
+        Ok(Ok(Some(banner))) => banner,
+        Ok(Ok(None)) => {
+            debug!(host = %host, port, "SSH probe received an invalid identification line");
+            String::new()
+        }
+        Ok(Err(error)) => {
+            debug!(host = %host, port, error = %error, "SSH probe identification exchange failed");
+            return (false, String::new(), None);
+        }
+        Err(_) => {
+            debug!(host = %host, port, "SSH probe identification exchange timed out");
+            String::new()
+        }
+    };
     // 只有真正收到 `SSH-` 协议横幅才判定为 SSH 开放，过滤透明代理假握手（SYN-ACK 后无横幅/RST）
     if !banner.starts_with("SSH-") {
         return (false, String::new(), None);
@@ -1348,8 +1376,20 @@ async fn handle_sftp(sess: &SshSession, req: SftpReq) -> Result<SftpResp> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    async fn read_client_identification(stream: &mut TcpStream) -> Vec<u8> {
+        let mut line = Vec::new();
+        loop {
+            let byte = stream.read_u8().await.unwrap();
+            line.push(byte);
+            if byte == b'\n' {
+                return line;
+            }
+            assert!(line.len() <= SSH_CLIENT_IDENTIFICATION.len());
+        }
+    }
 
     #[tokio::test]
     async fn probe_accepts_a_fragmented_banner_after_pre_banner_lines() {
@@ -1357,6 +1397,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_client_identification(&mut stream).await,
+                SSH_CLIENT_IDENTIFICATION
+            );
             stream.write_all(b"notice: maintenance window\r\nSSH-2.").await.unwrap();
             tokio::time::sleep(Duration::from_millis(15)).await;
             stream.write_all(b"0-test-server\r\n").await.unwrap();
@@ -1375,6 +1419,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_client_identification(&mut stream).await,
+                SSH_CLIENT_IDENTIFICATION
+            );
             stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
         });
 
@@ -1390,7 +1438,11 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (_stream, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_client_identification(&mut stream).await,
+                SSH_CLIENT_IDENTIFICATION
+            );
             tokio::time::sleep(SSH_BANNER_TIMEOUT + Duration::from_millis(50)).await;
         });
 
