@@ -374,6 +374,21 @@ fn set_unix_controlling_tty(command: &mut std::process::Command) {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn installed_unix_shell(name: &str) -> Option<PathBuf> {
+    use std::path::Path;
+
+    let path = Path::new(name.trim());
+    let shell = path.file_name()?.to_str()?;
+    if !matches!(shell, "sh" | "bash" | "zsh" | "fish" | "dash" | "ash" | "ksh") {
+        return None;
+    }
+    ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+        .iter()
+        .map(|dir| Path::new(dir).join(shell))
+        .find(|candidate| (path == Path::new(shell) || path == candidate) && candidate.is_file())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn spawn_unix_pty(
     term_id: u32,
     cols: u16,
@@ -385,28 +400,21 @@ fn spawn_unix_pty(
 ) -> Result<(Box<dyn TermInstance>, String), String> {
     use std::process::{Command, Stdio};
 
-    let requested = shell.map(str::trim).filter(|value| !value.is_empty());
-    let program = requested
-        .map(str::to_owned)
-        .or_else(|| {
-            std::env::var("SHELL")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
+    let program = shell.and_then(installed_unix_shell)
+        .or_else(|| std::env::var("SHELL").ok().and_then(|s| installed_unix_shell(&s)))
         .unwrap_or_else(|| {
             #[cfg(target_os = "macos")]
             {
-                "/bin/zsh".to_owned()
+                PathBuf::from("/bin/zsh")
             }
             #[cfg(not(target_os = "macos"))]
             {
-                "/bin/sh".to_owned()
+                PathBuf::from("/bin/sh")
             }
         });
-    let label = std::path::Path::new(&program)
-        .file_name()
+    let label = program.file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| program.clone());
+        .unwrap_or_else(|| program.display().to_string());
     let (master, slave) =
         open_unix_pty(cols, rows).map_err(|error| format!("open PTY: {error}"))?;
     let stdin = slave
@@ -486,16 +494,16 @@ fn spawn_unix_pty(
         .spawn(move || {
             loop {
                 let code = {
-                    let mut process = wait_child.lock().unwrap();
-                    match process.as_mut() {
+                    let mut slot = wait_child.lock().unwrap();
+                    match slot.as_mut() {
                         Some(process) => match process.try_wait() {
                             Ok(Some(status)) => {
-                                *process = None;
+                                slot.take();
                                 Some(status.code())
                             }
                             Ok(None) => None,
                             Err(_) => {
-                                *process = None;
+                                slot.take();
                                 Some(None)
                             }
                         },
@@ -1938,6 +1946,10 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn unix_pty_launches_an_interactive_shell_and_applies_resizes() {
+        assert!(super::installed_unix_shell("sh").unwrap().is_absolute());
+        assert!(super::installed_unix_shell("./sh").is_none());
+        assert!(super::installed_unix_shell("/tmp/sh").is_none());
+        assert!(super::installed_unix_shell("powershell").is_none());
         use super::{open_unix_pty, set_unix_controlling_tty, set_unix_pty_size};
         use std::io::{Read, Write};
         use std::process::{Command, Stdio};
