@@ -4,7 +4,7 @@ import type { Msg, MsgKey, Params } from "../lib/i18n.ts";
 const plural = (n: Params[string], one: string, many: string) => (Number(n) === 1 ? one : many);
 
 const en: Record<MsgKey, Msg> = {
-  "app.title": "Airhand Console",
+  "app.title": "云枢 Console",
 
   "common.connecting": "Connecting…",
   "common.disconnected": "Disconnected",
@@ -30,7 +30,7 @@ const en: Record<MsgKey, Msg> = {
   "server.short.connected": "Online",
   "server.short.connecting": "Connecting",
   "server.short.offline": "Offline",
-  "server.hint": "Airhand finds remote computers and sets up connections through this server. When the two computers can reach each other directly, the screen doesn't pass through it",
+  "server.hint": "云枢 finds remote computers and sets up connections through this server. When the two computers can reach each other directly, the screen doesn't pass through it",
   "server.address": "Server address",
   "server.retrying": "Retrying automatically…",
   "server.retryLater": "Will retry automatically",
@@ -134,10 +134,10 @@ const en: Record<MsgKey, Msg> = {
   "update.badge": "Update available: v{version}",
   "update.idle": "Not checked yet",
   "update.checking": "Checking for updates…",
-  "update.upToDate": "Airhand is up to date",
+  "update.upToDate": "云枢 is up to date",
   "update.available": "v{version} is available",
   "update.downloading": "Downloading v{version}… {pct}%",
-  "update.installing": "Installing v{version}, Airhand reopens when it's done…",
+  "update.installing": "Installing v{version}, 云枢 reopens when it's done…",
   "update.failedCheck": "Couldn't check for updates: {reason}",
   "update.failedInstall": "Couldn't update to v{version}: {reason}",
   "update.prereleaseBadge": "Pre-release",
@@ -146,8 +146,8 @@ const en: Record<MsgKey, Msg> = {
   "update.download": "Download",
   "update.retry": "Retry",
   "update.notes": "What's new",
-  "update.restartHint": "Airhand restarts to update, which ends the remote connections in progress",
-  "update.manualHint": "This copy of Airhand can't update itself (it wasn't installed with the installer); download the new version from the release page",
+  "update.restartHint": "云枢 restarts to update, which ends the remote connections in progress",
+  "update.manualHint": "This copy of 云枢 can't update itself (it wasn't installed with the installer); download the new version from the release page",
   "update.channel": "Channel",
   "update.channel.stable": "Stable",
   "update.channel.prerelease": "Pre-release",
@@ -158,7 +158,7 @@ const en: Record<MsgKey, Msg> = {
   "update.problem.network": "can't reach GitHub ({detail})",
   "update.problem.corrupted": "the download failed verification and wasn't installed",
   "update.problem.declined": "permission wasn't granted (needs administrator rights)",
-  "update.problem.noPermission": "no permission to replace Airhand; update from an administrator account or download it from the release page",
+  "update.problem.noPermission": "no permission to replace 云枢; update from an administrator account or download it from the release page",
   "update.problem.install": "installation failed ({detail})",
 
   "confirm.close.title": "Close the console?",
@@ -174,7 +174,7 @@ const en: Record<MsgKey, Msg> = {
   "connect.title": "Control Remote Device",
   "connect.shortHint": "Enter the 6-digit code for end-to-end encrypted control",
   "connect.directShortHint": "Connect directly over LAN or Tailscale with zero relay",
-  "connect.hint": "Open the menu of the Airhand icon on the remote computer (right-click it in the Windows system tray, or click it in the macOS menu bar) to see its 6-digit control code",
+  "connect.hint": "Open the menu of the 云枢 icon on the remote computer (right-click it in the Windows system tray, or click it in the macOS menu bar) to see its 6-digit control code",
   "connect.prefer": "Prefers {codec}",
   "connect.busy": "Connecting…",
   "connect.waitServer": "Waiting for the server…",
@@ -184,7 +184,7 @@ const en: Record<MsgKey, Msg> = {
   "connect.moreQuality": "More presets…",
   "connect.clear": "Clear",
   "connect.pairing": "Pairing code",
-  "connect.pairingHint": "The 6-digit pairing code shown on the remote device (in the tray menu on a computer, under Share screen in Airhand on a phone). Once paired, it remembers this computer",
+  "connect.pairingHint": "The 6-digit pairing code shown on the remote device (in the tray menu on a computer, under Share screen in 云枢 on a phone). Once paired, it remembers this computer",
   "connect.customQuality": "Custom quality",
   "connect.modeRelay": "Code (Relay / P2P)",
   "connect.modeDirect": "LAN / Tailscale Direct",
@@ -392,7 +392,7 @@ const en: Record<MsgKey, Msg> = {
   "mic.live": "Sending. Choose {device} as the input in the remote app.",
   "mic.macPermission": "macOS may ask you to allow the app using this device to record system audio.",
   "mic.noDevice": "Turn on forwarding to install the virtual microphone driver included with Steam on the remote computer",
-  "mic.steamMissing": "Install Steam on the remote computer so Airhand can use its microphone driver",
+  "mic.steamMissing": "Install Steam on the remote computer so 云枢 can use its microphone driver",
   "mic.preparing": "Creating Airhand Microphone on the remote computer",
   "mic.preparingSteam": "Preparing the Steam virtual microphone on the remote computer. Forwarding will start when it’s ready",
   "mic.setupFailed": "The Steam virtual microphone on the remote computer isn’t ready ({detail}). Turn forwarding off and on to retry after addressing the issue",
@@ -409,13 +409,13 @@ const en: Record<MsgKey, Msg> = {
   "privacy.starting": "Turning on: the remote computer is switching to a virtual display, this takes a few seconds",
   "privacy.on": "On: the remote computer's monitors are blank and its keyboard and mouse don't work. Turns off 30 seconds after you disconnect (reconnecting in time keeps it on)",
   "privacy.failed": "Couldn't turn it on ({detail}), the remote screen is back to normal. You can try again",
-  "privacy.unavailable": "Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver",
+  "privacy.unavailable": "Not available on the remote computer: 云枢 has to be installed for all users, together with the virtual display driver",
   "privacy.notAllowed": "The remote computer's settings don't allow privacy mode (privacy_mode in config.toml)",
   "privacy.note": "Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it",
   // The remote computer is a Mac: its displays are blanked and covered, no virtual display (see client/src-tauri/src/host/virtual_display/curtain.rs)
   "privacy.offMac": "Blanks all of the remote Mac's displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect",
   "privacy.startingMac": "Turning on",
-  "privacy.unavailableMac": "Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy & Security → Accessibility first (it's needed to block its keyboard and mouse)",
+  "privacy.unavailableMac": "Not available on the remote Mac: someone at that Mac has to allow 云枢 in System Settings → Privacy & Security → Accessibility first (it's needed to block its keyboard and mouse)",
 
   // Extended virtual display (wireless second monitor)
   "extend.toggle": "Extended virtual display",
@@ -423,7 +423,7 @@ const en: Record<MsgKey, Msg> = {
   "extend.starting": "Creating virtual second monitor…",
   "extend.on": "Active on {display} ({w}×{h})",
   "extend.failed": "Couldn't start extended display ({detail})",
-  "extend.unavailableWindows": "Not available on the remote computer: Airhand needs to be installed for all users with the virtual display driver",
+  "extend.unavailableWindows": "Not available on the remote computer: 云枢 needs to be installed for all users with the virtual display driver",
   "extend.unavailableMac": "Not available on the remote Mac",
   "extend.unavailableLinux": "Not available on the remote Linux computer: no free X11 RandR output/CRTC was found",
   "extend.notAllowed": "The remote computer's settings don't allow extended virtual displays (extend_display in config.toml)",
@@ -458,12 +458,12 @@ const en: Record<MsgKey, Msg> = {
   "notice.audioFailed": "The remote computer can't capture sound, retrying: {detail}",
   "notice.missingPermissions": (p) =>
     p.screen && p.input
-      ? "The remote Mac hasn't allowed Airhand Screen & System Audio Recording and Accessibility, so there's no picture or sound and it can't be controlled. Someone at that Mac needs to allow both in System Settings → Privacy & Security, then reopen Airhand"
+      ? "The remote Mac hasn't allowed 云枢 Screen & System Audio Recording and Accessibility, so there's no picture or sound and it can't be controlled. Someone at that Mac needs to allow both in System Settings → Privacy & Security, then reopen 云枢"
       : p.input
-        ? "The remote Mac hasn't allowed Airhand Accessibility, so its keyboard and mouse can't be controlled. Someone at that Mac needs to allow Airhand in System Settings → Privacy & Security → Accessibility"
-        : "The remote Mac hasn't allowed Airhand Screen & System Audio Recording, so there's no picture or sound. Someone at that Mac needs to allow Airhand in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Airhand",
+        ? "The remote Mac hasn't allowed 云枢 Accessibility, so its keyboard and mouse can't be controlled. Someone at that Mac needs to allow 云枢 in System Settings → Privacy & Security → Accessibility"
+        : "The remote Mac hasn't allowed 云枢 Screen & System Audio Recording, so there's no picture or sound. Someone at that Mac needs to allow 云枢 in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen 云枢",
   "notice.awdl":
-    "The remote Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand's menu bar menu on that Mac",
+    "The remote Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in 云枢's menu bar menu on that Mac",
   "notice.windowsToGo":
     "The remote computer's Windows is marked as Windows To Go, so Windows won't let apps use the graphics card to encode: the picture is software-encoded, with a low frame rate and high CPU use. If it doesn't boot from a USB drive (setup tools and cloned systems often leave this mark), set PortableOperatingSystem under HKLM\\SYSTEM\\CurrentControlSet\\Control to 0 in that computer's registry, then restart it",
   "notice.unlockCooldown":
@@ -472,7 +472,7 @@ const en: Record<MsgKey, Msg> = {
   "notice.codecFallback": "This computer can't decode {codec} video. Switched to {to}",
   "notice.noOpus": "This computer can't decode Opus, so remote sound can't be played",
   "notice.fileError": "Couldn't transfer “{name}”: {reason}",
-  "notice.filesUnsupported": "The remote Airhand is too old to transfer files through the clipboard",
+  "notice.filesUnsupported": "The remote 云枢 is too old to transfer files through the clipboard",
   "fileError.notFound": "it's gone (deleted or renamed)",
   "fileError.denied": "permission denied",
   "fileError.changed": "it changed after it was copied, copy it again",
@@ -485,7 +485,7 @@ const en: Record<MsgKey, Msg> = {
   "fileError.closed": "the connection was lost",
   "notice.iosViewOnly": "The remote is an iPhone / iPad: iOS doesn't let other apps control it, so you can only watch",
   "notice.androidNoInput":
-    "Remote control (Airhand's accessibility service) is off on the remote phone, so you can watch but not control it. The phone's owner can turn it on in Airhand → Share screen",
+    "Remote control (云枢's accessibility service) is off on the remote phone, so you can watch but not control it. The phone's owner can turn it on in 云枢 → Share screen",
 
   "web.insecure.title": "Open this page over HTTPS",
   "web.insecure.body":
@@ -500,7 +500,7 @@ const en: Record<MsgKey, Msg> = {
   "problem.certMismatch": "The server certificate doesn't match the pinned fingerprint (or the one remembered on the first connection). Someone may be intercepting the connection. If the server really got a new certificate, update the fingerprint or forget the remembered one (server_fp / [server_trust] in config.toml; AIRHAND_SERVER_FP / server-trust.txt for the web console)",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client)
-      ? "Incompatible with the server: the server is newer, please update Airhand"
+      ? "Incompatible with the server: the server is newer, please update 云枢"
       : "Incompatible with the server: the server is older, please update the server",
   "problem.serverLost": "Lost connection to the server: {detail}",
   "problem.notConnected": "Not connected to the server yet, please try again shortly",
@@ -511,14 +511,14 @@ const en: Record<MsgKey, Msg> = {
   "problem.serverTimeout": "The server didn't respond in time",
   "problem.hostOffline": "The remote computer is offline",
   "problem.hostKeyChanged":
-    "The remote device's identity differs from the last connection: it may have reinstalled Airhand, or someone may be impersonating it. Once you've confirmed it was reinstalled, enter its current pairing code to pair again",
-  "problem.pairingRequired": "First connection to this device: enter its pairing code, shown on that device (in the Airhand tray menu on a computer, under Share screen in Airhand on a phone)",
+    "The remote device's identity differs from the last connection: it may have reinstalled 云枢, or someone may be impersonating it. Once you've confirmed it was reinstalled, enter its current pairing code to pair again",
+  "problem.pairingRequired": "First connection to this device: enter its pairing code, shown on that device (in the 云枢 tray menu on a computer, under Share screen in 云枢 on a phone)",
   "problem.pairingFailed": "Wrong pairing code, check the one shown on the remote device",
   "problem.pairingUnavailable": "The remote device paused pairing (too many wrong codes): ask its user to pick a new pairing code",
   "problem.peerIncompatible": (p) =>
     Number(p.peer) > Number(p.ours)
-      ? "Incompatible with the remote computer: it's newer, please update Airhand on this computer"
-      : "Incompatible with the remote computer: it's older, ask its user to update Airhand",
+      ? "Incompatible with the remote computer: it's newer, please update 云枢 on this computer"
+      : "Incompatible with the remote computer: it's older, ask its user to update 云枢",
   "problem.hostEnded": "The remote computer ended the session",
   "problem.hostUnresponsive": "The remote computer stopped responding",
   "problem.kicked": "The remote user disconnected you",
@@ -527,7 +527,7 @@ const en: Record<MsgKey, Msg> = {
   "problem.noSession": "Session not found",
   "problem.noClipboardText": "No text on the local clipboard",
   "problem.failed": "Error: {detail}",
-  "problem.consoleLost": "Lost connection to the Airhand controller service",
+  "problem.consoleLost": "Lost connection to the 云枢 controller service",
   "problem.clipboardBlocked":
     "The browser didn't allow reading the clipboard. Allow clipboard access in the site settings (address bar)",
   // Tray unification, Pro settings & shareable config text
@@ -549,8 +549,8 @@ const en: Record<MsgKey, Msg> = {
   "tray.newPairing": "New pairing code",
   "tray.forgetPaired": "Forget paired devices ({count})",
   "tray.kickAll": "Disconnect all ({count})",
-  "tray.startService": "Start Airhand service",
-  "tray.quit": "Quit Airhand",
+  "tray.startService": "Start 云枢 service",
+  "tray.quit": "Quit 云枢",
   "tray.quitConfirm": "Confirm quit (stops host too)",
   "menu.proTitle": "Pro settings",
   "menu.proHint": "Host controls, config file, cloud sync & shortcuts (defaults work out of the box)",
@@ -569,15 +569,15 @@ const en: Record<MsgKey, Msg> = {
   "qr.copyUri": "Copy config code",
   "qr.copied": "Copied",
   "qr.hostTitle": "This computer's pairing QR",
-  "qr.hostSubtitle": "Scan with Airhand on phone or another device to pair and connect.",
+  "qr.hostSubtitle": "Scan with 云枢 on phone or another device to pair and connect.",
   "qr.hostPairedSubtitle": "{count} device(s) already paired — share this QR to let another device join.",
   "qr.deviceTitle": "Share {name}",
-  "qr.deviceSubtitle": "Scan with Airhand to add or connect to this device.",
+  "qr.deviceSubtitle": "Scan with 云枢 to add or connect to this device.",
   "qr.importBtn": "Import QR / code",
   "qr.importShort": "Import code",
   "qr.importPlaceholder": "Paste airhand://device, server, webdav, or scandrop code",
   "qr.importApply": "Import",
-  "qr.importInvalid": "Unrecognized Airhand QR / config code",
+  "qr.importInvalid": "Unrecognized 云枢 QR / config code",
   "qr.importServerOk": "Relay server imported and switched",
   "qr.importWebDavOk": "WebDAV settings imported",
   "qr.importScanDropOk": "ScanDrop server URL imported",
@@ -586,7 +586,7 @@ const en: Record<MsgKey, Msg> = {
   "qr.webdavShare": "Share QR",
   "qr.webdavImport": "Import code",
   "qr.webdavTitle": "WebDAV sync QR",
-  "qr.webdavSubtitle": "Scan with Airhand on another device to copy this WebDAV configuration.",
+  "qr.webdavSubtitle": "Scan with 云枢 on another device to copy this WebDAV configuration.",
   "qr.webdavWarning": "This QR code includes your WebDAV password. Only share it with your own devices.",
   "qr.webdavNeedUrl": "Enter a WebDAV URL first before generating a QR code",
   "scandrop.floatTitle": "File-transfer floating window",
@@ -656,7 +656,7 @@ const en: Record<MsgKey, Msg> = {
   "drop.openNow": "Open Quick Drop window",
   "drop.shareServerQr": "Share server URL QR",
   "drop.shareServerTitle": "ScanDrop server QR",
-  "drop.shareServerSubtitle": "Scan with Airhand on another device to import this ScanDrop server URL.",
+  "drop.shareServerSubtitle": "Scan with 云枢 on another device to import this ScanDrop server URL.",
 
   // Import & WebDAV helpers
   "qr.paste": "Paste",
@@ -710,7 +710,7 @@ const en: Record<MsgKey, Msg> = {
   "sd.copy": "Copy",
   "sd.pairOnline": "{count} device(s) online — scan to add another",
   "sd.pairHint": "Scan with your phone to start an end-to-end encrypted transfer channel",
-  "sd.pairUnconfigured": "No ScanDrop server URL is configured yet. If a phone is controlling this PC via Airhand, switch to Transfer to send files directly; otherwise configure a ScanDrop URL.",
+  "sd.pairUnconfigured": "No ScanDrop server URL is configured yet. If a phone is controlling this PC via 云枢, switch to Transfer to send files directly; otherwise configure a ScanDrop URL.",
   "sd.qrRoom": "Room QR",
   "sd.qrServer": "Server URL QR",
   "sd.roomId": "Room ID",
@@ -763,7 +763,7 @@ const en: Record<MsgKey, Msg> = {
   "qr.hostUnifiedPairedSubtitle": "{count} paired · Scan once on Android to pair remote control and connect file transfer",
   "qr.importScanDropRoomOk": "Joined ScanDrop room: {room}",
   "qr.importPlaceholderPrivate": "Paste device pair link (airhand://device?...) or ScanDrop room link",
-  "auth.title": "Sign in to Airhand",
+  "auth.title": "Sign in to 云枢",
   "auth.subtitle": "Sign in to access remote control, quick drop, and cloud sync",
   "auth.inviteOnlyBadge": "Invite-Only Private Edition",
   "auth.inviteOnlyShort": "Invited",
@@ -771,7 +771,7 @@ const en: Record<MsgKey, Msg> = {
   "auth.tabSms": "SMS Login / Sign Up",
   "auth.tabPassword": "Password",
   "auth.qrLoading": "Generating login QR code…",
-  "auth.qrHint": "Scan with your signed-in Airhand Android app to authorize this PC",
+  "auth.qrHint": "Scan with your signed-in 云枢 Android app to authorize this PC",
   "auth.qrScanned": "Scanned — confirm sign-in on your Android phone",
   "auth.qrScannedWithPhone": "Scanned ({phone}) — confirm on Android",
   "auth.qrExpired": "QR code expired",

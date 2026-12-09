@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.6"
+        default: "0.9.7"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.6' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.7' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -246,6 +246,8 @@ jobs:
           cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
           rm -f "$RUNNER_TEMP/release.jks"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "dist/Airhand_${VERSION}_android.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "dist/Airhand_${VERSION}_android.apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fx "application-label:'云枢'" "$RUNNER_TEMP/apk-badging.txt"
           ls -lh dist
 
       - uses: actions/upload-artifact@v7
@@ -304,6 +306,7 @@ jobs:
           exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
           lipo "$app/Contents/MacOS/$exe" -verify_arch '${{ matrix.cpu }}'
           codesign --verify --deep --strict "$app"
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = "云枢"
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$prefix.app.zip"
           cp "$bundle"/dmg/*.dmg "$prefix.dmg"
@@ -382,6 +385,7 @@ jobs:
           exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
           lipo "$app/$exe" -verify_arch arm64
           test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = "云枢"
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Info.plist"
           test ! -e "$app/embedded.mobileprovision" && test ! -d "$app/_CodeSignature"
           # Some Apple linkers attach an ad-hoc Mach-O signature even with Xcode signing disabled.
@@ -456,32 +460,32 @@ jobs:
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
           cat > notes.md <<EOF
-          ## Airhand $v
+          ## 云枢 $v
 
-          EOF
-          cat >> notes.md <<EOF
-          ### Downloads
-          | Platform | File |
+          本版提供 Windows、Android、macOS 和 iOS 安装包。已有 Airhand 客户端可继续从此仓库获取更新。
+
+          ### 下载
+
+          | 平台 | 安装包 |
           |---|---|
-          | Windows 10 / 11 (x64) | [Airhand_${v}_windows-x64-setup.exe]($url/Airhand_${v}_windows-x64-setup.exe) |
-          | Android | [Airhand_${v}_android.apk]($url/Airhand_${v}_android.apk) |
-          | macOS Apple silicon | [DMG]($url/Airhand_${v}_macos-arm64.dmg) / [App ZIP]($url/Airhand_${v}_macos-arm64.app.zip) |
-          | macOS Intel | [DMG]($url/Airhand_${v}_macos-x64.dmg) / [App ZIP]($url/Airhand_${v}_macos-x64.app.zip) |
-          | iPhone / iPad (re-sign before installation) | [Unsigned IPA]($url/Airhand_${v}_ios-unsigned.ipa) |
+          | Windows 10 / 11 x64 | [安装程序]($url/Airhand_${v}_windows-x64-setup.exe) |
+          | Android | [APK]($url/Airhand_${v}_android.apk) |
+          | macOS 13+ · Apple silicon | [DMG]($url/Airhand_${v}_macos-arm64.dmg) · [压缩的 .app]($url/Airhand_${v}_macos-arm64.app.zip) |
+          | macOS 13+ · Intel | [DMG]($url/Airhand_${v}_macos-x64.dmg) · [压缩的 .app]($url/Airhand_${v}_macos-x64.app.zip) |
+          | iOS / iPadOS 17.4+ | [真机未签名 IPA]($url/Airhand_${v}_ios-unsigned.ipa) |
 
+          macOS 版采用 ad-hoc 签名，作为被控端使用时请在系统设置中授予屏幕录制和辅助功能权限。iOS 版支持远控、SSH/SFTP 和 WebDAV，请自签后安装。
 
-          - **Windows**: installs in-place, preserves your existing \`config.toml\`, and automatically checks \`$GH_REPO\` for future updates.
-          - **Android**: if upgrading from an older debug-signed or upstream APK, uninstall once before installing this release; **all future releases will install and auto-update in-place without uninstalling**.
-          - Checksums: [SHA256SUMS.txt]($url/SHA256SUMS.txt)
+          [SHA-256 校验清单]($url/SHA256SUMS.txt)
           EOF
 
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
-            gh release create "$TAG" --target "${RELEASE_SHA:-$GITHUB_SHA}" --draft --title "Airhand $TAG (Ultra-Low-Latency Edition)" \
+            gh release create "$TAG" --target "${RELEASE_SHA:-$GITHUB_SHA}" --draft --title "云枢 $TAG" \
               --notes-file notes.md "${pre[@]}"
           else
-            gh release edit "$TAG" --notes-file notes.md
+            gh release edit "$TAG" --title "云枢 $TAG" --notes-file notes.md
           fi
           gh release upload "$TAG" dist/* --clobber
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi

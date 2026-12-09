@@ -76,18 +76,10 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
 
-/** 应用标志：渐变圆角方块 + 光标 */
+/** 应用图标 */
 @Composable
 fun Logo(size: Dp = 36.dp) {
-    Box(
-        Modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.24f))
-            .background(Brand.gradient),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(size * 1.5f))
-    }
+    Image(painterResource(R.mipmap.ic_launcher), null, Modifier.size(size))
 }
 
 fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {

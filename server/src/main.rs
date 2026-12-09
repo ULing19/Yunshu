@@ -323,7 +323,7 @@ async fn main() -> Result<()> {
     )
     .with_context(|| format!("can't listen on {listen}"))?;
     info!(
-        "Airhand server started on udp://{listen} (ECN-safe + DPI-camouflage auto-detect), up to {max_sessions} sessions per host"
+        "云枢 server started on udp://{listen} (ECN-safe + DPI-camouflage auto-detect), up to {max_sessions} sessions per host"
     );
     match file_limit {
         None => info!("clipboard files: no limit on what the relay carries"),
@@ -419,7 +419,7 @@ fn log_share_invite(fingerprint: &str) {
             let uri = invite.to_uri();
             info!("Client invite URI: {uri}");
             match render_qr_terminal(&uri) {
-                Ok(qr) => info!("Scan with Airhand mobile app:\n{qr}"),
+                Ok(qr) => info!("Scan with the 云枢 mobile app:\n{qr}"),
                 Err(e) => tracing::warn!("failed to render QR code: {e:#}"),
             }
         }
@@ -457,7 +457,7 @@ fn run_invite_cmd(args: &[String]) -> Result<()> {
     let qr = render_qr_terminal(&uri)?;
 
     println!("Invite URI:\n{uri}\n");
-    println!("QR Code (scan with Airhand mobile app):\n{qr}");
+    println!("QR Code (scan with the 云枢 mobile app):\n{qr}");
     Ok(())
 }
 

@@ -50,6 +50,63 @@
 ; 所以这里的函数用不了它们（插在安装、卸载步骤里的 NSIS_HOOK_* 宏展开得晚，可以用），LangString 直接用语言 ID
 ; （2052 简体中文、1033 英语，和 tauri.conf.json 的 languages 对应）。
 
+
+; Keep Tauri's stable Airhand executable and registration while showing the localized app name.
+!macro YunshuRenameShortcut OLD NEW
+  !insertmacro IsShortcutTarget "${OLD}" "$INSTDIR\${MAINBINARYNAME}.exe"
+  Pop $ShortcutTargetMatches
+  ${If} $ShortcutTargetMatches = 1
+    ${If} ${FileExists} "${NEW}"
+      !insertmacro IsShortcutTarget "${NEW}" "$INSTDIR\${MAINBINARYNAME}.exe"
+      Pop $ShortcutTargetMatches
+      ${If} $ShortcutTargetMatches = 1
+        Delete "${OLD}"
+      ${EndIf}
+    ${Else}
+      Rename "${OLD}" "${NEW}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro YunshuRemoveShortcut LINK
+  !insertmacro IsShortcutTarget "${LINK}" "$INSTDIR\${MAINBINARYNAME}.exe"
+  Pop $ShortcutTargetMatches
+  ${If} $ShortcutTargetMatches = 1
+    !insertmacro UnpinShortcut "${LINK}"
+    Delete "${LINK}"
+  ${EndIf}
+!macroend
+
+LangString YunshuInstallerCaption 2052 "云枢安装程序"
+LangString YunshuInstallerCaption 1033 "云枢 Installer"
+LangString YunshuUninstallerCaption 2052 "卸载云枢"
+LangString YunshuUninstallerCaption 1033 "云枢 Uninstaller"
+LangString YunshuRunText 2052 "运行云枢"
+LangString YunshuRunText 1033 "Launch 云枢"
+LangString YunshuShortcutText 2052 "创建云枢桌面快捷方式"
+LangString YunshuShortcutText 1033 "Create a 云枢 desktop shortcut"
+
+!macro NSIS_HOOK_PREFINISHPAGE
+  Function YunshuCreateDesktopShortcut
+    Call CreateOrUpdateDesktopShortcut
+    !insertmacro YunshuRenameShortcut "$DESKTOP\Airhand.lnk" "$DESKTOP\云枢.lnk"
+  FunctionEnd
+  Caption "$(YunshuInstallerCaption)"
+  UninstallCaption "$(YunshuUninstallerCaption)"
+  !ifdef MUI_FINISHPAGE_RUN_TEXT
+    !undef MUI_FINISHPAGE_RUN_TEXT
+  !endif
+  !define MUI_FINISHPAGE_RUN_TEXT "$(YunshuRunText)"
+  !ifdef MUI_FINISHPAGE_SHOWREADME_TEXT
+    !undef MUI_FINISHPAGE_SHOWREADME_TEXT
+  !endif
+  !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(YunshuShortcutText)"
+  !ifdef MUI_FINISHPAGE_SHOWREADME_FUNCTION
+    !undef MUI_FINISHPAGE_SHOWREADME_FUNCTION
+  !endif
+  !define MUI_FINISHPAGE_SHOWREADME_FUNCTION YunshuCreateDesktopShortcut
+!macroend
+
 ; 和模板的 UNINSTKEY 一样（${PRODUCTNAME} 是 Airhand）
 !define AIRHAND_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Airhand"
 !define AIRHAND_RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -71,8 +128,8 @@ Var AirhandExisting
 Var AirhandRelaunch
 
 ; 安装方式页面（MultiUser.nsh）上的说明：写清楚两种方式的区别
-LangString AirhandModeTop 2052 "为所有用户安装：Airhand 作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制，开机后不用登录就能连上。$\r$\n$\r$\n仅为我安装：不需要管理员权限，但上面这些都不行，以管理员身份运行的窗口也只能看、不能操作。"
-LangString AirhandModeTop 1033 "For all users: Airhand runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled too, even before anyone signs in.$\r$\n$\r$\nJust for me: no administrator rights needed, but none of the above, and windows running as administrator can only be viewed."
+LangString AirhandModeTop 2052 "为所有用户安装：云枢作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制，开机后不用登录就能连上。$\r$\n$\r$\n仅为我安装：不需要管理员权限，但上面这些都不行，以管理员身份运行的窗口也只能看、不能操作。"
+LangString AirhandModeTop 1033 "For all users: 云枢 runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled too, even before anyone signs in.$\r$\n$\r$\nJust for me: no administrator rights needed, but none of the above, and windows running as administrator can only be viewed."
 LangString AirhandModeAllUsers 2052 "为所有用户安装（推荐）"
 LangString AirhandModeAllUsers 1033 "Install for all users (recommended)"
 LangString AirhandModeCurrentUser 2052 "仅为我安装"
@@ -83,39 +140,39 @@ LangString AirhandModeCurrentUser 1033 "Install just for me"
 !define MULTIUSER_PAGE_CUSTOMFUNCTION_PRE AirhandModePagePre
 
 ; 普通账户、没装过：问要不要为所有用户安装
-LangString AirhandAskAllUsers 2052 "要为所有用户安装 Airhand 吗？$\r$\n$\r$\n为所有用户安装（推荐）：Airhand 作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制。需要输入管理员密码。$\r$\n$\r$\n仅为你安装：不需要管理员权限，但上面这些都不行，以管理员身份运行的窗口也只能看、不能操作。$\r$\n$\r$\n选“是”为所有用户安装，选“否”仅为你安装。"
-LangString AirhandAskAllUsers 1033 "Install Airhand for all users?$\r$\n$\r$\nFor all users (recommended): Airhand runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled too. Needs an administrator password.$\r$\n$\r$\nJust for you: no administrator rights needed, but none of the above, and windows running as administrator can only be viewed.$\r$\n$\r$\nChoose Yes to install for all users, No to install just for you."
+LangString AirhandAskAllUsers 2052 "要为所有用户安装云枢吗？$\r$\n$\r$\n为所有用户安装（推荐）：云枢作为系统服务运行，锁屏、登录界面和 UAC 确认框也能被远程控制。需要输入管理员密码。$\r$\n$\r$\n仅为你安装：不需要管理员权限，但上面这些都不行，以管理员身份运行的窗口也只能看、不能操作。$\r$\n$\r$\n选“是”为所有用户安装，选“否”仅为你安装。"
+LangString AirhandAskAllUsers 1033 "Install 云枢 for all users?$\r$\n$\r$\nFor all users (recommended): 云枢 runs as a system service, so the lock screen, the sign-in screen and UAC prompts can be controlled too. Needs an administrator password.$\r$\n$\r$\nJust for you: no administrator rights needed, but none of the above, and windows running as administrator can only be viewed.$\r$\n$\r$\nChoose Yes to install for all users, No to install just for you."
 ; 普通账户、为所有用户装过
-LangString AirhandUpgradeNeedsAdmin 2052 "这台电脑已经为所有用户安装了 Airhand，升级或重新安装需要管理员权限。$\r$\n$\r$\n点“确定”后按提示输入管理员密码。"
-LangString AirhandUpgradeNeedsAdmin 1033 "Airhand is installed for all users on this computer, so upgrading or reinstalling it needs administrator rights.$\r$\n$\r$\nClick OK, then enter an administrator password when asked."
+LangString AirhandUpgradeNeedsAdmin 2052 "这台电脑已经为所有用户安装了云枢，升级或重新安装需要管理员权限。$\r$\n$\r$\n点“确定”后按提示输入管理员密码。"
+LangString AirhandUpgradeNeedsAdmin 1033 "云枢 is installed for all users on this computer, so upgrading or reinstalling it needs administrator rights.$\r$\n$\r$\nClick OK, then enter an administrator password when asked."
 LangString AirhandNoAdmin 2052 "没有获得管理员权限，安装程序将退出。"
 LangString AirhandNoAdmin 1033 "Didn't get administrator rights, Setup will exit."
-LangString AirhandUninstallNeedsAdmin 2052 "卸载为所有用户安装的 Airhand 需要管理员权限。"
-LangString AirhandUninstallNeedsAdmin 1033 "Uninstalling Airhand installed for all users needs administrator rights."
-LangString AirhandUserFailed 2052 "无法完成 Airhand 的安装（$0），Airhand 不能运行。"
-LangString AirhandUserFailed 1033 "Can't finish installing Airhand ($0), it won't run."
-LangString AirhandServiceFailed 2052 "无法安装 Airhand 系统服务（$0），本机将不能被远程控制。"
-LangString AirhandServiceFailed 1033 "Can't install the Airhand system service ($0), this computer can't be controlled remotely."
+LangString AirhandUninstallNeedsAdmin 2052 "卸载为所有用户安装的云枢需要管理员权限。"
+LangString AirhandUninstallNeedsAdmin 1033 "Uninstalling 云枢 installed for all users needs administrator rights."
+LangString AirhandUserFailed 2052 "无法完成云枢的安装（$0），云枢不能运行。"
+LangString AirhandUserFailed 1033 "Can't finish installing 云枢 ($0), it won't run."
+LangString AirhandServiceFailed 2052 "无法安装云枢系统服务（$0），本机将不能被远程控制。"
+LangString AirhandServiceFailed 1033 "Can't install the 云枢 system service ($0), this computer can't be controlled remotely."
 
 ; 虚拟显示器驱动（见文件开头）
-LangString AirhandAskVdd 2052 "要安装虚拟显示器驱动吗？$\r$\n$\r$\n装上之后：$\r$\n• 这台电脑的显示器关了电源（或者没接显示器）也能被远程控制；$\r$\n• 控制端可以打开防窥模式：这台电脑的显示器全部黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。$\r$\n$\r$\n驱动来自开源项目 Virtual Display Driver（MIT 许可），平时停用着，不显示任何东西。Windows 可能会问是否安装发布者为$\"SignPath Foundation$\"的设备软件，请选择安装。$\r$\n$\r$\n以后也可以以管理员身份运行 airhand.exe --install-vdd 安装；卸载 Airhand 时可以选择一起删除。"
-LangString AirhandAskVdd 1033 "Install the virtual display driver?$\r$\n$\r$\nWith it:$\r$\n• this computer can be controlled remotely even when its monitor is switched off (or there's no monitor);$\r$\n• controllers can turn on privacy mode: this computer's monitors go blank and its keyboard and mouse stop working, so only the controller can see and control it.$\r$\n$\r$\nThe driver comes from the open-source Virtual Display Driver project (MIT license) and stays disabled, showing nothing, until it's needed. Windows may ask whether to install device software from $\"SignPath Foundation$\": choose Install.$\r$\n$\r$\nYou can also install it later by running airhand.exe --install-vdd as administrator, and remove it when uninstalling Airhand."
+LangString AirhandAskVdd 2052 "要安装虚拟显示器驱动吗？$\r$\n$\r$\n装上之后：$\r$\n• 这台电脑的显示器关了电源（或者没接显示器）也能被远程控制；$\r$\n• 控制端可以打开防窥模式：这台电脑的显示器全部黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。$\r$\n$\r$\n驱动来自开源项目 Virtual Display Driver（MIT 许可），平时停用着，不显示任何东西。Windows 可能会问是否安装发布者为$\"SignPath Foundation$\"的设备软件，请选择安装。$\r$\n$\r$\n以后也可以以管理员身份运行 airhand.exe --install-vdd 安装；卸载云枢时可以选择一起删除。"
+LangString AirhandAskVdd 1033 "Install the virtual display driver?$\r$\n$\r$\nWith it:$\r$\n• this computer can be controlled remotely even when its monitor is switched off (or there's no monitor);$\r$\n• controllers can turn on privacy mode: this computer's monitors go blank and its keyboard and mouse stop working, so only the controller can see and control it.$\r$\n$\r$\nThe driver comes from the open-source Virtual Display Driver project (MIT license) and stays disabled, showing nothing, until it's needed. Windows may ask whether to install device software from $\"SignPath Foundation$\": choose Install.$\r$\n$\r$\nYou can also install it later by running airhand.exe --install-vdd as administrator, and remove it when uninstalling 云枢."
 LangString AirhandVddFailed 2052 "没能安装虚拟显示器驱动：显示器关了电源时不能远程控制，也不能使用防窥模式。$\r$\n$\r$\n以后可以以管理员身份运行 airhand.exe --install-vdd 重试。"
 LangString AirhandVddFailed 1033 "Couldn't install the virtual display driver: this computer can't be controlled while its monitor is off, and privacy mode isn't available.$\r$\n$\r$\nYou can retry later by running airhand.exe --install-vdd as administrator."
-LangString AirhandVddForeign 2052 "这台电脑已经装有别的程序（例如 Sunshine）在用的 Virtual Display Driver。Airhand 不改动它，所以不能使用防窥模式，显示器关了电源时也不能远程控制。"
-LangString AirhandVddForeign 1033 "Another program (Sunshine, for example) already uses a Virtual Display Driver on this computer. Airhand leaves it alone, so privacy mode isn't available and this computer can't be controlled while its monitor is off."
+LangString AirhandVddForeign 2052 "这台电脑已经装有别的程序（例如 Sunshine）在用的 Virtual Display Driver。云枢不改动它，所以不能使用防窥模式，显示器关了电源时也不能远程控制。"
+LangString AirhandVddForeign 1033 "Another program (Sunshine, for example) already uses a Virtual Display Driver on this computer. 云枢 leaves it alone, so privacy mode isn't available and this computer can't be controlled while its monitor is off."
 LangString AirhandVddPageTitle 2052 "虚拟显示器驱动"
 LangString AirhandVddPageTitle 1033 "Virtual display driver"
 LangString AirhandVddPageSubtitle 2052 "选择是否一起删除"
 LangString AirhandVddPageSubtitle 1033 "Choose whether to remove it too"
-LangString AirhandVddPageText 2052 "安装 Airhand 时装了虚拟显示器驱动（Virtual Display Driver），显示器关了电源时的远程控制和防窥模式用的就是它。$\r$\n$\r$\n它平时停用着，不显示任何东西。留着的话，以后重新安装 Airhand 时不用再装；也可以之后在设备管理器的$\"显示适配器$\"里卸载它。"
-LangString AirhandVddPageText 1033 "The virtual display driver (Virtual Display Driver) was installed with Airhand: remote control while the monitor is off and privacy mode use it.$\r$\n$\r$\nIt stays disabled and shows nothing. If you keep it, reinstalling Airhand later won't need to install it again; you can also uninstall it later under $\"Display adapters$\" in Device Manager."
+LangString AirhandVddPageText 2052 "安装云枢时装了虚拟显示器驱动（Virtual Display Driver），显示器关了电源时的远程控制和防窥模式用的就是它。$\r$\n$\r$\n它平时停用着，不显示任何东西。留着的话，以后重新安装云枢时不用再装；也可以之后在设备管理器的$\"显示适配器$\"里卸载它。"
+LangString AirhandVddPageText 1033 "The virtual display driver (Virtual Display Driver) was installed with 云枢: remote control while the monitor is off and privacy mode use it.$\r$\n$\r$\nIt stays disabled and shows nothing. If you keep it, reinstalling 云枢 later won't need to install it again; you can also uninstall it later under $\"Display adapters$\" in Device Manager."
 LangString AirhandVddRemove 2052 "同时删除虚拟显示器驱动"
 LangString AirhandVddRemove 1033 "Also remove the virtual display driver"
 
 ; 选择安装目录的页面：说明两种方式各能装在哪里（不符合时"下一步"不能点，见 .onVerifyInstDir）
-LangString AirhandDirTop 2052 "为所有用户安装时只能装在 Program Files 里：Airhand 作为系统服务运行，别的位置普通用户可能改得了它的程序。仅为我安装时不能装在 Program Files 或 Windows 文件夹里：设置要保存在程序旁边。"
-LangString AirhandDirTop 1033 "For all users, Airhand must be in Program Files: it runs as a system service, and elsewhere ordinary users might be able to change it. Just for you, it can't be in Program Files or the Windows folder: its settings are saved next to it."
+LangString AirhandDirTop 2052 "为所有用户安装时只能装在 Program Files 里：云枢作为系统服务运行，别的位置普通用户可能改得了它的程序。仅为我安装时不能装在 Program Files 或 Windows 文件夹里：设置要保存在程序旁边。"
+LangString AirhandDirTop 1033 "For all users, 云枢 must be in Program Files: it runs as a system service, and elsewhere ordinary users might be able to change it. Just for you, it can't be in Program Files or the Windows folder: its settings are saved next to it."
 !define MUI_DIRECTORYPAGE_TEXT_TOP "$(AirhandDirTop)"
 
 ; ───────────────────────────── 安装程序 ─────────────────────────────
@@ -404,7 +461,7 @@ FunctionEnd
     ${EndIf}
   ${EndIf}
   ${If} $MultiUser.InstallMode == "CurrentUser"
-    DetailPrint "Setting up Airhand for this user…"
+    DetailPrint "Setting up 云枢 for this user…"
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install-user'
     Pop $0
     ${If} $0 != 0
@@ -417,7 +474,7 @@ FunctionEnd
     Pop $0
     nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="Airhand P2P" dir=in action=allow program="$INSTDIR\${MAINBINARYNAME}.exe" protocol=udp enable=yes profile=any'
     Pop $0
-    DetailPrint "Installing the Airhand service…"
+    DetailPrint "Installing the 云枢 service…"
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install'
     Pop $0
     ${If} $0 != 0
@@ -429,6 +486,11 @@ FunctionEnd
   ${If} $AirhandRelaunch = 1
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--wait-prev"
   ${EndIf}
+  !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
+  !insertmacro YunshuRenameShortcut "$SMPROGRAMS\$AppStartMenuFolder\Airhand.lnk" "$SMPROGRAMS\$AppStartMenuFolder\云枢.lnk"
+  !insertmacro YunshuRenameShortcut "$SMPROGRAMS\Airhand.lnk" "$SMPROGRAMS\云枢.lnk"
+  !insertmacro YunshuRenameShortcut "$DESKTOP\Airhand.lnk" "$DESKTOP\云枢.lnk"
+  WriteRegStr SHCTX "${AIRHAND_UNINSTKEY}" "DisplayName" "云枢"
 !macroend
 
 ; ───────────────────────────── 卸载程序 ─────────────────────────────
@@ -529,7 +591,13 @@ FunctionEnd
     SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
     Quit
   ${EndIf}
-  DetailPrint "Removing Airhand…"
+  ${If} $UpdateMode <> 1
+    !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
+    !insertmacro YunshuRemoveShortcut "$SMPROGRAMS\$AppStartMenuFolder\云枢.lnk"
+    !insertmacro YunshuRemoveShortcut "$SMPROGRAMS\云枢.lnk"
+    !insertmacro YunshuRemoveShortcut "$DESKTOP\云枢.lnk"
+  ${EndIf}
+  DetailPrint "Removing 云枢…"
   nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall'
   Pop $0
   ${If} $0 != 0

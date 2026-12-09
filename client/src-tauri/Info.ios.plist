@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+    <key>CFBundleDisplayName</key><string>云枢</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Find Airhand hosts, open SSH sessions and transfer files on your local network.</string>
+    <string>在本地网络中发现和连接云枢设备及 SSH 主机，传输文件。 Find and connect to 云枢 devices and SSH hosts on your local network, and transfer files.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Forward your microphone when you enable it in a remote session.</string>
+    <string>在远程会话中开启麦克风时，云枢将向被控设备传输你的语音。 云枢 sends your voice to the remote device when you enable the microphone during a session.</string>
     <key>UIFileSharingEnabled</key><true/>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

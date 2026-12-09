@@ -103,7 +103,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           {
-            echo "### Airhand $version"
+            echo "### 云枢 $version"
             echo "- Pre-release: $prerelease"
             echo "- Server: \`$AIRHAND_SERVER\`"
             echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
@@ -527,7 +527,7 @@ jobs:
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
-            gh release create "$TAG" --draft --verify-tag --title "Airhand $TAG" \
+            gh release create "$TAG" --draft --verify-tag --title "云枢 $TAG" \
               --notes-file notes.md --generate-notes "${pre[@]}"
           fi
           gh release upload "$TAG" dist/* --clobber

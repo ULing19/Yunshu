@@ -6,7 +6,8 @@
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-",
       "infoPlist": "Info.macos.plist",
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "bundleName": "云枢"
     }
   }
 }

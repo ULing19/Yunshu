@@ -424,7 +424,7 @@ fn open_console(app: &AppHandle) {
 
 #[cfg(not(target_os = "ios"))]
 fn console_title() -> String {
-    tr!("Airhand 控制台", "Airhand Console")
+    tr!("云枢控制台", "云枢 Console")
 }
 
 /// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。

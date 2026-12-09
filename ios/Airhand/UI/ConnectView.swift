@@ -63,7 +63,7 @@ struct ConnectView: View {
         HStack(alignment: .center) {
             HStack(spacing: 10) {
                 Image("Logo").resizable().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text("Airhand").font(.system(size: 28, weight: .bold, design: .rounded)).foregroundStyle(Theme.text)
+                Text("云枢").font(.system(size: 28, weight: .bold, design: .rounded)).foregroundStyle(Theme.text)
             }
             Spacer()
             ServerPill(app: app)

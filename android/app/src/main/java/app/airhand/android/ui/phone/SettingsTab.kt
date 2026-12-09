@@ -1783,14 +1783,14 @@ fun SettingsTab(
             onDismiss = { dialog = null },
             onCopy = { text ->
                 dialog = null
-                app.clipboard.write(text, "Airhand crash log")
+                app.clipboard.write(text, "云枢 crash log")
                 scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
             },
             onShare = { text ->
                 dialog = null
                 val send = Intent(Intent.ACTION_SEND)
                     .setType("text/plain")
-                    .putExtra(Intent.EXTRA_SUBJECT, "Airhand crash log")
+                    .putExtra(Intent.EXTRA_SUBJECT, "云枢 crash log")
                     .putExtra(Intent.EXTRA_TEXT, text)
                 runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
             },
@@ -1817,7 +1817,7 @@ fun SettingsTab(
             settings = s,
             onDismiss = { dialog = null },
             onCopy = { text ->
-                app.clipboard.write(text, "Airhand config")
+                app.clipboard.write(text, "云枢 config")
                 scope.launch { snackbar.showSnackbar(ctx.getString(R.string.share_cfg_exported)) }
             },
             onImport = { payload ->

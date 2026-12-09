@@ -331,7 +331,7 @@ export function SettingsModal() {
           <div className="st-brand">
             <Logo size={32} />
             <div className="st-brand-text">
-              <div className="am-name">Airhand</div>
+              <div className="am-name">云枢</div>
               <div className="muted small">{t(versionKey, { version: app?.version ?? "—" })}</div>
             </div>
           </div>

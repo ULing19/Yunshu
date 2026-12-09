@@ -4,7 +4,7 @@
 import type { Msg } from "../lib/i18n.ts";
 
 export default {
-  "app.title": "Airhand 控制台",
+  "app.title": "云枢控制台",
 
   // 通用
   "common.connecting": "连接中…",
@@ -143,7 +143,7 @@ export default {
   "update.upToDate": "已是最新版本",
   "update.available": "发现新版本 v{version}",
   "update.downloading": "正在下载 v{version}… {pct}%",
-  "update.installing": "正在安装 v{version}，装好后 Airhand 自动重新打开…",
+  "update.installing": "正在安装 v{version}，装好后云枢自动重新打开…",
   "update.failedCheck": "没能检查更新：{reason}",
   "update.failedInstall": "没能更新到 v{version}：{reason}",
   "update.prereleaseBadge": "预发布",
@@ -152,8 +152,8 @@ export default {
   "update.download": "去下载",
   "update.retry": "重试",
   "update.notes": "更新说明",
-  "update.restartHint": "更新时 Airhand 会重新启动，正在进行的远程连接会断开",
-  "update.manualHint": "这一份 Airhand 不能自己更新（不是用安装包装的），请从发布页面下载",
+  "update.restartHint": "更新时云枢会重新启动，正在进行的远程连接会断开",
+  "update.manualHint": "这一份云枢不能自己更新（不是用安装包装的），请从发布页面下载",
   "update.channel": "更新通道",
   "update.channel.stable": "正式版",
   "update.channel.prerelease": "预发布版",
@@ -164,7 +164,7 @@ export default {
   "update.problem.network": "连不上 GitHub（{detail}）",
   "update.problem.corrupted": "下载的文件校验不对，没有安装",
   "update.problem.declined": "没有得到允许（需要管理员权限）",
-  "update.problem.noPermission": "没有权限替换 Airhand，请用管理员账户更新，或者从发布页面手动下载",
+  "update.problem.noPermission": "没有权限替换云枢，请用管理员账户更新，或者从发布页面手动下载",
   "update.problem.install": "安装失败（{detail}）",
 
   // 关闭控制台 / 切换为被控端之前确认
@@ -180,7 +180,7 @@ export default {
   "connect.title": "控制远程设备",
   "connect.shortHint": "输入对方 6 位控制码，建立端到端加密连接",
   "connect.directShortHint": "输入局域网 IP 或 Tailscale 地址，免中转低延迟直连",
-  "connect.hint": "打开对方电脑上 Airhand 托盘图标的菜单（Windows 在右下角点右键，macOS 在屏幕顶部的菜单栏），即可看到 6 位控制码",
+  "connect.hint": "打开对方电脑上云枢托盘图标的菜单（Windows 在右下角点右键，macOS 在屏幕顶部的菜单栏），即可看到 6 位控制码",
   "connect.prefer": "优先使用 {codec}",
   "connect.busy": "正在连接…",
   "connect.waitServer": "等待服务器连接…",
@@ -190,7 +190,7 @@ export default {
   "connect.moreQuality": "更多画质…",
   "connect.clear": "清空",
   "connect.pairing": "配对码",
-  "connect.pairingHint": "对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住本机，下次不用再输",
+  "connect.pairingHint": "对方显示的 6 位配对码（电脑在托盘菜单里，手机在云枢的“共享本机”页）。配对之后对方记住本机，下次不用再输",
   "connect.customQuality": "自定义画质",
   "connect.modeRelay": "连接码（中转 / P2P）",
   "connect.modeDirect": "局域网 / Tailscale 直连",
@@ -402,8 +402,8 @@ export default {
   "mic.ready": "打开后，在对方电脑的程序里选 {device} 作为录音设备。只在查看这个连接时发送",
   "mic.live": "正在发送，请在对方的程序里选择 {device} 录音",
   "mic.macPermission": "Mac 可能会要求允许使用这个设备的程序录制系统音频。",
-  "mic.noDevice": "打开转发后，Airhand 会在对方电脑上安装 Steam 自带的虚拟麦克风驱动",
-  "mic.steamMissing": "请先在对方电脑上安装 Steam，Airhand 会用它自带的驱动转发麦克风",
+  "mic.noDevice": "打开转发后，云枢会在对方电脑上安装 Steam 自带的虚拟麦克风驱动",
+  "mic.steamMissing": "请先在对方电脑上安装 Steam，云枢会用它自带的驱动转发麦克风",
   "mic.preparing": "正在对方电脑上创建 Airhand Microphone",
   "mic.preparingSteam": "正在对方电脑上准备 Steam 虚拟麦克风，就绪后会自动开始转发",
   "mic.setupFailed": "对方电脑上的 Steam 虚拟麦克风未就绪（{detail}）。处理后可重新打开转发来重试",
@@ -420,13 +420,13 @@ export default {
   "privacy.starting": "正在打开：对方电脑正在换成虚拟显示器，要几秒钟",
   "privacy.on": "已打开：对方电脑的显示器全部黑屏、键盘鼠标不起作用。断开连接 30 秒后自动恢复（期间重连会接着保持）",
   "privacy.failed": "没能打开（{detail}），对方的屏幕已经恢复。可以再试一次",
-  "privacy.unavailable": "对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动",
+  "privacy.unavailable": "对方电脑用不了：需要为所有用户安装云枢，并在安装时装上虚拟显示器驱动",
   "privacy.notAllowed": "对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）",
   "privacy.note": "对方电脑前的人可以断开它的网络或者重启它来结束防窥模式",
   // 对方是 Mac：显示器调黑、盖上黑窗口，不换虚拟显示器（见 client/src-tauri/src/host/virtual_display/curtain.rs）
   "privacy.offMac": "打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复",
   "privacy.startingMac": "正在打开",
-  "privacy.unavailableMac": "对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）",
+  "privacy.unavailableMac": "对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许云枢（挡住它的键盘鼠标要用到）",
 
   // 扩展虚拟显示器（无线副屏）
   "extend.toggle": "扩展虚拟副屏",
@@ -434,7 +434,7 @@ export default {
   "extend.starting": "正在创建虚拟副屏…",
   "extend.on": "已开启：{display}（{w}×{h}）",
   "extend.failed": "无法开启扩展副屏（{detail}）",
-  "extend.unavailableWindows": "对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动",
+  "extend.unavailableWindows": "对方电脑用不了：需要为所有用户安装云枢，并在安装时装上虚拟显示器驱动",
   "extend.unavailableMac": "对方 Mac 不支持创建虚拟显示器",
   "extend.unavailableLinux": "对方 Linux 电脑用不了：没有可用的空闲 X11 RandR 输出或 CRTC",
   "extend.notAllowed": "对方电脑的设置不允许扩展虚拟副屏（config.toml 里的 extend_display）",
@@ -471,12 +471,12 @@ export default {
   // 对方是 Mac 且缺少系统权限（两项都已授予时控制台直接撤下提示，不会显示）
   "notice.missingPermissions": (p) =>
     p.screen && p.input
-      ? "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作。需要那台电脑的用户在“系统设置 → 隐私与安全性”里允许这两项，然后重新打开 Airhand"
+      ? "对方 Mac 没有允许云枢使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作。需要那台电脑的用户在“系统设置 → 隐私与安全性”里允许这两项，然后重新打开云枢"
       : p.input
-        ? "对方 Mac 没有允许 Airhand 使用“辅助功能”，不能操作键盘和鼠标。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand"
-        : "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”，看不到画面，也听不到声音。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 屏幕与系统录音”里允许 Airhand，然后重新打开 Airhand",
+        ? "对方 Mac 没有允许云枢使用“辅助功能”，不能操作键盘和鼠标。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 辅助功能”里允许云枢"
+        : "对方 Mac 没有允许云枢使用“屏幕与系统录音”，看不到画面，也听不到声音。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 屏幕与系统录音”里允许云枢，然后重新打开云枢",
   "notice.awdl":
-    "对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand 菜单里打开“远程控制时暂停隔空投送”",
+    "对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的云枢菜单里打开“远程控制时暂停隔空投送”",
   "notice.windowsToGo":
     "对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码：帧率低、占 CPU。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启",
   "notice.unlockCooldown":
@@ -486,9 +486,9 @@ export default {
   "notice.codecFallback": "本机无法解码 {codec} 画面，已改用 {to}",
   "notice.noOpus": "本机不支持 Opus 解码，无法播放远程声音",
   "notice.iosViewOnly": "对方是 iPhone / iPad：iOS 不允许别的应用操作它，只能看不能操作",
-  "notice.androidNoInput": "对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作。需要手机的主人在 Airhand 的“共享本机”页里开启",
+  "notice.androidNoInput": "对方手机没有开启云枢的“远程操作”（无障碍服务），只能看不能操作。需要手机的主人在云枢的“共享本机”页里开启",
   "notice.fileError": "“{name}”传不了：{reason}",
-  "notice.filesUnsupported": "对方的 Airhand 版本较旧，不能通过剪贴板传文件",
+  "notice.filesUnsupported": "对方的云枢版本较旧，不能通过剪贴板传文件",
   "fileError.notFound": "文件不在了（被删除或改了名）",
   "fileError.denied": "没有权限读取",
   "fileError.changed": "复制之后文件变了，请重新复制",
@@ -511,7 +511,7 @@ export default {
   "problem.serverUnreachable": "无法连接服务器：{detail}",
   "problem.certMismatch": "服务器证书与固定的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，更新指纹或删掉记住的证书（config.toml 里的 server_fp / [server_trust]；网页控制台是 AIRHAND_SERVER_FP / server-trust.txt）",
   "problem.incompatible": (p) =>
-    Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新 Airhand" : "与服务器版本不兼容：服务器较旧，请更新服务器",
+    Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新云枢" : "与服务器版本不兼容：服务器较旧，请更新服务器",
   "problem.serverLost": "与服务器的连接已断开：{detail}",
   // 连接被控端
   "problem.notConnected": "尚未连接到服务器，请稍候重试",
@@ -523,12 +523,12 @@ export default {
   "problem.hostOffline": "对方已离线",
   // 端到端加密（见 Rust 的 airhand_proto::handshake）
   "problem.hostKeyChanged":
-    "对方的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",
-  "problem.pairingRequired": "第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页",
+    "对方的身份和上次连接时不一样：可能是对方重装了云枢，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",
+  "problem.pairingRequired": "第一次连接这台设备，需要配对码：电脑在对方的云枢托盘菜单里，手机在对方云枢的“共享本机”页",
   "problem.pairingFailed": "配对码不对，请核对对方显示的配对码",
   "problem.pairingUnavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
   "problem.peerIncompatible": (p) =>
-    Number(p.peer) > Number(p.ours) ? "与对方电脑的版本不兼容：对方较新，请更新本机的 Airhand" : "与对方电脑的版本不兼容：对方较旧，请对方更新 Airhand",
+    Number(p.peer) > Number(p.ours) ? "与对方电脑的版本不兼容：对方较新，请更新本机的云枢" : "与对方电脑的版本不兼容：对方较旧，请对方更新云枢",
   // 会话
   "problem.hostEnded": "对方结束了会话",
   "problem.hostUnresponsive": "对方电脑无响应",
@@ -539,7 +539,7 @@ export default {
   "problem.noSession": "会话不存在",
   "problem.noClipboardText": "本机剪贴板没有文本",
   "problem.failed": "出错了：{detail}",
-  "problem.consoleLost": "与 Airhand 控制端服务的连接断开了",
+  "problem.consoleLost": "与云枢控制端服务的连接断开了",
   "problem.clipboardBlocked": "浏览器不允许读取剪贴板，请在地址栏的网站设置里允许访问剪贴板",
   // 托盘同源整合、设置分层与配置文本分享
   "tray.hostSection": "本机被控端与托盘同步",
@@ -560,8 +560,8 @@ export default {
   "tray.newPairing": "更换配对码",
   "tray.forgetPaired": "忘掉已配对设备（{count}）",
   "tray.kickAll": "全部断开（{count}）",
-  "tray.startService": "启动 Airhand 系统服务",
-  "tray.quit": "退出 Airhand",
+  "tray.startService": "启动云枢系统服务",
+  "tray.quit": "退出云枢",
   "tray.quitConfirm": "确认退出（被控端也将停止）",
   "menu.proTitle": "专业设置",
   "menu.proHint": "进阶控制、被控端管理、云同步与快捷键（普通用户保持默认即可）",
@@ -580,15 +580,15 @@ export default {
   "qr.copyUri": "复制配置码",
   "qr.copied": "已复制",
   "qr.hostTitle": "本机配对二维码",
-  "qr.hostSubtitle": "使用手机或其他设备的 Airhand 扫码，即可一键配对并连接本机。",
+  "qr.hostSubtitle": "使用手机或其他设备的云枢扫码，即可一键配对并连接本机。",
   "qr.hostPairedSubtitle": "已有 {count} 台设备配对，可分享此二维码给其他设备加入。",
   "qr.deviceTitle": "分享 {name}",
-  "qr.deviceSubtitle": "使用 Airhand 扫码即可快速连接这台设备。",
+  "qr.deviceSubtitle": "使用云枢扫码即可快速连接这台设备。",
   "qr.importBtn": "导入二维码 / 配置码",
   "qr.importShort": "导入配置码",
   "qr.importPlaceholder": "粘贴 airhand://device、server、webdav 或 scandrop 配置码",
   "qr.importApply": "导入",
-  "qr.importInvalid": "无法识别的 Airhand 二维码或配置码",
+  "qr.importInvalid": "无法识别的云枢二维码或配置码",
   "qr.importServerOk": "已导入并切换中转服务器",
   "qr.importWebDavOk": "已导入 WebDAV 同步配置",
   "qr.importScanDropOk": "已导入 ScanDrop 服务地址",
@@ -597,7 +597,7 @@ export default {
   "qr.webdavShare": "二维码分享",
   "qr.webdavImport": "导入配置码",
   "qr.webdavTitle": "WebDAV 配置二维码",
-  "qr.webdavSubtitle": "使用另一台设备的 Airhand 扫码即可同步填入 WebDAV 配置。",
+  "qr.webdavSubtitle": "使用另一台设备的云枢扫码即可同步填入 WebDAV 配置。",
   "qr.webdavWarning": "二维码内包含 WebDAV 密码，请仅在自己的设备间扫码使用。",
   "qr.webdavNeedUrl": "请先填写 WebDAV 地址再生成二维码",
   "scandrop.floatTitle": "独立文件快传悬浮窗",
@@ -655,7 +655,7 @@ export default {
   "drop.subtitle": "通过独立悬浮窗拖拽文件、发送文本与剪贴板，支持远控直传和二维码扫码快传",
   "drop.urlLabel": "ScanDrop 服务地址（可选）",
   "drop.urlPlaceholder": "https://drop.example.com/ 或粘贴 airhand://scandrop 配置码",
-  "drop.urlHint": "若已通过 Airhand 远控连接本机，无需配置此地址也能直接传文件；配置后可扫码建立独立加密快传房间",
+  "drop.urlHint": "若已通过云枢远控连接本机，无需配置此地址也能直接传文件；配置后可扫码建立独立加密快传房间",
   "drop.hotkeyLabel": "全局唤起快捷键",
   "drop.hotkeyPlaceholder": "Alt+Shift+Q",
   "drop.tempDaysLabel": "临时图片保留天数",
@@ -667,7 +667,7 @@ export default {
   "drop.openNow": "打开快传悬浮窗",
   "drop.shareServerQr": "分享服务地址二维码",
   "drop.shareServerTitle": "ScanDrop 服务地址二维码",
-  "drop.shareServerSubtitle": "使用其他设备的 Airhand 扫码即可快速填入此 ScanDrop 服务地址。",
+  "drop.shareServerSubtitle": "使用其他设备的云枢扫码即可快速填入此 ScanDrop 服务地址。",
 
   // 导入与 WebDAV 增强提示
   "qr.paste": "粘贴",
@@ -721,7 +721,7 @@ export default {
   "sd.copy": "复制",
   "sd.pairOnline": "已有 {count} 台设备在线，可扫码加入更多设备",
   "sd.pairHint": "使用手机扫描二维码即可建立端到端加密快传通道",
-  "sd.pairUnconfigured": "尚未配置 ScanDrop 服务地址。若手机已通过 Airhand 远控连接本机，可直接切换到“文件传输”页发送；如需脱离远控单独扫码快传，请先填写 ScanDrop 地址。",
+  "sd.pairUnconfigured": "尚未配置 ScanDrop 服务地址。若手机已通过云枢远控连接本机，可直接切换到“文件传输”页发送；如需脱离远控单独扫码快传，请先填写 ScanDrop 地址。",
   "sd.qrRoom": "当前房间二维码",
   "sd.qrServer": "服务地址二维码",
   "sd.roomId": "房间号",
@@ -774,7 +774,7 @@ export default {
   "qr.hostUnifiedPairedSubtitle": "已配对 {count} 台设备 · 手机端扫一次即可配对远程控制并连入文件传输",
   "qr.importScanDropRoomOk": "已连入文件快传房间：{room}",
   "qr.importPlaceholderPrivate": "粘贴设备配对码（airhand://device?...）或快传房间链接",
-  "auth.title": "登录 Airhand",
+  "auth.title": "登录云枢",
   "auth.subtitle": "登录后即可使用远程控制、文件快传与跨设备云同步",
   "auth.inviteOnlyBadge": "受邀用户白名单专属服务",
   "auth.inviteOnlyShort": "受邀账号",

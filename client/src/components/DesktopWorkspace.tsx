@@ -113,7 +113,7 @@ export function DesktopWorkspace() {
         >
           <Logo size={28} />
           <div className="ws-brand-meta" data-tauri-drag-region>
-            <div className="ws-brand-name" data-tauri-drag-region>Airhand</div>
+            <div className="ws-brand-name" data-tauri-drag-region>云枢</div>
             <div className="ws-brand-ver" data-tauri-drag-region>{t(versionKey, { version: app?.version ?? "—" })}</div>
           </div>
         </div>
