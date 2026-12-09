@@ -7,7 +7,7 @@
 	<string>云枢</string>
 	<key>CFBundleName</key>
 	<string>云枢</string>
-	<!-- 启动时只有菜单栏图标、程序坞里没有图标（打开控制台时程序自己切换成普通程序） -->
+	<!-- 登录项在菜单栏运行；用户打开应用时切换为普通程序并显示控制台 -->
 	<key>LSUIElement</key>
 	<true/>
 	<!-- 被控端：把本进程自己的语音播放通过 Core Audio tap 发给录音设备。 -->

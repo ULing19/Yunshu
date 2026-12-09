@@ -18,6 +18,9 @@ fn main() {
     let mic = "src/host/mic";
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
+            let launch = "src/launch_macos.m";
+            println!("cargo:rerun-if-changed={launch}");
+            cc::Build::new().flag("-fobjc-arc").file(launch).compile("airhand_launch");
             println!("cargo:rerun-if-changed={mic}/pcm.h");
             println!("cargo:rerun-if-changed={mic}/tap.m");
             cc::Build::new()

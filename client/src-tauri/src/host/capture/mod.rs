@@ -862,6 +862,43 @@ pub(crate) fn sleep_precise(d: Duration) {
 mod tests {
     use anyhow::Context;
 
+    /// The encoder waits on network room while ScreenCaptureKit continues publishing frames.
+    /// Compare the age a FIFO backlog would leave with the latest-frame slot the capture
+    /// pipeline drains after the wait. This is deterministic and does not require a display.
+    #[test]
+    fn latest_frame_slot_drops_capture_backlog_during_encoder_stall() {
+        use std::collections::VecDeque;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let captured_at = Instant::now();
+        let mut queued_frames = VecDeque::new();
+        let slot = super::FrameSlot::new();
+
+        for index in 0..63u64 {
+            let stamp = captured_at + Duration::from_millis(index * 16);
+            queued_frames.push_back(stamp);
+            slot.publish(super::CaptureUpdate {
+                frame: Some(Arc::new(super::Frame::from_pixels(1, 1, vec![0; 4], stamp))),
+                ..Default::default()
+            });
+        }
+
+        // A one-second encoder/network stall leaves the hypothetical FIFO one second old.
+        let encoder_resumes = captured_at + Duration::from_secs(1);
+        let fifo_age = encoder_resumes.duration_since(*queued_frames.front().unwrap());
+        let (latest_seq, latest_frame) = slot.try_newer(0, false).expect("latest frame");
+        let latest_age = encoder_resumes.saturating_duration_since(latest_frame.captured);
+
+        assert_eq!(latest_seq, 63);
+        assert_eq!(fifo_age, Duration::from_secs(1));
+        assert_eq!(latest_age, Duration::from_millis(8));
+        println!(
+            "one-second blocked encoder: FIFO would resume with {:?} old video, latest slot resumes with {:?} old video",
+            fifo_age, latest_age
+        );
+    }
+
     /// NV12 → BGRA：每行有填充（CoreVideo 按 64 字节对齐）时和紧密排列的结果一样；BT.709 有限范围的红、蓝
     #[test]
     fn nv12_with_padded_rows() {

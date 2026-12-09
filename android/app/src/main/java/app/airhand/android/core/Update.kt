@@ -166,7 +166,7 @@ sealed interface UpdateState {
 
 /** 选版本（纯函数，单元测试见 UpdateCheckTest） */
 object UpdateCheck {
-    /** 发布里的 APK 叫 `Airhand_<版本>_android.apk`（见 release.yml） */
+    /** 发布里的 APK 叫 `Yunshu_<版本>_android.apk`（见 release.yml） */
     const val ASSET_SUFFIX = "android.apk"
 
     /** `sha256:<64 位十六进制>` → 小写十六进制 */
@@ -198,15 +198,17 @@ object UpdateCheck {
             val pre = r.optBoolean("prerelease") || v.prerelease
             if ((channel == UpdateChannel.STABLE && pre) || v <= current) continue
             if (best != null && v <= best.first) continue
-            val name = "Airhand_${v}_$suffix"
             val assets = r.optJSONArray("assets") ?: JSONArray()
             fun asset(n: String): JSONObject? = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
                 .firstOrNull { it.optString("name") == n && it.optString("browser_download_url").startsWith(download) }
+            val (name, apk) = listOf("Yunshu", "Airhand").firstNotNullOfOrNull { prefix ->
+                val candidate = "${prefix}_${v}_$suffix"
+                asset(candidate)?.let { candidate to it }
+            } ?: continue
             fun assetDownloadUrl(a: JSONObject): String {
                 val apiUrl = a.optString("url")
                 return if (useApiAssetUrl && apiUrl.startsWith(apiAssets)) apiUrl else a.optString("browser_download_url")
             }
-            val apk = asset(name) ?: continue
             val html = r.optString("html_url")
             best = v to UpdateRelease(
                 version = v.toString(),

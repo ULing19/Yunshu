@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthGate } from "./components/AuthGate";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DesktopWorkspace } from "./components/DesktopWorkspace";
@@ -21,7 +21,7 @@ import {
 } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
-import { setLang, useLang } from "./lib/i18n";
+import { setLang, useLang, useT } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
 import { store, useStore } from "./lib/store";
 
@@ -62,6 +62,7 @@ function shortcut(e: KeyboardEvent): boolean {
 }
 
 function Console() {
+  const t = useT();
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
@@ -69,8 +70,10 @@ function Console() {
   const account = useStore((s) => s.account);
   const skipRelay = useStore((s) => s.skipRelayOnboarding);
   const qrModal = useStore((s) => s.qrModal);
+  const [accountStatusUnavailable, setAccountStatusUnavailable] = useState(false);
+  const [accountStatusRetry, setAccountStatusRetry] = useState(0);
 
-  const authChecking = api.kind === "desktop" && !!api.account && account === null;
+  const authChecking = api.kind === "desktop" && !!api.account && account === null && !accountStatusUnavailable;
   const authLocked = api.kind === "desktop" && !!account?.enabled && !account.loggedIn;
 
   const hydrateAuthorized = useCallback(() => {
@@ -84,39 +87,43 @@ function Console() {
   }, []);
 
   useEffect(() => {
+    if (!api.account) {
+      void hydrateAuthorized();
+      return;
+    }
+
+    let active = true;
+    setAccountStatusUnavailable(false);
+    void api.account
+      .state()
+      .then((next) => {
+        if (!active) return;
+        store.setAccount(next);
+        if (!next.enabled || next.loggedIn) hydrateAuthorized();
+      })
+      .catch(() => {
+        if (!active) return;
+        store.setAccount(null);
+        setAccountStatusUnavailable(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [accountStatusRetry, hydrateAuthorized]);
+
+  useEffect(() => {
     const unLang = api.onLangChanged(setLang);
     const unAuth = api.account?.onChanged((next) => {
       const prevLogged = store.get().account?.loggedIn;
       store.setAccount(next);
+      setAccountStatusUnavailable(false);
       if (next.enabled && !next.loggedIn) {
         for (const s of [...store.get().sessions]) store.remove(s.id);
       } else if (!prevLogged && next.loggedIn) {
         hydrateAuthorized();
       }
     });
-    if (api.account) {
-      void api.account
-        .state()
-        .then((st) => {
-          store.setAccount(st);
-          if (!st.enabled || st.loggedIn) {
-            hydrateAuthorized();
-          }
-        })
-        .catch(() => {
-          store.setAccount({
-            enabled: false,
-            loggedIn: true,
-            offlineGrace: false,
-            userId: "",
-            phone: "",
-            passwordSet: false,
-          });
-          hydrateAuthorized();
-        });
-    } else {
-      hydrateAuthorized();
-    }
     // 桌面版托盘状态统一订阅（供标题栏、主页本机卡片与设置中心共享，避免各组件重复拉取）
     const unTray = api.tray?.onChanged(store.setTray);
     // 托盘菜单点击"本机配对二维码…"时，在任意页面都能直接弹出二维码弹窗
@@ -209,6 +216,18 @@ function Console() {
         {authChecking ? (
           <div className="auth-gate">
             <span className="spinner" />
+          </div>
+        ) : accountStatusUnavailable ? (
+          <div className="auth-gate">
+            <section className="auth-card" role="alert">
+              <div className="auth-head">
+                <h1>{t("auth.statusUnavailableTitle")}</h1>
+                <p>{t("auth.statusUnavailableBody")}</p>
+              </div>
+              <button className="btn btn-primary" onClick={() => setAccountStatusRetry((attempt) => attempt + 1)}>
+                {t("update.retry")}
+              </button>
+            </section>
           </div>
         ) : authLocked ? (
           <AuthGate onAuthenticated={() => hydrateAuthorized()} />

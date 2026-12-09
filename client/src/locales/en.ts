@@ -763,6 +763,8 @@ const en: Record<MsgKey, Msg> = {
   "qr.hostUnifiedPairedSubtitle": "{count} paired · Scan once on Android to pair remote control and connect file transfer",
   "qr.importScanDropRoomOk": "Joined ScanDrop room: {room}",
   "qr.importPlaceholderPrivate": "Paste device pair link (airhand://device?...) or ScanDrop room link",
+  "auth.statusUnavailableTitle": "Unable to read account status",
+  "auth.statusUnavailableBody": "云枢 could not confirm the sign-in state. Check the connection and retry.",
   "auth.title": "Sign in to 云枢",
   "auth.subtitle": "Sign in to access remote control, quick drop, and cloud sync",
   "auth.inviteOnlyBadge": "Invite-Only Private Edition",

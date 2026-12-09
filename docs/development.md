@@ -176,4 +176,4 @@ Anything the user may see that crosses the network or comes from the Rust side i
 
 ### Icon
 
-The source is `assets/icon.png`. After editing it, run `npx tauri icon ../assets/icon.png -o src-tauri/icons` in `client/`, then copy `src-tauri/icons/32x32.png` to `src-tauri/icons/tray.png`.
+The system artwork is `assets/icon.png`. In-app surfaces and the status icon use the transparent `assets/brand-mark.png`. With Pillow and the client npm dependencies installed, run `bash .github/scripts/generate-app-icons.sh` from the repository root to regenerate platform assets.

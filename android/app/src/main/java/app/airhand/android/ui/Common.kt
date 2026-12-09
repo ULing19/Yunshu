@@ -79,7 +79,7 @@ import kotlin.math.roundToInt
 /** 应用图标 */
 @Composable
 fun Logo(size: Dp = 36.dp) {
-    Image(painterResource(R.mipmap.ic_launcher), null, Modifier.size(size))
+    Image(painterResource(R.drawable.ic_yunshu_brand), null, Modifier.size(size))
 }
 
 fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {

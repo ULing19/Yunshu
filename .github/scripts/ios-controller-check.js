@@ -17,8 +17,34 @@ async function until(check, label) {
 }
 
 async function testController() {
-  await api.appInfo();
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
+  const loginCard = await until(() => document.querySelector(".auth-card"), "authentication login gate");
+  const loginTitle = loginCard.querySelector("h1")?.textContent?.trim() ?? "";
+  const tabs = loginCard.querySelectorAll('[role="tab"]');
+  if (!loginTitle || tabs.length !== 3) throw new Error("Authentication login gate markup");
+  tabs[2].click();
+  await until(() => {
+    const card = document.querySelector(".auth-card");
+    const phone = card?.querySelector('input[type="tel"]');
+    const password = card?.querySelector('input[type="password"]');
+    const submit = card?.querySelector('form button[type="submit"]');
+    const visible = element => {
+      const bounds = element?.getBoundingClientRect();
+      return !!bounds && bounds.width > 0 && bounds.height > 0 && bounds.bottom > 0 && bounds.top < innerHeight;
+    };
+    return visible(phone) && visible(password) && visible(submit);
+  }, "visible password login form");
+  if (!loginCard.querySelector('input[type="tel"]')?.getAttribute("placeholder") ||
+      !loginCard.querySelector('input[type="password"]')?.getAttribute("placeholder")) {
+    throw new Error("Login form field labels and placeholders must be visible");
+  }
+  await progress("auth-login-form-visible");
+  // Keep the actual password form visible while the simulator captures and OCRs it.
+  await new Promise(resolve => setTimeout(resolve, 20000));
+  loginCard.querySelectorAll('[role="tab"]')[0].click();
+  await until(() => store.get().account?.enabled && store.get().account.loggedIn,
+    "mock QR account login");
+  await api.appInfo();
   await progress("console");
   await until(async () => {
     const peers = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });

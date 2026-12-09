@@ -9,7 +9,6 @@ import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { deviceTitle } from "../lib/devices";
 import { useT } from "../lib/i18n";
-import { OS } from "../lib/platform";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
 import { serverStatus, store, useStore, type NavPage, type SettingsSection } from "../lib/store";
@@ -97,7 +96,7 @@ export function DesktopWorkspace() {
   const navItems = rawItems.filter((x) => x.show);
   const activePage: NavPage = navItems.some((x) => x.id === navPage) ? navPage : "remote";
 
-  const versionKey = web ? "menu.versionWeb" : OS === "win" ? "menu.versionBoth" : "menu.version";
+  const versionKey = web ? "menu.versionWeb" : api.frame ? "menu.versionBoth" : "menu.version";
 
   return (
     <div className="ws-shell">

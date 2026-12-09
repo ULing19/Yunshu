@@ -774,6 +774,8 @@ export default {
   "qr.hostUnifiedPairedSubtitle": "已配对 {count} 台设备 · 手机端扫一次即可配对远程控制并连入文件传输",
   "qr.importScanDropRoomOk": "已连入文件快传房间：{room}",
   "qr.importPlaceholderPrivate": "粘贴设备配对码（airhand://device?...）或快传房间链接",
+  "auth.statusUnavailableTitle": "暂时无法读取账户状态",
+  "auth.statusUnavailableBody": "云枢暂时无法确认登录状态，请检查连接后重试。",
   "auth.title": "登录云枢",
   "auth.subtitle": "登录后即可使用远程控制、文件快传与跨设备云同步",
   "auth.inviteOnlyBadge": "受邀用户白名单专属服务",

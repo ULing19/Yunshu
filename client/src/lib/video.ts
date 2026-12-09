@@ -45,6 +45,8 @@ export class VideoPlayer {
   private decoded = 0;
   private configuredAt = 0;
   private pending = new Map<number, number>();
+  private latestSubmittedTimestamp = 0;
+  private lastPresentedAt = -Infinity;
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -67,6 +69,7 @@ export class VideoPlayer {
     this.configKey = "";
     this.waitKey = true;
     this.pending.clear();
+    this.lastPresentedAt = -Infinity;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.queue = [];
@@ -173,6 +176,7 @@ export class VideoPlayer {
     if (this.avc && !v.key) data = annexBToAvc(data).data;
     this.chunks++;
     const timestamp = v.hostUs > 0 ? v.hostUs : v.seq * 1000;
+    this.latestSubmittedTimestamp = timestamp;
     this.pending.set(timestamp, performance.now());
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
@@ -187,6 +191,7 @@ export class VideoPlayer {
     this.decoder = null;
     if (old && old.state !== "closed") old.close();
     this.pending.clear();
+    this.lastPresentedAt = -Infinity;
     this.codec = kind;
     this.avc = description !== undefined;
     this.chunks = this.decoded = 0;
@@ -220,13 +225,23 @@ export class VideoPlayer {
   }
 
   private draw(frame: VideoFrame) {
+    const now = performance.now();
     const t0 = this.pending.get(frame.timestamp);
     if (t0 !== undefined) {
       this.pending.delete(frame.timestamp);
-      const ms = performance.now() - t0;
+      const ms = now - t0;
       this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
     }
     if (this.pending.size > 32) this.pending.clear();
+    // WebCodecs can deliver a burst after the worker stalls. Decode every reference,
+    // but avoid spending a display interval scaling an already stale output frame.
+    // Still show progress during sustained overload and always draw the newest frame.
+    if (!this.options.sync.enabled && this.latestSubmittedTimestamp - frame.timestamp > 32_000 &&
+        now - this.lastPresentedAt < 32) {
+      frame.close();
+      return;
+    }
+    this.lastPresentedAt = now;
     const w = frame.displayWidth;
     const h = frame.displayHeight;
     if (w !== this.frameW || h !== this.frameH) {

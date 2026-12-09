@@ -1374,7 +1374,7 @@ private fun MenuHandle(
                     contentAlignment = Alignment.Center,
                 ) {
                     androidx.compose.foundation.Image(
-                        painterResource(R.mipmap.ic_launcher),
+                        painterResource(R.drawable.ic_yunshu_brand),
                         stringResource(R.string.menu),
                         Modifier.size(32.dp),
                     )
@@ -1387,7 +1387,7 @@ private fun MenuHandle(
 @Composable
 private fun QuickPillBrandOrb(onClick: () -> Unit) {
     androidx.compose.foundation.Image(
-        painterResource(R.mipmap.ic_launcher),
+        painterResource(R.drawable.ic_yunshu_brand),
         stringResource(R.string.menu),
         Modifier.size(34.dp).clickable(onClick = onClick),
     )

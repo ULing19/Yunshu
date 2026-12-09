@@ -14,7 +14,7 @@
 
 > [!NOTE]
 > Windows、Android、macOS 和 iOS 安装包可从 [GitHub Releases](https://github.com/ULing19/Yunshu/releases/latest) 下载。
-> 从 v0.9.6 升级时，请下载 Windows 安装包或 Android APK 覆盖安装一次。旧版更新器校验旧仓库地址，v0.9.7 起使用 Yunshu 获取后续更新。
+> 从 v0.9.7 或更早版本升级时，请下载对应安装包覆盖安装一次。v0.9.8 起，更新器支持 Yunshu 文件名。
 >
 > 中转服务器、客户端和网页服务须从同一版 v10 源码构建，不能混用早期构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
 

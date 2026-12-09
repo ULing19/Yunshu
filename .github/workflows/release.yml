@@ -21,13 +21,13 @@
 #                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同可以不填）
 #
 # 发布的文件（V = 版本号，如 0.4.0-rc.1）：
-#   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
-#   Airhand_V_macos-arm64.dmg            macOS Apple 芯片
-#   Airhand_V_macos-x64.dmg              macOS Intel
-#   Airhand_V_linux-x64.deb              Linux x64
-#   Airhand_V_linux-arm64.deb            Linux arm64
-#   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
-#   Airhand_V_ios-unsigned.ipa           iOS / iPadOS（未正式签名）
+#   Yunshu_V_windows-x64-setup.exe      Windows 安装包（NSIS）
+#   Yunshu_V_macos-arm64.dmg            macOS Apple 芯片
+#   Yunshu_V_macos-x64.dmg              macOS Intel
+#   Yunshu_V_linux-x64.deb              Linux x64
+#   Yunshu_V_linux-arm64.deb            Linux arm64
+#   Yunshu_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
+#   Yunshu_V_ios-unsigned.ipa           iOS / iPadOS（未正式签名）
 #   airhand-server_V_linux-x64.tar.gz    中转服务器
 #   airhand-server_V_linux-arm64.tar.gz
 #   airhand-server_V_windows-x64.zip
@@ -150,7 +150,7 @@ jobs:
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Yunshu_${VERSION}_windows-x64-setup.exe"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
@@ -209,7 +209,7 @@ jobs:
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/release/bundle/deb/*.deb "dist/Airhand_${VERSION}_linux-${{ matrix.arch }}.deb"
+          cp client/src-tauri/target/release/bundle/deb/*.deb "dist/Yunshu_${VERSION}_linux-${{ matrix.arch }}.deb"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
@@ -266,7 +266,7 @@ jobs:
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-${{ matrix.arch }}.dmg"
+          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Yunshu_${VERSION}_macos-${{ matrix.arch }}.dmg"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
@@ -333,7 +333,7 @@ jobs:
       - name: Collect
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
+          cp android/app/build/outputs/apk/release/*.apk "dist/Yunshu_${VERSION}_android.apk"
           rm -f "$RUNNER_TEMP/release.jks"
           ls -l dist
 
@@ -376,7 +376,7 @@ jobs:
       - name: Collect
         run: |
           mkdir -p dist
-          cp ios/build/Airhand.ipa "dist/Airhand_${VERSION}_ios-unsigned.ipa"
+          cp ios/build/Airhand.ipa "dist/Yunshu_${VERSION}_ios-unsigned.ipa"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
@@ -494,29 +494,31 @@ jobs:
         run: |
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
-          link() { echo "[$1]($url/$1)"; }
+          link() { echo "[$1]($url/$2)"; }
           cat > notes.md <<EOF
           ## Downloads
 
           | Platform | File |
           |---|---|
-          | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
-          | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
-          | macOS 13+ (Intel) | $(link "Airhand_${v}_macos-x64.dmg") |
-          | Linux x64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-x64.deb") |
-          | Linux arm64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-arm64.deb") |
-          | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
-          | iOS / iPadOS 17+ (unsigned) | $(link "Airhand_${v}_ios-unsigned.ipa") |
-          | Relay server, Linux x64 | $(link "airhand-server_${v}_linux-x64.tar.gz") |
-          | Relay server, Linux arm64 | $(link "airhand-server_${v}_linux-arm64.tar.gz") |
-          | Relay server, Windows x64 | $(link "airhand-server_${v}_windows-x64.zip") |
+          | Windows 10 / 11 (x64) | $(link "云枢 Windows 安装包" "Yunshu_${v}_windows-x64-setup.exe") |
+          | macOS 13+ (Apple silicon) | $(link "云枢 Mac（Apple silicon）" "Yunshu_${v}_macos-arm64.dmg") |
+          | macOS 13+ (Intel) | $(link "云枢 Mac（Intel）" "Yunshu_${v}_macos-x64.dmg") |
+          | Linux x64 (Debian 12+ / Ubuntu 24.04+) | $(link "云枢 Linux x64" "Yunshu_${v}_linux-x64.deb") |
+          | Linux arm64 (Debian 12+ / Ubuntu 24.04+) | $(link "云枢 Linux arm64" "Yunshu_${v}_linux-arm64.deb") |
+          | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "云枢 Android APK" "Yunshu_${v}_android.apk") |
+          | iOS / iPadOS 17+ (unsigned) | $(link "云枢 iOS IPA（需自签）" "Yunshu_${v}_ios-unsigned.ipa") |
+          | Relay server, Linux x64 | $(link "云枢中转服务 Linux x64" "airhand-server_${v}_linux-x64.tar.gz") |
+          | Relay server, Linux arm64 | $(link "云枢中转服务 Linux arm64" "airhand-server_${v}_linux-arm64.tar.gz") |
+          | Relay server, Windows x64 | $(link "云枢中转服务 Windows x64" "airhand-server_${v}_windows-x64.zip") |
+
+          Clients through v0.9.7 must install this release manually once over the existing app because those updaters recognize the previous repository URL and Airhand-prefixed assets only. Clients from v0.9.8 prefer Yunshu-prefixed assets while also accepting historical Airhand-prefixed assets. The Android signing key remains unchanged.
 
           - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
           - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
-          - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
+          - **Linux**: \`sudo apt install ./Yunshu_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
           - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
           - **Relay server**: keeps its certificate and database in \`data/\` next to the program; see [Deployment](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#relay-server). The Linux builds need glibc 2.31+
-          - Checksums: $(link SHA256SUMS.txt)
+          - SHA-256 checksums: $(link "校验清单" "SHA256SUMS.txt")
 
           EOF
           cat notes.md
@@ -530,6 +532,17 @@ jobs:
             gh release create "$TAG" --draft --verify-tag --title "云枢 $TAG" \
               --notes-file notes.md --generate-notes "${pre[@]}"
           fi
-          gh release upload "$TAG" dist/* --clobber
+          gh release upload "$TAG" --clobber \
+            "dist/Yunshu_${v}_windows-x64-setup.exe#云枢 Windows 安装程序" \
+            "dist/Yunshu_${v}_macos-arm64.dmg#云枢 macOS Apple silicon DMG" \
+            "dist/Yunshu_${v}_macos-x64.dmg#云枢 macOS Intel DMG" \
+            "dist/Yunshu_${v}_linux-x64.deb#云枢 Linux x64 DEB" \
+            "dist/Yunshu_${v}_linux-arm64.deb#云枢 Linux arm64 DEB" \
+            "dist/Yunshu_${v}_android.apk#云枢 Android APK" \
+            "dist/Yunshu_${v}_ios-unsigned.ipa#云枢 iOS 未签名 IPA" \
+            "dist/airhand-server_${v}_linux-x64.tar.gz#云枢中转服务 Linux x64" \
+            "dist/airhand-server_${v}_linux-arm64.tar.gz#云枢中转服务 Linux arm64" \
+            "dist/airhand-server_${v}_windows-x64.zip#云枢中转服务 Windows x64" \
+            "dist/SHA256SUMS.txt#云枢 SHA-256 校验清单"
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
           gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"

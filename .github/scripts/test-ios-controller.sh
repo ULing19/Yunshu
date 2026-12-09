@@ -101,8 +101,14 @@ if ! ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMod
   exit 1
 fi
 test "$(cat "$fixture/ssh-cli.out")" = apple-controller
-python3 .github/scripts/test-webdav.py "$fixture/dav.port" "$fixture_host" > "$fixture/dav.log" 2>&1 &
+python3 .github/scripts/test-webdav.py "$fixture/dav.port" "$fixture_host" "$fixture/auth.port" > "$fixture/mock-services.log" 2>&1 &
 dav_pid=$!
+for _ in {1..40}; do
+  if test -s "$fixture/dav.port" && test -s "$fixture/auth.port"; then break; fi
+  if ! kill -0 "$dav_pid" 2>/dev/null; then cat "$fixture/mock-services.log" >&2; exit 1; fi
+  sleep 0.25
+done
+test -s "$fixture/dav.port" && test -s "$fixture/auth.port"
 cargo build --locked -p airhand-server
 cargo build --locked --manifest-path ios/native/Cargo.toml --example fake_host
 relay="$fixture_host:14433"
@@ -128,13 +134,14 @@ else:
     sys.exit('Test host did not register or create a pairing code')
 config = dict(sshHost=sys.argv[3], sshPort=int((root/'ssh.port').read_text()), user=getpass.getuser(), key=(root/'client-key').read_text(),
               path='transfer', dav='http://'+sys.argv[3]+':'+(root/'dav.port').read_text(),
+              auth='http://'+sys.argv[3]+':'+(root/'auth.port').read_text(),
               relay=sys.argv[2], code=code, pairing=pairing)
 Path('client/src/ios-fixture.json').write_text(json.dumps(config))
 PY
 cp .github/scripts/ios-controller-check.js client/src/
 printf '\nimport "./ios-controller-check.js";\n' >> client/src/main.tsx
 cd client
-npx tauri ios build --ci --target aarch64-sim --no-sign
+AIRHAND_AUTH_URL="http://$fixture_host:$(cat "$fixture/auth.port")" npx tauri ios build --ci --target aarch64-sim --no-sign
 cd "$repo"
 app=client/src-tauri/gen/apple/build/arm64-sim/Airhand.app
 udid=$(xcrun simctl list devices available -j | python3 -c '
@@ -146,6 +153,7 @@ for runtime, devices in reversed(list(json.load(sys.stdin)["devices"].items())):
 sys.exit("No iPhone simulator available")')
 xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid"
 xcrun simctl bootstatus "$udid" -b
+xcrun simctl uninstall "$udid" app.airhand.client 2>/dev/null || true
 xcrun simctl install "$udid" "$app"
 # Exercise the fixture again after the simulator has booted. Cold boots can take several minutes.
 ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
@@ -154,6 +162,19 @@ ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes
 SIMCTL_CHILD_AIRHAND_LOG=airhand_ssh=debug xcrun simctl launch --stderr="$fixture/app-stderr.log" "$udid" app.airhand.client
 container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
 result="$container/Documents/controller-result.txt"
+login_result="$container/Documents/auth-login-form-visible.txt"
+for _ in {1..90}; do
+  test -f "$login_result" && break
+  sleep 1
+done
+if ! test -f "$login_result"; then
+  xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-before-auth.png"
+  echo 'The mock account service did not show the login gate' >&2
+  exit 1
+fi
+xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/login-form.png"
+swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png"
+curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
 for _ in {1..90}; do
   test -f "$result" && break
   sleep 2
@@ -164,6 +185,7 @@ if ! test -f "$result"; then
   echo 'Timed out waiting for the simulator controller' >&2
   exit 1
 fi
+test "$(cat "$login_result")" = login-form-visible
 cat "$result"
 if [[ $(cat "$result") != passed ]]; then
   grep -E 'SSH probe|SSH handshake|connection failed' "$fixture/app-stderr.log" || true

@@ -14,7 +14,7 @@ The same program is both the **host** (the device being controlled) and the **co
 
 > [!NOTE]
 > Download the Windows, Android, macOS and iOS packages from [GitHub Releases](https://github.com/ULing19/Yunshu/releases/latest).
-> Windows and Android users upgrading from v0.9.6 should install the new package over their existing installation once, because the older updater checks the former repository address.
+> When upgrading from v0.9.7 or earlier, download the new package and install it over your existing installation once. Starting with v0.9.8 the updater recognizes the Yunshu package names.
 >
 > Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
