@@ -1,5 +1,6 @@
 // Copied into client/src only for the simulator build. The distributable IPA has already been archived.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "./lib/api";
 import { openSession } from "./lib/actions";
 import { store } from "./lib/store";
@@ -19,12 +20,27 @@ async function testController() {
   await api.appInfo();
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
   await progress("console");
-  const probe = await invoke("ssh_probe_targets", { targets: [["localhost", "", "", fixture.sshPort]] });
-  if (!probe[0]?.sshOpen) throw new Error("SSH banner probe");
-  const sid = await invoke("ssh_connect", { config: {
-    host: "localhost", port: fixture.sshPort, username: fixture.user,
-    privateKey: fixture.key, enableProbe: false,
-  } });
+  const probe = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });
+  if (!probe[0]?.sshOpen) throw new Error(`SSH banner probe failed: ${JSON.stringify(probe)}`);
+  let sid;
+  const shellOutput = [];
+  const unlisten = await listen("ssh-event", event => {
+    if ((sid === undefined || event.payload.sid === sid) && event.payload.kind === "output") {
+      shellOutput.push(event.payload.data);
+    }
+  });
+  const decodeOutput = () => shellOutput.map(raw => atob(raw)).join("");
+  try {
+    sid = await invoke("ssh_connect", { config: {
+      host: fixture.sshHost, port: fixture.sshPort, username: fixture.user,
+      privateKey: fixture.key, enableProbe: false,
+    } });
+    await until(() => decodeOutput().includes("test-shell-ready"), "interactive shell ready");
+    await invoke("ssh_input", { sid, data: btoa("terminal-roundtrip\r") });
+    await until(() => decodeOutput().includes("echo:terminal-roundtrip"), "interactive shell input");
+  } finally {
+    unlisten();
+  }
   await until(async () => {
     try { return (await invoke("ssh_exec_quick", {sid, cmd: "printf apple-controller"})).trim() === "apple-controller"; }
     catch { return false; }

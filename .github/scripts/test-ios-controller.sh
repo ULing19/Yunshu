@@ -2,25 +2,103 @@
 set -euo pipefail
 repo=$(pwd)
 fixture=$(mktemp -d "$RUNNER_TEMP/airhand-controller.XXXXXX")
+ssh_server_pid=
+dav_pid=
+relay_pid=
+host_pid=
+cleanup() {
+  for pid in "$host_pid" "$relay_pid" "$dav_pid"; do
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+  done
+  if [[ -n "$ssh_server_pid" ]]; then kill "$ssh_server_pid" 2>/dev/null || true; fi
+  git restore -- client/src/main.tsx
+  rm -f client/src/ios-controller-check.js client/src/ios-fixture.json
+}
+trap cleanup EXIT
 # Generate isolated fixture credentials for this run. They stay on this disposable runner.
+loopback=$(python3 -c 'import socket; print(socket.gethostbyname("localhost"))')
 ssh-keygen -q -N '' -t ed25519 -f "$fixture/client-key"
 ssh-keygen -q -N '' -t ed25519 -f "$fixture/host-key"
-loopback=$(python3 -c 'import socket; print(socket.gethostbyname("localhost"))')
-cat > "$fixture/sshd_config" <<EOF
-AddressFamily inet
-ListenAddress $loopback
-Port 22022
-HostKey $fixture/host-key
-PidFile $fixture/ssh.pid
-AuthorizedKeysFile $fixture/client-key.pub
-StrictModes no
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-UsePAM yes
-AllowUsers $(id -un)
-Subsystem sftp internal-sftp
-EOF
-sudo /usr/sbin/sshd -f "$fixture/sshd_config" -E "$fixture/sshd.log"
+python3 -m venv "$fixture/venv"
+"$fixture/venv/bin/python" -m pip install --disable-pip-version-check --no-input 'asyncssh==2.21.1'
+"$fixture/venv/bin/python" -c 'import asyncssh; assert asyncssh.__version__ == "2.21.1"'
+cat > "$fixture/ssh_fixture.py" <<'PY'
+import asyncio
+import pathlib
+import shlex
+import sys
+
+import asyncssh
+
+host, host_key, client_key, root, port_file = sys.argv[1:]
+root = pathlib.Path(root)
+root.mkdir(parents=True, exist_ok=True)
+
+
+class SftpFixture(asyncssh.SFTPServer):
+    def __init__(self, channel):
+        super().__init__(channel, chroot=str(root))
+
+
+async def process_factory(process):
+    if process.command:
+        if shlex.split(process.command) == ["printf", "apple-controller"]:
+            process.stdout.write("apple-controller\n")
+            process.exit(0)
+            return
+        process.stderr.write("unsupported test command\n")
+        process.exit(127)
+        return
+
+    process.stdout.write("test-shell-ready\n")
+    pending = ""
+    try:
+        while chunk := await process.stdin.read(1024):
+            pending += chunk.replace("\r", "\n")
+            while "\n" in pending:
+                line, pending = pending.split("\n", 1)
+                process.stdout.write(f"echo:{line}\n")
+    except asyncssh.BreakReceived:
+        pass
+    process.exit(0)
+
+
+async def main():
+    server = await asyncssh.create_server(
+        asyncssh.SSHServer,
+        host,
+        0,
+        server_host_keys=[host_key],
+        authorized_client_keys=[client_key],
+        process_factory=process_factory,
+        sftp_factory=SftpFixture,
+    )
+    pathlib.Path(port_file).write_text(str(server.get_port()))
+    await asyncio.Event().wait()
+
+
+asyncio.run(main())
+PY
+"$fixture/venv/bin/python" "$fixture/ssh_fixture.py" "$loopback" "$fixture/host-key" "$fixture/client-key.pub" "$fixture/sftp-root" "$fixture/ssh.port" > "$fixture/ssh-server.log" 2>&1 &
+ssh_server_pid=$!
+for _ in {1..40}; do
+  if test -s "$fixture/ssh.port"; then break; fi
+  if ! kill -0 "$ssh_server_pid" 2>/dev/null; then cat "$fixture/ssh-server.log" >&2; exit 1; fi
+  sleep 0.25
+done
+if ! test -s "$fixture/ssh.port"; then cat "$fixture/ssh-server.log" >&2; exit 1; fi
+ssh_port=$(cat "$fixture/ssh.port")
+if ! nc -z "$loopback" "$ssh_port" || ! ssh-keyscan -T 2 -p "$ssh_port" "$loopback" > "$fixture/ssh-known-hosts" 2> "$fixture/keyscan.log"; then
+  cat "$fixture/ssh-server.log" "$fixture/keyscan.log" >&2
+  exit 1
+fi
+if ! ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$ssh_port" \
+  "$(id -un)@$loopback" 'printf apple-controller' > "$fixture/ssh-cli.out" 2> "$fixture/ssh-cli.log"; then
+  cat "$fixture/ssh-server.log" "$fixture/ssh-cli.log" >&2
+  exit 1
+fi
+test "$(cat "$fixture/ssh-cli.out")" = apple-controller
 python3 .github/scripts/test-webdav.py "$fixture/dav.port" > "$fixture/dav.log" 2>&1 &
 dav_pid=$!
 cargo build --locked -p airhand-server
@@ -30,14 +108,7 @@ AIRHAND_LISTEN="$relay" AIRHAND_CERT="$fixture/relay.pem" AIRHAND_KEY="$fixture/
 relay_pid=$!
 ios/native/target/debug/examples/fake_host --server "$relay" --state "$fixture/host.json" --secs 2400 > "$fixture/host.log" 2>&1 &
 host_pid=$!
-cleanup() {
-  kill "$host_pid" "$relay_pid" "$dav_pid" 2>/dev/null || true
-  sudo kill "$(cat "$fixture/ssh.pid")" 2>/dev/null || true
-  git restore -- client/src/main.tsx
-  rm -f client/src/ios-controller-check.js client/src/ios-fixture.json
-}
-trap cleanup EXIT
-python3 - "$fixture" "$relay" <<'PY'
+python3 - "$fixture" "$relay" "$loopback" <<'PY'
 from pathlib import Path
 import getpass, json, sys, time
 root = Path(sys.argv[1])
@@ -53,8 +124,8 @@ for attempt in range(90):
     time.sleep(1)
 else:
     sys.exit('Test host did not register or create a pairing code')
-config = dict(sshPort=22022, user=getpass.getuser(), key=(root/'client-key').read_text(),
-              path=str(root/'transfer'), dav='http://localhost:'+(root/'dav.port').read_text(),
+config = dict(sshHost=sys.argv[3], sshPort=int((root/'ssh.port').read_text()), user=getpass.getuser(), key=(root/'client-key').read_text(),
+              path='transfer', dav='http://localhost:'+(root/'dav.port').read_text(),
               relay=sys.argv[2], code=code, pairing=pairing)
 Path('client/src/ios-fixture.json').write_text(json.dumps(config))
 PY
@@ -89,5 +160,5 @@ if ! test -f "$result"; then
 fi
 cat "$result"
 test "$(cat "$result")" = passed
-cmp "$fixture/transfer" "$container/Documents/sftp.txt"
+cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
 grep -q 'Airhand input round trip' "$fixture/host.log"

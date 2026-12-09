@@ -311,7 +311,7 @@ jobs:
       - name: Exercise shared network and macOS input code
         if: matrix.arch == 'arm64'
         run: |
-          cargo test --locked -p airhand-link --features console -p airhand-ssh
+          cargo test --locked -p airhand-link --features console -p airhand-ssh -- --test-threads=1
           rustc --edition=2024 --test client/src-tauri/src/host/input/mackeys.rs -o "$RUNNER_TEMP/mackeys"
           "$RUNNER_TEMP/mackeys"
           cargo test --locked -p airhand-server video_takes_the_direct_path_and_falls_back_to_the_relay
@@ -392,13 +392,16 @@ jobs:
             mv "$ipa.new.zip" "$ipa"
           fi
           if codesign -dv "$app/$exe" 2>/dev/null; then exit 1; fi
-      - name: Exercise SSH, SFTP, WebDAV, video decoding and input in the simulator
-        run: bash .github/scripts/test-ios-controller.sh
       - uses: actions/upload-artifact@v7
         with:
           name: ios
           path: dist/*.ipa
           if-no-files-found: error
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Exercise SSH, SFTP, WebDAV, video decoding and input in the simulator
+        run: bash .github/scripts/test-ios-controller.sh
 
   publish:
     name: Publish GitHub Release
@@ -427,6 +430,9 @@ jobs:
       - name: Download compiled artifacts from existing run
         if: ${{ inputs.reuse_run_id != '' }}
         run: |
+          meta=$(gh api "repos/$GH_REPO/actions/runs/$REUSE_RUN_ID")
+          jq -e --arg repo "$GH_REPO" '.conclusion == "success" and .path == ".github/workflows/build-p2p.yml" and .head_repository.full_name == $repo and .event == "workflow_dispatch"' <<< "$meta" > /dev/null
+          echo "RELEASE_SHA=$(jq -r .head_sha <<< "$meta")" >> "$GITHUB_ENV"
           gh run download "$REUSE_RUN_ID" --repo "$GH_REPO" -D dist_raw
           mkdir -p dist
           for artifact in windows-x64 android macos-arm64 macos-x64 ios; do
@@ -472,7 +478,7 @@ jobs:
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
-            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Airhand $TAG (Ultra-Low-Latency Edition)" \
+            gh release create "$TAG" --target "${RELEASE_SHA:-$GITHUB_SHA}" --draft --title "Airhand $TAG (Ultra-Low-Latency Edition)" \
               --notes-file notes.md "${pre[@]}"
           else
             gh release edit "$TAG" --notes-file notes.md
