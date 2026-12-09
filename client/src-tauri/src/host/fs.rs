@@ -52,7 +52,10 @@ pub(crate) fn active_user_home_dir() -> Option<PathBuf> {
     let dir = dirs::home_dir();
     #[cfg(windows)]
     {
-        let is_system_profile = dir.as_deref().map(is_windows_system_profile).unwrap_or(true);
+        let is_system_profile = dir
+            .as_deref()
+            .map(is_windows_system_profile)
+            .unwrap_or(true);
         if is_system_profile {
             if let Some(real) = windows_active_console_profile() {
                 return Some(real);
@@ -221,8 +224,10 @@ pub(crate) fn active_user_launch_context() -> Option<ActiveUserLaunchContext> {
     unsafe {
         let k32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
         let h_k32 = GetModuleHandleW(PCWSTR(k32.as_ptr())).ok()?;
-        let get_sid: GetActiveSessionFn =
-            std::mem::transmute(GetProcAddress(h_k32, PCSTR(b"WTSGetActiveConsoleSessionId\0".as_ptr()))?);
+        let get_sid: GetActiveSessionFn = std::mem::transmute(GetProcAddress(
+            h_k32,
+            PCSTR(b"WTSGetActiveConsoleSessionId\0".as_ptr()),
+        )?);
         let sid = get_sid();
         if sid == 0xFFFF_FFFF {
             return None;
@@ -230,15 +235,21 @@ pub(crate) fn active_user_launch_context() -> Option<ActiveUserLaunchContext> {
 
         let wts: Vec<u16> = "wtsapi32.dll\0".encode_utf16().collect();
         let h_wts = LoadLibraryW(PCWSTR(wts.as_ptr())).ok()?;
-        let query_token: QueryUserTokenFn =
-            std::mem::transmute(GetProcAddress(h_wts, PCSTR(b"WTSQueryUserToken\0".as_ptr()))?);
+        let query_token: QueryUserTokenFn = std::mem::transmute(GetProcAddress(
+            h_wts,
+            PCSTR(b"WTSQueryUserToken\0".as_ptr()),
+        )?);
 
         let userenv: Vec<u16> = "userenv.dll\0".encode_utf16().collect();
         let h_userenv = LoadLibraryW(PCWSTR(userenv.as_ptr())).ok()?;
-        let create_env: CreateEnvBlockFn =
-            std::mem::transmute(GetProcAddress(h_userenv, PCSTR(b"CreateEnvironmentBlock\0".as_ptr()))?);
-        let destroy_env: DestroyEnvBlockFn =
-            std::mem::transmute(GetProcAddress(h_userenv, PCSTR(b"DestroyEnvironmentBlock\0".as_ptr()))?);
+        let create_env: CreateEnvBlockFn = std::mem::transmute(GetProcAddress(
+            h_userenv,
+            PCSTR(b"CreateEnvironmentBlock\0".as_ptr()),
+        )?);
+        let destroy_env: DestroyEnvBlockFn = std::mem::transmute(GetProcAddress(
+            h_userenv,
+            PCSTR(b"DestroyEnvironmentBlock\0".as_ptr()),
+        )?);
 
         let mut token = HANDLE::default();
         if query_token(sid, &mut token) == 0 || token.is_invalid() {
@@ -269,8 +280,10 @@ fn windows_active_console_profile() -> Option<PathBuf> {
     unsafe {
         let k32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
         let h_k32 = GetModuleHandleW(PCWSTR(k32.as_ptr())).ok()?;
-        let get_sid: GetActiveSessionFn =
-            std::mem::transmute(GetProcAddress(h_k32, PCSTR(b"WTSGetActiveConsoleSessionId\0".as_ptr()))?);
+        let get_sid: GetActiveSessionFn = std::mem::transmute(GetProcAddress(
+            h_k32,
+            PCSTR(b"WTSGetActiveConsoleSessionId\0".as_ptr()),
+        )?);
         let sid = get_sid();
         if sid == 0xFFFF_FFFF {
             return None;
@@ -278,13 +291,17 @@ fn windows_active_console_profile() -> Option<PathBuf> {
 
         let wts: Vec<u16> = "wtsapi32.dll\0".encode_utf16().collect();
         let h_wts = LoadLibraryW(PCWSTR(wts.as_ptr())).ok()?;
-        let query_token: QueryUserTokenFn =
-            std::mem::transmute(GetProcAddress(h_wts, PCSTR(b"WTSQueryUserToken\0".as_ptr()))?);
+        let query_token: QueryUserTokenFn = std::mem::transmute(GetProcAddress(
+            h_wts,
+            PCSTR(b"WTSQueryUserToken\0".as_ptr()),
+        )?);
 
         let userenv: Vec<u16> = "userenv.dll\0".encode_utf16().collect();
         let h_userenv = LoadLibraryW(PCWSTR(userenv.as_ptr())).ok()?;
-        let get_profile: GetProfileDirFn =
-            std::mem::transmute(GetProcAddress(h_userenv, PCSTR(b"GetUserProfileDirectoryW\0".as_ptr()))?);
+        let get_profile: GetProfileDirFn = std::mem::transmute(GetProcAddress(
+            h_userenv,
+            PCSTR(b"GetUserProfileDirectoryW\0".as_ptr()),
+        )?);
 
         let mut token = HANDLE::default();
         if query_token(sid, &mut token) == 0 || token.is_invalid() {
@@ -297,7 +314,10 @@ fn windows_active_console_profile() -> Option<PathBuf> {
         if !ok || len <= 1 {
             return None;
         }
-        let end = buf.iter().position(|&c| c == 0).unwrap_or((len as usize).saturating_sub(1));
+        let end = buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or((len as usize).saturating_sub(1));
         let path = PathBuf::from(String::from_utf16_lossy(&buf[..end]));
         path.is_dir().then_some(path)
     }
@@ -367,6 +387,20 @@ fn list_roots() -> FsResp {
     push_shortcut("Downloads", from_active("Downloads", dirs::download_dir()));
     push_shortcut("Documents", from_active("Documents", dirs::document_dir()));
     push_shortcut("Home", active_home);
+
+    #[cfg(target_os = "macos")]
+    if let Ok(volumes) = fs::read_dir("/Volumes") {
+        for volume in volumes.flatten() {
+            let path = volume.path();
+            if volume.file_type().is_ok_and(|ty| ty.is_dir()) {
+                roots.push(FsRoot {
+                    label: volume.file_name().to_string_lossy().into_owned(),
+                    path: path.to_string_lossy().into_owned(),
+                    kind: "drive".to_string(),
+                });
+            }
+        }
+    }
 
     #[cfg(windows)]
     {
@@ -470,6 +504,11 @@ fn list_dir(raw_path: &str) -> FsResp {
         }
         let p = item.path();
         let name = item.file_name().to_string_lossy().to_string();
+        // macOS exposes directories such as /tmp and /var through symbolic links.
+        // Report the target's type for navigation, keeping the link's original path.
+        #[cfg(unix)]
+        let meta = fs::metadata(&p).ok();
+        #[cfg(not(unix))]
         let meta = item.metadata().ok();
         let is_dir = meta
             .as_ref()
@@ -653,6 +692,73 @@ fn rename_path(from: &str, to: &str) -> FsResp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_symlinks_can_be_opened_and_removed_as_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("folder");
+        let alias = tmp.path().join("shortcut");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("file"), b"contents").unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let FsResp::Listing { entries, .. } = list_dir(tmp.path().to_str().unwrap()) else {
+            panic!("list")
+        };
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == "shortcut" && entry.is_dir)
+        );
+        let FsResp::Listing { entries, .. } = list_dir(alias.to_str().unwrap()) else {
+            panic!("open link")
+        };
+        assert_eq!(entries[0].name, "file");
+        assert!(matches!(
+            delete_path(alias.to_str().unwrap()),
+            FsResp::Ok { .. }
+        ));
+        assert_eq!(fs::read(target.join("file")).unwrap(), b"contents");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_roots_and_permission_errors_use_the_current_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let FsResp::Roots { roots, home, sep } = list_roots() else {
+            panic!("expected Unix file-system roots");
+        };
+        assert_eq!(sep, "/");
+        assert!(
+            roots
+                .iter()
+                .any(|root| root.kind == "drive" && root.path == "/")
+        );
+        assert!(!home.is_empty() && Path::new(&home).is_absolute());
+        assert!(
+            roots
+                .iter()
+                .any(|root| root.kind == "shortcut" && root.label == "Home" && root.path == home)
+        );
+        assert_eq!(compute_parent(Path::new("/")), None);
+
+        // Hosted macOS runners run as an ordinary user. Skip the permission
+        // assertion if a locally configured test process is the superuser.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("create isolated test directory");
+        let protected = temp.path().join("protected");
+        fs::create_dir(&protected).expect("create protected test directory");
+        fs::set_permissions(&protected, fs::Permissions::from_mode(0)).unwrap();
+        let result = list_dir(protected.to_str().expect("UTF-8 temporary path"));
+        fs::set_permissions(&protected, fs::Permissions::from_mode(0o700)).unwrap();
+        let FsResp::Err { message } = result else {
+            panic!("an inaccessible directory must return its filesystem error");
+        };
+        assert!(message.contains("Permission denied"), "{message}");
+    }
 
     #[test]
     fn fs_write_read_list_rename_delete_roundtrip() {

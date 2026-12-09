@@ -121,16 +121,31 @@ pub(super) fn on_link_peers(
     peers: &[SocketAddr],
 ) -> Vec<SocketAddr> {
     let bound_ip = bound_ip.to_canonical();
-    peers.iter().copied().filter(|peer| {
-        let ip = peer.ip().to_canonical();
-        !super::is_tailscale_ip(ip)
-            && !interfaces.iter().any(|i| i.ip().to_canonical() == ip)
-            && interfaces.iter().any(|i| {
-                physical_lan_interface(i)
-                    && (bound_ip.is_unspecified() || bound_ip == i.ip().to_canonical())
-                    && crate::nic::on_link_prefix(i, ip).is_some()
-            })
-    }).collect()
+    peers.iter().copied()
+        .filter(|peer| is_on_link(interfaces, bound_ip, peer.ip()))
+        .collect()
+}
+
+fn is_on_link(interfaces: &[Interface], bound_ip: IpAddr, ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    !super::is_tailscale_ip(ip)
+        && !interfaces.iter().any(|i| i.ip().to_canonical() == ip)
+        && interfaces.iter().any(|i| {
+            physical_lan_interface(i)
+                && (bound_ip.is_unspecified() || bound_ip == i.ip().to_canonical())
+                && crate::nic::on_link_prefix(i, ip).is_some()
+        })
+}
+
+/// Classify the authenticated connection, including on-link globally scoped IPv6.
+pub(super) fn connected_kind(interfaces: &[Interface], conn: &quinn::Connection) -> super::PathKind {
+    let peer = super::canonical(conn.remote_address());
+    let local = conn.local_ip().map(|ip| ip.to_canonical());
+    if is_on_link(interfaces, local.unwrap_or(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)), peer.ip()) {
+        super::PathKind::Lan
+    } else {
+        super::classify_peer(peer)
+    }
 }
 
 /// 地址优先级：公网 IPv6 > 公网 IPv4 > Tailscale/CGNAT Mesh > 局域网 IPv4 > ULA IPv6

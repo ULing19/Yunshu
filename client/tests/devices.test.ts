@@ -5,6 +5,7 @@ import type { SavedDevice } from "../src/lib/api.ts";
 import {
   MAX_DEVICES,
   dedupDevices,
+  deviceOs,
   deviceTitle,
   forgetDevice,
   matchDevice,
@@ -14,6 +15,15 @@ import {
   renameDevice,
   restoreDevice,
 } from "../src/lib/devices.ts";
+
+test("remote terminals and device tools select the peer's operating system", () => {
+  assert.equal(deviceOs("Darwin 25 arm64"), "mac");
+  assert.equal(deviceOs("macOS"), "mac");
+  assert.equal(deviceOs("Windows 11"), "win");
+  assert.equal(deviceOs("Win32"), "win");
+  assert.equal(deviceOs("Android (Linux)"), "android");
+  assert.equal(deviceOs("iPadOS (Darwin)"), "ios");
+});
 
 const q = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" as const };
 const seen = (code: string, name = `PC-${code}`) => ({ code, name, os: "Windows 11", resume: [1, 2, 3], quality: q });

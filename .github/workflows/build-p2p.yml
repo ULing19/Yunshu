@@ -346,7 +346,7 @@ jobs:
           "$RUNNER_TEMP/mackeys"
           cargo test --locked -p airhand-server video_takes_the_direct_path_and_falls_back_to_the_relay
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::term::tests::unix_pty_launches_an_interactive_shell_and_applies_resizes
-          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::mac_roots_and_permission_errors_use_the_current_user
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::
       - name: Open the distributed app with Launch Services
         if: matrix.arch == 'arm64'
         env:

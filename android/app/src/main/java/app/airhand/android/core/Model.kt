@@ -328,7 +328,7 @@ enum class OsKind(val wire: String) {
                 s.startsWith("android") -> ANDROID
                 s.startsWith("ios") || s.startsWith("ipados") -> IOS
                 s.contains("windows") -> WINDOWS
-                s.contains("mac") || s.contains("os x") -> MAC
+                s.contains("mac") || s.contains("os x") || s.contains("darwin") -> MAC
                 s.isNotBlank() -> LINUX
                 else -> UNKNOWN
             }

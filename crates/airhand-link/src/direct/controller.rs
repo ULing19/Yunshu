@@ -284,7 +284,8 @@ pub(crate) async fn run(s: Session) {
         }
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
-        tasks.spawn(paths.attach(conn.clone(), send));
+        let kind = super::interfaces::connected_kind(&ours.interfaces, &conn);
+        tasks.spawn(paths.attach(conn.clone(), send, kind));
         tokio::select! {
             e = conn.closed() => info!(session_id, "direct path closed: {e}"),
             o = offers.recv() => next = o,

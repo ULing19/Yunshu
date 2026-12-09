@@ -4,7 +4,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, toProblem, type DiscoveredHost, type PowerAction, type SavedDevice } from "../lib/api";
 import { fmtCode, forgetDevice, openDirectSession, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup } from "../lib/actions";
-import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
+import { deviceOs as osKey, deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { errorText, problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
@@ -43,16 +43,6 @@ import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, typ
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 
 /** 根据主机系统名归类，用于设备行头像差异化色彩与分类筛选 */
-function osKey(os?: string): "win" | "mac" | "linux" | "android" | "ios" | "other" {
-  const s = (os ?? "").toLowerCase();
-  if (s.includes("win")) return "win";
-  if (s.includes("mac") || s.includes("darwin") || s.includes("osx")) return "mac";
-  if (s.includes("linux") || s.includes("ubuntu") || s.includes("debian") || s.includes("arch")) return "linux";
-  if (s.includes("android")) return "android";
-  if (s.includes("ios") || s.includes("iphone") || s.includes("ipad")) return "ios";
-  return "other";
-}
-
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
 
 const PRESET_SHORT_ZH: Record<PresetId, string> = {

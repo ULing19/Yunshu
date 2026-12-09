@@ -169,6 +169,9 @@ for _ in {1..90}; do
 done
 if ! test -f "$login_result"; then
   xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-before-auth.png"
+  if [[ -f "$result" ]]; then
+    grep -E '^failed: (authentication login gate|Authentication login gate markup|visible password login form|Login form field labels)' "$result" || true
+  fi
   echo 'The mock account service did not show the login gate' >&2
   exit 1
 fi
@@ -185,7 +188,7 @@ if ! test -f "$result"; then
   echo 'Timed out waiting for the simulator controller' >&2
   exit 1
 fi
-test "$(cat "$login_result")" = login-form-visible
+test "$(cat "$login_result")" = auth-login-form-visible
 cat "$result"
 if [[ $(cat "$result") != passed ]]; then
   grep -E 'SSH probe|SSH handshake|connection failed' "$fixture/app-stderr.log" || true

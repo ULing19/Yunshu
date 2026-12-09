@@ -198,6 +198,7 @@ struct State {
 
 struct Direct {
     conn: Connection,
+    kind: PathKind,
     /// 本端在直连上开的控制通道（的写任务）；写任务不在了就是 `None`，直连上不再发控制帧
     control: Option<mpsc::Sender<Bytes>>,
 }
@@ -222,6 +223,7 @@ impl Paths {
             direct_only: true,
             state: Mutex::new(State {
                 direct: Some(Direct {
+                    kind: classify_peer(direct_conn.remote_address()),
                     conn: direct_conn,
                     control: None,
                 }),
@@ -239,8 +241,7 @@ impl Paths {
 
     /// 当前直连路径类型（无直连时返回 [`PathKind::Relay`]）
     pub fn direct_path_kind(&self) -> PathKind {
-        self.direct()
-            .map_or(PathKind::Relay, |d| classify_peer(d.remote_address()))
+        self.0.state.lock().unwrap().direct.as_ref().map_or(PathKind::Relay, |d| d.kind)
     }
 
     pub fn relay(&self) -> &Connection {
@@ -300,11 +301,13 @@ impl Paths {
         &self,
         conn: Connection,
         mut control: SendStream,
+        kind: PathKind,
     ) -> impl Future<Output = ()> + Send + 'static {
         let (tx, mut rx) = mpsc::channel::<Bytes>(MIRROR_QUEUE);
         *self.0.state.lock().unwrap() = State {
             direct: Some(Direct {
                 conn,
+                kind,
                 control: Some(tx),
             }),
             plan: MediaPlan::RelayOnly,
@@ -504,7 +507,8 @@ mod tests {
         let (direct, _) = quic_pair().await;
         let ctl = direct.open_uni().await.unwrap();
         let paths = Paths::new(relay);
-        let _task = paths.attach(direct, ctl);
+        let _task = paths.attach(direct, ctl, PathKind::Lan);
+        assert_eq!(paths.direct_path_kind(), PathKind::Lan);
 
         assert!(paths.media_plan().0.is_none());
         assert!(paths.media_plan().1);
