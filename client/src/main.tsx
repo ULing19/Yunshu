@@ -1,3 +1,4 @@
+import { IOS } from "./lib/ios";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
@@ -5,6 +6,13 @@ import { ScanDropWindow } from "./components/ScanDropWindow";
 import { store } from "./lib/store";
 import { initThemeSync, loadThemeMode } from "./lib/theme";
 import "./styles.css";
+
+if (IOS && window.visualViewport) {
+  const viewport = window.visualViewport;
+  const resize = () => document.documentElement.style.setProperty("--ios-height", `${viewport.height}px`);
+  viewport.addEventListener("resize", resize);
+  resize();
+}
 
 const isScanDrop = new URLSearchParams(window.location.search).get("scandrop") === "1";
 

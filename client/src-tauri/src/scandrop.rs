@@ -1185,7 +1185,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
         let builder = builder.additional_browser_args("--no-proxy-server");
 
         let built = builder
-            .title("Airhand × ScanDrop")
+            .title("云枢 × ScanDrop")
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?};",
                 crate::i18n::current().code(),

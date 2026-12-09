@@ -175,4 +175,4 @@ Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同�
 
 ### 图标
 
-源文件是 `assets/icon.svg`。修改后在 `client/` 下运行 `npx tauri icon ../assets/icon.svg -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。
+源文件是 `assets/icon.png`。修改后在 `client/` 下运行 `npx tauri icon ../assets/icon.png -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。

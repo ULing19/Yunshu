@@ -36,7 +36,7 @@ Set them at build time with the `AIRHAND_SERVER` and `AIRHAND_SERVER_FP` environ
 
 ### Updates
 
-Which GitHub repository's Releases a client checks for [updates](usage.md#updates) is set at build time with the `AIRHAND_UPDATE_REPO` environment variable (`owner/repo`), the same for desktop, Android and iOS. The release workflow (`.github/workflows/release.yml`) sets it to the repository itself, so released clients update from [sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases) (a fork's own releases when run in a fork).
+Which GitHub repository's Releases a client checks for [updates](usage.md#updates) is set at build time with the `AIRHAND_UPDATE_REPO` environment variable (`owner/repo`), the same for desktop, Android and iOS. The release workflow (`.github/workflows/release.yml`) sets it to the repository itself, so released clients update from [ULing19/Yunshu](https://github.com/ULing19/Yunshu/releases) (a fork's own releases when run in a fork).
 
 Without it the client doesn't check for updates and has no update options: released packages have the publisher's relay server compiled in, so a client you built for your own server would end up connected to someone else's server after updating from the official releases. To publish updates for your own builds, run the release workflow in your fork (push a tag); clients look for `Airhand_<version>_<platform>` files (see the top of release.yml). A malformed value fails desktop and Android builds (iOS treats it as unset). Android updates must always be signed with the same key, or the system refuses to install them.
 

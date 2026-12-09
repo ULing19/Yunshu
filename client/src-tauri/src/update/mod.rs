@@ -1,7 +1,7 @@
 //! 自动更新（桌面版）：从 GitHub Releases 查新版本，下载安装包，校验之后安装。
 //!
 //! * **更新源**：构建时的环境变量 `AIRHAND_UPDATE_REPO`（`owner/repo`，见 [`REPO`]），默认指向
-//!   `learning-kai/airhand`（CI 构建也会设为 `${{ github.repository }}`）；显式设为空字符串时禁用更新检查；
+//!   `ULing19/Yunshu`（CI 构建也会设为 `${{ github.repository }}`）；显式设为空字符串时禁用更新检查；
 //! * **通道**（[`Channel`]）：正式版（默认）只看正式发布的版本（GitHub 上没有标成 Pre-release、版本号不带 `-rc.N`）；
 //!   预发布版也看 Pre-release，哪个版本号大就用哪个。只往新版本升级：从预发布版换回正式版不会降级，
 //!   等比现在新的正式版出来了再升级；
@@ -43,7 +43,7 @@ pub const UPDATE_TOKEN: Option<&str> = match option_env!("AIRHAND_UPDATE_TOKEN")
 };
 
 /// 更新源：GitHub 仓库 `owner/repo`，构建时可用环境变量 `AIRHAND_UPDATE_REPO` 覆盖；
-/// 未设置时默认使用 [`DEFAULT_REPO`]（`learning-kai/airhand`），显式设为空字符串时禁用自动更新。
+/// 未设置时默认使用 [`DEFAULT_REPO`]（`ULing19/Yunshu`），显式设为空字符串时禁用自动更新。
 pub const REPO: Option<&str> = match option_env!("AIRHAND_UPDATE_REPO") {
     Some(r) if r.is_empty() => None,
     Some(r) => Some(r),
@@ -56,7 +56,7 @@ const _: () = assert!(
         Some(r) => repo_is_valid(r),
         None => true,
     },
-    "AIRHAND_UPDATE_REPO must be a GitHub repository like learning-kai/airhand"
+    "AIRHAND_UPDATE_REPO must be a GitHub repository like ULing19/Yunshu"
 );
 
 const fn repo_is_valid(s: &str) -> bool {
@@ -98,35 +98,7 @@ const FIRST_CHECK: Duration = Duration::from_secs(60);
 /// 之后多久自动检查一次
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// 更新通道
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Channel {
-    /// 只升级到正式版（默认）
-    #[default]
-    Stable,
-    /// 也升级到预发布版（`-rc.N`）
-    Prerelease,
-}
-
-impl Channel {
-    /// 配置文件里的写法（`update_channel`）
-    pub fn code(self) -> &'static str {
-        match self {
-            Channel::Stable => "stable",
-            Channel::Prerelease => "prerelease",
-        }
-    }
-
-    /// [`Channel::code`] 反过来，认不出来时为 `None`
-    pub fn from_code(code: &str) -> Option<Channel> {
-        match code.trim() {
-            "stable" => Some(Channel::Stable),
-            "prerelease" => Some(Channel::Prerelease),
-            _ => None,
-        }
-    }
-}
+pub use crate::update_channel::Channel;
 
 /// 找到的新版本
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

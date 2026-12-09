@@ -109,7 +109,7 @@
 
 ## 更新
 
-和电脑一样从 GitHub Releases（[sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)）检查新版本，选项在设置 → 关于与数据（电视在设置页的最下面）：
+和电脑一样从 GitHub Releases（[ULing19/Yunshu](https://github.com/ULing19/Yunshu/releases)）检查新版本，选项在设置 → 关于与数据（电视在设置页的最下面）：
 
 - **更新通道**：**正式版**（默认）只更新到正式发布的版本；**预发布版**也更新到正在测试的版本（`-rc.N`）。只往新版本升级，换回正式版不会降级
 - **自动检查更新**（默认打开）：打开 Airhand 时检查，最多 6 小时一次。找到了新版本，手机首页提示一次（点“更新”就装），电视设置按钮上写着

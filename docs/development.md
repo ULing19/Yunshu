@@ -176,4 +176,4 @@ Anything the user may see that crosses the network or comes from the Rust side i
 
 ### Icon
 
-The source is `assets/icon.svg`. After editing it, run `npx tauri icon ../assets/icon.svg -o src-tauri/icons` in `client/`, then copy `src-tauri/icons/32x32.png` to `src-tauri/icons/tray.png`.
+The source is `assets/icon.png`. After editing it, run `npx tauri icon ../assets/icon.png -o src-tauri/icons` in `client/`, then copy `src-tauri/icons/32x32.png` to `src-tauri/icons/tray.png`.

@@ -1373,19 +1373,11 @@ private fun MenuHandle(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(Brand.gradient),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        androidx.compose.foundation.Image(
-                            painterResource(R.drawable.ic_launcher_foreground),
-                            stringResource(R.string.menu),
-                            Modifier.size(44.dp),
-                        )
-                    }
+                    androidx.compose.foundation.Image(
+                        painterResource(R.mipmap.ic_launcher),
+                        stringResource(R.string.menu),
+                        Modifier.size(32.dp),
+                    )
                 }
             }
         }
@@ -1394,20 +1386,11 @@ private fun MenuHandle(
 
 @Composable
 private fun QuickPillBrandOrb(onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(Brand.gradient)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        androidx.compose.foundation.Image(
-            painterResource(R.drawable.ic_launcher_foreground),
-            stringResource(R.string.menu),
-            Modifier.size(44.dp),
-        )
-    }
+    androidx.compose.foundation.Image(
+        painterResource(R.mipmap.ic_launcher),
+        stringResource(R.string.menu),
+        Modifier.size(34.dp).clickable(onClick = onClick),
+    )
 }
 
 @Composable

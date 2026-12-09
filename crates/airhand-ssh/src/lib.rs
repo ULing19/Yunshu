@@ -20,7 +20,7 @@ use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex as AsyncMutex, RwLock, mpsc};
 use tracing::{debug, info, warn};
@@ -41,26 +41,90 @@ pub struct DiscoveredSshHost {
     pub rtt_ms: Option<u32>,
 }
 
+const SSH_BANNER_TIMEOUT: Duration = Duration::from_millis(1200);
+const SSH_BANNER_MAX_BYTES: usize = 8192;
+const SSH_BANNER_MAX_LINE_BYTES: usize = 255;
+const SSH_CLIENT_IDENTIFICATION: &[u8] = b"SSH-2.0-Airhand_Probe\r\n";
+
+/// Read the SSH identification line after any permitted pre-banner lines.
+/// SSH peers may split the identification string across TCP packets. Bound both
+/// the total preamble and each line so an arbitrary service cannot hold the
+/// probe open indefinitely or make it buffer an unbounded response.
+async fn exchange_ssh_identification(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
+    stream.write_all(SSH_CLIENT_IDENTIFICATION).await?;
+
+    let mut reader = BufReader::new(stream);
+    let mut consumed = 0;
+    let mut line = Vec::with_capacity(SSH_BANNER_MAX_LINE_BYTES);
+
+    loop {
+        let byte = reader.read_u8().await?;
+        consumed += 1;
+        if consumed > SSH_BANNER_MAX_BYTES {
+            return Ok(None);
+        }
+
+        if byte == b'\n' {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            if line.starts_with(b"SSH-") {
+                if !line.is_ascii() {
+                    return Ok(None);
+                }
+                return Ok(String::from_utf8(line).ok());
+            }
+            line.clear();
+            continue;
+        }
+
+        line.push(byte);
+        if line.len() > SSH_BANNER_MAX_LINE_BYTES {
+            return Ok(None);
+        }
+    }
+}
+
 /// 并发探测单个目标的 SSH 端口（默认 22），验证 TCP 连通性、测量 RTT 并严格校验 `SSH-` 协议横幅：
 /// 避免手机关闭 Tailscale 时被 Clash/Mihomo 代理 TUN 假接管 TCP SYN-ACK 造成“22 端口开放”误报。
 pub async fn probe_ssh_host(host: String, port: u16, timeout_ms: u64) -> (bool, String, Option<u32>) {
     let addr = format_host_port(&host, port);
     let started = std::time::Instant::now();
     let timeout = Duration::from_millis(timeout_ms.clamp(300, 5000));
-    let Ok(Ok(mut stream)) = tokio::time::timeout(timeout, TcpStream::connect(&addr)).await else {
-        return (false, String::new(), None);
+    let mut stream = match tokio::time::timeout(timeout, TcpStream::connect(&addr)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            debug!(host = %host, port, error = %error, "SSH probe connection failed");
+            return (false, String::new(), None);
+        }
+        Err(_) => {
+            debug!(host = %host, port, "SSH probe connection timed out");
+            return (false, String::new(), None);
+        }
     };
     let rtt = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    let _ = stream.set_nodelay(true);
-    let mut buf = [0u8; 128];
-    let banner = match tokio::time::timeout(Duration::from_millis(1200), stream.read(&mut buf)).await {
-        Ok(Ok(n)) if n > 0 => String::from_utf8_lossy(&buf[..n])
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string(),
-        _ => String::new(),
+    if let Err(error) = stream.set_nodelay(true) {
+        debug!(host = %host, port, error = %error, "SSH probe could not disable Nagle's algorithm");
+    }
+    let banner = match tokio::time::timeout(
+        SSH_BANNER_TIMEOUT,
+        exchange_ssh_identification(&mut stream),
+    )
+    .await
+    {
+        Ok(Ok(Some(banner))) => banner,
+        Ok(Ok(None)) => {
+            debug!(host = %host, port, "SSH probe received an invalid identification line");
+            String::new()
+        }
+        Ok(Err(error)) => {
+            debug!(host = %host, port, error = %error, "SSH probe identification exchange failed");
+            return (false, String::new(), None);
+        }
+        Err(_) => {
+            debug!(host = %host, port, "SSH probe identification exchange timed out");
+            String::new()
+        }
     };
     // 只有真正收到 `SSH-` 协议横幅才判定为 SSH 开放，过滤透明代理假握手（SYN-ACK 后无横幅/RST）
     if !banner.starts_with("SSH-") {
@@ -113,6 +177,7 @@ pub async fn probe_ssh_targets(targets: Vec<(String, String, String, u16)>) -> V
 
 /// 快速列出本机 Tailscale 组网中的在线非手机节点（仅读 `tailscale status --json`，不做 TCP 探测），
 /// 供账号云同步共享给 Android 等无法直接执行 `tailscale` CLI 的设备。
+#[cfg(not(target_os = "ios"))]
 pub fn list_tailscale_peers_sync() -> Vec<DiscoveredSshHost> {
     let candidates: &[&str] = if cfg!(windows) {
         &[
@@ -168,6 +233,7 @@ pub fn list_tailscale_peers_sync() -> Vec<DiscoveredSshHost> {
 }
 
 /// 桌面端扫描本机 Tailscale 组网中所有在线节点并并发探测 22 端口，发现可直接 SSH 的 Linux/macOS/Windows 服务器。
+#[cfg(not(target_os = "ios"))]
 pub async fn discover_tailscale_ssh() -> Result<Vec<DiscoveredSshHost>> {
     let raw_json = run_tailscale_status_json().await?;
     let parsed = parse_tailscale_status_peers(&raw_json)?;
@@ -218,6 +284,7 @@ struct TsPeerCandidate {
     has_ssh_keys: bool,
 }
 
+#[cfg(not(target_os = "ios"))]
 async fn run_tailscale_status_json() -> Result<String> {
     let candidates: &[&str] = if cfg!(windows) {
         &[
@@ -1309,6 +1376,90 @@ async fn handle_sftp(sess: &SshSession, req: SftpReq) -> Result<SftpResp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn read_client_identification(stream: &mut TcpStream) -> Vec<u8> {
+        let mut line = Vec::new();
+        loop {
+            let byte = stream.read_u8().await.unwrap();
+            line.push(byte);
+            if byte == b'\n' {
+                return line;
+            }
+            assert!(line.len() <= SSH_CLIENT_IDENTIFICATION.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_accepts_a_fragmented_banner_after_pre_banner_lines() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_client_identification(&mut stream).await,
+                SSH_CLIENT_IDENTIFICATION
+            );
+            stream.write_all(b"notice: maintenance window\r\nSSH-2.").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            stream.write_all(b"0-test-server\r\n").await.unwrap();
+        });
+
+        let (open, banner, rtt) = probe_ssh_host(addr.ip().to_string(), addr.port(), 1000).await;
+        assert!(open);
+        assert_eq!(banner, "SSH-2.0-test-server");
+        assert!(rtt.is_some());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_non_ssh_responses() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_client_identification(&mut stream).await,
+                SSH_CLIENT_IDENTIFICATION
+            );
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        });
+
+        let (open, banner, rtt) = probe_ssh_host(addr.ip().to_string(), addr.port(), 1000).await;
+        assert!(!open);
+        assert!(banner.is_empty());
+        assert!(rtt.is_none());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_services_that_never_send_a_banner() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_client_identification(&mut stream).await,
+                SSH_CLIENT_IDENTIFICATION
+            );
+            tokio::time::sleep(SSH_BANNER_TIMEOUT + Duration::from_millis(50)).await;
+        });
+
+        let started = std::time::Instant::now();
+        let (open, banner, rtt) = probe_ssh_host(addr.ip().to_string(), addr.port(), 1000).await;
+        assert!(!open);
+        assert!(banner.is_empty());
+        assert!(rtt.is_none());
+        assert!(started.elapsed() < SSH_BANNER_TIMEOUT + Duration::from_secs(1));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn formats_bare_and_bracketed_ipv6_probe_addresses() {
+        assert_eq!(format_host_port("2001:db8::1", 22), "[2001:db8::1]:22");
+        assert_eq!(format_host_port("[2001:db8::1]", 2222), "[2001:db8::1]:2222");
+    }
 
     #[test]
     fn classifies_tailscale_lan_and_public_hosts() {

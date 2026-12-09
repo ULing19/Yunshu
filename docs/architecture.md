@@ -148,7 +148,7 @@ A resume token has two halves: the first is the server's signature (with its own
 | `ios/` | iOS / iPadOS app (SwiftUI + UIKit; XcodeGen generates the project from `project.yml`): VideoToolbox decoding / encoding, Opus through AudioToolbox, gestures, keyboard and mouse, the screen broadcast extension (view-only host), see [iOS](ios.md) |
 | `android/app/` | Android app (Kotlin + Jetpack Compose): phone and TV interfaces, MediaCodec decoding / encoding, screen recording, accessibility service (remote control) |
 | `client/src/` | `lib/session.ts` manages sessions, `connection-attempt.ts` isolates connection generations, `media.ts` parses media packets, `video.ts` owns decoding / video queues, `input.ts` owns input (including relative movement and pointer lock), `screens.ts` arranges several displays shown at once; console UI (React 19 + TypeScript, no UI library), shared by the desktop and web consoles, which differ only in `client/src/lib/backend/`; strings in `client/src/locales/` |
-| `assets/icon.svg` | Application icon source |
+| `assets/icon.png` | Application icon source |
 
 ### The host on each platform
 

@@ -351,8 +351,8 @@ export function RemoteTerminalModal({
         data-tauri-drag-region="false"
         style={{
           position: "fixed",
-          right: 20,
-          bottom: 20,
+          right: "calc(20px + env(safe-area-inset-right, 0px))",
+          bottom: "calc(20px + env(safe-area-inset-bottom, 0px))",
           zIndex: 1210,
           display: "flex",
           alignItems: "center",

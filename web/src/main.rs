@@ -12,7 +12,7 @@
 //!   所在的目录（`server-trust.txt`）；都没有设置时只记在内存里，重启后重新记
 //! * `AIRHAND_WEB_IDENTITY`    网页控制台的端到端加密身份存在这个文件里（见 [`identity`]）。默认放在 `AIRHAND_WEB_CERT`
 //!   所在的目录（`controller-key.txt`）；都没有设置时只记在内存里，重启后配对过的电脑要重新配对
-//! * `AIRHAND_NAME`            被控端托盘里显示的控制端名称，默认 `Airhand Web`
+//! * `AIRHAND_NAME`            被控端托盘里显示的控制端名称，默认 `云枢 Web`
 //! * `AIRHAND_WEB_LISTEN`      监听地址（TCP），默认 `0.0.0.0:8080`。同一个端口同时支持 HTTP 和 HTTPS
 //! * `AIRHAND_WEB_PASSWORD`    访问密码（浏览器弹出登录框，用户名随意）；不设置则不需要密码
 //! * `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY`
@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
 
     let server = env_or("AIRHAND_SERVER", "127.0.0.1:4433");
     let fingerprint = env("AIRHAND_SERVER_FP").unwrap_or_default();
-    let name = env_or("AIRHAND_NAME", "Airhand Web");
+    let name = env_or("AIRHAND_NAME", "云枢 Web");
     let os = format!("{} (web console)", std::env::consts::OS);
     let mut link = LinkConfig::new(server.trim(), &fingerprint, name, os)
         .context("invalid AIRHAND_SERVER_FP")?;
@@ -125,7 +125,7 @@ async fn main() -> Result<()> {
     info!(
         relay = %app.link.server,
         pinned = app.link.pinned(),
-        "Airhand web console listening on {listen} (HTTP and HTTPS on the same port). Open http://localhost:{port} on this computer, or https://<this computer's address>:{port} from other computers",
+        "云枢 web console listening on {listen} (HTTP and HTTPS on the same port). Open http://localhost:{port} on this computer, or https://<this computer's address>:{port} from other computers",
         port = listen.port(),
     );
 

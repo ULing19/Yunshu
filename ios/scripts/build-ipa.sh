@@ -19,7 +19,7 @@ XCODEGEN="$(command -v xcodegen || echo "$HOME/airhand-ios-setup/xcodegen/bin/xc
 SERVER="${AIRHAND_SERVER:-}"
 FP="${AIRHAND_SERVER_FP:-}"
 # 检查更新用的 GitHub 仓库（owner/repo），默认指向本仓库
-UPDATE_REPO="${AIRHAND_UPDATE_REPO:-learning-kai/airhand}"
+UPDATE_REPO="${AIRHAND_UPDATE_REPO:-ULing19/Yunshu}"
 [ -z "$SERVER" ] && echo "提示：没有设置 AIRHAND_SERVER，安装后要在“设置”里填服务器地址" >&2
 
 # Rust 核心（真机）

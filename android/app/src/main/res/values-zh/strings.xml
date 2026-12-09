@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">云枢</string>
 
     <!-- 通用 -->
     <string name="cancel">取消</string>
@@ -44,7 +45,7 @@
 
     <!-- 远程页 -->
     <string name="connect_title">连接到设备</string>
-    <string name="connect_hint">输入对方 Airhand 上显示的 6 位控制码</string>
+    <string name="connect_hint">输入对方云枢上显示的 6 位控制码</string>
     <string name="connect_paste">粘贴控制码</string>
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
@@ -60,13 +61,13 @@
     <!-- 共享本机 -->
     <string name="share_title">共享本机</string>
     <string name="share_intro_title">让别人远程协助这台手机</string>
-    <string name="share_intro_body">开始共享后，对方在 Airhand 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台手机的屏幕；开启“远程操作”后还能帮你操作。只把这两个码告诉信任的人。</string>
+    <string name="share_intro_body">开始共享后，对方在云枢里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台手机的屏幕；开启“远程操作”后还能帮你操作。只把这两个码告诉信任的人。</string>
     <string name="share_start">开始共享屏幕</string>
     <string name="share_cancelled">已取消，没有开始共享</string>
     <string name="share_your_code">本机控制码</string>
     <string name="share_ready">等待对方连接</string>
-    <string name="share_code_message">用 Airhand 连接我的手机，控制码：%1$s</string>
-    <string name="share_codes_message">用 Airhand 连接我的手机，控制码：%1$s，配对码（只在第一次连接时要）：%2$s</string>
+    <string name="share_code_message">用云枢连接我的手机，控制码：%1$s</string>
+    <string name="share_codes_message">用云枢连接我的手机，控制码：%1$s，配对码（只在第一次连接时要）：%2$s</string>
     <string name="share_pairing">配对码</string>
     <string name="share_pairing_desc">第一次连接本机的设备还要输入这个配对码，配对之后只用控制码就能连</string>
     <string name="share_pairing_locked">有人多次输错配对码，配对已暂停。换一个配对码就恢复</string>
@@ -113,13 +114,13 @@
     <string name="session_safety">安全码 %1$s</string>
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
+    <string name="pairing_hint">对方显示的 6 位配对码（电脑在云枢托盘菜单里，手机在云枢的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
-    <string name="a11y_guide_steps">1. 点“打开设置”，在无障碍里找到“Airhand 远程操作”（可能在“已下载的应用”或“已安装的服务”里）\n2. 打开开关并确认\n3. 返回 Airhand</string>
+    <string name="a11y_guide_steps">1. 点“打开设置”，在无障碍里找到“云枢远程操作”（可能在“已下载的应用”或“已安装的服务”里）\n2. 打开开关并确认\n3. 返回云枢</string>
     <string name="a11y_guide_restricted">如果开关是灰色的、提示“受限制的设置”：先点“应用信息”，再点右上角 ⋮ →“允许受限制的设置”，然后回来重新打开。</string>
-    <string name="accessibility_label">Airhand 远程操作</string>
+    <string name="accessibility_label">云枢远程操作</string>
 
     <!-- 剪贴板里的文件（core/ClipFiles.kt） -->
     <string name="share_label">发给对方</string>
@@ -133,7 +134,7 @@
     <string name="clip_files_offered">已放进对方的剪贴板，到对方那里粘贴即可</string>
     <string name="clip_files_no_target">没有连着的设备</string>
     <string name="accessibility_summary">让正在查看本机的设备可以操作这台手机</string>
-    <string name="accessibility_description">开启后，通过 Airhand 连接到本机的设备可以在这台手机上点击、滑动、返回和输入文字。Airhand 不读取屏幕上的内容，只在有人远程操作时执行操作。只在“共享本机”时有效，可以随时关闭。</string>
+    <string name="accessibility_description">开启后，通过云枢连接到本机的设备可以在这台手机上点击、滑动、返回和输入文字。云枢不读取屏幕上的内容，只在有人远程操作时执行操作。只在“共享本机”时有效，可以随时关闭。</string>
 
     <!-- 通知 -->
     <string name="notification_channel">屏幕共享</string>
@@ -226,9 +227,9 @@
     <plurals name="crash_log_count">
         <item quantity="other">%1$d 条 · 最近一次：%2$s</item>
     </plurals>
-    <string name="crash_log_text">Airhand 闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。只保存在本应用的私有目录里，卸载时一并删除。</string>
+    <string name="crash_log_text">云枢闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。只保存在本应用的私有目录里，卸载时一并删除。</string>
     <string name="crash_log_cleared">已清除崩溃日志</string>
-    <string name="crash_log_notice">Airhand 意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
+    <string name="crash_log_notice">云枢意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
     <string name="crash_log_view">查看</string>
 
     <!-- 更新（见 core/Update.kt） -->
@@ -242,7 +243,7 @@
     <string name="update_install">更新到 %1$s</string>
     <string name="update_download">从发布页面下载 %1$s</string>
     <string name="update_downloading">正在下载 %1$s… %2$d%%</string>
-    <string name="update_installing">正在安装 %1$s：请在系统的提示里确认，装好后重新打开 Airhand</string>
+    <string name="update_installing">正在安装 %1$s：请在系统的提示里确认，装好后重新打开云枢</string>
     <string name="update_continue">继续安装</string>
     <string name="update_allow_install">授权安装</string>
     <string name="update_failed_check">没能检查更新：%1$s</string>
@@ -250,7 +251,7 @@
     <string name="update_retry">点按重试</string>
     <string name="update_notes">更新说明</string>
     <string name="update_notes_desc">在浏览器里打开发布页面</string>
-    <string name="update_restart_note">安装时 Airhand 会关闭，正在进行的远程控制和屏幕共享会断开</string>
+    <string name="update_restart_note">安装时云枢会关闭，正在进行的远程控制和屏幕共享会断开</string>
     <string name="update_debug_note">调试版不能自己更新：请从发布页面下载新版本。</string>
     <string name="update_channel">更新通道</string>
     <string name="update_channel_stable">正式版</string>
@@ -258,14 +259,14 @@
     <string name="update_channel_prerelease">预发布版</string>
     <string name="update_channel_prerelease_desc">也更新到正在测试的版本（-rc）：新功能来得早，可能不稳定。换回正式版不会降级</string>
     <string name="update_auto">自动检查更新</string>
-    <string name="update_auto_desc">打开 Airhand 时检查（最多 6 小时一次）。点了“更新”才会安装</string>
-    <string name="update_found">Airhand 有新版本 %1$s</string>
+    <string name="update_auto_desc">打开云枢时检查（最多 6 小时一次）。点了“更新”才会安装</string>
+    <string name="update_found">云枢有新版本 %1$s</string>
     <string name="update_now">更新</string>
     <string name="update_problem_network">连不上 GitHub（%1$s）</string>
     <string name="update_problem_corrupted">下载的文件校验不对</string>
     <string name="update_problem_declined">安装被取消了</string>
-    <string name="update_problem_install_permission">请在 Android 设置中允许 Airhand 安装未知应用以继续</string>
-    <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载 Airhand，再从发布页面安装</string>
+    <string name="update_problem_install_permission">请在 Android 设置中允许云枢安装未知应用以继续</string>
+    <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载云枢，再从发布页面安装</string>
     <string name="update_problem_install">安装失败（%1$s）</string>
 
     <!-- 画质预设（与桌面控制台相同） -->
@@ -408,8 +409,8 @@
     <string name="privacy_starting_mac">正在打开</string>
     <string name="privacy_on">已打开：对方的显示器全部黑屏、键盘鼠标不起作用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
     <string name="privacy_failed">防窥模式没能打开（%1$s），对方的屏幕已经恢复。可以再试一次</string>
-    <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
-    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）</string>
+    <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装云枢，并在安装时装上虚拟显示器驱动</string>
+    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许云枢（挡住它的键盘鼠标要用到）</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
 
@@ -420,7 +421,7 @@
     <string name="extend_on">已开启：%1$s（%2$d×%3$d），可直接从对方桌面把窗口拖到这块屏幕上</string>
     <string name="extend_on_hz">已开启：%1$s（%2$d×%3$d · %4$d Hz），可直接从对方桌面把窗口拖到这块屏幕上</string>
     <string name="extend_failed">无法开启扩展副屏（%1$s）</string>
-    <string name="extend_unavailable_windows">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
+    <string name="extend_unavailable_windows">对方电脑用不了：需要为所有用户安装云枢，并在安装时装上虚拟显示器驱动</string>
     <string name="extend_unavailable_mac">对方 Mac 不支持创建虚拟显示器</string>
     <string name="extend_unavailable_linux">对方 Linux 电脑用不了：没有可用的空闲 X11 RandR 输出或 CRTC</string>
     <string name="extend_not_allowed">对方电脑的设置不允许扩展虚拟副屏（config.toml 里的 extend_display）</string>
@@ -441,7 +442,7 @@
     <string name="monitor_setting_up_hint">正在等待对方电脑挂载虚拟显示器并输出首帧画面</string>
     <string name="monitor_unavailable_title">无法使用无线副屏</string>
     <string name="monitor_stopped">对方电脑已关闭扩展虚拟副屏</string>
-    <string name="monitor_unsupported_host">对方设备不支持扩展虚拟副屏（请更新对方电脑上的 Airhand）</string>
+    <string name="monitor_unsupported_host">对方设备不支持扩展虚拟副屏（请更新对方电脑上的云枢）</string>
     <string name="monitor_retry_1080p">改用 1080p 60 Hz</string>
     <string name="monitor_disconnect_text">断开与“%1$s”的无线副屏并移除虚拟显示器？</string>
     <string name="auto_privacy">自动开启防窥模式</string>
@@ -610,18 +611,18 @@
     <string name="notice_wayland">对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话</string>
     <string name="notice_capture_failed">对方的屏幕采集失败，正在重试：%1$s</string>
     <string name="notice_audio_failed">对方无法采集声音：%1$s</string>
-    <string name="notice_android_no_input">对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作</string>
-    <string name="notice_mac_no_screen_input">对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作</string>
-    <string name="notice_mac_no_input">对方 Mac 没有允许 Airhand 使用“辅助功能”，不能操作键盘和鼠标</string>
-    <string name="notice_mac_awdl">对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的 Airhand 菜单里打开“远程控制时暂停隔空投送”</string>
+    <string name="notice_android_no_input">对方手机没有开启云枢的“远程操作”（无障碍服务），只能看不能操作</string>
+    <string name="notice_mac_no_screen_input">对方 Mac 没有允许云枢使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作</string>
+    <string name="notice_mac_no_input">对方 Mac 没有允许云枢使用“辅助功能”，不能操作键盘和鼠标</string>
+    <string name="notice_mac_awdl">对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它菜单栏的云枢菜单里打开“远程控制时暂停隔空投送”</string>
     <string name="notice_windows_to_go">对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码，帧率低。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启</string>
     <string name="notice_unlock_cooldown">远程自动解锁已暂停：短时间内连续失败，为防止触发 Windows 账户锁定，请在锁屏界面手动输入凭据，或约 %1$d 分钟后再试</string>
-    <string name="notice_mac_no_screen">对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”，看不到画面，也听不到声音</string>
+    <string name="notice_mac_no_screen">对方 Mac 没有允许云枢使用“屏幕与系统录音”，看不到画面，也听不到声音</string>
 
     <!-- 问题（类型，见 Rust 的 problem.rs） -->
     <string name="problem_server_unreachable">无法连接服务器：%1$s</string>
     <string name="problem_cert_mismatch">服务器证书与设置里的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，在设置里重新保存一次证书指纹</string>
-    <string name="problem_incompatible_update_app">与服务器版本不兼容：服务器较新，请更新 Airhand</string>
+    <string name="problem_incompatible_update_app">与服务器版本不兼容：服务器较新，请更新云枢</string>
     <string name="problem_incompatible_update_server">与服务器版本不兼容：服务器较旧，请更新服务器</string>
     <string name="problem_server_lost">与服务器的连接已断开：%1$s</string>
     <string name="problem_not_connected">尚未连接到服务器，请稍候重试</string>
@@ -631,12 +632,12 @@
     <string name="problem_host_busy">对方当前连接的设备数已满</string>
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
-    <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
-    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页</string>
+    <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了云枢，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
+    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的云枢托盘菜单里，手机在对方云枢的“共享本机”页</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
-    <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
-    <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
+    <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的云枢</string>
+    <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新云枢</string>
     <string name="problem_host_ended">对方结束了会话</string>
     <string name="problem_host_unresponsive">对方无响应</string>
     <string name="problem_kicked">对方断开了你的连接</string>
@@ -811,26 +812,26 @@
     <string name="qr_paste">粘贴</string>
     <string name="qr_scan">扫码</string>
     <string name="qr_import_confirm">导入</string>
-    <string name="qr_use_system_camera_hint">未检测到独立扫码应用：可直接使用系统相机扫描 Airhand 二维码唤起导入，或粘贴配置码</string>
-    <string name="qr_invalid">无法识别的 Airhand 二维码或配置码</string>
+    <string name="qr_use_system_camera_hint">未检测到独立扫码应用：可直接使用系统相机扫描云枢二维码唤起导入，或粘贴配置码</string>
+    <string name="qr_invalid">无法识别的云枢二维码或配置码</string>
     <string name="qr_import_btn">扫码 / 导入</string>
     <string name="qr_import_title">导入二维码 / 配置码</string>
     <string name="qr_import_hint">支持登录、配对设备与文件传输</string>
     <string name="qr_share_device">分享二维码</string>
     <string name="qr_device_title">设备二维码 · %1$s</string>
-    <string name="qr_device_subtitle">使用另一台设备的 Airhand 扫码即可快速连接</string>
+    <string name="qr_device_subtitle">使用另一台设备的云枢扫码即可快速连接</string>
     <string name="qr_host_title">本机配对二维码</string>
-    <string name="qr_host_subtitle">使用其他设备的 Airhand 扫码即可一键配对并连接本机</string>
+    <string name="qr_host_subtitle">使用其他设备的云枢扫码即可一键配对并连接本机</string>
     <string name="qr_host_paired_subtitle">已有 %1$d 台设备配对，可分享此二维码给其他设备加入</string>
     <string name="qr_server_share">二维码分享服务器</string>
     <string name="qr_server_import">导入服务器二维码 / 配置码</string>
     <string name="qr_server_title">中转服务器二维码</string>
-    <string name="qr_server_subtitle">使用另一台设备的 Airhand 扫码即可自动填入该中转服务器</string>
+    <string name="qr_server_subtitle">使用另一台设备的云枢扫码即可自动填入该中转服务器</string>
     <string name="qr_server_imported">已导入并切换中转服务器</string>
     <string name="qr_webdav_share">二维码分享 WebDAV</string>
     <string name="qr_webdav_import">导入 WebDAV 二维码 / 配置码</string>
     <string name="qr_webdav_title">WebDAV 配置二维码</string>
-    <string name="qr_webdav_subtitle">使用另一台设备的 Airhand 扫码即可同步填入 WebDAV 配置</string>
+    <string name="qr_webdav_subtitle">使用另一台设备的云枢扫码即可同步填入 WebDAV 配置</string>
     <string name="qr_webdav_warning">二维码包含 WebDAV 密码，请仅在自己的设备间扫码使用。</string>
     <string name="qr_webdav_imported">已导入 WebDAV 同步配置</string>
     <string name="qr_scandrop_url">ScanDrop 服务地址</string>
@@ -856,10 +857,10 @@
     <string name="transfer_enable_clip_sync_desc">开启后远控期间自动双向同步复制的文本；关闭后停止自动同步</string>
     <string name="transfer_notif_channel">通知栏快捷传文件</string>
     <string name="transfer_notif_channel_desc">常驻通知栏快捷按钮，支持远程控制期间一键发送文件、图片与剪贴板</string>
-    <string name="transfer_notif_title">Airhand 快捷传文件</string>
+    <string name="transfer_notif_title">云枢快捷传文件</string>
     <string name="transfer_notif_connected">已连接 %1$s · 直传免配对</string>
     <string name="transfer_notif_host_connected">已有 %1$d 台设备连接 · 直传免配对</string>
-    <string name="transfer_notif_idle">暂未连接远控 · 点击打开 Airhand</string>
+    <string name="transfer_notif_idle">暂未连接远控 · 点击打开云枢</string>
     <string name="transfer_notif_action_file">发文件</string>
     <string name="transfer_notif_action_image">发图片</string>
     <string name="transfer_notif_action_clip">发剪贴板</string>
@@ -971,7 +972,7 @@
     <string name="qr_host_unified_subtitle">对方扫一次即可同时配对本机远程控制并连入 ScanDrop 文件快传</string>
     <string name="qr_host_unified_paired_subtitle">已配对 %1$d 台 · 扫一次即可配对远程控制并连入文件快传</string>
     <string name="qr_unified_paired_notice">已配对设备并同步连入文件快传房间</string>
-    <string name="auth_title">登录 Airhand</string>
+    <string name="auth_title">登录云枢</string>
     <string name="auth_subtitle">登录后即可使用远程控制、文件快传与多端云同步</string>
     <string name="auth_invite_only_badge">受邀用户白名单专属服务</string>
     <string name="auth_tab_qr">扫码登录</string>
@@ -981,7 +982,7 @@
     <string name="auth_tab_reset">重置密码</string>
     <string name="auth_forgot_password">忘记密码？短信重置</string>
     <string name="auth_back_password">返回密码登录</string>
-    <string name="auth_qr_hint">请使用另一台已登录 Airhand 的手机或平板扫码授权</string>
+    <string name="auth_qr_hint">请使用另一台已登录云枢的手机或平板扫码授权</string>
     <string name="auth_qr_scanned">已扫码（%1$s），请在已登录设备上点击确认</string>
     <string name="auth_qr_expired">二维码已过期，点击刷新</string>
     <string name="auth_qr_rejected">对方已取消登录授权</string>
@@ -1009,11 +1010,11 @@
     <string name="auth_qr_scan_login_first">请扫描 Windows 端登录二维码，或先完成账号登录</string>
     <string name="auth_qr_confirm_title">授权设备登录</string>
     <string name="auth_qr_loading_info">正在核验登录二维码…</string>
-    <string name="auth_qr_confirm_body">是否允许设备「%1$s」（%2$s）使用账号 %3$s 登录 Airhand？</string>
+    <string name="auth_qr_confirm_body">是否允许设备「%1$s」（%2$s）使用账号 %3$s 登录云枢？</string>
     <string name="auth_qr_confirm_approve">确认授权登录</string>
     <string name="auth_qr_approved_toast">已授权设备登录</string>
     <string name="auth_qr_rejected_toast">已取消登录授权</string>
-    <string name="auth_login_required_toast">请先登录 Airhand 账号后再使用服务</string>
+    <string name="auth_login_required_toast">请先登录云枢账号后再使用服务</string>
     <string name="auth_err_not_allowed">该手机号尚未加入受邀白名单，暂无法使用本服务</string>
     <string name="auth_err_user_disabled">该账号已被停用，请联系管理员</string>
     <string name="auth_err_session_revoked">当前设备已被其他端踢下线，请重新登录</string>

@@ -11,7 +11,7 @@ default-run = "airhand"
 
 [lib]
 name = "airhand_lib"
-crate-type = ["rlib"]
+crate-type = ["staticlib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -24,7 +24,7 @@ airhand-proto = { path = "../../crates/airhand-proto" }
 airhand-link = { path = "../../crates/airhand-link", features = ["console"] }
 # 共享纯 Rust SSH / SFTP / Linux 实时探针核心（兼容 Tailscale / 局域网 / 公网）
 airhand-ssh = { path = "../../crates/airhand-ssh" }
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
@@ -39,25 +39,31 @@ rand = "0.9"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dirs = "7"
+bytes = "1"
+# 自动更新（见 src/update/）：从 GitHub Releases 查新版本、下载安装包。HTTPS 用 rustls（ring，和 QUIC 同一套），
+# 证书按系统的信任列表校验（公司网络里的 HTTPS 代理装在系统里的根证书也认），Windows 上还按系统的代理设置走
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+sha2 = "0.10"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 aes-gcm = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-dirs = "7"
 tauri-plugin-global-shortcut = "2"
 # 编码：OpenH264（屏幕内容模式），YUV 转换与缩放均使用 SIMD
-bytes = "1"
 openh264 = "0.9"
 openh264-sys2 = "0.9"
 yuvutils-rs = "0.8"
 fast_image_resize = "6"
 # 声音：libopus（随包源码静态编译）
 opus = "0.4"
-# 自动更新（见 src/update/）：从 GitHub Releases 查新版本、下载安装包。HTTPS 用 rustls（ring，和 QUIC 同一套），
-# 证书按系统的信任列表校验（公司网络里的 HTTPS 代理装在系统里的根证书也认），Windows 上还按系统的代理设置走
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 semver = "1"
-sha2 = "0.10"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 # 从本机 Steam 的安装目录或自解压 ZIP 读取虚拟麦克风驱动

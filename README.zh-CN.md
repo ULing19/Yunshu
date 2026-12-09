@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/icon.svg" width="96" alt="Airhand"></p>
+<p align="center"><img src="assets/icon.png" width="96" alt="云枢"></p>
 
-<h1 align="center">Airhand</h1>
+<h1 align="center">云枢</h1>
 
 <p align="center"><b>高性能、低延迟的远程桌面</b><br>QUIC 传输 · 硬件编解码 · 最高 120 fps<br>Windows · macOS · Linux · Android · iOS · 浏览器</p>
 
@@ -8,12 +8,15 @@
 
 ---
 
-Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件编码（AV1 / HEVC / H.264），最高 120 fps，经 QUIC 传输；网络变慢时直接跳到最新一帧，延迟不会越积越多；鼠标指针在本地绘制，移动感觉不到延迟。
+云枢是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件编码（AV1 / HEVC / H.264），最高 120 fps，经 QUIC 传输；网络变慢时直接跳到最新一帧，延迟不会越积越多；鼠标指针在本地绘制，移动感觉不到延迟。
 
 同一个程序既是**被控端**（被远程控制的设备），也是**控制端**（你用来操作的设备）。两端通过你自己部署的**中转服务器**相连，服务器很小，用 Docker Compose 一条命令就能部署。输入对方的 6 位**控制码**就能连上。
 
 > [!NOTE]
-> **开发中（0.4.1）。** 中转服务器、客户端和网页服务须从同一版 v10 源码构建，不能混用早期构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
+> Windows、Android、macOS 和 iOS 安装包可从 [GitHub Releases](https://github.com/ULing19/Yunshu/releases/latest) 下载。
+> 从 v0.9.6 升级时，请下载 Windows 安装包或 Android APK 覆盖安装一次。旧版更新器校验旧仓库地址，v0.9.7 起使用 Yunshu 获取后续更新。
+>
+> 中转服务器、客户端和网页服务须从同一版 v10 源码构建，不能混用早期构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
 
 ## 性能
 
@@ -41,12 +44,12 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 - **控制台**：浏览器式标签页，同时控制多台电脑，多屏总览同时看所有画面。连接过的设备自动保存，下次点一下就连；对方离线时，等它上线自动连上
 - **网页控制台**：控制端也能用 Docker 部署，浏览器打开就能用，操作的电脑上什么都不用装
 - **Android**：在手机上用触控板或触屏的方式控制电脑、手机，也能共享自己的屏幕让别人协助（对方第一次连接时要输入手机上显示的配对码，有设备连上来时会提醒你）；在电视上用遥控器看画面
-- **iPhone / iPad**：和 Android 一样控制电脑、手机（触控板 / 触屏手势、键盘、外接鼠标，iPad 上可以锁定指针、游戏按键），也能用系统的屏幕广播共享自己的屏幕（只能被看：iOS 不允许别的应用操作本机）
+- **iPhone / iPad** 可用作远控端，打开 SSH 终端、通过 SFTP 传文件，并使用 WebDAV 同步设置。发布的 IPA 需要自签后安装。
 - **声音**：被控端的系统声音同步到控制端（Opus + 自适应抖动缓冲），看视频时可以打开音画同步。反过来，控制端的麦克风可以转发给 Windows、macOS 14.2+ 和 Linux（PipeWire）被控端，供那里的会议软件和语音输入使用。Mac 和 Linux 会在转发期间提供一个 **Airhand Microphone** 录音设备
 - **实用工具**：剪贴板双向同步（文字，以及文件、文件夹：粘贴时才传）、以键盘输入方式发送剪贴板、系统快捷键（Win、Alt+Tab、Ctrl+Shift+Esc……）、多显示器（可以同时显示、同时操作对方的几个显示器，也可以每个显示器单独一个窗口，放到本机的各个显示器上全屏）、全屏时锁定键盘、画质预设
 - **默认安全**：会话端到端加密，中转服务器看不到画面和键盘输入；第一次连接要输入对方托盘里的配对码（不经过服务器），之后认得出对方的身份；TLS 1.3 + 证书指纹固定，控制码防暴力猜测；被控端随时能看到谁连着，一键断开
-- **不留痕迹**：被控端只有一个托盘图标，不启动 WebView；要保存的东西都在一个 `config.toml` 里，其余运行时文件退出时删除；[卸载](docs/usage.zh-CN.md#卸载)后什么都不剩（Windows 用卸载程序，虚拟显示器驱动删不删由你选；macOS 在菜单里选“卸载 Airhand…”，Linux 两条命令）
-- **自动更新**：发布的版本从 GitHub Releases 检查新版本，可以选正式版（默认）或预发布版；电脑上点一下就下载、校验、安装（Windows、macOS、Linux），Android 交给系统安装，iOS 打开下载页面。[详情](docs/usage.zh-CN.md#自动更新)
+- **不留痕迹**：被控端只有一个托盘图标，不启动 WebView；要保存的东西都在一个 `config.toml` 里，其余运行时文件退出时删除；[卸载](docs/usage.zh-CN.md#卸载)后什么都不剩（Windows 用卸载程序，虚拟显示器驱动删不删由你选；macOS 在菜单里选“卸载云枢…”，Linux 两条命令）
+- **自动更新**：发布的版本从 GitHub Releases 检查新版本，可以选正式版（默认）或预发布版；电脑上点一下就下载、校验、安装（Windows、macOS、Linux），Android 交给系统安装，iOS 下载新版 IPA 后重新签名安装。[详情](docs/usage.zh-CN.md#自动更新)
 - **中英双语**：跟随系统语言；对方电脑和服务器发来的提示也按**你**的语言显示
 
 ## 支持的平台
@@ -58,7 +61,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 | Linux | ✅ | ✅ | 被控端只支持 X11 桌面，目前只有软件编码 |
 | Android 7+ 手机 / 平板 | ✅ | ✅ | 开启无障碍服务后才能被操作，否则只能被看；控制端同一时间连一台 |
 | Android TV / Google TV | — | 只看画面 | 全部用遥控器操作 |
-| iOS / iPadOS 17+ | 只能被看 | ✅ | 共享本机用系统的屏幕广播；iOS 不允许别的应用操作本机 |
+| iOS / iPadOS 17.4+（P2P 版） | — | ✅ | 真机 IPA，需自签安装 |
 | 浏览器（网页控制台） | — | ✅ | Chrome / Edge、Safari 16.4+、Firefox 130+ |
 
 各平台的已知问题见[已知限制](docs/limitations.zh-CN.md)。
@@ -67,7 +70,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 
 ```mermaid
 flowchart LR
-    host["被控端<br>Windows / macOS / Linux / Android / iOS"]
+    host["被控端<br>Windows / macOS / Linux / Android"]
     relay["中转服务器<br>airhand-server（Docker）"]
     ctrl["控制端<br>桌面控制台 / 网页控制台 / Android / iOS"]
     host <-->|"QUIC · UDP 4433"| relay
@@ -87,8 +90,8 @@ flowchart LR
 ### 1. 部署者：启动中转服务器并生成配置码
 
 ```bash
-git clone https://github.com/learning-kai/airhand.git
-cd airhand
+git clone https://github.com/ULing19/Yunshu.git
+cd Yunshu
 docker compose up -d
 # 生成一键导入配置码（airhand://server?...）和终端二维码（只读，不影响运行中的服务）
 docker compose exec airhand airhand-server invite relay.example.com:4433 "我的节点"
@@ -141,7 +144,7 @@ npm run tauri build
 
 ### 3. 连接
 
-1. 两台电脑都装上 Airhand（Windows 运行安装程序，为所有用户安装需要管理员权限，也可以仅为自己安装，只是不能控制锁屏和 UAC；macOS 第一次打开时按提示授予权限）
+1. 两台电脑都装上云枢（Windows 运行安装程序，为所有用户安装需要管理员权限，也可以仅为自己安装，只是不能控制锁屏和 UAC；macOS 第一次打开时按提示授予权限）
 2. 在**被控**的电脑上右键托盘图标（macOS 是单击菜单栏图标），看到 6 位**控制码**
 3. 在**你自己**的电脑上，从托盘菜单选择**打开控制台**（macOS / Linux 是**切换为控制端**），输入控制码。第一次连接这台电脑时还要输入它托盘菜单里的 6 位**配对码**，之后就不用了
 

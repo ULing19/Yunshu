@@ -37,6 +37,7 @@ import type {
   WebDavTestResult,
   WindowFrame,
 } from "../api";
+import { IOS } from "../ios";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -182,14 +183,14 @@ const scandropApi: ScanDropControlApi = {
 
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
-  readonly frame = windowFrame();
-  readonly popouts = popoutFrames;
-  readonly updates = updates;
+  readonly frame = IOS ? null : windowFrame();
+  readonly popouts = IOS ? undefined : popoutFrames;
+  readonly updates = IOS ? undefined : updates;
   readonly account = accountApi;
   readonly webdav = webdavApi;
-  readonly tray = trayApi;
-  readonly shareConfig = shareConfigApi;
-  readonly scandrop = scandropApi;
+  readonly tray = IOS ? undefined : trayApi;
+  readonly shareConfig = IOS ? undefined : shareConfigApi;
+  readonly scandrop = IOS ? undefined : scandropApi;
 
   readonly peerDirectHints = () => invoke<string[]>("peer_direct_hints");
 
@@ -198,7 +199,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   }
 
   localClipboardText() {
-    return invoke<string>("clipboard_text");
+    return IOS ? navigator.clipboard.readText() : invoke<string>("clipboard_text");
   }
 
   switchToHost() {
@@ -236,31 +237,32 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly renderInviteQrSvg = (uri: string) =>
     invoke<string>("render_invite_qr_svg", { uri });
 
-  readonly onOpenServerPanel = (cb: () => void) =>
+  readonly onOpenServerPanel = IOS ? undefined : (cb: () => void) =>
     unlistenLater(listen("open-server-panel", () => cb()));
 
-  readonly takeOpenServerPanel = () => invoke<boolean>("take_open_server_panel");
+  readonly takeOpenServerPanel = IOS ? undefined : () => invoke<boolean>("take_open_server_panel");
 
-  readonly onOpenHostQr = (cb: () => void) =>
+  readonly onOpenHostQr = IOS ? undefined : (cb: () => void) =>
     unlistenLater(listen("open-host-qr", () => cb()));
 
-  readonly takeOpenHostQr = () => invoke<boolean>("take_open_host_qr");
+  readonly takeOpenHostQr = IOS ? undefined : () => invoke<boolean>("take_open_host_qr");
 
-  readonly hostShareInfo = () => invoke<HostShareInfo>("host_share_info");
+  readonly hostShareInfo = IOS ? undefined : () => invoke<HostShareInfo>("host_share_info");
 
   // 换成物理像素交给 Rust：各系统怎么移、移不了时报错，见 src-tauri/src/pointer.rs
-  readonly warpPointer = (x: number, y: number) => {
+  readonly warpPointer = IOS ? undefined : (x: number, y: number) => {
     const dpr = devicePixelRatio || 1;
     return invoke<void>("warp_pointer", { x: Math.round(x * dpr), y: Math.round(y * dpr) });
   };
 
   // 不直接用 setFullscreen：无边框窗口全屏时还要停用拖动边缘改大小（见 src-tauri/src/fullscreen.rs）
   setWindowFullscreen(on: boolean) {
-    return invoke<void>("set_fullscreen", { on });
+    return IOS ? Promise.resolve() : invoke<void>("set_fullscreen", { on });
   }
 
   // 不用 isFullscreen：macOS 上的全屏是自己把窗口铺满屏幕（见 src-tauri/src/fullscreen.rs），它不知道，进全屏时窗口一变大就会被当成退出了
   onWindowFullscreenExit(cb: () => void) {
+    if (IOS) return () => {};
     return unlistenLater(
       getCurrentWindow().onResized(async () => {
         if (!(await invoke<boolean>("window_fullscreen"))) cb();

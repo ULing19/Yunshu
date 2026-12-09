@@ -1,3 +1,4 @@
+import { saveDownload } from "../lib/download";
 // LumeTerm 风格 SSH 终端组件集（全面同步全局深色/浅色主题，无独立侧栏菜单）：
 // 1. SshQuickConnectPanel：与「连接码」「直连」并列的第三分段，内置快捷连接 + Tailscale SSH 扫描一键直连；
 // 2. SshDevicesSection：原生融入「设备列表」(.st-section / .st-card / .st-row) 的 SSH/Linux 主机管理区；
@@ -1040,8 +1041,8 @@ export function GlobalSshDock() {
         onClick={() => sshStore.openWorkspace()}
         style={{
           position: "fixed",
-          right: 20,
-          bottom: 20,
+          right: "calc(20px + env(safe-area-inset-right, 0px))",
+          bottom: "calc(20px + env(safe-area-inset-bottom, 0px))",
           zIndex: 1220,
           display: "flex",
           alignItems: "center",
@@ -1740,12 +1741,7 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
       if (r.eof || b.length === 0) break;
     }
     const blob = new Blob(chunks as BlobPart[]);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = entry.name;
-    a.click();
-    URL.revokeObjectURL(url);
+    await saveDownload(blob, entry.name).catch((e) => setErr(String(e)));
   };
 
   const uploadFiles = async (files: FileList | null) => {

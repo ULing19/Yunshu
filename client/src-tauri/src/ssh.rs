@@ -246,13 +246,16 @@ pub fn ssh_import_hosts(hosts: Vec<StoredSshHost>) -> Result<Vec<StoredSshHost>,
     Ok(store.hosts)
 }
 
-fn manager() -> &'static Arc<SshManager> {
+pub(crate) fn manager() -> &'static Arc<SshManager> {
     static MGR: LazyLock<Arc<SshManager>> = LazyLock::new(|| Arc::new(SshManager::new()));
     &MGR
 }
 
 #[tauri::command]
 pub async fn ssh_connect(app: tauri::AppHandle, config: SshConnectConfig) -> Result<u64, String> {
+    if !crate::account::is_authenticated_local() {
+        return Err("authentication required".into());
+    }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sid = manager().connect(config, tx).await;
     tokio::spawn(async move {
@@ -302,6 +305,25 @@ pub fn ssh_classify_network(host: String) -> String {
 
 #[tauri::command]
 pub async fn ssh_discover_tailscale() -> Result<Vec<airhand_ssh::DiscoveredSshHost>, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let hosts = load_hosts_store().hosts;
+        let mut hints = crate::webdav::cached_peer_direct_addrs();
+        hints.extend(hosts.iter().map(|entry| entry.host.clone()));
+        let (peers, _) = airhand_link::lan_discovery::discover_tailscale_peer_ips(&hints).await;
+        let mut targets = std::collections::BTreeMap::new();
+        for h in hosts {
+            if airhand_ssh::classify_network(&h.host) == "tailscale" {
+                targets.insert((h.host, h.port), h.name);
+            }
+        }
+        for ip in peers {
+            targets.entry((ip.to_string(), 22)).or_default();
+        }
+        let targets = targets.into_iter().map(|((host, port), name)| (host, name, String::new(), port)).collect();
+        Ok(airhand_ssh::probe_ssh_targets(targets).await.into_iter().filter(|peer| peer.ssh_open).collect())
+    }
+    #[cfg(not(target_os = "ios"))]
     airhand_ssh::discover_tailscale_ssh()
         .await
         .map_err(|e| format!("{e:#}"))

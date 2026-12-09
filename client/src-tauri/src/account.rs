@@ -177,13 +177,7 @@ pub struct SessionListResult {
 }
 
 fn current_platform_str() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
-    }
+    std::env::consts::OS
 }
 
 fn current_device_name() -> String {
@@ -608,13 +602,7 @@ pub fn set_password(password: &str, current_password: Option<&str>) -> Result<Ac
 }
 
 pub fn qr_create(device_name: &str) -> Result<QrCreateResult> {
-    let platform = if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
-    };
+    let platform = current_platform_str();
     let body = json!({
         "device_name": device_name.trim(),
         "platform": platform,

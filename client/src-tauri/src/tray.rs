@@ -80,7 +80,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let builder = builder.temp_dir_path(crate::ephemeral::process_dir().join("tray"));
     builder
         .icon(icon_offline())
-        .tooltip("Airhand")
+        .tooltip("云枢")
         .menu(&build_menu(app, &st)?)
         // macOS 保留左键菜单；Windows 用左键双击打开控制台。
         .show_menu_on_left_click(cfg!(target_os = "macos"))
@@ -177,7 +177,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
     menu.append(&label(
         app,
-        format!("Airhand  v{}", crate::config::VERSION),
+        format!("云枢  v{}", crate::config::VERSION),
     )?)?;
     // 找到了新版本：紧接着版本号，一眼看得到
     update_banner(app, &menu, &st.update)?;
@@ -273,10 +273,10 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         menu.append(&item(
             app,
             "uninstall",
-            tr!("卸载 Airhand…", "Uninstall Airhand…"),
+            tr!("卸载云枢…", "Uninstall 云枢…"),
         )?)?;
     }
-    menu.append(&item(app, "quit", tr!("退出 Airhand", "Quit Airhand"))?)?;
+    menu.append(&item(app, "quit", tr!("退出云枢", "Quit 云枢"))?)?;
     Ok(menu)
 }
 
@@ -541,8 +541,8 @@ fn login_item_entry(
     use crate::login_item::State;
     let text = match s {
         State::NotInstalled => tr!(
-            "登录时自动启动（先把 Airhand 拖进“应用程序”文件夹）",
-            "Open at login (move Airhand to the Applications folder first)"
+            "登录时自动启动（先把 云枢 拖进“应用程序”文件夹）",
+            "Open at login (move 云枢 to the Applications folder first)"
         ),
         State::NeedsApproval => tr!(
             "登录时自动启动（要在系统设置里允许，点击打开）",
@@ -716,8 +716,8 @@ fn update_banner(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::
             menu.append(&label(
                 app,
                 tr!(
-                    "正在安装 v{v}，装好后 Airhand 自动重新打开…",
-                    "Installing v{v}, Airhand reopens when it's done…"
+                    "正在安装 v{v}，装好后 云枢 自动重新打开…",
+                    "Installing v{v}, 云枢 reopens when it's done…"
                 ),
             )?)?;
         }
@@ -753,7 +753,7 @@ fn update_menu(app: &AppHandle, u: &UpdateStatus) -> tauri::Result<Submenu<Wry>>
         UpdateState::Checking => Some(tr!("正在检查更新…", "Checking for updates…")),
         UpdateState::UpToDate => Some(tr!(
             "已是最新版本（v{v}）",
-            "Airhand is up to date (v{v})",
+            "云枢 is up to date (v{v})",
             v = u.current
         )),
         UpdateState::Available { release } => Some(tr!(
@@ -830,8 +830,8 @@ fn update_problem(p: &UpdateProblem) -> String {
         UpdateProblem::Corrupted => tr!("下载的文件校验不对", "the download failed verification"),
         UpdateProblem::Declined => tr!("没有得到允许", "permission wasn't granted"),
         UpdateProblem::NoPermission => tr!(
-            "没有权限替换 Airhand，请用管理员账户更新或手动下载",
-            "no permission to replace Airhand, update from an administrator account or download it manually"
+            "没有权限替换 云枢，请用管理员账户更新或手动下载",
+            "no permission to replace 云枢, update from an administrator account or download it manually"
         ),
         UpdateProblem::Install { .. } => tr!("安装失败", "installation failed"),
     }
@@ -870,8 +870,8 @@ fn server_problem(p: &Problem) -> String {
         Problem::CertMismatch => tr!("服务器：证书指纹不匹配", "Server: certificate mismatch"),
         Problem::Incompatible { server, client } if server > client => {
             tr!(
-                "服务器：版本不兼容，请更新 Airhand",
-                "Server: incompatible, please update Airhand"
+                "服务器：版本不兼容，请更新 云枢",
+                "Server: incompatible, please update 云枢"
             )
         }
         Problem::Incompatible { .. } => tr!(
@@ -929,22 +929,22 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
         .count();
     let tip = match (shown, server, code) {
         (Mode::Host, _, _) if !host_known => match st.service {
-            Some(s) if s.running => tr!("Airhand · 被控端", "Airhand · Host"),
+            Some(s) if s.running => tr!("云枢 · 被控端", "云枢 · Host"),
             _ => tr!(
-                "Airhand · 被控端服务未运行",
-                "Airhand · Host service not running"
+                "云枢 · 被控端服务未运行",
+                "云枢 · Host service not running"
             ),
         },
         (Mode::Host, ServerState::Connected, Some(code)) if remote_controllers > 0 => {
             format!(
-                "Airhand · {}\n{}",
+                "云枢 · {}\n{}",
                 controlled_by(remote_controllers),
                 code_line(code)
             )
         }
         (Mode::Host, ServerState::Connected, Some(code)) if total_controllers > 0 => {
             format!(
-                "Airhand · {}\n{}",
+                "云枢 · {}\n{}",
                 tr!(
                     "文件快传已连接（{total_controllers}）",
                     "Quick transfer connected ({total_controllers})"
@@ -953,23 +953,23 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
             )
         }
         (Mode::Host, ServerState::Connected, Some(code)) => {
-            format!("Airhand · {}\n{}", tr!("被控端", "Host"), code_line(code))
+            format!("云枢 · {}\n{}", tr!("被控端", "Host"), code_line(code))
         }
-        (Mode::Host, ServerState::Connected, None) => tr!("Airhand · 被控端", "Airhand · Host"),
+        (Mode::Host, ServerState::Connected, None) => tr!("云枢 · 被控端", "云枢 · Host"),
         (Mode::Controller, ServerState::Connected, _) => {
-            tr!("Airhand · 控制端", "Airhand · Controller")
+            tr!("云枢 · 控制端", "云枢 · Controller")
         }
         (_, ServerState::Unconfigured, _) => tr!(
-            "Airhand · 尚未配置服务器",
-            "Airhand · Server not configured"
+            "云枢 · 尚未配置服务器",
+            "云枢 · Server not configured"
         ),
         (_, ServerState::Connecting, _) => tr!(
-            "Airhand · 正在连接服务器…",
-            "Airhand · Connecting to server…"
+            "云枢 · 正在连接服务器…",
+            "云枢 · Connecting to server…"
         ),
         (_, ServerState::Disconnected { .. }, _) => tr!(
-            "Airhand · 未连接服务器",
-            "Airhand · Not connected to server"
+            "云枢 · 未连接服务器",
+            "云枢 · Not connected to server"
         ),
     };
     // 找到了新版本：鼠标停在图标上就看得到

@@ -745,7 +745,7 @@ fun AuthScreen(
                                         ) {
                                             Icon(Icons.Outlined.CheckCircle, null, tint = goodColor, modifier = Modifier.size(16.dp))
                                             Text(
-                                                stringResource(R.string.auth_qr_scanned, qrMaskedPhone ?: "Airhand"),
+                                                stringResource(R.string.auth_qr_scanned, qrMaskedPhone ?: "云枢"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = goodColor,
                                             )
