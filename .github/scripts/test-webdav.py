@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 import json
+import base64
 import sys
 
 
@@ -40,7 +41,17 @@ class QuietHandler(BaseHTTPRequestHandler):
 
 
 class Collection(QuietHandler):
+    def authorized(self) -> bool:
+        expected = "Basic " + base64.b64encode(b"fixture-user:disposable-dav-password").decode()
+        if self.headers.get("Authorization") == expected:
+            return True
+        self.reply(401)
+        self.close_connection = True
+        return False
+
     def do_GET(self) -> None:
+        if not self.authorized():
+            return
         FixtureState.dav_gets += 1
         body = FixtureState.files.get(self.path)
         if body is None:
@@ -49,15 +60,21 @@ class Collection(QuietHandler):
         self.reply(200, body)
 
     def do_PUT(self) -> None:
+        if not self.authorized():
+            return
         FixtureState.dav_puts += 1
         FixtureState.files[self.path] = self.rfile.read(int(self.headers["Content-Length"]))
         self.reply(201)
 
     def do_DELETE(self) -> None:
+        if not self.authorized():
+            return
         FixtureState.files.pop(self.path, None)
         self.reply(204)
 
     def do_OPTIONS(self) -> None:
+        if not self.authorized():
+            return
         self.reply(200)
 
 

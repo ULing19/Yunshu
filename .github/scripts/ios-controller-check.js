@@ -122,8 +122,10 @@ async function testController() {
   await invoke("ssh_close", {sid});
   await progress("ssh");
 
-  const dav = {...await api.webdav.loadConfig(), url: fixture.dav, remoteFile: "sync.json", backupRetention: 1, autoSync: false};
+  const dav = {...await api.webdav.loadConfig(), url: fixture.dav, username: "fixture-user", password: "disposable-dav-password", remoteFile: "sync.json", backupRetention: 1, autoSync: false};
   await api.webdav.saveConfig(dav);
+  const savedDav = await api.webdav.loadConfig();
+  if (savedDav.username !== dav.username || savedDav.password !== dav.password) throw new Error("WebDAV credentials did not survive saving");
   const backup = await api.webdav.backup({shared: {appleTest: "round trip"}});
   const found = await api.webdav.test(dav);
   if (!backup.ok || !found.profiles.some(p => p.platform === "ios")) throw new Error("WebDAV profile readback");
