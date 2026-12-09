@@ -130,6 +130,7 @@ import app.airhand.android.core.AirhandInvite
 import app.airhand.android.core.Code
 import app.airhand.android.core.DiscoveredHost
 import app.airhand.android.core.OsKind
+import app.airhand.android.ui.session.PowerEligibility
 import app.airhand.android.core.PathKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Problem
@@ -1210,7 +1211,7 @@ fun ConnectTab(
                                         } else {
                                             null
                                         },
-                                        onPower = if (app.airhand.android.ui.session.PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
+                                        onPower = if (PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
                                             { action ->
                                                 if (action == "lock") {
                                                     executeDevicePower(d, action)
