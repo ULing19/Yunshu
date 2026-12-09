@@ -443,7 +443,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <Dropdown onClose={closeMenu} className="display-menu">
                   {s.displays.map((d) => {
                     const popped = s.isPopped(d.index);
-                    const canPop = s.canPopOut(d.index);
+                    const canPop = !IOS && s.canPopOut(d.index);
                     return (
                       <div key={d.index} className="dd-row">
                         <button

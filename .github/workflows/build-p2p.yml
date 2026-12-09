@@ -302,7 +302,7 @@ jobs:
           prefix="dist/Airhand_${VERSION}_macos-${ARCH}"
           mkdir -p dist
           exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
-          lipo -verify_arch '${{ matrix.cpu }}' "$app/Contents/MacOS/$exe"
+          lipo "$app/Contents/MacOS/$exe" -verify_arch '${{ matrix.cpu }}'
           codesign --verify --deep --strict "$app"
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$prefix.app.zip"
@@ -314,6 +314,18 @@ jobs:
           cargo test --locked -p airhand-link --features console -p airhand-ssh
           rustc --edition=2024 --test client/src-tauri/src/host/input/mackeys.rs -o "$RUNNER_TEMP/mackeys"
           "$RUNNER_TEMP/mackeys"
+          cargo test --locked -p airhand-server video_takes_the_direct_path_and_falls_back_to_the_relay
+          bundle="client/src-tauri/target/$TARGET/release/bundle/macos/Airhand.app"
+          exe=$(plutil -extract CFBundleExecutable raw "$bundle/Contents/Info.plist")
+          "$bundle/Contents/MacOS/$exe" > "$RUNNER_TEMP/mac-launch.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in {1..20}; do
+            kill -0 "$pid" || { cat "$RUNNER_TEMP/mac-launch.log"; exit 1; }
+            if test -s "$HOME/Library/Application Support/app.airhand.client/config.toml"; then break; fi
+            sleep 1
+          done
+          test -s "$HOME/Library/Application Support/app.airhand.client/config.toml"
       - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.arch }}
@@ -368,12 +380,19 @@ jobs:
           unzip -q "$ipa" -d "$RUNNER_TEMP/device"
           app="$RUNNER_TEMP/device/Payload/Airhand.app"
           exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
-          lipo -verify_arch arm64 "$app/$exe"
+          lipo "$app/$exe" -verify_arch arm64
           test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Info.plist"
           test ! -e "$app/embedded.mobileprovision" && test ! -d "$app/_CodeSignature"
-          if codesign -dv "$app/$exe" 2>/dev/null; then echo 'Unexpected code signature'; exit 1; fi
-      - name: Launch controller and inspect onboarding on an iPhone simulator
+          # Some Apple linkers attach an ad-hoc Mach-O signature even with Xcode signing disabled.
+          if signature=$(codesign -dv --verbose=2 "$app/$exe" 2>&1); then
+            grep -q '^Signature=adhoc$' <<< "$signature"
+            codesign --remove-signature "$app/$exe"
+            (cd "$RUNNER_TEMP/device" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/$ipa.new.zip" Payload)
+            mv "$ipa.new.zip" "$ipa"
+          fi
+          if codesign -dv "$app/$exe" 2>/dev/null; then exit 1; fi
+      - name: Exercise SSH, SFTP, WebDAV, video decoding and input in the simulator
         run: bash .github/scripts/test-ios-controller.sh
       - uses: actions/upload-artifact@v7
         with:

@@ -1,0 +1,59 @@
+// Copied into client/src only for the simulator build. The distributable IPA has already been archived.
+import { invoke } from "@tauri-apps/api/core";
+import { api } from "./lib/api";
+import { openSession } from "./lib/actions";
+import { store } from "./lib/store";
+import { saveDownload } from "./lib/download";
+import fixture from "./ios-fixture.json";
+
+async function until(check, label) {
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const value = await check();
+    if (value) return value;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  throw new Error(label);
+}
+
+async function testController() {
+  await api.appInfo();
+  const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
+  await progress("console");
+  const probe = await invoke("ssh_probe_targets", { targets: [["localhost", "", "", fixture.sshPort]] });
+  if (!probe[0]?.sshOpen) throw new Error("SSH banner probe");
+  const sid = await invoke("ssh_connect", { config: {
+    host: "localhost", port: fixture.sshPort, username: fixture.user,
+    privateKey: fixture.key, enableProbe: false,
+  } });
+  await until(async () => {
+    try { return (await invoke("ssh_exec_quick", {sid, cmd: "printf apple-controller"})).trim() === "apple-controller"; }
+    catch { return false; }
+  }, "SSH exec");
+  const data = btoa("Airhand SFTP round trip");
+  const write = await invoke("ssh_sftp", {sid, req: {op: "write", path: fixture.path, offset: 0, truncate: true, data}});
+  const read = await invoke("ssh_sftp", {sid, req: {op: "read", path: fixture.path, offset: 0, len: 128}});
+  if (write.kind !== "ok" || read.data !== data) throw new Error("SFTP byte comparison");
+  await saveDownload(new Blob([atob(read.data)]), "sftp.txt");
+  await invoke("ssh_close", {sid});
+  await progress("ssh");
+
+  const dav = {...await api.webdav.loadConfig(), url: fixture.dav, remoteFile: "sync.json", backupRetention: 1, autoSync: false};
+  await api.webdav.saveConfig(dav);
+  const backup = await api.webdav.backup({shared: {appleTest: "round trip"}});
+  const found = await api.webdav.test(dav);
+  if (!backup.ok || !found.profiles.some(p => p.platform === "ios")) throw new Error("WebDAV profile readback");
+  const restored = await api.webdav.restore({sourceProfile: backup.profiles[0].profileId, syncServer: false, syncSettings: true, syncDevices: true}, {});
+  if (!restored.ok || restored.appliedShared?.appleTest !== "round trip") throw new Error("WebDAV restore");
+
+  await progress("dav");
+  await api.saveServer(fixture.relay, "");
+  await until(async () => (await api.serverStatus()).state === "connected", "relay configuration");
+  await openSession(fixture.code, {codec: "h264", fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: false}, {pairing: fixture.pairing});
+  const session = await until(() => store.get().sessions.find(s => s.sid !== null), "paired controller session");
+  // The size callback is emitted only after VideoDecoder outputs a frame in the actual WebKit worker.
+  await until(() => session.frames.some(f => f.w > 16 && f.h > 9), "H.264 frame decode");
+  session.sendText("Airhand input round trip");
+}
+
+testController().then(() => saveDownload(new Blob(["passed"]), "controller-result.txt"))
+  .catch(e => saveDownload(new Blob(["failed: " + String(e?.message ?? e?.kind ?? e)]), "controller-result.txt"));
