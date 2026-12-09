@@ -97,6 +97,13 @@ async function testController() {
   const read = await invoke("ssh_sftp", {sid, req: {op: "read", path: fixture.path, offset: 0, len: 128}});
   if (write.kind !== "ok" || read.data !== data) throw new Error("SFTP byte comparison");
   await saveDownload(new Blob([atob(read.data)]), "sftp.txt");
+  for (const action of ["restart", "shutdown"]) {
+    let rejected = false;
+    try { await invoke("ssh_power", { sid, action }); }
+    catch (error) { rejected = String(error).includes("exit status 1"); }
+    if (!rejected) throw new Error("SSH power rejection was not reported");
+  }
+  await progress("ssh-power-denied");
   await invoke("ssh_close", {sid});
   await progress("ssh");
 

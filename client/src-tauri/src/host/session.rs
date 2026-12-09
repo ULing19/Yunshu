@@ -35,7 +35,7 @@ const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
     | CAP_HIGH_RES_WHEEL
     | CAP_DIRECT_SINGLE_CRYPTO
     | CAP_TRANSFER_ONLY
-    | CAP_POWER_ACTIONS;
+    | if cfg!(any(windows, target_os = "macos")) { CAP_POWER_ACTIONS } else { 0 };
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};

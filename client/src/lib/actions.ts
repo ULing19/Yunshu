@@ -176,7 +176,10 @@ export async function sendDevicePower(d: SavedDevice, action: PowerAction): Prom
   let sid: number | null = null;
   let supported: boolean | null = null;
   const onEvent = (event: SessionEvent) => {
-    if (event.type === "hello") supported = event.supportsPower ?? event.platform === "windows";
+    if (event.type === "hello") {
+      supported = (event.platform === "windows" || event.platform === "mac") &&
+        (event.supportsPower ?? event.platform === "windows");
+    }
   };
   try {
     const opts = {

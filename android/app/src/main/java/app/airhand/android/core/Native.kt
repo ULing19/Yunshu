@@ -76,6 +76,7 @@ object Native {
     @JvmStatic external fun sshClose(sid: Long)
     @JvmStatic external fun sshSftp(sid: Long, reqJson: String): String
     @JvmStatic external fun sshExecQuick(sid: Long, cmd: String): String
+    @JvmStatic external fun sshPower(sid: Long, action: String): String
     @JvmStatic external fun sshClassifyNetwork(host: String): String
     @JvmStatic external fun sshProbeTargets(targetsJson: String): String
 }

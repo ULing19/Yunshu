@@ -1,4 +1,5 @@
 import { saveDownload } from "../lib/download";
+import { sameSshTarget } from "../lib/sshPower";
 // LumeTerm 风格 SSH 终端组件集（全面同步全局深色/浅色主题，无独立侧栏菜单）：
 // 1. SshQuickConnectPanel：与「连接码」「直连」并列的第三分段，内置快捷连接 + Tailscale SSH 扫描一键直连；
 // 2. SshDevicesSection：原生融入「设备列表」(.st-section / .st-card / .st-row) 的 SSH/Linux 主机管理区；
@@ -20,6 +21,7 @@ import {
   type SshAuthType,
   type SshHostProfile,
   type SshNetworkKind,
+  type SshPowerAction,
   type SshTabSession,
 } from "../lib/sshClient";
 import { useStore } from "../lib/store";
@@ -33,6 +35,16 @@ import {
 } from "../lib/terminalCompletion";
 import { resolveTheme } from "../lib/theme";
 import { IconBolt, IconClose, IconRefresh, IconTerminal } from "./Icons";
+
+function requestLinuxPower(action: SshPowerAction, hostName: string): boolean {
+  const verb = action === "restart" ? "重启" : "关机";
+  return window.confirm(`确认${verb} Linux 主机“${hostName}”吗？此操作会中断该主机上的服务。`);
+}
+
+function showSshPowerError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  window.alert(`远程操作未确认成功：${message}`);
+}
 
 export function useIsDarkTheme(): boolean {
   const mode = useStore((s) => s.themeMode);
@@ -733,7 +745,7 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
                       <div className="st-card device-row-list">
                         {items.map((h) => {
                           const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
-                          const liveTab = tabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
+                          const liveTab = tabs.find((tab) => tab.status === "open" && sameSshTarget(tab.profile, h));
                           return (
                             <div
                               key={h.id}
@@ -813,6 +825,34 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
                                 >
                                   {liveTab ? "切回终端" : "SSH 终端"}
                                 </button>
+                                {(["restart", "shutdown"] as const).map((action) => (
+                                  <button
+                                    key={action}
+                                    type="button"
+                                    className="btn btn-sm"
+                                    style={{ color: "var(--bad)" }}
+                                    title={action === "restart" ? "重启 Linux 主机" : "关闭 Linux 主机"}
+                                    onClick={async () => {
+                                      if (!requestLinuxPower(action, h.name || h.host)) return;
+                                      try {
+                                        let targetTab = liveTab ?? undefined;
+                                        if (!targetTab) {
+                                          const id = await sshStore.openTab(h);
+                                          targetTab = sshStore.get().tabs.find((tab) => tab.id === id);
+                                        }
+                                        if (!targetTab) {
+                                          throw new Error("SSH connection did not open");
+                                        }
+                                        await sshStore.powerAction(targetTab.id, action);
+                                        window.alert(`${action === "restart" ? "重启" : "关机"}命令已被远端接受：${h.name || h.host}`);
+                                      } catch (error) {
+                                        showSshPowerError(error);
+                                      }
+                                    }}
+                                  >
+                                    {action === "restart" ? "重启" : "关机"}
+                                  </button>
+                                ))}
                                 <button
                                   type="button"
                                   className="btn btn-sm"
@@ -1421,6 +1461,28 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {(["restart", "shutdown"] as const).map((action) => (
+            <button
+              key={action}
+              type="button"
+              className="btn btn-sm"
+              style={{ color: "var(--bad)" }}
+              disabled={tab.status !== "open" || tab.sid == null}
+              title={action === "restart" ? "重启此 Linux SSH 主机" : "关闭此 Linux SSH 主机"}
+              onClick={async () => {
+                const hostName = tab.profile.name || tab.profile.host;
+                if (!requestLinuxPower(action, hostName)) return;
+                try {
+                  await sshStore.powerAction(tab.id, action);
+                  window.alert(`${action === "restart" ? "重启" : "关机"}命令已被远端接受：${hostName}`);
+                } catch (error) {
+                  showSshPowerError(error);
+                }
+              }}
+            >
+              {action === "restart" ? "重启主机" : "关闭主机"}
+            </button>
+          ))}
           <button
             type="button"
             className={`btn btn-sm ${sftpOpen ? "btn-primary" : ""}`}

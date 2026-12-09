@@ -106,6 +106,12 @@ class SftpFixture(asyncssh.SFTPServer):
 
 async def process_factory(process):
     if process.command:
+        # Refuse fixed power requests in the disposable fixture. This proves
+        # the client surfaces an SSH rejection without affecting its runner.
+        if shlex.split(process.command) in (["systemctl", "reboot"], ["systemctl", "poweroff"]):
+            process.stderr.write("Power requests denied by test policy\n")
+            process.exit(1)
+            return
         if shlex.split(process.command) == ["printf", "apple-controller"]:
             process.stdout.write("apple-controller\n")
             process.exit(0)
@@ -229,8 +235,11 @@ data = json.loads(p.read_text())
 data['authMode'] = sys.argv[1] == 'true'
 p.write_text(json.dumps(data))
 PY
+  python3 .github/scripts/ios-build-defaults.py
   (cd client && npx tauri ios build --ci --target aarch64-sim --no-sign)
   app=client/src-tauri/gen/apple/build/arm64-sim/Airhand.app
+  fixture_exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+  python3 .github/scripts/ios-build-defaults.py "$app/$fixture_exe"
   xcrun simctl terminate "$udid" app.airhand.client 2>/dev/null || true
   xcrun simctl uninstall "$udid" app.airhand.client 2>/dev/null || true
   xcrun simctl install "$udid" "$app"

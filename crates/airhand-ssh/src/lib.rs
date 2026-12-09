@@ -22,6 +22,34 @@ use russh_sftp::protocol::OpenFlags;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SshPowerAction {
+    Restart,
+    Shutdown,
+}
+
+impl SshPowerAction {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Restart => "systemctl reboot",
+            Self::Shutdown => "systemctl poweroff",
+        }
+    }
+}
+
+fn power_exit_result(status: Option<u32>, stderr: &[u8]) -> Result<()> {
+    match status {
+        Some(0) => Ok(()),
+        Some(code) => {
+            let reason: String = String::from_utf8_lossy(stderr).chars()
+                .filter(|c| !c.is_control() || *c == ' ').take(240).collect();
+            bail!("SSH power request returned exit status {code}. {reason}")
+        }
+        None => bail!("SSH closed without an exit status; the power request outcome is unknown"),
+    }
+}
 use tokio::sync::{Mutex as AsyncMutex, RwLock, mpsc};
 use tracing::{debug, info, warn};
 
@@ -817,6 +845,36 @@ impl SshManager {
         sess.exec_output(cmd, Duration::from_millis(2500)).await
     }
 
+    /// Use a separate exec channel on the authenticated SSH session. A host may go
+    /// away before returning status, so only an explicit zero is an acknowledgement.
+    pub async fn power(&self, sid: u64, action: SshPowerAction) -> Result<()> {
+        let session = self.sessions.read().await.get(&sid).cloned()
+            .ok_or_else(|| anyhow!("SSH session is closed"))?;
+        let request = async {
+            let mut channel = session.handle.lock().await.as_ref()
+                .ok_or_else(|| anyhow!("SSH session is not connected"))?
+                .channel_open_session().await.context("open SSH power channel")?;
+            channel.exec(true, action.command()).await.context("send SSH power request")?;
+            let mut stderr = Vec::new();
+            while let Some(message) = channel.wait().await {
+                match message {
+                    ChannelMsg::ExitStatus { exit_status } => return power_exit_result(Some(exit_status), &stderr),
+                    ChannelMsg::ExtendedData { data, ext: 1 } => {
+                        let remaining = 1024usize.saturating_sub(stderr.len());
+                        stderr.extend_from_slice(&data[..remaining.min(data.len())]);
+                    }
+                    ChannelMsg::Failure => bail!("SSH server rejected the power command"),
+                    ChannelMsg::ExitSignal { .. } | ChannelMsg::Close => break,
+                    // SSH EOF is a half-close; exit-status can still arrive afterwards.
+                    _ => {}
+                }
+            }
+            power_exit_result(None, &stderr)
+        };
+        tokio::time::timeout(Duration::from_secs(10), request).await
+            .map_err(|_| anyhow!("No SSH exit status received before timeout; the outcome is unknown"))?
+    }
+
     pub async fn sftp_call(&self, sid: u64, req: SftpReq) -> SftpResp {
         let sess = match self.sessions.read().await.get(&sid).cloned() {
             Some(s) => s,
@@ -1376,6 +1434,15 @@ async fn handle_sftp(sess: &SshSession, req: SftpReq) -> Result<SftpResp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ssh_power_requires_an_acknowledged_exit_status() {
+        assert_eq!(SshPowerAction::Restart.command(), "systemctl reboot");
+        assert_eq!(SshPowerAction::Shutdown.command(), "systemctl poweroff");
+        assert!(power_exit_result(Some(0), b"").is_ok());
+        let denied = power_exit_result(Some(1), b"Access denied").unwrap_err().to_string();
+        assert!(denied.contains("exit status 1") && denied.contains("Access denied"));
+        assert!(power_exit_result(None, b"").unwrap_err().to_string().contains("unknown"));
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

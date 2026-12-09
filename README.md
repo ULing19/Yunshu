@@ -57,8 +57,8 @@ See [How it works → Video](docs/architecture.md#video) for details.
 | Platform | Host | Controller | Notes |
 |---|:-:|:-:|---|
 | Windows 10 / 11 | ✅ | ✅ | Installed; for all users the host runs as a system service |
-| macOS 13+ | ✅ | ✅ | The host needs the Screen & System Audio Recording and Accessibility permissions |
-| Linux | ✅ | ✅ | The host supports X11 desktops only, with software encoding for now |
+| macOS 13+ · Apple silicon | ✅ | ✅ | The host needs the Screen & System Audio Recording and Accessibility permissions |
+| Linux (SSH) | SSH service | — | Use an existing SSH account for terminal, SFTP, restart and shutdown |
 | Android 7+ phones / tablets | ✅ | ✅ | Can only be watched until the accessibility service is turned on; the controller connects to one device at a time |
 | Android TV / Google TV | — | View only | Operated entirely with the remote |
 | iOS / iPadOS 17.4+ (P2P Edition) | Foreground screen sharing | ✅ | Device IPA requires re-signing; user-approved sharing can run alongside outgoing control |
@@ -128,7 +128,7 @@ The packages are under `client/src-tauri/target/release/bundle/`:
 |---|---|
 | Windows | `nsis/Airhand_<version>_x64-setup.exe` |
 | macOS | `macos/Airhand.app`, `dmg/Airhand_<version>_<arch>.dmg` |
-| Linux | `deb/Airhand_<version>_amd64.deb` |
+| Linux (SSH) | SSH service | — | Use an existing SSH account for terminal, SFTP, restart and shutdown |
 
 The server address and fingerprint can also be changed later in [`config.toml`](docs/usage.md#configuration-file). For the Android APK, see [Building → Android](docs/building.md#android-apk).
 

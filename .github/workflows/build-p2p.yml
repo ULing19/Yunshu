@@ -20,7 +20,7 @@ on:
         default: "arm64-v8a,armeabi-v7a,x86_64"
         type: string
       publish_release:
-        description: "Publish all platforms to GitHub Releases (manual only)"
+        description: "Publish Windows x64, Android, Apple silicon macOS and iOS to GitHub Releases (manual only)"
         required: true
         default: false
         type: boolean
@@ -279,92 +279,16 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  linux:
-    name: Linux (P2P Edition) / ${{ matrix.arch }}
-    if: ${{ inputs.reuse_run_id == '' }}
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # 在 Debian 12 里编译（glibc 2.36、PipeWire 0.3.65）：装得上 Debian 12+、Ubuntu 24.04+。
-    # Ubuntu 22.04 的 PipeWire 是 0.3.48，低于要求的 0.3.49，本来就不支持
-    container: debian:bookworm
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      DEBIAN_FRONTEND: noninteractive
-    steps:
-      - name: Install build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git file build-essential cmake pkg-config nasm \
-            libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libxdo-dev libpulse-dev libpipewire-0.3-dev
-
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
-
-      - name: Build
-        env:
-          AIRHAND_SERVER: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}
-          AIRHAND_SERVER_FP: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP) || '' }}
-          AIRHAND_SCANDROP_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_SCANDROP_URL || vars.AIRHAND_SCANDROP_URL) || '' }}
-          AIRHAND_AUTH_URL: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL) || '' }}
-          AIRHAND_LOCK_SERVERS: ${{ github.event_name == 'workflow_dispatch' && (secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS) || '' }}
-        working-directory: client
-        run: |
-          npm ci --no-audit --no-fund
-          npx tauri build
-
-      - name: Verify Linux power mapping without executing actions
-        if: matrix.arch == 'x64'
-        run: cargo test --release --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
-
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp client/src-tauri/target/release/bundle/deb/*.deb "dist/Yunshu_${VERSION}_linux-${{ matrix.arch }}.deb"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux-${{ matrix.arch }}
-          path: dist/*
-          if-no-files-found: error
-
   macos:
-    name: macOS (P2P Edition) / ${{ matrix.arch }}
+    name: macOS (P2P Edition, Apple silicon)
     if: ${{ inputs.reuse_run_id == '' }}
     needs: prepare
     runs-on: macos-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: arm64, target: aarch64-apple-darwin, cpu: arm64 }
-          - { arch: x64, target: x86_64-apple-darwin, cpu: x86_64 }
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      TARGET: ${{ matrix.target }}
-      ARCH: ${{ matrix.arch }}
+      TARGET: aarch64-apple-darwin
+      ARCH: arm64
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@v6
@@ -375,7 +299,7 @@ jobs:
           cache-dependency-path: client/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin
       - name: Install frontend and set version
         run: |
           xcodebuild -version
@@ -401,7 +325,7 @@ jobs:
           prefix="dist/Yunshu_${VERSION}_macos-${ARCH}"
           mkdir -p dist
           exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
-          lipo "$app/Contents/MacOS/$exe" -verify_arch '${{ matrix.cpu }}'
+          lipo "$app/Contents/MacOS/$exe" -verify_arch 'arm64'
           codesign --verify --deep --strict "$app"
           test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = "云枢"
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist"
@@ -409,7 +333,6 @@ jobs:
           cp "$bundle"/dmg/*.dmg "$prefix.dmg"
           hdiutil verify "$prefix.dmg"
       - name: Exercise shared network and macOS input code
-        if: matrix.arch == 'arm64'
         run: |
           cargo test --locked -p airhand-link --features console -p airhand-ssh -- --test-threads=1
           rustc --edition=2024 --test client/src-tauri/src/host/input/mackeys.rs -o "$RUNNER_TEMP/mackeys"
@@ -419,13 +342,12 @@ jobs:
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
       - name: Open the distributed app with Launch Services
-        if: matrix.arch == 'arm64'
         env:
           EXPECT_LOGIN: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.apple_service_defaults) && (secrets.AIRHAND_AUTH_URL != '' || vars.AIRHAND_AUTH_URL != '') }}
         run: bash .github/scripts/test-macos-launch.sh "dist/Yunshu_${VERSION}_macos-${ARCH}.dmg"
       - uses: actions/upload-artifact@v7
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-arm64
           path: dist/*
           if-no-files-found: error
 
@@ -472,7 +394,13 @@ jobs:
           if [[ "${{ inputs.publish_release }}" == true && -z "$AIRHAND_AUTH_URL" ]]; then
             echo '::error::The account service is required for a Yunshu release'; exit 1
           fi
+          python3 ../.github/scripts/ios-build-defaults.py
           npx tauri ios build --ci --target aarch64 --no-sign
+          check_dir=$(mktemp -d "$RUNNER_TEMP/device-defaults.XXXXXX")
+          unzip -q src-tauri/gen/apple/build/arm64/*.ipa -d "$check_dir"
+          signed_app=$(find "$check_dir/Payload" -maxdepth 1 -name '*.app' -type d)
+          binary=$(plutil -extract CFBundleExecutable raw "$signed_app/Info.plist")
+          python3 ../.github/scripts/ios-build-defaults.py "$signed_app/$binary"
       - name: Inspect device package
         run: |
           mkdir -p dist
@@ -515,8 +443,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
-    needs: [prepare, windows, android, linux, macos, ios]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
+    needs: [prepare, windows, android, macos, ios]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -545,28 +473,21 @@ jobs:
           echo "RELEASE_SHA=$(jq -r .head_sha <<< "$meta")" >> "$GITHUB_ENV"
           gh run download "$REUSE_RUN_ID" --repo "$GH_REPO" -D dist_raw
           mkdir -p dist
-          for artifact in windows-x64 android linux-x64 linux-arm64 macos-arm64 macos-x64 ios; do
-            cp "dist_raw/$artifact/"* dist/
-          done
-          for legacy in dist/Airhand_*; do
-            [[ -f "$legacy" ]] || continue
-            current="dist/Yunshu_${legacy##*/Airhand_}"
-            if [[ -e "$current" ]]; then
-              rm -f "$legacy"
-            else
-              mv "$legacy" "$current"
-            fi
+          for entry in 'windows-x64 windows-x64-setup.exe' 'android android.apk' 'macos-arm64 macos-arm64.dmg' 'macos-arm64 macos-arm64.app.zip' 'ios ios-unsigned.ipa'; do
+            read -r artifact suffix <<< "$entry"
+            cp "dist_raw/$artifact/Yunshu_${VERSION}_$suffix" dist/
           done
 
       - name: Verify all platform assets match the release version
         run: |
-          for suffix in windows-x64-setup.exe android.apk linux-x64.deb linux-arm64.deb macos-arm64.dmg macos-arm64.app.zip macos-x64.dmg macos-x64.app.zip ios-unsigned.ipa; do
+          for suffix in windows-x64-setup.exe android.apk macos-arm64.dmg macos-arm64.app.zip ios-unsigned.ipa; do
             test -s "dist/Yunshu_${VERSION}_${suffix}"
           done
 
       - name: Checksums
         working-directory: dist
         run: |
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 5
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -577,13 +498,13 @@ jobs:
           cat > notes.md <<EOF
           ## 云枢 $v
 
-          本版提供 Windows、macOS、Linux、Android 和 iOS 安装包。
+          本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
           if [ "$v" = 0.9.8 ]; then
             echo 'v0.9.8 修复了 Android 8 及以上打开登录页、主页或远控菜单时的图标加载闪退，并修复了 macOS 从 Finder 打开或再次点击应用时没有显示控制台的问题。' >> notes.md
             echo '同网段的设备会优先尝试局域网直连。Mac 打开控制台时可以保持已有被控会话，Windows 和 Mac 的远控画面在解码积压时会跳过过时的画面。' >> notes.md
             echo 'Mac 远程终端支持伪终端和窗口大小调整，修复 Darwin 系统识别和目录符号链接导航。iOS 新增经用户确认的前台屏幕共享，共享期间可继续控制其他设备，切至后台或退出账号会停止共享。iOS 的本机共享支持观看。' >> notes.md
-            echo '设备列表和控制会话可向支持的 Windows、macOS 和 Linux 桌面发送锁屏、睡眠、重启、关机请求。重启和关机需在控制端确认，执行由目标系统的用户权限和电源策略决定。' >> notes.md
+            echo '设备列表和控制会话可向支持的 Windows、macOS 桌面发送电源请求。Linux 主机通过 SSH 接收重启或关机请求，使用现有 SSH 身份。重启和关机需在控制端确认，执行由目标系统的用户权限和电源策略决定。' >> notes.md
           fi
           cat >> notes.md <<EOF
 
@@ -594,10 +515,8 @@ jobs:
           | 平台 | 安装包 |
           |---|---|
           | Windows 10 / 11 x64 | [云枢 Windows 安装程序]($url/Yunshu_${v}_windows-x64-setup.exe) |
-          | Linux · Debian 12+ / Ubuntu 24.04+ | [云枢 x64 DEB]($url/Yunshu_${v}_linux-x64.deb) · [云枢 arm64 DEB]($url/Yunshu_${v}_linux-arm64.deb) |
           | Android | [云枢 Android APK]($url/Yunshu_${v}_android.apk) |
           | macOS 13+ · Apple silicon | [云枢 DMG]($url/Yunshu_${v}_macos-arm64.dmg) · [云枢应用包]($url/Yunshu_${v}_macos-arm64.app.zip) |
-          | macOS 13+ · Intel | [云枢 DMG]($url/Yunshu_${v}_macos-x64.dmg) · [云枢应用包]($url/Yunshu_${v}_macos-x64.app.zip) |
           | iOS / iPadOS 17.4+ | [云枢 iOS 真机 IPA（需自签）]($url/Yunshu_${v}_ios-unsigned.ipa) |
 
           macOS 版采用 ad-hoc 签名，作为被控端使用时请在系统设置中授予屏幕录制和辅助功能权限。iOS 版支持远控、SSH/SFTP 和 WebDAV，请自签后安装。
@@ -615,13 +534,9 @@ jobs:
           fi
           gh release upload "$TAG" --clobber \
             "dist/Yunshu_${v}_windows-x64-setup.exe#云枢 Windows 安装程序" \
-            "dist/Yunshu_${v}_linux-x64.deb#云枢 Linux x64 DEB" \
-            "dist/Yunshu_${v}_linux-arm64.deb#云枢 Linux arm64 DEB" \
             "dist/Yunshu_${v}_android.apk#云枢 Android APK" \
             "dist/Yunshu_${v}_macos-arm64.dmg#云枢 macOS Apple silicon DMG" \
             "dist/Yunshu_${v}_macos-arm64.app.zip#云枢 macOS Apple silicon 应用包" \
-            "dist/Yunshu_${v}_macos-x64.dmg#云枢 macOS Intel DMG" \
-            "dist/Yunshu_${v}_macos-x64.app.zip#云枢 macOS Intel 应用包" \
             "dist/Yunshu_${v}_ios-unsigned.ipa#云枢 iOS 真机未签名 IPA" \
             "dist/SHA256SUMS.txt#云枢 SHA-256 校验清单"
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi

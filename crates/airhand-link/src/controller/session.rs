@@ -42,7 +42,7 @@ fn desktop_power_available(platform: airhand_proto::session::Platform, caps: u32
     use airhand_proto::session::{CAP_POWER_ACTIONS, Platform};
     match platform {
         Platform::Windows => true,
-        Platform::Mac | Platform::Linux => caps & CAP_POWER_ACTIONS != 0,
+        Platform::Mac => caps & CAP_POWER_ACTIONS != 0,
         _ => false,
     }
 }
@@ -1264,11 +1264,9 @@ mod tests {
     fn only_supported_desktops_receive_power_commands() {
         use airhand_proto::session::{CAP_POWER_ACTIONS, Platform::*};
         assert!(super::desktop_power_available(Windows, 0));
-        for platform in [Mac, Linux] {
-            assert!(!super::desktop_power_available(platform, 0));
-            assert!(super::desktop_power_available(platform, CAP_POWER_ACTIONS));
-        }
-        for platform in [Android, Ios, Unknown(255)] {
+        assert!(!super::desktop_power_available(Mac, 0));
+        assert!(super::desktop_power_available(Mac, CAP_POWER_ACTIONS));
+        for platform in [Linux, Android, Ios, Unknown(255)] {
             assert!(!super::desktop_power_available(platform, u32::MAX));
         }
     }

@@ -246,9 +246,9 @@ Uninstall the app in the system: the settings, saved devices and this phone's co
 
 ## Remote power controls
 
-The device list and session menus can request lock, sleep, restart and shutdown on Windows, macOS and Linux desktop hosts. Current Mac and Linux hosts advertise this capability during the handshake. Controllers wait for that support before sending. Monitor and view-only sessions disable power controls. Restart and shutdown require confirmation.
+The power menu on Windows and Apple silicon Mac hosts supports lock, sleep, restart and shutdown. The controller waits for host support. Monitor and view-only sessions disable power controls. macOS can ask its local user to grant Automation or Accessibility access.
 
-macOS can ask its local user to grant Automation or Accessibility access. Linux uses the desktop session's loginctl, systemctl and polkit permissions. The target system can decline a request due to authorization, unsaved work or power policy. The controller reports that it sent the request.
+For a Linux host, enable SSH. Choose **Restart** or **Shut down** on the saved SSH host or in its active SSH terminal, check the host name and confirm. Yunshu uses that SSH identity to request `systemctl reboot` or `systemctl poweroff`. It reports a nonzero exit status as an error. If the connection closes before a status arrives, the outcome is unknown.
 
 ## Controller
 

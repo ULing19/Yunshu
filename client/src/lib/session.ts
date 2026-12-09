@@ -720,7 +720,8 @@ export class RemoteSession {
           this.pushSettings();
         }
         this.hostActions = ev.actions;
-        this.supportsPower = ev.supportsPower ?? ev.platform === "windows";
+        this.supportsPower = (ev.platform === "windows" || ev.platform === "mac") &&
+          (ev.supportsPower ?? ev.platform === "windows");
         // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
         if (ev.platform === "ios") this.notice = { kind: "iosViewOnly" };
         this.hostVersion = ev.version;

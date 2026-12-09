@@ -57,8 +57,8 @@
 | 平台 | 被控端 | 控制端 | 说明 |
 |---|:-:|:-:|---|
 | Windows 10 / 11 | ✅ | ✅ | 需要安装，为所有用户安装时被控端作为系统服务运行 |
-| macOS 13+ | ✅ | ✅ | 被控端需要“屏幕与系统录音”和“辅助功能”权限 |
-| Linux | ✅ | ✅ | 被控端只支持 X11 桌面，目前只有软件编码 |
+| macOS 13+ · Apple silicon | ✅ | ✅ | 被控端需要“屏幕与系统录音”和“辅助功能”权限 |
+| Linux（SSH） | SSH 服务 | — | 使用现有 SSH 登录终端、传文件、重启或关机 |
 | Android 7+ 手机 / 平板 | ✅ | ✅ | 开启无障碍服务后才能被操作，否则只能被看；控制端同一时间连一台 |
 | Android TV / Google TV | — | 只看画面 | 全部用遥控器操作 |
 | iOS / iPadOS 17.4+（P2P 版） | 前台屏幕共享 | ✅ | 真机 IPA，需自签安装；共享由用户确认，支持同时控制其他设备 |
@@ -138,7 +138,7 @@ npm run tauri build
 |---|---|
 | Windows | `nsis/Airhand_<版本>_x64-setup.exe` |
 | macOS | `macos/Airhand.app`、`dmg/Airhand_<版本>_<架构>.dmg` |
-| Linux | `deb/Airhand_<版本>_amd64.deb` |
+| Linux（SSH） | SSH 服务 | — | 使用现有 SSH 登录终端、传文件、重启或关机 |
 
 装好之后也可以在 [`config.toml`](docs/usage.zh-CN.md#配置文件) 里修改服务器地址和指纹。Android APK 的构建见[构建 → Android](docs/building.zh-CN.md#androidapk)。
 

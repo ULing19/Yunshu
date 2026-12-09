@@ -2223,7 +2223,7 @@ function DeviceRowItem({
   const title = deviceTitle(d);
   const off = disabled && !session;
   const platform = osKey(d.os);
-  const supportsPower = session?.state === "live" ? session.supportsPower : ["win", "mac", "linux"].includes(platform);
+  const supportsPower = session?.state === "live" ? session.supportsPower : ["win", "mac"].includes(platform);
   const isDesktop = osKey(d.os) !== "android" && osKey(d.os) !== "ios";
   const status = session
     ? session.state === "live"

@@ -4,7 +4,7 @@ import app.airhand.android.core.OsKind
 
 /** Shared UI and dispatch gate for remote desktop power controls. */
 internal object PowerEligibility {
-    fun supportsHost(os: OsKind): Boolean = os == OsKind.WINDOWS || os == OsKind.MAC || os == OsKind.LINUX
+    fun supportsHost(os: OsKind): Boolean = os == OsKind.WINDOWS || os == OsKind.MAC
 
     fun canSend(
         os: OsKind,

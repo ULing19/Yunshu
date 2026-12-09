@@ -2341,6 +2341,7 @@ pub fn run() {
             ssh::ssh_close,
             ssh::ssh_sftp,
             ssh::ssh_exec_quick,
+            ssh::ssh_power,
             ssh::ssh_classify_network,
             ssh::ssh_discover_tailscale,
             ssh::ssh_probe_targets,
