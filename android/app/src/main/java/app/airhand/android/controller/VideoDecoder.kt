@@ -476,6 +476,9 @@ class VideoDecoder(
         val parameterSets = csd(p)
         fun basic(hdr: Media.ColorHdr? = null) = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (p.width * p.height * 3 / 2).coerceAtLeast(p.length * 2))
+            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
             if (hdr != null && hdr.isHdr10) applyHdr10(this, hdr)
         }

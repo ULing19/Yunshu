@@ -344,6 +344,7 @@ jobs:
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib account::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib stored_webdav_password_survives_serialization
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib restores_legacy_unix_webdav_password
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib ad_hoc_permissions_go_stale_across_versions
       - name: Open the distributed app with Launch Services
         env:
           EXPECT_LOGIN: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.apple_service_defaults) && (secrets.AIRHAND_AUTH_URL != '' || vars.AIRHAND_AUTH_URL != '') }}
