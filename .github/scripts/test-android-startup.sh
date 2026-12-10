@@ -16,34 +16,20 @@ done
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
 
 if [[ "${ANDROID_UPGRADE_SMOKE:-false}" == "true" ]]; then
-  previous_apk="$RUNNER_TEMP/Yunshu_0.9.7_android.apk"
+  previous_apk="$RUNNER_TEMP/Yunshu_0.9.9_android.apk"
   "$build_tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/current-apk-signature.txt"
   curl --fail --retry 3 --silent --show-error --location \
-    "https://github.com/ULing19/Yunshu/releases/download/v0.9.7/Airhand_0.9.7_android.apk" \
+    "https://github.com/ULing19/Yunshu/releases/download/v0.9.9/Yunshu_0.9.9_android.apk" \
     --output "$previous_apk"
   "$build_tools/apksigner" verify --print-certs "$previous_apk" > "$RUNNER_TEMP/previous-apk-signature.txt"
   previous_signer=$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2}' "$RUNNER_TEMP/previous-apk-signature.txt")
   current_signer=$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2}' "$RUNNER_TEMP/current-apk-signature.txt")
   test -n "$previous_signer" && test "$previous_signer" = "$current_signer"
 
-  device_abis=",$(adb shell getprop ro.product.cpu.abilist | tr -d '\r'),"
-  if [[ "$device_abis" == *,arm64-v8a,* || "$device_abis" == *,armeabi-v7a,* ]]; then
-    adb install "$previous_apk"
-    adb shell dumpsys package "$package" | grep -F 'versionName=0.9.7'
-    adb logcat -b crash -c
-    adb shell am start -W -n "$activity" > /dev/null || true
-    sleep 5
-    adb logcat -b crash -d > "$RUNNER_TEMP/previous-launch-crash.txt"
-    if grep -Fq 'Only VectorDrawables and rasterized asset types are supported' "$RUNNER_TEMP/previous-launch-crash.txt" &&
-       grep -Fq "Process: $package," "$RUNNER_TEMP/previous-launch-crash.txt"; then
-      echo 'Reproduced the v0.9.7 Compose adaptive icon crash on Android 11.'
-    fi
-    adb install -r "$apk"
-    echo 'Installed the fix over the signed v0.9.7 application.'
-  else
-    echo 'The test device lacks ARM translation for v0.9.7. Verified both signing certificates; checking a fresh install.'
-    adb install "$apk"
-  fi
+  adb install "$previous_apk"
+  adb shell dumpsys package "$package" | grep -F 'versionName=0.9.9'
+  adb install -r "$apk"
+  echo 'Verified in-place upgrade from the signed v0.9.9 APK.'
 else
   adb install "$apk"
 fi
