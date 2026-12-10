@@ -27,9 +27,8 @@ internal class ScanDropRtc(
         val sid: String,
         var pc: PeerConnection? = null,
         var dc: DataChannel? = null,
-        var remoteDescriptionSet: Boolean = false,
         var signalReady: Boolean = false,
-        val pendingIce: MutableList<IceCandidate?> = mutableListOf(),
+        val remoteIce: ScanDropRemoteIce = ScanDropRemoteIce(),
         val pendingLocalIce: MutableList<IceCandidate> = mutableListOf(),
     )
 
@@ -53,8 +52,7 @@ internal class ScanDropRtc(
                 val link = createLink(from, sid) ?: return
                 link.signalReady = true
                 link.pc?.setRemoteDescription(observer(link, onSet = {
-                    link.remoteDescriptionSet = true
-                    drainIce(link)
+                    link.remoteIce.descriptionReady { link.pc?.addIceCandidate(it) }
                     link.pc?.createAnswer(observer(link, onCreate = { answer ->
                         link.pc?.setLocalDescription(observer(link, onSet = {
                             sendSignal(JSONObject().put("type", "rtc-answer").put("to", from).put("sid", sid)
@@ -67,21 +65,12 @@ internal class ScanDropRtc(
                 val link = links[from]?.takeIf { it.sid == sid } ?: return
                 val sdp = msg.optJSONObject("sdp")?.optString("sdp")?.takeIf { it.isNotBlank() } ?: return
                 link.pc?.setRemoteDescription(observer(link, onSet = {
-                    link.remoteDescriptionSet = true
-                    drainIce(link)
+                    link.remoteIce.descriptionReady { link.pc?.addIceCandidate(it) }
                 }), SessionDescription(SessionDescription.Type.ANSWER, sdp))
             }
             "rtc-ice" -> {
                 val link = links[from]?.takeIf { it.sid == sid } ?: return
-                val candidateJson = msg.optJSONObject("candidate")
-                val candidate = candidateJson?.let {
-                    val mid = it.optString("sdpMid").takeIf(String::isNotBlank)
-                    val line = it.optInt("sdpMLineIndex", 0)
-                    val value = it.optString("candidate").takeIf(String::isNotBlank) ?: return
-                    IceCandidate(mid, line, value)
-                }
-                if (!link.remoteDescriptionSet) link.pendingIce += candidate
-                else link.pc?.addIceCandidate(candidate)
+                link.remoteIce.receive(msg) { link.pc?.addIceCandidate(it) }
             }
             "rtc-bye" -> if (links[from]?.sid == sid) closeLink(from, notify = false)
             "rtc-reprobe" -> {
@@ -183,12 +172,6 @@ internal class ScanDropRtc(
         link.pc?.dispose()
         onState(peerId, false)
         if (notify) sendSignal(JSONObject().put("type", "rtc-bye").put("to", peerId).put("sid", link.sid))
-    }
-
-    private fun drainIce(link: Link) {
-        val pending = link.pendingIce.toList()
-        link.pendingIce.clear()
-        pending.forEach { link.pc?.addIceCandidate(it) }
     }
 
     private fun sendCandidate(link: Link, candidate: IceCandidate) {
