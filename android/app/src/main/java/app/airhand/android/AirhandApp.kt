@@ -145,7 +145,7 @@ class AirhandApp : Application() {
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
         games = GameStore(this)
-        controller = ControllerClient(this, settings)
+        controller = ControllerClient(this, settings) { account.currentToken() }
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
         app.airhand.android.core.TransferHistory.init(this)
@@ -167,7 +167,7 @@ class AirhandApp : Application() {
                         sessionPollJob = appScope.launch {
                             while (true) {
                                 if (!account.isAuthenticatedLocal()) break
-                                account.verifySession()
+                                if (account.verifySession().loggedIn) scandrop.refreshAccountRoom()
                                 delay(60_000L)
                             }
                         }
@@ -201,6 +201,7 @@ class AirhandApp : Application() {
 
     /** 私有版登录成功后立即激活所有服务并拉取云端统一配置 */
     fun onAccountLoggedIn() {
+        appScope.launch { scandrop.refreshAccountRoom() }
         controller.setForeground(true)
         controller.restart()
         backgroundTransfer.setForeground(true)
@@ -220,6 +221,7 @@ class AirhandApp : Application() {
         backgroundTransfer.disconnect()
         HostService.stop(this)
         scandrop.disconnect()
+        controller.clearRelayToken()
         controller.setForeground(false)
         app.airhand.android.core.TransferNotification.refresh(this)
     }

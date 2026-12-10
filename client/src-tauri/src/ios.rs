@@ -75,6 +75,7 @@ pub(super) fn activate_authenticated_services(app: &AppHandle) {
     if !account::is_authenticated_local() {
         return;
     }
+    scandrop::refresh_account_room();
     let state = app.state::<AppState>();
     let mut services = state.services.lock().unwrap();
     if services.controller.is_none() {
@@ -90,6 +91,7 @@ pub(super) fn activate_authenticated_services(app: &AppHandle) {
 
 pub(super) fn deactivate_authenticated_services(app: &AppHandle, auth: &account::AccountState) {
     stop_foreground_sharing(app);
+    scandrop::cleanup_room_state();
     let state = app.state::<AppState>();
     state.services.lock().unwrap().controller = None;
     state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
@@ -165,6 +167,7 @@ pub fn run() {
         })
         .setup(|app| {
             config::ensure_file()?;
+            scandrop::register_app(app.handle());
             activate_authenticated_services(app.handle());
             if config::auth_required() {
                 let handle = app.handle().clone();
@@ -181,6 +184,21 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
+            scandrop_join_room,
+            scandrop_state,
+            scandrop_decide_download,
+            scandrop_ensure_room,
+            scandrop_send_text,
+            scandrop_send_blob,
+            scandrop_clear_records,
+            scandrop_remove_record,
+            scandrop_refresh,
+            scandrop_p2p_attach,
+            scandrop_rtc_signal,
+            scandrop_p2p_state,
+            scandrop_p2p_text,
+            scandrop_p2p_binary,
+
             set_language,
             devices_load,
             devices_save,

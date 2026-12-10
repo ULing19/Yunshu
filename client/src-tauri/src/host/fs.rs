@@ -11,6 +11,10 @@ use airhand_proto::remote::{FS_MAX_CHUNK, FsEntry, FsReq, FsResp, FsRoot};
 
 /// 最多返回多少条目录项，防止超大目录撑爆单帧 `MAX_BULK_MSG`
 const MAX_LIST_ENTRIES: usize = 4000;
+const LIST_DIRECTORY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+const MAX_LIST_DIRECTORY_WORKERS: usize = 4;
+static ACTIVE_LIST_DIRECTORY_WORKERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 pub fn handle_fs(req: FsReq) -> FsResp {
     match req {
@@ -488,32 +492,118 @@ fn list_dir(raw_path: &str) -> FsResp {
     }
 
     let target = Path::new(&path_str);
-    let rd = match fs::read_dir(target) {
-        Ok(r) => r,
+    let (resolved_target, entries) = match read_directory_with_timeout(target) {
+        Ok(result) => result,
         Err(e) => {
             return FsResp::Err {
-                message: format!("{path_str}: {e}"),
+                message: format!("{}: {e}", target.display()),
             };
         }
     };
 
+    let parent = compute_parent(&resolved_target);
+    FsResp::Listing {
+        path: path_str,
+        parent,
+        entries,
+    }
+}
+
+struct ListingWorkerPermit;
+
+impl ListingWorkerPermit {
+    fn acquire() -> std::io::Result<Self> {
+        use std::sync::atomic::Ordering;
+
+        let mut active = ACTIVE_LIST_DIRECTORY_WORKERS.load(Ordering::Relaxed);
+        loop {
+            if active >= MAX_LIST_DIRECTORY_WORKERS {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "too many directory scans are still running",
+                ));
+            }
+            match ACTIVE_LIST_DIRECTORY_WORKERS.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(Self),
+                Err(current) => active = current,
+            }
+        }
+    }
+}
+
+impl Drop for ListingWorkerPermit {
+    fn drop(&mut self) {
+        ACTIVE_LIST_DIRECTORY_WORKERS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+fn read_directory_with_timeout(target: &Path) -> std::io::Result<(PathBuf, Vec<FsEntry>)> {
+    let target = target.to_path_buf();
+    let permit = ListingWorkerPermit::acquire()?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("directory-listing".to_string())
+        .spawn(move || {
+            let _permit = permit;
+            #[cfg(unix)]
+            let resolved_target = std::fs::canonicalize(&target).unwrap_or(target);
+            #[cfg(not(unix))]
+            let resolved_target = target;
+            let result =
+                read_directory_entries(&resolved_target).map(|entries| (resolved_target, entries));
+            let _ = sender.send(result);
+        })?;
+    match receiver.recv_timeout(LIST_DIRECTORY_TIMEOUT) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "directory scan exceeded the time limit",
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(std::io::Error::other("directory scan worker failed"))
+        }
+    }
+}
+
+fn read_directory_entries(target: &Path) -> std::io::Result<Vec<FsEntry>> {
+    let rd = match fs::read_dir(target) {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
+
     let mut entries: Vec<FsEntry> = Vec::new();
-    for item in rd.flatten() {
+    for item in rd {
         if entries.len() >= MAX_LIST_ENTRIES {
             break;
         }
+        let Ok(item) = item else {
+            continue;
+        };
         let p = item.path();
         let name = item.file_name().to_string_lossy().to_string();
+        let file_type = item.file_type().ok();
         // macOS exposes directories such as /tmp and /var through symbolic links.
         // Report the target's type for navigation, keeping the link's original path.
         #[cfg(unix)]
-        let meta = fs::metadata(&p).ok();
+        let meta = if file_type.as_ref().is_some_and(|kind| kind.is_dir()) {
+            None
+        } else {
+            // `DirEntry::metadata` follows symlinks. Keep this for files and links so
+            // file sizes and directory-link navigation remain available, while avoiding
+            // a potentially slow metadata syscall for ordinary directories.
+            item.metadata().ok()
+        };
         #[cfg(not(unix))]
         let meta = item.metadata().ok();
         let is_dir = meta
             .as_ref()
             .map(|m| m.is_dir())
-            .or_else(|| item.file_type().ok().map(|ft| ft.is_dir()))
+            .or_else(|| file_type.as_ref().map(|ft| ft.is_dir()))
             .unwrap_or(false);
         let size = if is_dir {
             0
@@ -536,12 +626,7 @@ fn list_dir(raw_path: &str) -> FsResp {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
-    let parent = compute_parent(target);
-    FsResp::Listing {
-        path: path_str,
-        parent,
-        entries,
-    }
+    Ok(entries)
 }
 
 fn compute_parent(path: &Path) -> Option<String> {

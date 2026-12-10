@@ -323,7 +323,7 @@ function DropPage() {
             <IconQr size={14} />
             <span>{t("sd.tabPair")}</span>
           </button>
-          <button
+          {api.frame && <button
             type="button"
             role="tab"
             aria-selected={subView === "settings"}
@@ -332,11 +332,11 @@ function DropPage() {
           >
             <IconSettings size={14} />
             <span>{t("drop.inlineSettings")}</span>
-          </button>
+          </button>}
         </div>
       }
       actions={
-        api.scandrop ? (
+        api.scandrop && api.frame ? (
           <button
             type="button"
             className="btn btn-sm btn-primary"

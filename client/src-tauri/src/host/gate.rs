@@ -128,6 +128,7 @@ impl Gate for DesktopGate {
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
     }
+
 }
 
 #[cfg(test)]

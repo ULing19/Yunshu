@@ -43,6 +43,14 @@ export function viewMaxShort(w: number, h: number, vw: number, vh: number): numb
   return Math.max(MIN_VIEW_SHORT, Math.floor(Math.min(w, h) * s + 1e-6));
 }
 
+/** Fit the complete remote screen into a resizable desktop window, allowing for its toolbars. */
+export function aspectWindowSize(ratio: number, width: number, height: number, chromeW: number, chromeH: number) {
+  const availableW = width - chromeW, availableH = height - chromeH;
+  if (!Number.isFinite(ratio) || ratio <= 0 || availableW <= 0 || availableH <= 0) return null;
+  const h = Math.min(availableH, availableW / ratio);
+  return { width: Math.round(h * ratio + chromeW), height: Math.round(h + chromeH) };
+}
+
 /** 两个短边上限取较严的（0 = 不限） */
 export function stricter(a: number, b: number): number {
   if (!a) return b;

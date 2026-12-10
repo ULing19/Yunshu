@@ -73,6 +73,7 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         }),
         report: None,
         clipboard: None,
+        local_drop_paths: false,
         session: None,
     };
     match console::serve(socket, setup).await {

@@ -228,6 +228,7 @@ impl Gate for Shared {
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
     }
+
 }
 
 pub struct Host {

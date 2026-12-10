@@ -136,6 +136,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         clipboard: Some(|| Box::new(crate::clipboard::ClipSync::new())),
         #[cfg(target_os = "ios")]
         clipboard: None,
+        local_drop_paths: !cfg!(target_os = "ios"),
         session: session_guard(),
     };
     tokio::select! {

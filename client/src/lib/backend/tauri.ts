@@ -5,7 +5,9 @@
 // 剪贴板由 Rust 同步这台电脑的。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { aspectWindowSize } from "../fit";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type {
   AccountApi,
   AccountState,
@@ -15,6 +17,7 @@ import type {
   CaptchaVerifyResult,
   FrontendPrefs,
   HostShareInfo,
+  NativeFileDropEvent,
   ParsedInvite,
   PopoutFrames,
   QrCreateResult,
@@ -48,7 +51,30 @@ function unlistenLater(p: Promise<UnlistenFn>): () => void {
 
 function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
+  let previous: LogicalSize | null = null;
+  // Serialize rotations and tab switches so a late resize cannot overwrite a restore.
+  let pending = Promise.resolve();
+  const queue = (fn: () => Promise<void>) => (pending = pending.catch(() => {}).then(fn));
   return {
+    fitAndroidScreen: (ratio, viewport) => queue(async () => {
+      if (!viewport.isConnected || await w.isMaximized() || await w.isFullscreen()) return;
+      const rect = viewport.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const chromeW = Math.max(0, window.innerWidth - rect.width);
+      const chromeH = Math.max(0, window.innerHeight - rect.height);
+      const target = aspectWindowSize(ratio, screen.availWidth, screen.availHeight - Math.max(0, window.outerHeight - window.innerHeight), chromeW, chromeH);
+      if (!target) return;
+      previous ??= new LogicalSize(window.innerWidth, window.innerHeight);
+      await w.setMinSize(new LogicalSize(Math.min(320, target.width), Math.min(280, target.height)));
+      await w.setSize(new LogicalSize(target.width, target.height));
+    }),
+    restoreAndroidWindow: () => queue(async () => {
+      const size = previous;
+      previous = null;
+      if (!size) return;
+      await w.setMinSize(new LogicalSize(820, 560));
+      if (!(await w.isMaximized()) && !(await w.isFullscreen())) await w.setSize(size);
+    }),
     minimize: () => w.minimize(),
     toggleMaximize: () => w.toggleMaximize(),
     isMaximized: () => w.isMaximized(),
@@ -190,9 +216,42 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly webdav = webdavApi;
   readonly tray = IOS ? undefined : trayApi;
   readonly shareConfig = IOS ? undefined : shareConfigApi;
-  readonly scandrop = IOS ? undefined : scandropApi;
+  readonly scandrop = IOS ? { ...scandropApi, openWindow: async () => {
+    const { store } = await import("../store");
+    store.setNavPage("drop");
+  }} : scandropApi;
 
   readonly peerDirectHints = () => invoke<string[]>("peer_direct_hints");
+
+  readonly offerDropPaths = (sid: number, paths: string[]) =>
+    this.nativeCall<void>("offerDropPaths", { sid, paths });
+
+  readonly onNativeFileDrop = async (cb: (event: NativeFileDropEvent) => void) => {
+    let active = true;
+    const stop = await getCurrentWebview().onDragDropEvent((event) => {
+      if (!active) return;
+      const position = "position" in event.payload ? event.payload.position : null;
+      const scale = devicePixelRatio || 1;
+      if (event.payload.type === "leave") {
+        cb({ type: "leave" });
+        return;
+      }
+      if (!position) return;
+      const x = position.x / scale;
+      const y = position.y / scale;
+      if (event.payload.type === "drop") {
+        cb({ type: "drop", paths: event.payload.paths, x, y });
+      } else if (event.payload.type === "enter") {
+        cb({ type: "enter", paths: event.payload.paths, x, y });
+      } else {
+        cb({ type: "over", x, y });
+      }
+    });
+    return () => {
+      active = false;
+      stop();
+    };
+  };
 
   constructor() {
     super(() => invoke<string>("console_url"));

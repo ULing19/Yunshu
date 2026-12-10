@@ -352,12 +352,14 @@ mod tests {
         };
         let client = vec![
             ClientMsg::Connect {
+                relay_token: None,
                 req_id: 4,
                 code: 123_456,
                 resume: Some(token),
                 init: vec![1, 2, 3],
             },
             ClientMsg::Connect {
+                relay_token: None,
                 req_id: 5,
                 code: 654_321,
                 resume: None,
@@ -619,6 +621,7 @@ mod tests {
                 rekey: false,
             },
             ClientMsg::Connect {
+                relay_token: None,
                 req_id: 4,
                 code: 123_456,
                 resume: Some([7; 16]),

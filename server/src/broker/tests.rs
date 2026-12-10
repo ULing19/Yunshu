@@ -18,7 +18,11 @@ use airhand_proto::signal::{
 use airhand_proto::{CODE_MAX, CODE_MIN, SessionLane, datagram};
 use quinn::VarInt;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use std::time::Instant;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use super::limits::{FAIL_LIMIT, limiter_key, registration_key};
@@ -211,9 +215,16 @@ fn test_endpoint() -> (quinn::Endpoint, CertificateDer<'static>) {
 }
 
 async fn start_cfg(cfg: Config) -> (Arc<Broker>, LinkConfig) {
+    start_cfg_with_authorizer(cfg, Arc::new(super::TestRelayAuthorizer(true))).await
+}
+
+async fn start_cfg_with_authorizer(
+    cfg: Config,
+    authorizer: Arc<dyn super::RelayAuthorizer>,
+) -> (Arc<Broker>, LinkConfig) {
     let (endpoint, _) = test_endpoint();
     let server = endpoint.local_addr().unwrap().to_string();
-    let broker = Broker::new(cfg).unwrap();
+    let broker = Broker::new_with_authorizer(cfg, authorizer).unwrap();
     let b = broker.clone();
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
@@ -222,6 +233,195 @@ async fn start_cfg(cfg: Config) -> (Arc<Broker>, LinkConfig) {
     });
     let cfg = LinkConfig::new(server, "", "test", "test").unwrap();
     (broker, cfg)
+}
+
+#[tokio::test]
+async fn unauthorized_or_legacy_controller_cannot_create_a_broker_session() {
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::TestRelayAuthorizer(false)),
+    )
+    .await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+
+    assert_eq!(
+        ask(&mut ctrl, 1, 123_456, None).await.unwrap_err(),
+        ConnectError::DirectRequired
+    );
+    assert_eq!(broker.stats().sessions, 0);
+}
+
+#[tokio::test]
+async fn account_authorization_outage_rejects_a_token_bearing_connect() {
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::TestRelayAuthorizer(false)),
+    )
+    .await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+
+    assert_eq!(
+        ask_with_token(&mut ctrl, 1, 123_456, None, Vec::new(), Some("test-token"))
+            .await
+            .unwrap_err(),
+        ConnectError::DirectRequired
+    );
+    assert_eq!(broker.stats().sessions, 0);
+}
+
+#[tokio::test]
+async fn http_account_authorizer_checks_status_and_exact_account_id() {
+    let responses = vec![
+        (200, "OK", r#"{"id":"allowed-user"}"#),
+        (200, "OK", r#"{"id":"other-user"}"#),
+        (302, "Found", ""),
+        (401, "Unauthorized", "{}"),
+        (200, "OK", "not-json"),
+    ];
+    let (url, server) = mock_auth_service(responses);
+    let authorizer = super::HttpRelayAuthorizer::for_test(url, &["allowed-user"]);
+
+    let mut results = Vec::new();
+    for _ in 0..5 {
+        results.push(
+            authorizer
+                .allowed(Some("mock-bearer-token".to_owned()))
+                .await,
+        );
+    }
+    assert_eq!(results, [true, false, false, false, false]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests.iter().all(|request| {
+            request.starts_with("GET /v1/me HTTP/1.1")
+                && request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer mock-bearer-token")
+        }),
+        "{requests:#?}"
+    );
+}
+
+#[tokio::test]
+async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
+    let (url, http) = mock_auth_service(vec![
+        (200, "OK", r#"{"id":"one"}"#), (200, "OK", r#"{"id":"one"}"#),
+        (200, "OK", r#"{"id":"two"}"#), (403, "Forbidden", "{}"),
+    ]);
+    let (broker, cfg) = start_cfg_with_authorizer(test_config(None),
+        Arc::new(super::HttpRelayAuthorizer::for_test(url, &[]))).await;
+    let fp = match &cfg.trust {
+        airhand_link::net::Trust::FirstUse(store) => {
+            let _signal = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+            store.load(&cfg.server).unwrap()
+        }
+        _ => unreachable!(),
+    };
+    let mut pinned = LinkConfig::new(&cfg.server, &airhand_link::net::format_fingerprint(&fp), "", "test").unwrap();
+    pinned.relay_token = Some(Arc::new(|| Some("mock-room-token".into())));
+    let first = airhand_link::net::account_room(&pinned).await.unwrap();
+    let second = airhand_link::net::account_room(&pinned).await.unwrap();
+    assert_eq!(first, second);
+    let other = airhand_link::net::account_room(&pinned).await.unwrap();
+    assert_ne!(first.id, other.id);
+    assert_ne!(first.key, other.key);
+    assert!(airhand_link::net::account_room(&pinned).await.is_none());
+    assert_eq!(broker.stats().sessions, 0);
+    assert_eq!(http.join().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn empty_allowlist_does_not_call_the_account_service() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/v1/me", listener.local_addr().unwrap());
+    let authorizer = super::HttpRelayAuthorizer::for_test(url, &[]);
+
+    assert!(
+        !authorizer
+            .allowed(Some("mock-bearer-token".to_owned()))
+            .await
+    );
+    assert!(listener.accept().is_err());
+}
+
+#[tokio::test]
+async fn reconnect_is_reauthorized_before_a_second_broker_session() {
+    let (url, server) = mock_auth_service(vec![
+        (200, "OK", r#"{"id":"allowed-user"}"#),
+        (401, "Unauthorized", "{}"),
+    ]);
+    let authorizer = Arc::new(super::HttpRelayAuthorizer::for_test(url, &["allowed-user"]));
+    let (broker, cfg) = start_cfg_with_authorizer(test_config(None), authorizer).await;
+    let (mut host, host_id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+
+    let grant = ask_with_token(
+        &mut ctrl,
+        1,
+        host_id.code,
+        None,
+        Vec::new(),
+        Some("test-token"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ask_with_token(
+            &mut ctrl,
+            2,
+            host_id.code,
+            Some(grant.resume),
+            Vec::new(),
+            Some("test-token"),
+        )
+        .await
+        .unwrap_err(),
+        ConnectError::DirectRequired
+    );
+    assert_eq!(broker.stats().sessions, 1);
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+fn mock_auth_service(
+    responses: Vec<(u16, &'static str, &'static str)>,
+) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::with_capacity(responses.len());
+        for (status, reason, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            loop {
+                let count = stream.read(&mut chunk).unwrap();
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            requests.push(String::from_utf8(request).unwrap());
+            write!(
+                stream,
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            )
+            .unwrap();
+            if status == 302 {
+                stream.write_all(b"Location: /redirect\r\n").unwrap();
+            }
+            stream.write_all(b"\r\n").unwrap();
+            stream.write_all(body.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (format!("http://{address}/v1/me"), server)
 }
 
 #[tokio::test]
@@ -396,6 +596,17 @@ async fn ask_with(
     resume: Option<ResumeToken>,
     init: Vec<u8>,
 ) -> Result<SessionGrant, ConnectError> {
+    ask_with_token(ctrl, req_id, code, resume, init, None).await
+}
+
+async fn ask_with_token(
+    ctrl: &mut Signal,
+    req_id: u32,
+    code: u32,
+    resume: Option<ResumeToken>,
+    init: Vec<u8>,
+    relay_token: Option<&str>,
+) -> Result<SessionGrant, ConnectError> {
     write_msg(
         &mut ctrl.send,
         &ClientMsg::Connect {
@@ -403,6 +614,7 @@ async fn ask_with(
             code,
             resume,
             init,
+            relay_token: relay_token.map(|token| token.to_owned().into()),
         },
     )
     .await

@@ -92,6 +92,8 @@ enum Denied {
     Flooding,
     /// 对方会话数已满
     Busy,
+    /// 本账号未获准通过服务端建立会话，需使用 LAN 或 Tailscale 直连。
+    DirectRequired,
 }
 
 impl Denied {
@@ -112,6 +114,7 @@ impl Denied {
                 "too many sessions requested to this host from this network in the last minute"
             }
             Denied::Busy => "the host already has as many sessions as it allows",
+            Denied::DirectRequired => "relay sessions require an authorized account",
         }
     }
 
@@ -122,6 +125,7 @@ impl Denied {
             Denied::Revoked => ConnectError::Revoked,
             Denied::Limited | Denied::Flooding => ConnectError::RateLimited,
             Denied::Busy => ConnectError::Busy,
+            Denied::DirectRequired => ConnectError::DirectRequired,
         }
     }
 }
@@ -486,11 +490,17 @@ impl Broker {
         let mut waiting: Vec<u32> = Vec::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+                if let ClientMsg::AccountRoom { token } = msg {
+                    let room = self.account_room(token.to_string()).await;
+                    let _ = tx.send(ServerMsg::AccountRoom { room });
+                    continue;
+                }
                 let ClientMsg::Connect {
                     req_id,
                     code,
                     resume,
                     init,
+                    relay_token,
                 } = msg
                 else {
                     warn!(%peer, "invalid message from controller");
@@ -500,7 +510,14 @@ impl Broker {
                 if init.len() > MAX_MSG {
                     bail!("an oversized handshake message");
                 }
-                let result = self.connect(&ctrl, code, resume, init, &mut waiting);
+                let result = if self
+                    .relay_allowed(relay_token.map(|token| token.to_string()))
+                    .await
+                {
+                    self.connect(&ctrl, code, resume, init, &mut waiting)
+                } else {
+                    Err(Denied::DirectRequired)
+                };
                 if let Err(denied) = result {
                     if denied == Denied::Unknown {
                         self.record_failure(ctrl.ip);

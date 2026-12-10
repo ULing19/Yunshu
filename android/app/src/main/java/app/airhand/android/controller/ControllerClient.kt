@@ -8,11 +8,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import app.airhand.android.BuildConfig
 import app.airhand.android.core.DiscoveredHost
 import app.airhand.android.core.Native
 import app.airhand.android.core.PathKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +31,11 @@ import kotlin.concurrent.thread
  * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
  * 监听系统默认网络切换：处于未连接/退避等待状态时立即重连，已连接状态不打断（由 QUIC 连接迁移接管）。
  */
-class ControllerClient(context: Context, private val settings: SettingsStore) {
+class ControllerClient(
+    context: Context,
+    private val settings: SettingsStore,
+    private val currentAccountToken: () -> String?,
+) {
     private val appCtx = context.applicationContext
     private val lock = Any()
 
@@ -104,6 +110,11 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
         if (foreground || users > 0) startLocked()
     }
 
+    /** Clear the controller's in-memory relay credential as soon as account access ends. */
+    fun clearRelayToken() = synchronized(lock) {
+        if (handle != 0L) Native.ctlSetRelayToken(handle, null)
+    }
+
     private fun startLocked() {
         if (handle != 0L) return
         val s = settings.value
@@ -115,6 +126,14 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
             .put("os", osName())
             // 本机的端到端加密身份：配对过的电脑靠它认出本机
             .put("identity", settings.identity())
+        firstPartyRelayToken(
+            server = s.server,
+            fingerprint = s.fingerprint,
+            defaultServer = BuildConfig.DEFAULT_SERVER,
+            defaultFingerprint = BuildConfig.DEFAULT_SERVER_FP,
+            authenticationEnabled = BuildConfig.AUTH_URL.isNotBlank(),
+            currentAccountToken = currentAccountToken,
+        )?.let { cfg.put("relayToken", it) }
         val h = try {
             Native.ctlStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
@@ -200,4 +219,28 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
 
         fun osName(): String = "Android ${Build.VERSION.RELEASE}"
     }
+}
+
+
+internal fun firstPartyRelayToken(
+    server: String,
+    fingerprint: String,
+    defaultServer: String,
+    defaultFingerprint: String,
+    authenticationEnabled: Boolean,
+    currentAccountToken: () -> String?,
+): String? {
+    if (!authenticationEnabled) return null
+    val expectedServer = defaultServer.trim()
+    if (expectedServer.isEmpty() || server.trim() != expectedServer) return null
+
+    fun normalizedFingerprint(value: String): String =
+        value.filterNot { it == ':' || it.isWhitespace() }.lowercase()
+
+    val expectedFingerprint = normalizedFingerprint(defaultFingerprint)
+    if (expectedFingerprint.length != 64 || expectedFingerprint.any { it !in "0123456789abcdef" }) {
+        return null
+    }
+    if (normalizedFingerprint(fingerprint) != expectedFingerprint) return null
+    return currentAccountToken()?.takeIf { it.isNotBlank() }
 }

@@ -36,9 +36,11 @@
 //!
 //! 见 [`crate::files`]。桌面版的本机剪贴板由本服务自己同步；网页版的文件在浏览器里，内容也经这条 WebSocket：
 //!
-//! * 控制台复制了文件（粘贴时、拖到画面上）：`offerFiles`（只有选中的那几项）。被控端来取时服务问控制台：
+//! * 控制台复制了文件（粘贴时）：`offerFiles`（只有选中的那几项）。被控端来取时服务问控制台：
 //!   `{"type": "fileList", "req", "path"}` 答 `fileListed`；`{"type": "fileRead", "req", "path", "offset", "len"}`
 //!   答二进制的 `3u8 | req | 错误 | 数据`（比 `len` 短就是到末尾了）。错误是 `FileError` 的编号，没有错误是 `u32::MAX`；
+//! * 控制台把文件拖到远程画面：`offerDropFiles`（浏览器文件对象）或桌面 Tauri 的 `offerDropPaths`
+//!   （原生路径），被控端直接接收并安全落盘。
 //! * 被控端复制了文件（`SessionEvent::ClipboardFiles`），控制台要下载：`remoteList` 答 `{"entries", "error"}`；
 //!   `remoteRead`（不带 id，带 `req`）答二进制的 `FILE_CHANNEL | req | 错误 | 数据`；读完了 `remoteClose`。
 //!
@@ -46,6 +48,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
@@ -119,6 +122,8 @@ pub struct Setup {
     /// 桌面版：本服务同步这台电脑的剪贴板，每个会话一个（[`Frontend::Desktop`]）。
     /// `None`：控制台自己同步（浏览器，[`Frontend::Browser`]）
     pub clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
+    /// 仅桌面 Tauri 控制台可开启原生文件路径拖放，WebSocket 网页与移动端必须为 false。
+    pub local_drop_paths: bool,
     /// 每个会话从开始连接到结束（连不上、断开）一直拿着它返回的东西，例如 macOS 桌面版在远程控制期间暂停 AWDL
     /// （客户端的 `awdl.rs`）。`None`：没有要做的
     pub session: Option<fn() -> SessionGuard>,
@@ -218,6 +223,16 @@ pub enum Call {
     OfferFiles {
         sid: u32,
         items: Vec<FileEntry>,
+    },
+    /// 浏览器把文件拖到远程画面，直接写入被控端的下载目录。
+    OfferDropFiles {
+        sid: u32,
+        items: Vec<FileEntry>,
+    },
+    /// 桌面 Tauri 控制台的受信任原生拖放路径。
+    OfferDropPaths {
+        sid: u32,
+        paths: Vec<PathBuf>,
     },
     /// 回答服务的 `fileList`
     FileListed {
@@ -383,6 +398,7 @@ where
         out,
         info: setup.info,
         clipboard: setup.clipboard,
+        local_drop_paths: setup.local_drop_paths,
         session: setup.session,
         tasks: JoinSet::new(),
     };
@@ -577,6 +593,7 @@ struct Console {
     out: Outbox,
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
+    local_drop_paths: bool,
     session: Option<fn() -> SessionGuard>,
     /// 进行中的 `connect`；控制台关闭时一起中止
     tasks: JoinSet<()>,
@@ -820,6 +837,33 @@ impl Console {
                 };
                 self.svc
                     .offer_files(sid, Arc::new(files))
+                    .map(|()| Value::Null)
+            }
+            Call::OfferDropFiles { sid, items } => {
+                let hint = airhand_proto::files::DropHint::default();
+                let files = ConsoleFiles {
+                    link: self.local.clone(),
+                    items,
+                    known: Mutex::default(),
+                };
+                self.svc
+                    .offer_drop_files(sid, Arc::new(files), hint)
+                    .map(|()| Value::Null)
+            }
+            Call::OfferDropPaths { sid, paths } => {
+                if !self.local_drop_paths {
+                    return self.out.reply(
+                        req.id,
+                        Err(Problem::failed("native file drops are unavailable on this console")),
+                    );
+                }
+                let provider = crate::files::LocalFs::new(&paths);
+                self.svc
+                    .offer_drop_files(
+                        sid,
+                        Arc::new(provider),
+                        airhand_proto::files::DropHint::default(),
+                    )
                     .map(|()| Value::Null)
             }
             Call::FileListed {
@@ -1284,6 +1328,7 @@ mod tests {
             info: json!({ "version": "1" }),
             report: None,
             clipboard: None,
+            local_drop_paths: false,
             session: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
@@ -1367,6 +1412,7 @@ mod tests {
             info: json!({}),
             report: None,
             clipboard: None,
+            local_drop_paths: false,
             session: Some(guard),
         };
         let served = tokio::spawn(serve(pipe, setup));

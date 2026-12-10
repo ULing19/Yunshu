@@ -139,7 +139,7 @@ const NO_SERVER_RETRY_MS = 5_000;
  * 端到端握手的问题要用户决定：对方的身份变了（信任新的身份？）、要配对码、版本不兼容
  */
 const GIVE_UP = new Set<Problem["kind"]>([
-  "codeNotFound", "rateLimited", "invalidCode", "kicked",
+  "directRequired", "codeNotFound", "rateLimited", "invalidCode", "kicked",
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
@@ -187,6 +187,21 @@ export class RemoteSession {
   audioError: string | null = null;
   settings: QualitySettings;
   scaleMode: ScaleMode = "fit";
+  followAndroidAspect = true;
+  private lastAndroidRatio = 0;
+  private decodedFirstFrame = false;
+
+  setFollowAndroidAspect(on: boolean) {
+    this.followAndroidAspect = on;
+    if (!on) this.restoreAndroidWindow();
+    this.layout();
+    this.emit();
+  }
+
+  private restoreAndroidWindow() {
+    if (this.lastAndroidRatio) void api.frame?.restoreAndroidWindow?.().catch(() => {});
+    this.lastAndroidRatio = 0;
+  }
   /** 本地放大收到的画面；不改变被控端的编码分辨率 */
   zoom = 1;
   /** 双向同步剪贴板文本 */
@@ -382,6 +397,7 @@ export class RemoteSession {
     this.view = api.view(first, {
       size: (stream, w, h) => {
         this.frames[stream] = { w, h };
+        if (stream === 0) this.decodedFirstFrame = true;
         this.layout();
       },
       cursor: (pkt) => this.onCursor(pkt),
@@ -1021,6 +1037,7 @@ export class RemoteSession {
   }
 
   detach() {
+    this.restoreAndroidWindow();
     this.resizeObs?.disconnect();
     this.resizeObs = null;
     this.resizing = false;
@@ -1113,6 +1130,13 @@ export class RemoteSession {
     if (main.length === 1) {
       const m = main[0];
       const { w: fw, h: fh } = this.frameSize(m);
+      if (this.followAndroidAspect && this.hostPlatform === "android" && this.interactive && this.decodedFirstFrame && this.scaleMode === "fit" && api.frame?.fitAndroidScreen) {
+        const ratio = fw / fh;
+        if (!this.lastAndroidRatio || Math.abs(ratio / this.lastAndroidRatio - 1) > 0.01) {
+          this.lastAndroidRatio = ratio;
+          void api.frame.fitAndroidScreen(ratio, host).catch(() => {});
+        }
+      }
       const size = area ? fitSize(fw, fh, area.w, area.h) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom), exact: zoom === 1 };
       tiles = [{ x: 0, y: 0, w: size.w, h: size.h }];
       box = size;

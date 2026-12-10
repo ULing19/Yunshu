@@ -635,6 +635,7 @@
     <string name="problem_invalid_code">The control code has 6 digits</string>
     <string name="problem_code_not_found">Control code not found, or the device is offline</string>
     <string name="problem_rate_limited">Too many attempts, please try again later</string>
+    <string name="problem_direct_required">Relay access is restricted. Select a device from the LAN or Tailscale scan, or enter its direct address.</string>
     <string name="problem_host_busy">The other device has too many connections</string>
     <string name="problem_server_timeout">The server didn\'t answer in time</string>
     <string name="problem_host_offline">The device is offline</string>
@@ -1128,5 +1129,8 @@
     <string name="terminal_clear">Clear</string>
     <string name="terminal_input_hint">Type command and tap send…</string>
     <string name="terminal_send">Send</string>
+    <string name="file_invitation">Incoming file</string>
+    <string name="file_accept_download">Download</string>
+    <string name="file_decline_download">Decline</string>
 </resources>
 

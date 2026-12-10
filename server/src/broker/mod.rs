@@ -53,7 +53,9 @@
 //! （见 [`lock`]），按相反的顺序拿会直接 panic，而不是偶尔死锁。
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -64,7 +66,7 @@ use airhand_proto::signal::{ClientHello, ServerHello, ServerMsg};
 use airhand_proto::{MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, bail};
 use quinn::{SendStream, VarInt};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
@@ -83,11 +85,154 @@ use lock::{Rank, Ranked};
 use registry::{HostConn, HostEntry, Reserved, Waiter};
 use relay::Session;
 
+type AuthFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+trait RelayAuthorizer: Send + Sync {
+    fn allowed(&self, token: Option<String>) -> AuthFuture;
+    fn account_id(&self, _token: String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
+        Box::pin(async { None })
+    }
+}
+
+struct HttpRelayAuthorizer {
+    me_url: Option<String>,
+    allowed_user_ids: Arc<std::collections::HashSet<String>>,
+    in_flight: Arc<Semaphore>,
+}
+
+impl HttpRelayAuthorizer {
+    fn from_env() -> Self {
+        let base = std::env::var("AIRHAND_AUTH_URL").ok();
+        let allowed_user_ids: std::collections::HashSet<String> =
+            std::env::var("AIRHAND_RELAY_USER_IDS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect();
+        let me_url = base.and_then(|base| {
+            let base = base.trim_end_matches('/');
+            (base.starts_with("https://")
+                && !base.contains('?')
+                && !base.contains('#')
+                && base.len() > "https://".len())
+            .then(|| format!("{base}/v1/me"))
+        });
+        if me_url.is_none() || allowed_user_ids.is_empty() {
+            warn!("relay account authorization is unavailable; broker sessions will be denied");
+        }
+        Self {
+            me_url,
+            allowed_user_ids: Arc::new(allowed_user_ids),
+            in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test(me_url: String, allowed_user_ids: &[&str]) -> Self {
+        Self {
+            me_url: Some(me_url),
+            allowed_user_ids: Arc::new(
+                allowed_user_ids.iter().map(|id| (*id).to_owned()).collect(),
+            ),
+            in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
+        }
+    }
+
+    fn check_blocking(
+        me_url: String,
+        token: String,
+    ) -> Option<String> {
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(AUTH_HTTP_TIMEOUT))
+                .max_redirects(0)
+                .build(),
+        );
+        let response = match agent
+            .get(&me_url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+        {
+            Ok(response) if response.status() == 200 => response,
+            _ => return None,
+        };
+        let mut response = response;
+        let body = match response
+            .body_mut()
+            .with_config()
+            .limit(MAX_AUTH_RESPONSE_BYTES)
+            .read_to_string()
+        {
+            Ok(body) => body,
+            Err(_) => return None,
+        };
+        serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|value| value.get("id")?.as_str().map(str::to_owned))
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+    }
+}
+
+impl RelayAuthorizer for HttpRelayAuthorizer {
+    fn allowed(&self, token: Option<String>) -> AuthFuture {
+        if self.allowed_user_ids.is_empty() {
+            return Box::pin(async { false });
+        }
+        let Some(token) = token else { return Box::pin(async { false }) };
+        let ids = self.allowed_user_ids.clone();
+        let lookup = self.account_id(token);
+        Box::pin(async move { lookup.await.is_some_and(|id| ids.contains(&id)) })
+    }
+
+    fn account_id(&self, token: String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
+        let Some(me_url) = self.me_url.clone() else {
+            return Box::pin(async { None });
+        };
+        let Some(token) = Some(token).filter(|token| {
+            !token.is_empty()
+                && token.len() <= MAX_AUTH_TOKEN_BYTES
+                && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        }) else {
+            return Box::pin(async { None });
+        };
+        let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
+            return Box::pin(async { None });
+        };
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                Self::check_blocking(me_url, token)
+            })
+            .await
+            .ok().flatten()
+        })
+    }
+}
+
+#[cfg(test)]
+struct TestRelayAuthorizer(bool);
+
+#[cfg(test)]
+impl RelayAuthorizer for TestRelayAuthorizer {
+    fn allowed(&self, _token: Option<String>) -> AuthFuture {
+        let allowed = self.0;
+        Box::pin(async move { allowed })
+    }
+}
+
 /// 握手、等第一条消息、等会话头最多等这么久
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 绑定变化等待落盘的最长时间（超过了记日志，按内存里的状态继续）
 const PERSIST_WAIT: Duration = Duration::from_secs(6);
+
+const AUTH_TIMEOUT: Duration = Duration::from_secs(4);
+const AUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_AUTH_TOKEN_BYTES: usize = 8 * 1024;
+const MAX_AUTH_RESPONSE_BYTES: u64 = 32 * 1024;
+const MAX_AUTH_REQUESTS: usize = 16;
 
 /// 关闭连接的原因（QUIC 的应用错误码）
 mod close {
@@ -143,6 +288,7 @@ impl SignalTx {
 
 pub struct Broker {
     cfg: Config,
+    relay_authorizer: Arc<dyn RelayAuthorizer>,
     /// 给控制码密钥签名的服务器密钥（随数据库保存，见 [`Bindings::server_key`]）
     key: [u8; 32],
     // 锁的先后见模块说明的"锁"（按字段的顺序排）
@@ -194,9 +340,17 @@ async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
 
 impl Broker {
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
+        Self::new_with_authorizer(cfg, Arc::new(HttpRelayAuthorizer::from_env()))
+    }
+
+    fn new_with_authorizer(
+        cfg: Config,
+        relay_authorizer: Arc<dyn RelayAuthorizer>,
+    ) -> Result<Arc<Self>> {
         let bindings = Bindings::open(cfg.db.as_deref())?;
         Ok(Arc::new(Self {
             cfg,
+            relay_authorizer,
             key: bindings.server_key(),
             hosts: Ranked::default_with(Rank::Hosts),
             reserved: Ranked::default_with(Rank::Reserved),
@@ -210,6 +364,20 @@ impl Broker {
             next_conn: AtomicU64::new(1),
             file_bytes: Arc::default(),
         }))
+    }
+
+    async fn account_room(&self, token: String) -> Option<airhand_proto::signal::AccountRoom> {
+        let id = timeout(AUTH_TIMEOUT, self.relay_authorizer.account_id(token)).await.ok()??;
+        let room_id = tokens::hmac_sha256(&self.key, &[b"yunshu account room id v1\0", id.as_bytes()]);
+        let key = tokens::hmac_sha256(&self.key, &[b"yunshu account room key v1\0", id.as_bytes()]);
+        Some(airhand_proto::signal::AccountRoom { id: room_id[..16].try_into().ok()?, key })
+    }
+
+    async fn relay_allowed(&self, token: Option<String>) -> bool {
+        matches!(
+            timeout(AUTH_TIMEOUT, self.relay_authorizer.allowed(token)).await,
+            Ok(true)
+        )
     }
 
     /// 周期性清理过期数据。

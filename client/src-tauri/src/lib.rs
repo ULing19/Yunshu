@@ -25,7 +25,6 @@ mod clipfiles;
 mod config;
 mod console;
 mod devices;
-#[cfg(not(target_os = "ios"))]
 mod drop_sink;
 #[cfg(not(target_os = "ios"))]
 #[cfg(test)]
@@ -42,7 +41,6 @@ mod login_item;
 mod pointer;
 #[cfg(not(target_os = "ios"))]
 mod popout;
-#[cfg(not(target_os = "ios"))]
 mod scandrop;
 #[cfg(not(target_os = "ios"))]
 mod single_instance;
@@ -381,7 +379,6 @@ fn open_console(app: &AppHandle) {
             .min_inner_size(820.0, 560.0)
             .center()
             .incognito(true)
-            .disable_drag_drop_handler()
             .theme(tauri_window_theme(&current_theme_mode()));
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
         // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（垂直居中于 40px 高的标签栏）
@@ -516,6 +513,7 @@ fn on_console_destroyed(app: &AppHandle) {
 
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn activate_authenticated_services(app: &AppHandle) {
+    scandrop::refresh_account_room();
     if !account::is_authenticated_local() {
         return;
     }
@@ -1391,7 +1389,6 @@ async fn host_share_info(state: tauri::State<'_, AppState>) -> Result<HostShareI
     })
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_join_room(
     room_id: String,
@@ -2292,6 +2289,7 @@ pub fn run() {
             update_set_channel,
             update_set_auto_check,
             scandrop_state,
+            scandrop_decide_download,
             scandrop_ensure_room,
             scandrop_join_room,
             peer_direct_hints,
@@ -2361,6 +2359,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             scandrop::register_app(&handle);
+            scandrop::refresh_account_room();
             if tray::available() {
                 tray::create(&handle)?;
             }
@@ -2396,6 +2395,7 @@ pub fn run() {
                             let verified = tauri::async_runtime::spawn_blocking(account::verify_session)
                                 .await
                                 .unwrap_or_else(|_| account::AccountState::logged_out(None));
+                            if verified.logged_in { scandrop::refresh_account_room(); }
                             if verified.enabled && !verified.logged_in {
                                 let vh = verify_handle.clone();
                                 let v_c = verified.clone();
@@ -3014,7 +3014,13 @@ async fn apply_drop_settings(
     Ok(())
 }
 
-#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+async fn scandrop_decide_download(id: String, accept: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if accept { scandrop::accept_incoming_transfer(&id) } else { scandrop::decline_incoming_transfer(&id) }
+    }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn scandrop_state() -> scandrop::ScanDropSnapshot {
     tauri::async_runtime::spawn_blocking(scandrop::current_snapshot)
@@ -3022,7 +3028,6 @@ async fn scandrop_state() -> scandrop::ScanDropSnapshot {
         .unwrap_or_else(|_| scandrop::current_snapshot())
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_ensure_room() -> scandrop::ScanDropSnapshot {
     if !account::is_authenticated_local() {
@@ -3114,7 +3119,6 @@ async fn scandrop_send_clipboard() -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_send_text(text: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || scandrop::send_text_message(&text))
@@ -3123,7 +3127,6 @@ async fn scandrop_send_text(text: String) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-#[cfg(not(target_os = "ios"))]
 fn percent_decode_header(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -3146,7 +3149,6 @@ fn percent_decode_header(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let (name, mime, data) = match request.body() {
@@ -3205,19 +3207,16 @@ async fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_clear_records() {
     let _ = tauri::async_runtime::spawn_blocking(drop_sink::clear_records).await;
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_remove_record(id: u64) {
     let _ = tauri::async_runtime::spawn_blocking(move || drop_sink::remove_record(id)).await;
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_refresh() -> scandrop::ScanDropSnapshot {
     tauri::async_runtime::spawn_blocking(|| {
@@ -3356,13 +3355,11 @@ async fn scandrop_copy_record(id: u64) -> Result<(), String> {
     .map_err(|e| format!("{e:#}"))?
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_attach(on_out: tauri::ipc::Channel<tauri::ipc::Response>) {
     scandrop::attach_p2p_channel(on_out);
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_rtc_signal(raw: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || scandrop::send_rtc_signal(&raw))
@@ -3371,7 +3368,6 @@ async fn scandrop_rtc_signal(raw: String) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_state(
     room_id: String,
@@ -3385,13 +3381,11 @@ async fn scandrop_p2p_state(
     .await;
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_text(raw: String) {
     let _ = tauri::async_runtime::spawn_blocking(move || scandrop::handle_p2p_text(&raw)).await;
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_p2p_binary(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {

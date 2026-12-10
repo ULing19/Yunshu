@@ -95,6 +95,7 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::Instant as TokioInstant;
 use tracing::{debug, info, warn};
 
 use crate::net::{self, LinkConfig, Reconnect, Report};
@@ -464,6 +465,27 @@ pub struct SessionInfo {
     pub safety: String,
 }
 
+enum KnownDirectFailure {
+    Transport(anyhow::Error),
+    Session(Problem),
+}
+
+const CONNECT_BUDGET: Duration = Duration::from_secs(10);
+const DIRECT_DISCOVERY_BUDGET: Duration = Duration::from_millis(1500);
+const DIRECT_DISCOVERY_REPLY_WINDOW: Duration = Duration::from_millis(350);
+const DIRECT_ADDRESS_BUDGET: Duration = Duration::from_millis(2200);
+
+fn is_direct_transport_failure(error: &anyhow::Error) -> bool {
+    if error
+        .chain()
+        .any(|cause| cause.is::<std::io::Error>() || cause.is::<quinn::ConnectionError>())
+    {
+        return true;
+    }
+    let message = format!("{error:#}").to_ascii_lowercase();
+    message.contains("direct handshake closed by peer")
+}
+
 fn intro_for_options(
     name: &str,
     os: &str,
@@ -530,6 +552,108 @@ impl ControllerService {
     pub async fn connect(
         &self,
         code: &str,
+        mut opts: ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: Frontend,
+    ) -> Result<SessionInfo, Problem> {
+        let deadline = TokioInstant::now() + CONNECT_BUDGET;
+        let parsed_code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
+        if opts.resume == Some([0; 16]) {
+            opts.resume = None;
+        }
+        let saved_host_key = opts
+            .host_key
+            .as_deref()
+            .filter(|key| !key.trim().is_empty())
+            .and_then(secure::unhex32);
+        let pairing_requested = opts
+            .pairing
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+
+        if let Some(saved_host_key) = saved_host_key.filter(|_| !pairing_requested) {
+            let discovery_deadline = (TokioInstant::now() + DIRECT_DISCOVERY_BUDGET).min(deadline);
+            if let Ok(hosts) = tokio::time::timeout_at(
+                discovery_deadline,
+                self.discover_lan_with_hints(
+                    DIRECT_DISCOVERY_REPLY_WINDOW.as_millis() as u64,
+                    Vec::new(),
+                ),
+            )
+            .await
+            {
+                let connected = self
+                    .dial_discovered_known_host(hosts, saved_host_key, &opts, deadline)
+                    .await?;
+                if let Some((dialed, initiator)) = connected {
+                    let link = match tokio::time::timeout_at(
+                        deadline,
+                        establish_direct(
+                            &dialed.router,
+                            &dialed.conn,
+                            dialed.session_id,
+                            initiator,
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(Ok(link)) => link,
+                        Ok(Err(error)) => {
+                            return Err(Problem::from_error(error, Problem::failed));
+                        }
+                        Err(_) => return Err(Problem::ServerTimeout),
+                    };
+
+                    let code = airhand_proto::format_code(parsed_code);
+                    let resume = opts.resume.unwrap_or([0; 16]);
+                    return Ok(self.finish_direct_session(dialed, link, code, resume, ui, frontend));
+                }
+            }
+        }
+
+        match tokio::time::timeout_at(deadline, self.connect_via_relay(code, opts, ui, frontend))
+            .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(Problem::ServerTimeout),
+        }
+    }
+
+    async fn dial_discovered_known_host(
+        &self,
+        hosts: Vec<DiscoveredHost>,
+        saved_host_key: [u8; 32],
+        opts: &ConnectOptions,
+        deadline: TokioInstant,
+    ) -> Result<Option<(direct_listen::DirectDialed, secure::Initiator)>, Problem> {
+        let expected_key = secure::hex(&saved_host_key);
+        for host in hosts
+            .into_iter()
+            .filter(|host| host.host_key.eq_ignore_ascii_case(&expected_key))
+        {
+            for addr in host.addrs {
+                if TokioInstant::now() >= deadline {
+                    return Ok(None);
+                }
+                let attempt_deadline = (TokioInstant::now() + DIRECT_ADDRESS_BUDGET).min(deadline);
+                match tokio::time::timeout_at(
+                    attempt_deadline,
+                    self.dial_known_host_direct(&addr, opts),
+                )
+                .await
+                {
+                    Err(_) | Ok(Err(KnownDirectFailure::Transport(_))) => continue,
+                    Ok(Err(KnownDirectFailure::Session(problem))) => return Err(problem),
+                    Ok(Ok(connected)) => return Ok(Some(connected)),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn connect_via_relay(
+        &self,
+        code: &str,
         opts: ConnectOptions,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
@@ -588,6 +712,7 @@ impl ControllerService {
         let _request = RequestGuard(live.pending.clone(), req_id);
         live.tx
             .try_send(ClientMsg::Connect {
+                relay_token: self.inner.cfg.relay_token.as_ref().and_then(|read| read()).map(Into::into),
                 req_id,
                 code,
                 resume,
@@ -749,17 +874,43 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
+        let (dialed, initiator) =
+            self.dial_known_host_direct(addr, &opts)
+                .await
+                .map_err(|error| match error {
+                    KnownDirectFailure::Transport(error) => {
+                        Problem::from_error(error, Problem::failed)
+                    }
+                    KnownDirectFailure::Session(problem) => problem,
+                })?;
+        let link = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
+            .await
+            .map_err(|e| Problem::from_error(e, Problem::failed))?;
+
+        let resume = opts.resume.unwrap_or([0; 16]);
+        let peer_addr = dialed.conn.remote_address().to_string();
+        Ok(self.finish_direct_session(dialed, link, peer_addr, resume, ui, frontend))
+    }
+
+    async fn dial_known_host_direct(
+        &self,
+        addr: &str,
+        opts: &ConnectOptions,
+    ) -> Result<(direct_listen::DirectDialed, secure::Initiator), KnownDirectFailure> {
         let pairing = match opts.pairing.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(p) => Some(airhand_proto::parse_pairing(p).ok_or(Problem::PairingFailed)?),
+            Some(p) => Some(
+                airhand_proto::parse_pairing(p)
+                    .ok_or_else(|| KnownDirectFailure::Session(Problem::PairingFailed))?,
+            ),
         };
         let host_key = match opts.host_key.as_deref() {
             None | Some("") => None,
-            Some(k) => {
-                Some(secure::unhex32(k).ok_or_else(|| Problem::failed("invalid saved host key"))?)
-            }
+            Some(k) => Some(secure::unhex32(k).ok_or_else(|| {
+                KnownDirectFailure::Session(Problem::failed("invalid saved host key"))
+            })?),
         };
-        let intro = intro_for_options(&self.inner.cfg.name, &self.inner.cfg.os, &opts);
+        let intro = intro_for_options(&self.inner.cfg.name, &self.inner.cfg.os, opts);
         let (initiator, init) = secure::initiate(InitiatorParams {
             code: airhand_proto::DIRECT_PAIRING_CODE,
             me: &self.inner.identity,
@@ -767,15 +918,29 @@ impl ControllerService {
             pairing: pairing.as_deref(),
             intro: &intro,
         })
-        .map_err(Problem::failed)?;
+        .map_err(|e| KnownDirectFailure::Session(Problem::failed(e)))?;
 
         let dialed = direct_listen::dial_direct(addr, init)
             .await
-            .map_err(|e| Problem::from_error(e, Problem::failed))?;
-        let link = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
-            .await
-            .map_err(|e| Problem::from_error(e, Problem::failed))?;
+            .map_err(|error| {
+                if is_direct_transport_failure(&error) {
+                    KnownDirectFailure::Transport(error)
+                } else {
+                    KnownDirectFailure::Session(Problem::from_error(error, Problem::failed))
+                }
+            })?;
+        Ok((dialed, initiator))
+    }
 
+    fn finish_direct_session(
+        &self,
+        dialed: direct_listen::DirectDialed,
+        link: Established,
+        code: String,
+        resume: ResumeToken,
+        ui: Arc<dyn SessionUi>,
+        frontend: Frontend,
+    ) -> SessionInfo {
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
         let sid = self.inner.next_sid.fetch_add(1, Ordering::Relaxed) + 1;
@@ -892,15 +1057,15 @@ impl ControllerService {
         );
         let peer_addr = dialed.conn.remote_address().to_string();
         info!(sid, addr = %peer_addr, host = %dialed.host_name, %safety, "direct zero-relay session established");
-        Ok(SessionInfo {
+        SessionInfo {
             sid,
-            code: peer_addr,
+            code,
             host_name: dialed.host_name,
             host_os: dialed.host_os,
-            resume: [0; 16],
+            resume,
             host_key: secure::hex(&peer),
             safety,
-        })
+        }
     }
 
     /// 扫描局域网 / 同网格直连可达的被控端节点
@@ -1161,7 +1326,9 @@ impl ControllerService {
     ) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        s.files.offer_with_hint(provider, Some(hint));
+        s.files
+            .offer_with_hint(provider, Some(hint))
+            .ok_or_else(|| Problem::failed("no readable files were provided"))?;
         Ok(())
     }
 
@@ -1364,6 +1531,33 @@ mod tests {
     use super::*;
     use airhand_proto::session::CAP_TRANSFER_ONLY;
 
+    struct KnownControllerGate {
+        identity: Identity,
+        controller: [u8; 32],
+    }
+
+    impl crate::host::Gate for KnownControllerGate {
+        fn identity(&self) -> Identity {
+            self.identity.clone()
+        }
+
+        fn is_known(&self, key: &airhand_proto::handshake::PublicKey) -> bool {
+            *key == self.controller
+        }
+    }
+
+    struct TestSessionUi;
+
+    impl SessionUi for TestSessionUi {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+
+        fn event(&self, _: SessionEvent) -> Result<(), UiClosed> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn connect_options_transfer_only_defaults_false_and_deserializes() {
         let bare: ConnectOptions = serde_json::from_str("{}").unwrap();
@@ -1391,5 +1585,126 @@ mod tests {
         assert!(intro.display.is_none());
         assert!(intro.extend.is_none());
         assert_ne!(intro.caps & CAP_TRANSFER_ONLY, 0);
+    }
+
+    #[test]
+    fn direct_fallback_classifier_only_accepts_transport_failures() {
+        assert!(is_direct_transport_failure(&anyhow::Error::new(
+            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused")
+        )));
+        assert!(is_direct_transport_failure(&anyhow!(
+            "direct handshake closed by peer"
+        )));
+        assert!(!is_direct_transport_failure(&anyhow!("wrong pairing code")));
+        assert!(!is_direct_transport_failure(&anyhow!(
+            "host identity changed"
+        )));
+    }
+
+    #[tokio::test]
+    async fn saved_host_key_direct_connection_succeeds_without_a_broker_session() {
+        use crate::direct_listen::DirectListener;
+        use crate::host::HostStreams;
+
+        let controller_identity = Identity::generate();
+        let host_identity = Identity::generate();
+        let host_gate = KnownControllerGate {
+            identity: host_identity.clone(),
+            controller: *controller_identity.public(),
+        };
+        let listener = DirectListener::start(
+            0,
+            secure::hex(host_identity.public()),
+            "SavedHost".into(),
+            "windows".into(),
+            false,
+            move |incoming| {
+                let gate = KnownControllerGate {
+                    identity: host_gate.identity.clone(),
+                    controller: host_gate.controller,
+                };
+                async move {
+                    let Ok((streams, _admitted)) = HostStreams::open(&incoming, 4, 4, &gate).await
+                    else {
+                        return;
+                    };
+                    streams.started().notify_one();
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    let _ = streams.close(incoming.session_id, Ok(())).await;
+                }
+            },
+        )
+        .expect("direct listener starts");
+
+        let cfg = Arc::new(LinkConfig {
+            server: String::new(),
+            trust: crate::net::Trust::Pinned([0; 32]),
+            name: "Controller".into(),
+            os: "windows".into(),
+            relay_token: None,
+            #[cfg(windows)]
+            network_interface: None,
+        });
+        let service = ControllerService::start(
+            cfg,
+            Handle::current(),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            controller_identity,
+        );
+        let saved_host_key = *host_identity.public();
+        let opts = ConnectOptions {
+            host_key: Some(secure::hex(&saved_host_key)),
+            resume: Some([9; 16]),
+            ..Default::default()
+        };
+        let hosts = vec![
+            DiscoveredHost {
+                host_name: "OtherHost".into(),
+                os: "linux".into(),
+                host_key: {
+                    let other = Identity::generate();
+                    secure::hex(other.public())
+                },
+                direct_port: listener.port(),
+                addrs: vec!["127.0.0.1:1".into()],
+                path_kind: direct::PathKind::Lan,
+            },
+            DiscoveredHost {
+                host_name: "SavedHost".into(),
+                os: "windows".into(),
+                host_key: secure::hex(&saved_host_key),
+                direct_port: listener.port(),
+                addrs: vec![format!("127.0.0.1:{}", listener.port())],
+                path_kind: direct::PathKind::Lan,
+            },
+        ];
+
+        let (dialed, initiator) = service
+            .dial_discovered_known_host(
+                hosts,
+                saved_host_key,
+                &opts,
+                TokioInstant::now() + Duration::from_secs(5),
+            )
+            .await
+            .expect("known host transport connects")
+            .expect("exact saved host key is discovered");
+        let link = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
+            .await
+            .expect("known host authentication completes");
+        let info = service.finish_direct_session(
+            dialed,
+            link,
+            "123456".into(),
+            opts.resume.unwrap(),
+            Arc::new(TestSessionUi),
+            Frontend::Browser,
+        );
+
+        assert_eq!(info.code, "123456");
+        assert_eq!(info.resume, [9; 16]);
+        assert_eq!(info.host_key, secure::hex(&saved_host_key));
+        service.disconnect(info.sid);
     }
 }

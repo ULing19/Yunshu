@@ -60,7 +60,7 @@ const PUBLIC_V6: SocketAddr = SocketAddr::new(
 );
 /// Tailscale MagicDNS（UDP connect 仅查内核路由表不发包；Android 11+ getifaddrs 受 SELinux 限制时仍能自动发现本机 100.x / fd7a:: 地址）
 pub(crate) const TAILSCALE_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 100, 100, 100)), 53);
-const TAILSCALE_V6: SocketAddr = SocketAddr::new(
+pub(crate) const TAILSCALE_V6: SocketAddr = SocketAddr::new(
     IpAddr::V6(Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0x0053)),
     53,
 );
@@ -123,6 +123,16 @@ pub fn local_direct_addrs(port: u16) -> Vec<String> {
         for a in interfaces::private_lan_v4s(&ifaces, port, 8) {
             if !addrs.contains(&a) {
                 addrs.push(a);
+            }
+        }
+        for iface in ifaces.into_iter().filter(|i| i.is_oper_up() && i.is_p2p()) {
+            if let IpAddr::V6(v6) = iface.ip().to_canonical()
+                && is_tailscale_ip(IpAddr::V6(v6))
+            {
+                let addr = SocketAddr::new(IpAddr::V6(v6), port);
+                if !addrs.contains(&addr) {
+                    addrs.push(addr);
+                }
             }
         }
     }
