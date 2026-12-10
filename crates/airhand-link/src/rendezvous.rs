@@ -101,7 +101,7 @@ pub(crate) async fn lookup(
     to: mpsc::Sender<ClientMsg>,
     mut from: mpsc::Receiver<ServerMsg>,
     initiator: Initiator,
-    candidates: Vec<SocketAddr>,
+    candidates: impl std::future::Future<Output = Vec<SocketAddr>>,
 ) -> Result<([u8; 32], Vec<SocketAddr>)> {
     let (noise_in, mut feed) = tokio::io::duplex(MAX_MSG * 2);
     let (mut noise_out, mut drain) = tokio::io::duplex(MAX_MSG * 2);
@@ -116,6 +116,7 @@ pub(crate) async fn lookup(
         result.opener.open(&mut frame)?;
         let addrs: Vec<SocketAddr> = minicbor::decode(&frame)?;
         ensure!(addrs.len() <= 32, "too many candidates");
+        let candidates = candidates.await;
         write_frame(
             &mut noise_out,
             &result.sealer.seal(&minicbor::to_vec(candidates)?)?,

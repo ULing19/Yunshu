@@ -103,13 +103,22 @@ struct HttpRelayAuthorizer {
 impl HttpRelayAuthorizer {
     fn from_env() -> Self {
         let base = std::env::var("AIRHAND_AUTH_URL").ok();
-        let me_url = base.and_then(|base| {
-            let base = base.trim_end_matches('/');
-            (base.starts_with("https://")
-                && !base.contains('?')
-                && !base.contains('#')
-                && base.len() > "https://".len())
-            .then(|| format!("{base}/v1/me"))
+        // A co-located account service may use an explicitly configured loopback
+        // endpoint. Public account endpoints continue to require TLS.
+        let local = std::env::var("AIRHAND_AUTH_LOCAL_PORT")
+            .ok()
+            .and_then(|port| port.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .map(|port| format!("http://{}:{port}/v1/me", std::net::Ipv4Addr::LOCALHOST));
+        let me_url = local.or_else(|| {
+            base.and_then(|base| {
+                let base = base.trim_end_matches('/');
+                (base.starts_with("https://")
+                    && !base.contains('?')
+                    && !base.contains('#')
+                    && base.len() > "https://".len())
+                .then(|| format!("{base}/v1/me"))
+            })
         });
         if me_url.is_none() {
             warn!("relay account authorization is unavailable; broker sessions will be denied");
@@ -131,6 +140,7 @@ impl HttpRelayAuthorizer {
     fn check_blocking(me_url: String, token: String) -> Option<VerifiedAccount> {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
+                .proxy(None)
                 .timeout_global(Some(AUTH_HTTP_TIMEOUT))
                 .max_redirects(0)
                 .build(),

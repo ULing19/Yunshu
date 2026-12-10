@@ -4,10 +4,10 @@ The broker creates a relay session only after it verifies the controller's accou
 
 Configure the broker process with the following environment variables.
 
-- `AIRHAND_AUTH_URL` set to the HTTPS origin of the account service. The broker requests `/v1/me` below this origin.
+- `AIRHAND_AUTH_URL` set to the HTTPS origin of the account service. The broker requests `/v1/me` below this origin. A co-located service can instead use `AIRHAND_AUTH_LOCAL_PORT`, which restricts the cleartext endpoint to IPv4 loopback.
 - Manage per-account relay permission through `airhand-allowlist`, then select its relay permission menu. Existing and newly created accounts default to P2P-only. Granting or revoking permission takes effect on the next connection request.
 
-The account endpoint must return HTTP 200 and a JSON object with a string `id` and a boolean `relay_allowed` set to `true` for an authorized account. Missing fields, false, and string values are denied. The broker sends the token only as a Bearer authorization header over HTTPS. Redirects are disabled. Authorization requests have bounded token and response sizes, a short timeout, and a concurrency limit. The broker does not log tokens.
+The account endpoint must return HTTP 200 and a JSON object with a string `id` and a boolean `relay_allowed` set to `true` for an authorized account. Missing fields, false, and string values are denied. The broker sends the token only as a Bearer authorization header over HTTPS for public services or the explicitly configured loopback endpoint. Redirects are disabled. Authorization requests have bounded token and response sizes, a short timeout, and a concurrency limit. The broker does not log tokens.
 
 When authorization is denied, no broker session is created, so no application streams or datagrams can be relayed for that request. Devices can still use native LAN or Tailscale direct listeners without creating a broker session.
 

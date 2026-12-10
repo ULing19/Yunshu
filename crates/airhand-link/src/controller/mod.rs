@@ -667,14 +667,17 @@ impl ControllerService {
             };
             live.tx.try_send(start).map_err(|_| server_gone())?;
             let relay = live.conn.remote_address();
-            let connector = direct_listen::DirectConnector::new(relay).await.ok();
-            let candidates = match &connector {
-                Some(connector) => connector.candidates(relay).await,
-                None => Vec::new(),
+            let mut connector = None;
+            let candidates = async {
+                connector = direct_listen::DirectConnector::new(relay).await.ok();
+                match &connector {
+                    Some(connector) => connector.candidates(relay).await,
+                    None => Vec::new(),
+                }
             };
             let lookup =
                 crate::rendezvous::lookup(req_id, live.tx.clone(), replies, initiator, candidates);
-            let lookup_deadline = (TokioInstant::now() + Duration::from_secs(4)).min(deadline);
+            let lookup_deadline = (TokioInstant::now() + Duration::from_secs(6)).min(deadline);
             match tokio::time::timeout_at(lookup_deadline, lookup).await {
                 Ok(Ok((key, addrs))) => {
                     opts.pairing = None;
