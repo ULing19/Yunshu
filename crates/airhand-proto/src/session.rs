@@ -840,6 +840,8 @@ impl Default for UnlockMethod {
 /// 锁屏解锁凭据（Windows PIN / 登录密码）：日志脱敏（`Debug` 输出 `[REDACTED]`），释放时原地清零字节缓冲。
 #[derive(Encode, Decode, Clone, PartialEq, Eq, Default)]
 #[cbor(transparent)]
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
 pub struct UnlockSecret(#[n(0)] pub String);
 
 impl std::fmt::Debug for UnlockSecret {

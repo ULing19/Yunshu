@@ -24,6 +24,8 @@ mod clipboard;
 mod clipfiles;
 mod config;
 mod console;
+#[cfg(any(windows,target_os="macos"))]
+mod unlock_vault;
 mod devices;
 mod drop_sink;
 #[cfg(not(target_os = "ios"))]
@@ -2480,8 +2482,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
-                on_console_destroyed(window.app_handle());
+            if matches!(event, WindowEvent::Destroyed) {
+                scandrop::release_p2p_window(window.app_handle(), window.label());
+                if window.label() == CONSOLE { on_console_destroyed(window.app_handle()); }
             }
         })
         .build(tauri::generate_context!())
@@ -3356,8 +3359,8 @@ async fn scandrop_copy_record(id: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn scandrop_p2p_attach(on_out: tauri::ipc::Channel<tauri::ipc::Response>) {
-    scandrop::attach_p2p_channel(on_out);
+async fn scandrop_p2p_attach(window: tauri::WebviewWindow, on_out: tauri::ipc::Channel<tauri::ipc::Response>) -> bool {
+    scandrop::attach_p2p_channel(window.label(), on_out)
 }
 
 #[tauri::command]

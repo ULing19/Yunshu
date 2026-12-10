@@ -67,6 +67,7 @@ interface ScanDropSnapshot {
   peerCount: number;
   peerIds: string[];
   peerName?: string | null;
+  peerNames: string[];
   remotePeerCount?: number;
   remotePeerName?: string | null;
   p2pConnected: boolean;
@@ -115,6 +116,7 @@ const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   peerCount: 0,
   peerIds: [],
   peerName: null,
+  peerNames: [],
   remotePeerCount: 0,
   remotePeerName: null,
   p2pConnected: false,
@@ -140,13 +142,14 @@ const embeddedListeners = new Set<(s: ScanDropSnapshot) => void>();
 
 function subscribeEmbeddedDrop(cb: (s: ScanDropSnapshot) => void): () => void {
   embeddedListeners.add(cb);
+  if (cachedDropSnap) cb(cachedDropSnap);
   if (!sharedEmbeddedRtc) {
     const rtc = new ScanDropRtcBridge();
     sharedEmbeddedRtc = rtc;
     void rtc.start();
   }
   if (!sharedEmbeddedUnlisten) {
-    sharedEmbeddedUnlisten = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
+    sharedEmbeddedUnlisten = getCurrentWebviewWindow().listen<ScanDropSnapshot>("scandrop://state", (ev) => {
       const next = ev.payload;
       cachedDropSnap = next;
       sharedEmbeddedRtc?.reconcile(next);
@@ -483,9 +486,9 @@ export function EmbeddedDropPanel({
                       {snap.p2pRoute || "P2P"}
                     </span>
                   )}
-                  {snap.peerName && (
-                    <span className="dp-meta-pill">{snap.peerName}</span>
-                  )}
+                  {snap.peerNames.map((name, index) => (
+                    <span className="dp-meta-pill" key={`${name}-${index}`}>{name}</span>
+                  ))}
                 </div>
               </div>
             </div>
@@ -720,7 +723,7 @@ export function ScanDropWindow() {
 
     const unlistenLang = listen<Lang>("lang-changed", (ev) => setLang(ev.payload));
 
-    const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
+    const unlistenState = getCurrentWebviewWindow().listen<ScanDropSnapshot>("scandrop://state", (ev) => {
       const next = ev.payload;
       cachedDropSnap = next;
       if (!alive) return;
@@ -931,10 +934,10 @@ export function ScanDropWindow() {
         ? t("sd.statusRemote", { name: snap.remotePeerName })
         : t("sd.statusRemoteCount", { count: snap.remotePeerCount ?? 1 })
       : hasRemote && hasScanDrop
-        ? t("sd.statusBoth", { name: snap.peerName || snap.remotePeerName || "" })
+        ? t("sd.statusBoth", { name: snap.peerNames.concat(snap.remotePeerName ? [snap.remotePeerName] : []).join("、") })
         : hasScanDrop
-          ? snap.peerName
-            ? t("sd.statusPeer", { route: routeLabel, name: snap.peerName })
+          ? snap.peerNames.length
+            ? t("sd.statusPeer", { route: routeLabel, name: snap.peerNames.join("、") })
             : t("sd.statusPeers", { count: snap.peerCount, route: routeLabel })
           : snap.wsConnected
             ? t("sd.statusWaiting")
@@ -1156,7 +1159,7 @@ export function ScanDropWindow() {
               <>
                 {paired ? (
                   <div className="sd-banner ok">
-                    <span>{t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })}</span>
+                    <span>{t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
                     <button type="button" className="chip-btn accent" onClick={() => setTab("transfer")}>
                       {t("sd.goTransfer")}
                     </button>

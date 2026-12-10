@@ -1,0 +1,41 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#include <stdbool.h>
+
+static id attribute(AXUIElementRef element, CFStringRef name) {
+    CFTypeRef value = NULL;
+    if (AXUIElementCopyAttributeValue(element, name, &value) != kAXErrorSuccess) return nil;
+    return CFBridgingRelease(value);
+}
+
+static bool screenLocked(void) {
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    return [session[@"CGSSessionScreenIsLocked"] boolValue];
+}
+
+// Only write to the secure field owned by the system login window. If focus
+// changes, accessibility operations still address that specific element.
+bool yunshu_submit_lock_password(const unsigned char *bytes, size_t length, bool submit) {
+    @autoreleasepool {
+        if (!screenLocked() || !AXIsProcessTrusted()) return false;
+        id system = CFBridgingRelease(AXUIElementCreateSystemWide());
+        id field = attribute((__bridge AXUIElementRef)system, kAXFocusedUIElementAttribute);
+        if (!field || CFGetTypeID((__bridge CFTypeRef)field) != AXUIElementGetTypeID()) return false;
+        AXUIElementRef input = (__bridge AXUIElementRef)field;
+        pid_t pid = 0;
+        if (AXUIElementGetPid(input, &pid) != kAXErrorSuccess || pid <= 0) return false;
+        NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (![owner.bundleIdentifier isEqualToString:@"com.apple.loginwindow"] ||
+            ![attribute(input, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole]) return false;
+        Boolean writable = false;
+        if (AXUIElementIsAttributeSettable(input, kAXValueAttribute, &writable) != kAXErrorSuccess || !writable) return false;
+        NSString *password = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+        if (!password || !screenLocked() ||
+            AXUIElementSetAttributeValue(input, kAXValueAttribute, (__bridge CFStringRef)password) != kAXErrorSuccess) return false;
+        if (!submit || !screenLocked()) return true;
+        if (AXUIElementPerformAction(input, kAXConfirmAction) == kAXErrorSuccess) return true;
+        id window = attribute(input, kAXWindowAttribute);
+        id button = window ? attribute((__bridge AXUIElementRef)window, kAXDefaultButtonAttribute) : nil;
+        return button && screenLocked() && AXUIElementPerformAction((__bridge AXUIElementRef)button, kAXPressAction) == kAXErrorSuccess;
+    }
+}

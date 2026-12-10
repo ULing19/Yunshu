@@ -144,9 +144,9 @@ fun TransferTab(
     var showBgTargetDialog by remember { mutableStateOf(false) }
     var explorerTarget by remember { mutableStateOf<SavedDevice?>(null) }
     var terminalTarget by remember { mutableStateOf<Pair<SavedDevice, String?>?>(null) }
-    var channel by remember(liveSession != null, bgEnabledAndReady, dropState.active) {
+    var channel by remember(liveSession != null, bgEnabledAndReady, dropState.connected) {
         mutableStateOf(
-            if (liveSession != null || (bgEnabledAndReady && !dropState.active)) {
+            if (!dropState.connected && (liveSession != null || bgEnabledAndReady)) {
                 TransferChannel.REMOTE
             } else {
                 TransferChannel.SCANDROP
@@ -370,7 +370,7 @@ fun TransferTab(
             val activeBgTarget = bgTarget?.takeIf {
                 activeChannel == TransferChannel.REMOTE && activeRemote == null && settings.quickTransferBackground
             }
-            val canSend = activeRemote != null || activeBgTarget != null || dropState.wsConnected
+            val canSend = activeRemote != null || activeBgTarget != null || dropState.connected
 
             SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

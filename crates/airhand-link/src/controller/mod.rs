@@ -238,7 +238,7 @@ pub enum Command {
     /// 向被控端发送锁屏解锁凭据（仅通过端到端加密控制流传输）
     Unlock {
         sid: u32,
-        secret: String,
+        secret: airhand_proto::session::UnlockSecret,
         #[serde(default = "default_true")]
         submit: bool,
         #[serde(default)]
@@ -407,6 +407,7 @@ struct Live {
 }
 
 struct SessionHandle {
+    host_key: [u8;32],
     power_available: Arc<AtomicBool>,
     tx: queue::Sender,
     /// 大块通道（剪贴板）：编码好的消息
@@ -984,6 +985,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                host_key: peer,
                 power_available,
                 tx,
                 bulk: bulk_tx,
@@ -1199,6 +1201,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                host_key: peer,
                 power_available,
                 tx,
                 bulk: bulk_tx,
@@ -1247,6 +1250,11 @@ impl ControllerService {
         hosts
     }
 
+    /// Authenticated Noise identity of this live session.
+    pub fn session_host_key(&self, sid:u32) -> Option<String> {
+        self.inner.sessions.lock().unwrap().get(&sid).map(|session| secure::hex(&session.host_key))
+    }
+
     /// 执行界面的命令
     pub fn command(&self, cmd: Command) -> Result<(), Problem> {
         let msg = match cmd {
@@ -1285,7 +1293,7 @@ impl ControllerService {
             } => (
                 sid,
                 ControllerMsg::Unlock {
-                    secret: airhand_proto::session::UnlockSecret(secret),
+                    secret,
                     submit,
                     method,
                 },

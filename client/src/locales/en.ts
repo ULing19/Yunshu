@@ -473,7 +473,7 @@ const en: Record<MsgKey, Msg> = {
   "notice.windowsToGo":
     "The remote computer's Windows is marked as Windows To Go, so Windows won't let apps use the graphics card to encode: the picture is software-encoded, with a low frame rate and high CPU use. If it doesn't boot from a USB drive (setup tools and cloned systems often leave this mark), set PortableOperatingSystem under HKLM\\SYSTEM\\CurrentControlSet\\Control to 0 in that computer's registry, then restart it",
   "notice.unlockCooldown":
-    "Auto-unlock is paused after consecutive failures to prevent Windows account lockout. Please enter your PIN or password manually on the lock screen, or retry in about {minutes} min",
+    "Auto-unlock is paused after consecutive failures to prevent account lockout. Please enter your PIN or password manually on the lock screen, or retry in about {minutes} min",
   "notice.h264Undecodable": "This computer can't decode the H.264 video",
   "notice.codecFallback": "This computer can't decode {codec} video. Switched to {to}",
   "notice.noOpus": "This computer can't decode Opus, so remote sound can't be played",
@@ -894,6 +894,12 @@ const en: Record<MsgKey, Msg> = {
   "sd.emptyRecords": "No transfers yet — drop files, send text, or share your clipboard to start",
 
   // Remote power control & view-only mode
+  "unlock.title": "Auto-unlock on connection",
+  "unlock.help": "Save the remote login password in this computer’s system credential store. When you connect to this locked computer, Yunshu submits the password through the encrypted session.",
+  "unlock.password": "Remote login password",
+  "unlock.save": "Save and enable",
+  "unlock.forget": "Disable and forget password",
+  "unlock.unavailable": "Cannot access the system credential store. Check that the session is still connected.",
   "power.menu": "Power",
   "power.lock": "Lock",
   "power.sleep": "Sleep",

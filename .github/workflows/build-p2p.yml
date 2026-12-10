@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.10"
+        default: "0.9.11"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.10' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.11' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -538,6 +538,10 @@ jobs:
             echo '已配对的设备会先按保存的公钥尝试局域网或 Tailscale 直连。发现支持 IPv4 和 IPv6，健康的直连优先承载画面和声音。' >> notes.md
             echo '普通账号默认仅 P2P。管理员可在 airhand-allowlist 的中继权限管理菜单授予或撤销账号的中继兜底资格，后续连接按新权限校验。' >> notes.md
             echo '同账号在线设备可在快传房间双向发送文件，每台接收设备独立选择下载或拒绝。' >> notes.md
+          fi
+          if [ "$v" = 0.9.11 ]; then
+            echo '修复 Android 文件快传 ICE 结束标记闪退。账号房间快传默认邀请所有在线设备，每台设备独立选择是否下载；桌面显示完整在线设备列表。' >> notes.md
+            echo '桌面直连会并行探测物理网卡和系统 UDP 路径。Windows 和 Mac 控制端可在会话工具栏的锁形按钮中保存远端登录密码并开启自动解锁。Mac 被控端需要辅助功能授权和可访问的系统密码框；FileVault 开机解密需要本机操作。' >> notes.md
           fi
           if [ "$v" = 0.9.10 ]; then
             echo '修复 Android 文件快传在 WebRTC 候选地址收集结束时反复闪退的问题。Android 用户可直接覆盖安装 v0.9.9。' >> notes.md

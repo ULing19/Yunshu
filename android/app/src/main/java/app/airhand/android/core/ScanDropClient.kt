@@ -225,7 +225,7 @@ class ScanDropClient(private val app: AirhandApp) {
         val busyText: String? = null,
     ) {
         val peerCount: Int get() = peers.size
-        val peerName: String? get() = peers.values.firstOrNull()
+        val peerName: String? get() = peers.values.sorted().joinToString(", ").ifEmpty { null }
         val connected: Boolean get() = active && wsConnected && peers.isNotEmpty()
     }
 
@@ -456,7 +456,7 @@ class ScanDropClient(private val app: AirhandApp) {
         TransferNotification.refresh(app)
     }
 
-    fun canSend(): Boolean = activeWs != null && activeKey != null && _state.value.wsConnected
+    fun canSend(): Boolean = activeWs != null && activeKey != null && _state.value.connected
 
     fun sendText(text: String): Boolean {
         val trimmed = text.trim()

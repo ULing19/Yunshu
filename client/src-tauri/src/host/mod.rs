@@ -25,6 +25,8 @@ mod session;
 pub(crate) mod term;
 #[cfg(windows)]
 pub(crate) mod unlock;
+#[cfg(target_os="macos")]
+pub(crate) mod unlock_mac;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;

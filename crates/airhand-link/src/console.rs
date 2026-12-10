@@ -111,7 +111,12 @@ pub enum WsMessage {
 }
 
 /// 一个控制台用到的、由宿主（桌面版 / 网页版）给的东西
+pub type UnlockVault = fn(&str, UnlockVaultRequest) -> Result<Option<airhand_proto::session::UnlockSecret>>;
+
+pub enum UnlockVaultRequest { Read, Save(airhand_proto::session::UnlockSecret), Forget }
+
 pub struct Setup {
+    pub unlock_vault: Option<UnlockVault>,
     pub link: Arc<LinkConfig>,
     /// 本机的身份（端到端加密，见 [`crate::controller`] 的"端到端加密"）
     pub identity: Identity,
@@ -191,6 +196,9 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Call {
     AppInfo,
+    UnlockSaved { sid: u32 },
+    UnlockConfigured { sid: u32 },
+    ConfigureUnlock { sid: u32, secret: Option<airhand_proto::session::UnlockSecret> },
     /// 连接被控端：`code`、`ch`、`clipboard`（桌面版：开始时是否同步剪贴板），加上 [`ConnectOptions`] 的字段
     /// （重连凭证、记下的对方公钥、配对码、开始时的画质和声音，和 Android 一样）
     Connect {
@@ -399,6 +407,7 @@ where
         info: setup.info,
         clipboard: setup.clipboard,
         local_drop_paths: setup.local_drop_paths,
+        unlock_vault: setup.unlock_vault,
         session: setup.session,
         tasks: JoinSet::new(),
     };
@@ -585,6 +594,7 @@ where
 }
 
 struct Console {
+    unlock_vault: Option<UnlockVault>,
     svc: Arc<ControllerService>,
     /// 控制台这边复制的文件：被控端来取时问控制台
     local: Arc<LocalLink>,
@@ -743,6 +753,29 @@ impl Console {
         };
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
+            Call::UnlockSaved {sid} | Call::UnlockConfigured {sid} | Call::ConfigureUnlock {sid,..} => {
+                let Some(vault) = self.unlock_vault else { self.out.reply(req.id, Err(Problem::failed("credential vault unavailable"))); return; };
+                let Some(key) = self.svc.session_host_key(sid) else { self.out.reply(req.id,Err(Problem::NoSession)); return; };
+                let action = req.call;
+                let svc = self.svc.clone(); let out = self.out.clone();
+                self.tasks.spawn(async move {
+                    let load = matches!(&action, Call::UnlockSaved {..});
+                    let op = match action {
+                        Call::ConfigureUnlock {secret:Some(value),..} => UnlockVaultRequest::Save(value),
+                        Call::ConfigureUnlock {secret:None,..} => UnlockVaultRequest::Forget,
+                        _ => UnlockVaultRequest::Read,
+                    };
+                    let saving = matches!(&op, UnlockVaultRequest::Save(_));
+                    let value = tokio::task::spawn_blocking(move || vault(&key,op)).await;
+                    let result = match value {
+                        Ok(Ok(Some(secret))) if load => svc.command(Command::Unlock {sid,secret,submit:true,method:airhand_proto::session::UnlockMethod::Password}).map(|_| Value::Bool(true)),
+                        Ok(Ok(value)) => Ok(Value::Bool(saving || value.is_some())),
+                        _ => Err(Problem::failed("operating system credential store unavailable")),
+                    };
+                    out.reply(req.id,result);
+                });
+                return;
+            }
             Call::Connect {
                 code,
                 ch,
@@ -1329,6 +1362,7 @@ mod tests {
             report: None,
             clipboard: None,
             local_drop_paths: false,
+            unlock_vault: None,
             session: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
@@ -1413,6 +1447,7 @@ mod tests {
             report: None,
             clipboard: None,
             local_drop_paths: false,
+            unlock_vault: None,
             session: Some(guard),
         };
         let served = tokio::spawn(serve(pipe, setup));
