@@ -104,6 +104,8 @@ impl ClientHello {
 /// 服务器对 [`ClientHello`] 的回答，始终报告自己的版本。
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct ServerHello {
+    #[n(2)]
+    pub direct_lookup: Option<bool>,
     #[n(0)]
     pub version: u16,
     /// 单次粘贴经中转的字节上限（见 [`crate::files`]）。`None` 不限，`Some(0)` 只允许直连。
@@ -116,6 +118,7 @@ impl ServerHello {
         Self {
             version: SIGNAL_VERSION,
             file_limit,
+            direct_lookup: None,
         }
     }
 }

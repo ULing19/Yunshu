@@ -363,6 +363,7 @@ async fn run(
         // 按当前中转服务器加载对应的固定控制码，避免热切换时把旧服务器的控制码发给新服务器
         let reclaim = code.current_for(&server_key);
         let events = Arc::new(TrayStatus {
+            direct_port,
             hub: hub.clone(),
             gate: gate.clone(),
             code: code.clone(),
@@ -421,6 +422,7 @@ async fn run(
 
 /// 被控端的状态写进托盘的 [`StatusHub`]，控制码记在 [`HostCode`] 里，并保存在 config.toml 里
 struct TrayStatus {
+    direct_port: Option<u16>,
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
@@ -429,13 +431,17 @@ struct TrayStatus {
 
 /// 按签发服务器保存控制码（找不到配置文件的位置时什么也不做），避免热切换瞬间旧回调写串新节点
 async fn save_code(server_key: String, code: Option<Reclaim>) {
-    let r = tokio::task::spawn_blocking(move || config::save_code_for_server(&server_key, code)).await;
+    let r =
+        tokio::task::spawn_blocking(move || config::save_code_for_server(&server_key, code)).await;
     if let Ok(Err(e)) = r {
         warn!("can't save the control code: {e:#}");
     }
 }
 
 impl HostEvents for TrayStatus {
+    fn rendezvous(self: &Arc<Self>) -> Option<(Arc<dyn Gate>, u16)> {
+        Some((self.gate.clone(), self.direct_port?))
+    }
     fn server(&self, state: ServerState) {
         self.hub.send_if_modified(|st| {
             let changed = st.host.server != state;

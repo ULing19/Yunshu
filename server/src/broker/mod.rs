@@ -57,6 +57,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -140,10 +141,7 @@ impl HttpRelayAuthorizer {
         }
     }
 
-    fn check_blocking(
-        me_url: String,
-        token: String,
-    ) -> Option<String> {
+    fn check_blocking(me_url: String, token: String) -> Option<String> {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .timeout_global(Some(AUTH_HTTP_TIMEOUT))
@@ -180,7 +178,9 @@ impl RelayAuthorizer for HttpRelayAuthorizer {
         if self.allowed_user_ids.is_empty() {
             return Box::pin(async { false });
         }
-        let Some(token) = token else { return Box::pin(async { false }) };
+        let Some(token) = token else {
+            return Box::pin(async { false });
+        };
         let ids = self.allowed_user_ids.clone();
         let lookup = self.account_id(token);
         Box::pin(async move { lookup.await.is_some_and(|id| ids.contains(&id)) })
@@ -206,7 +206,8 @@ impl RelayAuthorizer for HttpRelayAuthorizer {
                 Self::check_blocking(me_url, token)
             })
             .await
-            .ok().flatten()
+            .ok()
+            .flatten()
         })
     }
 }
@@ -277,6 +278,46 @@ struct SignalTx {
     conn: quinn::Connection,
 }
 
+const DIRECT_RENDEZVOUS_TTL: Duration = Duration::from_secs(8);
+const DIRECT_RENDEZVOUS_MAX_TOTAL_BYTES: usize = 16 * 1024;
+const DIRECT_RENDEZVOUS_MAX_FRAME_BYTES: usize = 4096;
+const DIRECT_RENDEZVOUS_MAX_FRAMES: u8 = 8;
+const DIRECT_RENDEZVOUS_MAX_ACTIVE: usize = 128;
+const DIRECT_RENDEZVOUS_MAX_PER_HOST: usize = 4;
+const DIRECT_RENDEZVOUS_MAX_PER_CONTROLLER: usize = 8;
+
+struct DirectRendezvous {
+    request_id: u32,
+    controller_conn_id: u64,
+    host_conn_id: u64,
+    controller: SignalTx,
+    host: SignalTx,
+    started: Instant,
+    total_bytes: usize,
+    frames: u8,
+}
+
+#[derive(Default)]
+struct DirectRendezvousState {
+    by_id: HashMap<u64, DirectRendezvous>,
+    by_controller: HashMap<(u64, u32), u64>,
+}
+
+impl DirectRendezvousState {
+    fn finish(&mut self, id: u64) {
+        if let Some(r) = self.by_id.remove(&id) {
+            self.by_controller
+                .remove(&(r.controller_conn_id, r.request_id));
+            let _ = r.controller.send(ServerMsg::DirectRendezvousEnded {
+                req_id: r.request_id,
+            });
+            let _ = r
+                .host
+                .send(ServerMsg::DirectRendezvousHostEnded { rendezvous_id: id });
+        }
+    }
+}
+
 impl SignalTx {
     pub(super) fn send(&self, msg: ServerMsg) -> Result<(), ()> {
         self.tx.try_send(msg).map_err(|_| {
@@ -298,6 +339,9 @@ pub struct Broker {
     reserved: Ranked<HashMap<u32, Reserved>>,
     /// 会话（会话 ID → 两端），从服务器批准到控制通道结束：转发通道和数据报用
     sessions: Ranked<HashMap<u64, Session>>,
+    /// Temporary, bounded Noise handshakes used only to discover direct endpoints.
+    direct_rendezvous: Mutex<DirectRendezvousState>,
+    next_direct_rendezvous: AtomicU64,
     /// 固定的控制码
     bindings: Ranked<Bindings>,
     /// 控制码 → 等它上线的控制端
@@ -355,6 +399,8 @@ impl Broker {
             hosts: Ranked::default_with(Rank::Hosts),
             reserved: Ranked::default_with(Rank::Reserved),
             sessions: Ranked::default_with(Rank::Sessions),
+            direct_rendezvous: Mutex::default(),
+            next_direct_rendezvous: AtomicU64::new(1),
             bindings: Ranked::new(Rank::Bindings, bindings),
             waiters: Ranked::default_with(Rank::Waiters),
             failures: Limiter::new(Rank::Failures, limits::FAIL_WINDOW),
@@ -367,10 +413,16 @@ impl Broker {
     }
 
     async fn account_room(&self, token: String) -> Option<airhand_proto::signal::AccountRoom> {
-        let id = timeout(AUTH_TIMEOUT, self.relay_authorizer.account_id(token)).await.ok()??;
-        let room_id = tokens::hmac_sha256(&self.key, &[b"yunshu account room id v1\0", id.as_bytes()]);
+        let id = timeout(AUTH_TIMEOUT, self.relay_authorizer.account_id(token))
+            .await
+            .ok()??;
+        let room_id =
+            tokens::hmac_sha256(&self.key, &[b"yunshu account room id v1\0", id.as_bytes()]);
         let key = tokens::hmac_sha256(&self.key, &[b"yunshu account room key v1\0", id.as_bytes()]);
-        Some(airhand_proto::signal::AccountRoom { id: room_id[..16].try_into().ok()?, key })
+        Some(airhand_proto::signal::AccountRoom {
+            id: room_id[..16].try_into().ok()?,
+            key,
+        })
     }
 
     async fn relay_allowed(&self, token: Option<String>) -> bool {
@@ -389,6 +441,22 @@ impl Broker {
             let now = Instant::now();
             self.expire_reserved(now);
             self.expire_sessions(now);
+            {
+                let mut state = self.direct_rendezvous.lock().unwrap();
+                let expired: Vec<_> = state
+                    .by_id
+                    .iter()
+                    .filter(|(_, r)| {
+                        r.started.elapsed() >= DIRECT_RENDEZVOUS_TTL
+                            || r.controller.conn.close_reason().is_some()
+                            || r.host.conn.close_reason().is_some()
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in expired {
+                    state.finish(id)
+                }
+            }
             self.failures.cleanup();
             self.connects.cleanup();
             self.new_codes.cleanup();
@@ -492,7 +560,9 @@ impl Broker {
             mut name,
             mut os,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
-        write_msg(&mut send, &ServerHello::new(self.cfg.file_limit)).await?;
+        let mut hello = ServerHello::new(self.cfg.file_limit);
+        hello.direct_lookup = Some(true);
+        write_msg(&mut send, &hello).await?;
         if version != SIGNAL_VERSION {
             info!(%peer, version, "rejected client: signal version mismatch");
             send.finish()?;

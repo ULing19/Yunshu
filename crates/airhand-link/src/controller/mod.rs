@@ -385,6 +385,8 @@ pub struct ConnectOptions {
 
 #[derive(Clone)]
 struct Live {
+    direct_lookup: bool,
+    lookups: Arc<Mutex<HashMap<u32, mpsc::Sender<ServerMsg>>>>,
     conn: Connection,
     /// 连服务器的 endpoint：直连也从它发起（同一个 socket，见 [`crate::direct`]）
     endpoint: Endpoint,
@@ -611,6 +613,116 @@ impl ControllerService {
             }
         }
 
+        let lookup_live = self
+            .inner
+            .live
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|live| live.direct_lookup);
+        if let Some(live) = lookup_live {
+            let pairing = opts
+                .pairing
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| airhand_proto::parse_pairing(s).ok_or(Problem::PairingFailed))
+                .transpose()?;
+            let intro = intro_for_options(&self.inner.cfg.name, &self.inner.cfg.os, &opts);
+            if opts.host_key.as_deref().is_some_and(|s| !s.is_empty()) && saved_host_key.is_none() {
+                return Err(Problem::HostKeyChanged);
+            }
+            let (initiator, init) = secure::initiate(InitiatorParams {
+                code: parsed_code,
+                me: &self.inner.identity,
+                host_key: saved_host_key,
+                pairing: pairing.as_deref(),
+                intro: &intro,
+            })
+            .map_err(Problem::failed)?;
+            let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
+            let (reply, replies) = mpsc::channel(12);
+            {
+                let mut lookups = live.lookups.lock().unwrap();
+                if lookups.len() >= 8 {
+                    return Err(Problem::failed("too many pending direct connections"));
+                }
+                lookups.insert(req_id, reply);
+            }
+            struct LookupGuard(Live, u32);
+            impl Drop for LookupGuard {
+                fn drop(&mut self) {
+                    self.0.lookups.lock().unwrap().remove(&self.1);
+                    let _ = self
+                        .0
+                        .tx
+                        .try_send(ClientMsg::DirectRendezvousCancel { req_id: self.1 });
+                }
+            }
+            let _lookup_guard = LookupGuard(live.clone(), req_id);
+            let start = ClientMsg::DirectRendezvousStart {
+                req_id,
+                code: parsed_code,
+                resume: opts.resume,
+                init,
+            };
+            live.tx.try_send(start).map_err(|_| server_gone())?;
+            let lookup = crate::rendezvous::lookup(req_id, live.tx.clone(), replies, initiator);
+            let lookup_deadline = (TokioInstant::now() + Duration::from_secs(3)).min(deadline);
+            match tokio::time::timeout_at(lookup_deadline, lookup).await {
+                Ok(Ok((key, addrs))) => {
+                    opts.pairing = None;
+                    opts.host_key = Some(secure::hex(&key));
+                    let until = (TokioInstant::now() + Duration::from_secs(3)).min(deadline);
+                    for addr in addrs {
+                        if addr.ip().is_unspecified()
+                            || addr.ip().is_multicast()
+                            || addr.ip().is_loopback()
+                            || addr.port() == 0
+                            || TokioInstant::now() >= until
+                        {
+                            continue;
+                        }
+                        let per_addr =
+                            (TokioInstant::now() + Duration::from_millis(900)).min(until);
+                        match tokio::time::timeout_at(
+                            per_addr,
+                            self.dial_known_host_direct(&addr.to_string(), &opts),
+                        )
+                        .await
+                        {
+                            Ok(Ok((dialed, noise))) => {
+                                let link = tokio::time::timeout_at(
+                                    deadline,
+                                    establish_direct(
+                                        &dialed.router,
+                                        &dialed.conn,
+                                        dialed.session_id,
+                                        noise,
+                                    ),
+                                )
+                                .await
+                                .map_err(|_| Problem::ServerTimeout)?
+                                .map_err(|e| Problem::from_error(e, Problem::failed))?;
+                                return Ok(self.finish_direct_session(
+                                    dialed,
+                                    link,
+                                    airhand_proto::format_code(parsed_code),
+                                    opts.resume.unwrap_or([0; 16]),
+                                    ui,
+                                    frontend,
+                                ));
+                            }
+                            Ok(Err(KnownDirectFailure::Session(problem))) => return Err(problem),
+                            _ => continue,
+                        }
+                    }
+                }
+                Ok(Err(e)) if e.downcast_ref::<Problem>().is_some() => {
+                    return Err(Problem::from_error(e, Problem::failed));
+                }
+                _ => {}
+            }
+        }
         match tokio::time::timeout_at(deadline, self.connect_via_relay(code, opts, ui, frontend))
             .await
         {
@@ -712,7 +824,13 @@ impl ControllerService {
         let _request = RequestGuard(live.pending.clone(), req_id);
         live.tx
             .try_send(ClientMsg::Connect {
-                relay_token: self.inner.cfg.relay_token.as_ref().and_then(|read| read()).map(Into::into),
+                relay_token: self
+                    .inner
+                    .cfg
+                    .relay_token
+                    .as_ref()
+                    .and_then(|read| read())
+                    .map(Into::into),
                 req_id,
                 code,
                 resume,
@@ -771,7 +889,10 @@ impl ControllerService {
             answer: Box::new(move |offer| {
                 let _ = answer.send(ControllerMsg::Direct(offer));
             }),
-            cert: live.direct_cert.as_deref().map(direct::tls::Cert::clone_cert),
+            cert: live
+                .direct_cert
+                .as_deref()
+                .map(direct::tls::Cert::clone_cert),
             on_diag: Some(Box::new(move |d| {
                 let _ = diag_ui.event(SessionEvent::DirectDiag {
                     round: d.round,
@@ -980,13 +1101,12 @@ impl ControllerService {
                         bind_conn.close(1u32.into(), b"cert mismatch");
                         return;
                     }
-                    let _ = answer.send(ControllerMsg::Direct(
-                        airhand_proto::session::DirectOffer {
+                    let _ =
+                        answer.send(ControllerMsg::Direct(airhand_proto::session::DirectOffer {
                             round: 0,
                             addrs: Vec::new(),
                             cert: local_cert_fp,
-                        },
-                    ));
+                        }));
                     break;
                 }
             }
@@ -1133,9 +1253,7 @@ impl ControllerService {
                 },
             ),
             Command::OpenScanDrop { sid } => (sid, ControllerMsg::OpenScanDrop),
-            Command::MuteHostAudio { sid, muted } => {
-                (sid, ControllerMsg::MuteHostAudio { muted })
-            }
+            Command::MuteHostAudio { sid, muted } => (sid, ControllerMsg::MuteHostAudio { muted }),
             Command::ClipboardPolicy { sid, text, files } => {
                 (sid, ControllerMsg::ClipboardPolicy { text, files })
             }
@@ -1149,7 +1267,9 @@ impl ControllerService {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let session = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 if !session.power_available.load(Ordering::Acquire) || !action.is_known() {
-                    return Err(Problem::failed("this host has not advertised power controls"));
+                    return Err(Problem::failed(
+                        "this host has not advertised power controls",
+                    ));
                 }
                 return session.tx.send(ControllerMsg::Power { action });
             }
@@ -1471,6 +1591,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let direct_cert = direct::tls::Cert::generate().ok().map(Arc::new);
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
+    let lookups: Arc<Mutex<HashMap<u32, mpsc::Sender<ServerMsg>>>> = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
     let (router, _router): (_, OwnedTask<()>) = Router::start(&sig.conn);
     *inner.live.lock().unwrap() = Some(Live {
@@ -1481,6 +1602,8 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         tx,
         pending: pending.clone(),
         file_limit: sig.file_limit,
+        direct_lookup: sig.direct_lookup,
+        lookups: lookups.clone(),
         nic: sig.nic.clone(),
         tun_proxy: sig.tun_proxy.clone(),
         direct_cert,
@@ -1501,6 +1624,16 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         let mut buf = Vec::new();
         while let Some(m) = read_msg::<_, ServerMsg>(&mut recv, MAX_SIGNAL_MSG, &mut buf).await? {
             match m {
+                msg @ (ServerMsg::DirectRendezvousStarted { req_id, .. }
+                | ServerMsg::DirectRendezvousData { req_id, .. }
+                | ServerMsg::DirectRendezvousEnded { req_id }) => {
+                    let mut lookups = lookups.lock().unwrap();
+                    if let Some(reply) = lookups.get(&req_id) {
+                        if reply.try_send(msg).is_err() {
+                            lookups.remove(&req_id);
+                        }
+                    }
+                }
                 ServerMsg::ConnectResult {
                     req_id,
                     grant,

@@ -593,10 +593,8 @@ fn read_directory_entries(target: &Path) -> std::io::Result<Vec<FsEntry>> {
         let meta = if file_type.as_ref().is_some_and(|kind| kind.is_dir()) {
             None
         } else {
-            // `DirEntry::metadata` follows symlinks. Keep this for files and links so
-            // file sizes and directory-link navigation remain available, while avoiding
-            // a potentially slow metadata syscall for ordinary directories.
-            item.metadata().ok()
+            // fs::metadata follows a symlink to the directory it exposes.
+            fs::metadata(&p).ok()
         };
         #[cfg(not(unix))]
         let meta = item.metadata().ok();

@@ -111,6 +111,15 @@ fn answer(sig: Signal, code: u32) -> tokio::task::JoinHandle<()> {
         while let Ok(Some(m)) =
             read_msg::<_, ServerMsg>(&mut sig.recv, MAX_SIGNAL_MSG, &mut buf).await
         {
+            if let ServerMsg::DirectRendezvousStart { rendezvous_id, .. } = m {
+                write_msg(
+                    &mut sig.send,
+                    &ClientMsg::DirectRendezvousHostCancel { rendezvous_id },
+                )
+                .await
+                .unwrap();
+                continue;
+            }
             if let ServerMsg::Incoming { .. } = m {
                 let (inc, kick) = incoming(&sig, &router, code, m);
                 if let Ok(s) = HostStreams::open(&inc, 2, 16, &gate).await {
@@ -306,11 +315,16 @@ async fn http_account_authorizer_checks_status_and_exact_account_id() {
 #[tokio::test]
 async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
     let (url, http) = mock_auth_service(vec![
-        (200, "OK", r#"{"id":"one"}"#), (200, "OK", r#"{"id":"one"}"#),
-        (200, "OK", r#"{"id":"two"}"#), (403, "Forbidden", "{}"),
+        (200, "OK", r#"{"id":"one"}"#),
+        (200, "OK", r#"{"id":"one"}"#),
+        (200, "OK", r#"{"id":"two"}"#),
+        (403, "Forbidden", "{}"),
     ]);
-    let (broker, cfg) = start_cfg_with_authorizer(test_config(None),
-        Arc::new(super::HttpRelayAuthorizer::for_test(url, &[]))).await;
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::HttpRelayAuthorizer::for_test(url, &[])),
+    )
+    .await;
     let fp = match &cfg.trust {
         airhand_link::net::Trust::FirstUse(store) => {
             let _signal = connect_signal(&cfg, Role::Controller, None).await.unwrap();
@@ -318,7 +332,13 @@ async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
         }
         _ => unreachable!(),
     };
-    let mut pinned = LinkConfig::new(&cfg.server, &airhand_link::net::format_fingerprint(&fp), "", "test").unwrap();
+    let mut pinned = LinkConfig::new(
+        &cfg.server,
+        &airhand_link::net::format_fingerprint(&fp),
+        "",
+        "test",
+    )
+    .unwrap();
     pinned.relay_token = Some(Arc::new(|| Some("mock-room-token".into())));
     let first = airhand_link::net::account_room(&pinned).await.unwrap();
     let second = airhand_link::net::account_room(&pinned).await.unwrap();
@@ -514,6 +534,7 @@ async fn the_client_reports_the_servers_signal_version() {
         write_msg(
             &mut send,
             &ServerHello {
+                direct_lookup: None,
                 version,
                 file_limit: None,
             },
@@ -535,14 +556,31 @@ async fn the_client_reports_the_servers_signal_version() {
 
 async fn next(sig: &mut Signal) -> ServerMsg {
     let mut buf = Vec::new();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        read_msg(&mut sig.recv, MAX_SIGNAL_MSG, &mut buf),
-    )
-    .await
-    .expect("timed out waiting for a server message")
-    .unwrap()
-    .expect("the server closed the control stream")
+    loop {
+        let message = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_msg(&mut sig.recv, MAX_SIGNAL_MSG, &mut buf),
+        )
+        .await
+        .expect("timed out waiting for a server message")
+        .unwrap()
+        .expect("the server closed the control stream");
+        // Raw relay fixtures have no direct listener. Decline the optional
+        // lookup so the production controller exercises its relay fallback.
+        if let ServerMsg::DirectRendezvousStart { rendezvous_id, .. } = message {
+            write_msg(
+                &mut sig.send,
+                &ClientMsg::DirectRendezvousHostCancel { rendezvous_id },
+            )
+            .await
+            .unwrap();
+            continue;
+        }
+        if matches!(message, ServerMsg::DirectRendezvousHostEnded { .. }) {
+            continue;
+        }
+        return message;
+    }
 }
 
 async fn register(cfg: &LinkConfig, reclaim: Option<Reclaim>) -> (Signal, Reclaim) {
@@ -1330,6 +1368,147 @@ async fn repeated_rekey_preserves_the_last_confirmed_secret() {
         crate::codes::Owner::Other
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A controller with no relay authorization can authenticate through the bounded
+/// signal exchange, then connect to the direct listener. No broker session exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authenticated_direct_lookup_works_without_relay_authorization() {
+    use airhand_link::direct_listen::DirectListener;
+    use airhand_link::host::{HostCmd, HostEvents, HostStreams};
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::TestRelayAuthorizer(false)),
+    )
+    .await;
+    let host_id = Identity::generate();
+    let controller_id = Identity::generate();
+    struct DeviceGate(Identity, [u8; 32]);
+    impl Gate for DeviceGate {
+        fn identity(&self) -> Identity {
+            self.0.clone()
+        }
+        fn is_known(&self, key: &PublicKey) -> bool {
+            *key == self.1
+        }
+    }
+    let gate = Arc::new(DeviceGate(host_id.clone(), *controller_id.public()));
+    let dg = gate.clone();
+    let listener = DirectListener::start(
+        0,
+        secure::hex(host_id.public()),
+        "Host".into(),
+        "macos".into(),
+        false,
+        move |inc| {
+            let gate = dg.clone();
+            async move {
+                if let Ok((streams, _)) = HostStreams::open(&inc, 4, 4, &*gate).await {
+                    streams.started().notify_one();
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert!(
+        !listener.addrs().is_empty(),
+        "test requires a local interface"
+    );
+    struct Events {
+        gate: Arc<dyn Gate>,
+        port: u16,
+        registered: mpsc::UnboundedSender<Reclaim>,
+    }
+    impl HostEvents for Events {
+        fn rendezvous(self: &Arc<Self>) -> Option<(Arc<dyn Gate>, u16)> {
+            Some((self.gate.clone(), self.port))
+        }
+        fn server(&self, _: airhand_link::ServerState) {}
+        async fn registered(&self, code: Reclaim, _: bool) {
+            let _ = self.registered.send(code);
+        }
+        async fn released(&self) {}
+        fn ended(&self, _: u64) {}
+        fn offline(&self) {}
+    }
+    let (saved, mut codes) = mpsc::unbounded_channel();
+    let (_commands, rx) = mpsc::unbounded_channel::<HostCmd>();
+    let host = tokio::spawn(airhand_link::host::run(
+        Arc::new(cfg.clone()),
+        false,
+        None,
+        Arc::new(Events {
+            gate: gate.clone(),
+            port: listener.port(),
+            registered: saved,
+        }),
+        |_| async {},
+        rx,
+    ));
+    let code = tokio::time::timeout(Duration::from_secs(3), codes.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .code;
+    struct NoUi;
+    impl SessionUi for NoUi {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, _: SessionEvent) -> Result<(), UiClosed> {
+            Ok(())
+        }
+    }
+    let service = ControllerService::start(
+        Arc::new(cfg.clone()),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        controller_id,
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let session = service
+        .connect(
+            &code.to_string(),
+            ConnectOptions {
+                host_key: Some(secure::hex(host_id.public())),
+                ..Default::default()
+            },
+            Arc::new(NoUi),
+            Frontend::Browser,
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.host_key, secure::hex(host_id.public()));
+    assert_eq!(broker.stats().sessions, 0);
+    assert_eq!(broker.relayed_file_bytes(), 0);
+    let stranger = ControllerService::start(
+        Arc::new(cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let denied = loop {
+        let result = stranger
+            .connect(
+                &code.to_string(),
+                ConnectOptions::default(),
+                Arc::new(NoUi),
+                Frontend::Browser,
+            )
+            .await;
+        if matches!(result, Err(Problem::NotConnected)) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        break result.unwrap_err();
+    };
+    assert_eq!(denied, Problem::PairingRequired);
+    assert_eq!(broker.stats().sessions, 0);
+    host.abort();
 }
 
 /// 被控端服务（airhand-link）：本机用户断开所有控制端时请服务器换密钥，并保存新密钥；被断开的控制端拿着旧凭证连不回来

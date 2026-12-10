@@ -216,6 +216,7 @@ pub enum ServerState {
 pub type Report = Arc<dyn Fn(ServerState) + Send + Sync>;
 
 pub struct Signal {
+    pub direct_lookup: bool,
     pub conn: Connection,
     pub send: SendStream,
     pub recv: RecvStream,
@@ -731,6 +732,7 @@ async fn handshake(
         send,
         recv,
         file_limit: resp.file_limit,
+        direct_lookup: resp.direct_lookup.unwrap_or(false),
         endpoint,
         punch,
         nic,
