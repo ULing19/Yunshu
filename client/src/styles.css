@@ -1573,6 +1573,52 @@ select.sp-input option {
   gap: 10px;
   margin-top: 22px;
 }
+.device-control-dialog {
+  width: min(442px, calc(100% - 28px));
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+}
+.device-control-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.device-control-heading h3 { margin: 0; }
+.device-control-heading p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-control-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.device-control-dialog.destructive .device-control-icon {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+  color: var(--bad);
+}
+.device-control-dialog .device-control-help { margin: 15px 0; }
+.device-control-password { font-size: 13px; margin-top: 12px; }
+.device-control-status { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; }
+.device-control-status span { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.device-control-status[data-enabled="true"] span { background: var(--good); }
+.device-control-dialog .device-control-error { color: var(--bad); margin-top: 7px; }
+.device-control-dialog .modal-actions { flex-wrap: wrap; }
+.device-power-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 18px; }
+.device-power-action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 13px 11px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--glass-2);
+  text-align: left;
+}
+.device-power-action:hover { background: var(--glass-3); }
+.device-power-action[data-danger="true"] { color: var(--bad); }
 
 /* ───────── 远程控制页双卡片铺满布局（参考设置中心统一卡片语言，无最近连接，少留白） ───────── */
 .uu-workbench {
@@ -2800,6 +2846,45 @@ select.sp-input option {
   align-items: center;
   gap: 2px;
 }
+.toolbar .tb-rail-toggle { display: none; }
+@media (max-width: 880px) {
+  .toolbar .tb-rail-toggle { display: inline-flex; flex-shrink: 0; }
+  .toolbar .tb-right { display: none; }
+  .toolbar .tb-right.rail-open {
+    display: grid;
+    position: absolute;
+    right: 8px;
+    top: calc(100% + 5px);
+    width: max-content;
+    padding: 5px;
+    border: 1px solid var(--edge-2);
+    border-radius: 12px;
+    background: var(--pop);
+    box-shadow: var(--shadow);
+  }
+  .tb-right.rail-open .tb-btn { width: 32px; justify-content: center; padding: 0; }
+  .tb-right.rail-open .tb-btn > span:not(.tb-dot),
+  .tb-right.rail-open .tb-sep,
+  .tb-right.rail-open .tb-btn > svg:nth-of-type(n + 2) { display: none; }
+  .tb-right.rail-open .menu-anchor { position: static; }
+  .tb-right.rail-open .popover {
+    top: 0;
+    right: calc(100% + 7px);
+    left: auto;
+    max-width: calc(100vw - 78px);
+    min-width: min(240px, calc(100vw - 78px));
+  }
+}
+@media (max-width: 880px) and (max-height: 560px) {
+  .toolbar .tb-right.rail-open {
+    grid-template-columns: repeat(2, auto);
+    max-height: calc(100dvh - 120px);
+  }
+  .tb-right.rail-open .popover {
+    max-width: calc(100vw - 114px);
+    min-width: min(240px, calc(100vw - 114px));
+  }
+}
 .tb-btn {
   position: relative;
   height: 32px;
@@ -3072,6 +3157,9 @@ select.sp-input option {
 .session-view.immersive .toolbar.revealed,
 .session-view.immersive:has(.popover) .toolbar {
   transform: translate(-50%, 0);
+}
+@media (max-width: 880px) {
+  .session-view.immersive:has(.tb-right.rail-open) .toolbar { transform: translate(-50%, 0); }
 }
 
 /* ───────── 弹出窗口（对方的一个显示器放在单独的窗口里，见 lib/popout.ts、components/PopoutView.tsx） ─────────

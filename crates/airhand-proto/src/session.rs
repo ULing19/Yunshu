@@ -530,6 +530,11 @@ pub enum Notice {
         #[n(0)]
         retry_after_secs: u64,
     },
+    #[n(10)]
+    ActionRejected {
+        #[n(0)]
+        action: SystemAction,
+    },
 }
 
 open_enum! {

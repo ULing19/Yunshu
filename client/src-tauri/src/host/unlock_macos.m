@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #include <stdbool.h>
 
 static id attribute(AXUIElementRef element, CFStringRef name) {
@@ -33,9 +34,21 @@ bool yunshu_submit_lock_password(const unsigned char *bytes, size_t length, bool
         if (!password || !screenLocked() ||
             AXUIElementSetAttributeValue(input, kAXValueAttribute, (__bridge CFStringRef)password) != kAXErrorSuccess) return false;
         if (!submit || !screenLocked()) return true;
-        if (AXUIElementPerformAction(input, kAXConfirmAction) == kAXErrorSuccess) return true;
-        id window = attribute(input, kAXWindowAttribute);
-        id button = window ? attribute((__bridge AXUIElementRef)window, kAXDefaultButtonAttribute) : nil;
-        return button && screenLocked() && AXUIElementPerformAction((__bridge AXUIElementRef)button, kAXPressAction) == kAXErrorSuccess;
+        // Secure fields do not consistently implement AXConfirm. Send a real
+        // Return to loginwindow if its original password field is still focused.
+        id focused = attribute((__bridge AXUIElementRef)system, kAXFocusedUIElementAttribute);
+        if (!screenLocked() || !focused || !CFEqual((__bridge CFTypeRef)focused, (__bridge CFTypeRef)field)) return false;
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_Return, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_Return, false);
+        if (down && up) {
+            CGEventSetFlags(down, 0);
+            CGEventSetFlags(up, 0);
+            CGEventPostToPid(pid, down);
+            CGEventPostToPid(pid, up);
+        }
+        bool sent = down && up;
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return sent;
     }
 }

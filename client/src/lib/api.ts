@@ -135,7 +135,8 @@ export type RemoteNotice =
   /** 对方电脑（Windows）被标记成了 Windows To Go，系统不给用硬件编码器，画面只能软件编码 */
   | { kind: "windowsToGo" }
   /** 锁屏自动解锁连续失败已触发防账户锁定冷却；retryAfterSecs == 0 表示撤下提示 */
-  | { kind: "unlockCooldown"; retryAfterSecs: number };
+  | { kind: "unlockCooldown"; retryAfterSecs: number }
+  | { kind: "actionRejected"; action: SystemAction };
 
 export interface ServerEntry {
   name: string;
@@ -868,6 +869,7 @@ export interface Backend {
     configure(sid: number, password: string | null): Promise<boolean>;
     submit(sid: number): Promise<boolean>;
   };
+  readonly savedDeviceUnlock?: (code: string, hostKey: string, change: boolean, password?: string | null) => Promise<boolean>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
   localClipboardText(): Promise<string>;
   /** 切换到被控端（只有桌面版） */

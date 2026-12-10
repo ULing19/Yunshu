@@ -2,6 +2,40 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { VideoPlayer } from "../src/lib/video.ts";
 
+test("requests one fresh keyframe when the decoder has stopped producing output", () => {
+  const originalDecoder = globalThis.VideoDecoder;
+  const originalChunk = globalThis.EncodedVideoChunk;
+  let resets = 0;
+  let requests = 0;
+  globalThis.VideoDecoder = class {
+    state = "configured";
+    decodeQueueSize = 0;
+    configure() {}
+    decode() {}
+    close() { this.state = "closed"; resets++; }
+  } as unknown as typeof VideoDecoder;
+  globalThis.EncodedVideoChunk = class {} as unknown as typeof EncodedVideoChunk;
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as OffscreenCanvas,
+    ctx: {} as OffscreenCanvasRenderingContext2D,
+    sync: { onVideo: (_ts: number, now: number) => now } as any,
+    requestKeyframe() { requests++; }, unsupported() {}, recovered() {}, resized() {},
+  });
+  try {
+    player.push({ key: true, codec: "av1", seq: 1, width: 16, height: 16, captureUs: 0 }, new Uint8Array(1));
+    player.recoverStalledDecoder(performance.now() + 1000);
+    assert.equal(requests, 0);
+    player.recoverStalledDecoder(performance.now() + 2100);
+    player.recoverStalledDecoder(performance.now() + 3100);
+    assert.equal(requests, 1);
+    assert.equal(resets, 1);
+  } finally {
+    player.dispose();
+    globalThis.VideoDecoder = originalDecoder;
+    globalThis.EncodedVideoChunk = originalChunk;
+  }
+});
+
 test("decoder configure errors recover; late output is closed without drawing", () => {
   const previous = (globalThis as any).VideoDecoder;
   const chunks = (globalThis as any).EncodedVideoChunk;

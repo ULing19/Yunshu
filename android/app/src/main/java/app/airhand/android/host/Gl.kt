@@ -57,7 +57,7 @@ class Egl {
 
     fun swap(s: EGLSurface, presentationNs: Long) {
         EGLExt.eglPresentationTimeANDROID(display, s, presentationNs)
-        EGL14.eglSwapBuffers(display, s)
+        check(EGL14.eglSwapBuffers(display, s)) { "eglSwapBuffers failed" }
     }
 
     fun destroy(s: EGLSurface) {

@@ -72,7 +72,7 @@ export function Popover({
         el.style.overflowY = "auto";
         el.style.setProperty("--pop-max-h", `${maxH}px`);
       } else {
-        const top = rect.top + el.offsetTop;
+        const top = el.getBoundingClientRect().top;
         el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - top - BOTTOM_MARGIN)}px`);
       }
     };

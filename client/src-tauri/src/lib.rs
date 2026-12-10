@@ -2275,6 +2275,8 @@ pub fn run() {
             popout_close,
             switch_to_host,
             devices_load,
+            #[cfg(any(windows, target_os = "macos"))]
+            unlock_vault::saved_device_unlock,
             devices_save,
             save_server,
             save_servers,

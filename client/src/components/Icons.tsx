@@ -149,6 +149,7 @@ export const IconShieldOff = (p: P) =>
 export const IconExpand = (p: P) => base(p, <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 export const IconShrink = (p: P) => base(p, <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />);
 export const IconPower = (p: P) => base(p, <path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0" />);
+export const IconKey = (p: P) => base(p, <path d="M14 3.5a5.5 5.5 0 1 1-3.8 9.5L7 16.2V19H4v2H2.5v-4l6.6-6.6A5.5 5.5 0 0 1 14 3.5ZM15.5 7.5h.01" />);
 export const IconRefresh = (p: P) =>
   base(p, <path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" />);
 export const IconChevron = (p: P) => base(p, <path d="M6 9l6 6 6-6" />);

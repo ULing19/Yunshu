@@ -226,6 +226,8 @@ class DesktopConsole extends ConsoleLink implements Backend {
     configure: (sid: number, secret: string | null) => this.nativeCall<boolean>("configureUnlock", { sid, secret }),
     submit: (sid: number) => this.nativeCall<boolean>("unlockSaved", { sid }),
   };
+  readonly savedDeviceUnlock = IOS ? undefined : (code: string, hostKey: string, change: boolean, password?: string | null) =>
+    invoke<boolean>("saved_device_unlock", { code, hostKey, change, password: password ?? null });
 
   readonly peerDirectHints = () => invoke<string[]>("peer_direct_hints");
 

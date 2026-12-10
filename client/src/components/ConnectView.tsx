@@ -21,6 +21,7 @@ import {
   IconDrop,
   IconEye,
   IconFolder,
+  IconKey,
   IconLock,
   IconMonitor,
   IconMoon,
@@ -35,6 +36,7 @@ import {
   IconTerminal,
   IconWarn,
 } from "./Icons";
+import { DevicePowerDialog, DeviceUnlockDialog } from "./DeviceControlDialogs";
 import { Popover } from "./Popover";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
@@ -1326,6 +1328,7 @@ export function MyDevices({
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const [menuCode, setMenuCode] = useState<string | null>(null);
   const [sshMenuId, setSshMenuId] = useState<string | null>(null);
+  const [unlockDevice, setUnlockDevice] = useState<SavedDevice | null>(null);
   const [confirmPower, setConfirmPower] = useState<{ device: SavedDevice; action: PowerAction } | null>(null);
   const [powerNotice, setPowerNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
@@ -1804,6 +1807,7 @@ export function MyDevices({
                               setGroupEditInput(d.group?.trim() || "");
                             }}
                             onPower={(action) => requestPower(d, action)}
+                            onUnlock={() => { setMenuCode(null); setUnlockDevice(d); }}
                             onShare={() => onShare(d)}
                             onEdit={(on) => setEditing(on ? d.code : null)}
                             onForget={() => {
@@ -2146,36 +2150,15 @@ export function MyDevices({
         />
       )}
       {confirmPower && (
-        <div
-          className="modal-backdrop"
-          data-tauri-drag-region="false"
-          onPointerDown={(e) => e.target === e.currentTarget && setConfirmPower(null)}
-        >
-          <div className="modal" role="alertdialog" aria-modal="true">
-            <div className="modal-icon">
-              <IconPower size={20} />
-            </div>
-            <h3>{t("power.confirmTitle", { action: t(`power.${confirmPower.action}` as const) })}</h3>
-            <p>
-              {t("power.confirmBody", {
-                name: deviceTitle(confirmPower.device),
-                action: t(`power.${confirmPower.action}` as const),
-              })}
-            </p>
-            <div className="modal-actions">
-              <button className="ghost-btn" onClick={() => setConfirmPower(null)}>
-                {t("confirm.cancel")}
-              </button>
-              <button
-                className="danger-btn"
-                autoFocus
-                onClick={() => void executePower(confirmPower.device, confirmPower.action)}
-              >
-                {t("power.confirmOk", { action: t(`power.${confirmPower.action}` as const) })}
-              </button>
-            </div>
-          </div>
-        </div>
+        <DevicePowerDialog device={deviceTitle(confirmPower.device)} action={confirmPower.action}
+          choose={action => requestPower(confirmPower.device, action)} send={action => void executePower(confirmPower.device, action)}
+          close={() => setConfirmPower(null)} />
+      )}
+      {unlockDevice && api.savedDeviceUnlock && (
+        <DeviceUnlockDialog key={unlockDevice.code} device={deviceTitle(unlockDevice)}
+          load={() => api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, false)}
+          save={async password => { await api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, true, password); }}
+          close={() => setUnlockDevice(null)} />
       )}
     </div>
   );
@@ -2196,6 +2179,7 @@ function DeviceRowItem({
   onTerminal,
   onGroup,
   onPower,
+  onUnlock,
   onShare,
   onEdit,
   onForget,
@@ -2214,6 +2198,7 @@ function DeviceRowItem({
   onTerminal: () => void;
   onGroup: () => void;
   onPower: (action: PowerAction) => void;
+  onUnlock: () => void;
   onShare: () => void;
   onEdit: (on: boolean) => void;
   onForget: () => void;
@@ -2346,6 +2331,11 @@ function DeviceRowItem({
                     <span>{t("devices.rename")}</span>
                   </span>
                 </button>
+                {api.savedDeviceUnlock && ["win", "mac"].includes(platform) && (
+                  <button type="button" className="dd-item" disabled={!d.hostKey} title={!d.hostKey ? t("unlock.pairFirst") : undefined} onClick={onUnlock}>
+                    <span className="dd-main"><IconKey size={14} /><span>{t("unlock.title")}</span></span>
+                  </button>
+                )}
                 {supportsPower && !session?.viewOnly && (
                   <>
                     <div className="dd-sep" />
