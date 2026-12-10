@@ -82,7 +82,7 @@ impl HostCmd {
 /// 被控端服务发生的事（桌面版写进托盘的状态，Android 变成给 Kotlin 的事件）
 pub trait HostEvents: Send + Sync + 'static {
     /// A registered host can use the same device gate for an authenticated direct-address lookup.
-    fn rendezvous(self: &Arc<Self>) -> Option<(Arc<dyn Gate>, u16)> {
+    fn rendezvous(self: &Arc<Self>) -> Option<(Arc<dyn Gate>, crate::direct_listen::DirectProbe)> {
         None
     }
     /// 与服务器的连接状态（注册成功之后才算 `Connected`）
@@ -257,12 +257,13 @@ where
         tokio::select! {
             msg = rx.recv() => match msg {
                 Some(ServerMsg::DirectRendezvousStart { rendezvous_id, code: requested, init, .. }) if requested == code => {
-                    if let Some((gate,port)) = events.rendezvous().filter(|_| lookups.len() < 4) {
+                    if let Some((gate,probe)) = events.rendezvous().filter(|_| lookups.len() < 4) {
                         let (tx,rx) = mpsc::channel(6);
                         lookups.insert(rendezvous_id,tx);
                         let replies = rv_tx.clone();
+                        let relay = sig.conn.remote_address();
                         lookup_tasks.spawn(async move {
-                            let _ = crate::rendezvous::host(gate, port, rendezvous_id, code, init, rx, replies.clone()).await;
+                            let _ = crate::rendezvous::host(gate, probe, relay, rendezvous_id, code, init, rx, replies.clone()).await;
                             let _ = replies.send(ClientMsg::DirectRendezvousHostCancel { rendezvous_id }).await;
                             rendezvous_id
                         });

@@ -23,8 +23,8 @@ mod disco;
 pub mod host;
 mod interfaces;
 pub mod select;
-mod socket;
-mod stun;
+pub(crate) mod socket;
+pub(crate) mod stun;
 pub(crate) mod tls;
 mod upnp;
 

@@ -666,30 +666,51 @@ impl ControllerService {
                 init,
             };
             live.tx.try_send(start).map_err(|_| server_gone())?;
-            let lookup = crate::rendezvous::lookup(req_id, live.tx.clone(), replies, initiator);
-            let lookup_deadline = (TokioInstant::now() + Duration::from_secs(3)).min(deadline);
+            let relay = live.conn.remote_address();
+            let connector = direct_listen::DirectConnector::new(relay).await.ok();
+            let candidates = match &connector {
+                Some(connector) => connector.candidates(relay).await,
+                None => Vec::new(),
+            };
+            let lookup =
+                crate::rendezvous::lookup(req_id, live.tx.clone(), replies, initiator, candidates);
+            let lookup_deadline = (TokioInstant::now() + Duration::from_secs(4)).min(deadline);
             match tokio::time::timeout_at(lookup_deadline, lookup).await {
                 Ok(Ok((key, addrs))) => {
                     opts.pairing = None;
                     opts.host_key = Some(secure::hex(&key));
                     let until = (TokioInstant::now() + Duration::from_secs(3)).min(deadline);
-                    for addr in addrs {
-                        if addr.ip().is_unspecified()
-                            || addr.ip().is_multicast()
-                            || addr.ip().is_loopback()
-                            || addr.port() == 0
-                            || TokioInstant::now() >= until
-                        {
-                            continue;
+                    use futures_util::{StreamExt, stream};
+                    let attempts = stream::iter(addrs.into_iter().filter(|addr| {
+                        !addr.ip().is_unspecified()
+                            && !addr.ip().is_multicast()
+                            && !addr.ip().is_loopback()
+                            && addr.port() != 0
+                            && !crate::nic::is_fake_ip(addr.ip())
+                    }))
+                    .map(|addr| {
+                        let opts = &opts;
+                        let connector = connector
+                            .as_ref()
+                            .filter(|_| direct::classify_peer(addr) == direct::PathKind::P2p);
+                        async move {
+                            let per_addr =
+                                (TokioInstant::now() + Duration::from_millis(1500)).min(until);
+                            tokio::time::timeout_at(
+                                per_addr,
+                                self.dial_known_host_direct_with(
+                                    &addr.to_string(),
+                                    opts,
+                                    connector,
+                                ),
+                            )
+                            .await
                         }
-                        let per_addr =
-                            (TokioInstant::now() + Duration::from_millis(900)).min(until);
-                        match tokio::time::timeout_at(
-                            per_addr,
-                            self.dial_known_host_direct(&addr.to_string(), &opts),
-                        )
-                        .await
-                        {
+                    })
+                    .buffer_unordered(4);
+                    tokio::pin!(attempts);
+                    while let Some(result) = attempts.next().await {
+                        match result {
                             Ok(Ok((dialed, noise))) => {
                                 let link = tokio::time::timeout_at(
                                     deadline,
@@ -713,7 +734,7 @@ impl ControllerService {
                                 ));
                             }
                             Ok(Err(KnownDirectFailure::Session(problem))) => return Err(problem),
-                            _ => continue,
+                            _ => {}
                         }
                     }
                 }
@@ -1018,6 +1039,15 @@ impl ControllerService {
         addr: &str,
         opts: &ConnectOptions,
     ) -> Result<(direct_listen::DirectDialed, secure::Initiator), KnownDirectFailure> {
+        self.dial_known_host_direct_with(addr, opts, None).await
+    }
+
+    async fn dial_known_host_direct_with(
+        &self,
+        addr: &str,
+        opts: &ConnectOptions,
+        connector: Option<&direct_listen::DirectConnector>,
+    ) -> Result<(direct_listen::DirectDialed, secure::Initiator), KnownDirectFailure> {
         let pairing = match opts.pairing.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(p) => Some(
@@ -1041,15 +1071,20 @@ impl ControllerService {
         })
         .map_err(|e| KnownDirectFailure::Session(Problem::failed(e)))?;
 
-        let dialed = direct_listen::dial_direct(addr, init)
-            .await
-            .map_err(|error| {
-                if is_direct_transport_failure(&error) {
-                    KnownDirectFailure::Transport(error)
-                } else {
-                    KnownDirectFailure::Session(Problem::from_error(error, Problem::failed))
-                }
-            })?;
+        let dialed = match connector {
+            Some(connector) => match addr.parse() {
+                Ok(addr) => connector.dial(addr, init).await,
+                Err(error) => Err(anyhow::Error::new(error)),
+            },
+            None => direct_listen::dial_direct(addr, init).await,
+        }
+        .map_err(|error| {
+            if is_direct_transport_failure(&error) {
+                KnownDirectFailure::Transport(error)
+            } else {
+                KnownDirectFailure::Session(Problem::from_error(error, Problem::failed))
+            }
+        })?;
         Ok((dialed, initiator))
     }
 

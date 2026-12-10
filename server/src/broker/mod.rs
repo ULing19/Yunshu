@@ -97,21 +97,12 @@ trait RelayAuthorizer: Send + Sync {
 
 struct HttpRelayAuthorizer {
     me_url: Option<String>,
-    allowed_user_ids: Arc<std::collections::HashSet<String>>,
     in_flight: Arc<Semaphore>,
 }
 
 impl HttpRelayAuthorizer {
     fn from_env() -> Self {
         let base = std::env::var("AIRHAND_AUTH_URL").ok();
-        let allowed_user_ids: std::collections::HashSet<String> =
-            std::env::var("AIRHAND_RELAY_USER_IDS")
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-                .collect();
         let me_url = base.and_then(|base| {
             let base = base.trim_end_matches('/');
             (base.starts_with("https://")
@@ -120,28 +111,24 @@ impl HttpRelayAuthorizer {
                 && base.len() > "https://".len())
             .then(|| format!("{base}/v1/me"))
         });
-        if me_url.is_none() || allowed_user_ids.is_empty() {
+        if me_url.is_none() {
             warn!("relay account authorization is unavailable; broker sessions will be denied");
         }
         Self {
             me_url,
-            allowed_user_ids: Arc::new(allowed_user_ids),
             in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
         }
     }
 
     #[cfg(test)]
-    fn for_test(me_url: String, allowed_user_ids: &[&str]) -> Self {
+    fn for_test(me_url: String) -> Self {
         Self {
             me_url: Some(me_url),
-            allowed_user_ids: Arc::new(
-                allowed_user_ids.iter().map(|id| (*id).to_owned()).collect(),
-            ),
             in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
         }
     }
 
-    fn check_blocking(me_url: String, token: String) -> Option<String> {
+    fn check_blocking(me_url: String, token: String) -> Option<VerifiedAccount> {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .timeout_global(Some(AUTH_HTTP_TIMEOUT))
@@ -166,27 +153,44 @@ impl HttpRelayAuthorizer {
             Ok(body) => body,
             Err(_) => return None,
         };
-        serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|value| value.get("id")?.as_str().map(str::to_owned))
-            .filter(|id| !id.is_empty() && id.len() <= 256)
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let id = value.get("id")?.as_str()?.to_owned();
+        if id.is_empty() || id.len() > 256 {
+            return None;
+        }
+        Some(VerifiedAccount {
+            id,
+            relay_allowed: value.get("relay_allowed").and_then(|value| value.as_bool())
+                == Some(true),
+        })
     }
+}
+
+struct VerifiedAccount {
+    id: String,
+    relay_allowed: bool,
 }
 
 impl RelayAuthorizer for HttpRelayAuthorizer {
     fn allowed(&self, token: Option<String>) -> AuthFuture {
-        if self.allowed_user_ids.is_empty() {
-            return Box::pin(async { false });
-        }
         let Some(token) = token else {
             return Box::pin(async { false });
         };
-        let ids = self.allowed_user_ids.clone();
-        let lookup = self.account_id(token);
-        Box::pin(async move { lookup.await.is_some_and(|id| ids.contains(&id)) })
+        let lookup = self.lookup(token);
+        Box::pin(async move { lookup.await.is_some_and(|account| account.relay_allowed) })
     }
 
     fn account_id(&self, token: String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
+        let lookup = self.lookup(token);
+        Box::pin(async move { lookup.await.map(|account| account.id) })
+    }
+}
+
+impl HttpRelayAuthorizer {
+    fn lookup(
+        &self,
+        token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
         let Some(me_url) = self.me_url.clone() else {
             return Box::pin(async { None });
         };

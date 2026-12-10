@@ -279,28 +279,30 @@ async fn account_authorization_outage_rejects_a_token_bearing_connect() {
 }
 
 #[tokio::test]
-async fn http_account_authorizer_checks_status_and_exact_account_id() {
+async fn http_account_authorizer_checks_status_and_explicit_relay_permission() {
     let responses = vec![
-        (200, "OK", r#"{"id":"allowed-user"}"#),
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":true}"#),
         (200, "OK", r#"{"id":"other-user"}"#),
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":false}"#),
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":"true"}"#),
         (302, "Found", ""),
         (401, "Unauthorized", "{}"),
         (200, "OK", "not-json"),
     ];
     let (url, server) = mock_auth_service(responses);
-    let authorizer = super::HttpRelayAuthorizer::for_test(url, &["allowed-user"]);
+    let authorizer = super::HttpRelayAuthorizer::for_test(url);
 
     let mut results = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..7 {
         results.push(
             authorizer
                 .allowed(Some("mock-bearer-token".to_owned()))
                 .await,
         );
     }
-    assert_eq!(results, [true, false, false, false, false]);
+    assert_eq!(results, [true, false, false, false, false, false, false]);
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 7);
     assert!(
         requests.iter().all(|request| {
             request.starts_with("GET /v1/me HTTP/1.1")
@@ -322,7 +324,7 @@ async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
     ]);
     let (broker, cfg) = start_cfg_with_authorizer(
         test_config(None),
-        Arc::new(super::HttpRelayAuthorizer::for_test(url, &[])),
+        Arc::new(super::HttpRelayAuthorizer::for_test(url)),
     )
     .await;
     let fp = match &cfg.trust {
@@ -352,27 +354,23 @@ async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
 }
 
 #[tokio::test]
-async fn empty_allowlist_does_not_call_the_account_service() {
+async fn missing_token_does_not_call_the_account_service() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/v1/me", listener.local_addr().unwrap());
-    let authorizer = super::HttpRelayAuthorizer::for_test(url, &[]);
+    let authorizer = super::HttpRelayAuthorizer::for_test(url);
 
-    assert!(
-        !authorizer
-            .allowed(Some("mock-bearer-token".to_owned()))
-            .await
-    );
+    assert!(!authorizer.allowed(None).await);
     assert!(listener.accept().is_err());
 }
 
 #[tokio::test]
 async fn reconnect_is_reauthorized_before_a_second_broker_session() {
     let (url, server) = mock_auth_service(vec![
-        (200, "OK", r#"{"id":"allowed-user"}"#),
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":true}"#),
         (401, "Unauthorized", "{}"),
     ]);
-    let authorizer = Arc::new(super::HttpRelayAuthorizer::for_test(url, &["allowed-user"]));
+    let authorizer = Arc::new(super::HttpRelayAuthorizer::for_test(url));
     let (broker, cfg) = start_cfg_with_authorizer(test_config(None), authorizer).await;
     let (mut host, host_id) = register(&cfg, None).await;
     let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
@@ -1417,12 +1415,14 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
     );
     struct Events {
         gate: Arc<dyn Gate>,
-        port: u16,
+        probe: airhand_link::direct_listen::DirectProbe,
         registered: mpsc::UnboundedSender<Reclaim>,
     }
     impl HostEvents for Events {
-        fn rendezvous(self: &Arc<Self>) -> Option<(Arc<dyn Gate>, u16)> {
-            Some((self.gate.clone(), self.port))
+        fn rendezvous(
+            self: &Arc<Self>,
+        ) -> Option<(Arc<dyn Gate>, airhand_link::direct_listen::DirectProbe)> {
+            Some((self.gate.clone(), self.probe.clone()))
         }
         fn server(&self, _: airhand_link::ServerState) {}
         async fn registered(&self, code: Reclaim, _: bool) {
@@ -1440,7 +1440,7 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
         None,
         Arc::new(Events {
             gate: gate.clone(),
-            port: listener.port(),
+            probe: listener.probe(),
             registered: saved,
         }),
         |_| async {},

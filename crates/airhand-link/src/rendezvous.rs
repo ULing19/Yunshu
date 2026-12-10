@@ -19,7 +19,8 @@ use tokio::sync::mpsc;
 
 pub(crate) async fn host(
     gate: Arc<dyn Gate>,
-    port: u16,
+    probe: crate::direct_listen::DirectProbe,
+    relay: SocketAddr,
     id: u64,
     code: u32,
     init: Vec<u8>,
@@ -44,14 +45,25 @@ pub(crate) async fn host(
         );
         keys.opener.open(&mut confirm)?;
         framing::decode_known::<Confirm>(&confirm)?;
-        let candidates: Vec<SocketAddr> = crate::direct::local_direct_addrs(port)
-            .into_iter()
-            .filter_map(|s| s.parse().ok())
-            .take(32)
-            .collect();
+        let candidates = probe.candidates(relay).await;
         let encrypted = keys.sealer.seal(&minicbor::to_vec(candidates)?)?;
         write_frame(&mut noise_out, &encrypted).await?;
+        let mut frame = Vec::new();
+        ensure!(
+            read_frame(&mut noise_in, MAX_MSG, &mut frame).await?,
+            "missing controller candidates"
+        );
+        keys.opener.open(&mut frame)?;
+        let candidates: Vec<SocketAddr> = minicbor::decode(&frame)?;
+        ensure!(candidates.len() <= 32, "too many controller candidates");
+        let candidates = candidates
+            .into_iter()
+            .filter(|addr| valid_candidate(*addr))
+            .collect();
+        let _punch = probe.punch_candidates(candidates);
+        write_frame(&mut noise_out, &keys.sealer.seal(&minicbor::to_vec(true)?)?).await?;
         noise_out.shutdown().await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
         Ok::<_, anyhow::Error>(())
     };
     let outbound = async {
@@ -89,6 +101,7 @@ pub(crate) async fn lookup(
     to: mpsc::Sender<ClientMsg>,
     mut from: mpsc::Receiver<ServerMsg>,
     initiator: Initiator,
+    candidates: Vec<SocketAddr>,
 ) -> Result<([u8; 32], Vec<SocketAddr>)> {
     let (noise_in, mut feed) = tokio::io::duplex(MAX_MSG * 2);
     let (mut noise_out, mut drain) = tokio::io::duplex(MAX_MSG * 2);
@@ -103,6 +116,17 @@ pub(crate) async fn lookup(
         result.opener.open(&mut frame)?;
         let addrs: Vec<SocketAddr> = minicbor::decode(&frame)?;
         ensure!(addrs.len() <= 32, "too many candidates");
+        write_frame(
+            &mut noise_out,
+            &result.sealer.seal(&minicbor::to_vec(candidates)?)?,
+        )
+        .await?;
+        ensure!(
+            read_frame(&mut noise_in, MAX_MSG, &mut frame).await?,
+            "missing punch acknowledgment"
+        );
+        result.opener.open(&mut frame)?;
+        ensure!(minicbor::decode::<bool>(&frame)?, "punch declined");
         Ok((result.secured.peer, addrs))
     };
     let send = async {
@@ -135,4 +159,13 @@ pub(crate) async fn lookup(
         Err(anyhow!("rendezvous reader closed"))
     };
     tokio::select! { result = exchange => result, r = send => r, r = receive => r }
+}
+
+fn valid_candidate(addr: SocketAddr) -> bool {
+    addr.port() != 0
+        && !addr.ip().is_unspecified()
+        && !addr.ip().is_loopback()
+        && !addr.ip().is_multicast()
+        && !crate::nic::is_fake_ip(addr.ip())
+        && !matches!(addr.ip(), std::net::IpAddr::V4(ip) if ip.is_broadcast())
 }

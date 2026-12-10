@@ -19,6 +19,7 @@ client = [
     "dep:bytes",
     "dep:curve25519-dalek",
     "dep:if-addrs",
+    "dep:futures-util",
     "dep:libc",
     "dep:quinn",
     "dep:rand",
