@@ -93,9 +93,7 @@ pub(crate) fn cleanup_room_state() {
     clear_incoming_transfers();
     consent_waiters().lock().unwrap().clear();
     pending_remote_drops().lock().unwrap().clear();
-
-    if app_handle().is_some() { emit_snapshot(); }
-
+    emit_snapshot();
 }
 
 struct IdleWatcherGuard;

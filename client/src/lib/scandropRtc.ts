@@ -144,6 +144,12 @@ export class ScanDropRtcBridge {
         const state = this.newState(peerId, randomSid(), "waiting");
         this.connections.set(peerId, state);
         this.scheduleTimeout(state);
+        // Give an existing offer time to arrive before asking the peer to retry.
+        window.setTimeout(() => {
+          if (this.connections.get(peerId) === state && state.status === "waiting") {
+            this.sendSignal({ type: "rtc-reprobe", to: peerId, sid: state.sid });
+          }
+        }, 1200);
       }
     }
   }
@@ -471,7 +477,7 @@ export class ScanDropRtcBridge {
       if (msg.sid === state.sid) this.teardownPeer(peerId, false, true);
       return;
     }
-    if (msg.type === "rtc-reprobe" && state.status !== "open" && this.selfClientId && this.selfClientId < peerId) {
+    if (msg.type === "rtc-reprobe" && state.status !== "open" && this.selfClientId < peerId) {
       this.teardownPeer(peerId, false);
       await this.startOffer(peerId, Boolean(msg.silent));
     }

@@ -471,7 +471,7 @@ export function EmbeddedDropPanel({
                     {hasRemote && !hasScanDrop
                       ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
                       : paired
-                        ? t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })
+                        ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
                         : t("sd.noPeerBanner")}
                   </span>
                 </div>
@@ -728,7 +728,7 @@ export function ScanDropWindow() {
       cachedDropSnap = next;
       if (!alive) return;
       const prevPeers = prevPeersRef.current;
-      const nextPeers = next.peerCount + (next.remotePeerCount ?? 0);
+      const nextPeers = next.peerCount || (next.remotePeerCount ?? 0);
       prevPeersRef.current = nextPeers;
       setSnap(next);
       rtc.reconcile(next);
@@ -743,7 +743,7 @@ export function ScanDropWindow() {
       .then((s) => {
         cachedDropSnap = s;
         if (!alive) return;
-        const totalPeers = s.peerCount + (s.remotePeerCount ?? 0);
+        const totalPeers = s.peerCount || (s.remotePeerCount ?? 0);
         setSnap(s);
         rtc.reconcile(s);
         prevPeersRef.current = totalPeers;
@@ -1159,7 +1159,7 @@ export function ScanDropWindow() {
               <>
                 {paired ? (
                   <div className="sd-banner ok">
-                    <span>{t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
+                    <span>{t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
                     <button type="button" className="chip-btn accent" onClick={() => setTab("transfer")}>
                       {t("sd.goTransfer")}
                     </button>
