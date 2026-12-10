@@ -76,6 +76,29 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
+  relay:
+    name: Compile the relay service
+    if: ${{ inputs.reuse_run_id == '' }}
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build the standalone backend
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y musl-tools
+          cargo build --locked --release -p airhand-server --target x86_64-unknown-linux-musl
+          test -x target/x86_64-unknown-linux-musl/release/airhand-server
+      - uses: actions/upload-artifact@v7
+        with:
+          name: relay-service
+          path: target/x86_64-unknown-linux-musl/release/airhand-server
+          if-no-files-found: error
+
   windows:
     name: Windows x64 (P2P Edition)
     if: ${{ inputs.reuse_run_id == '' }}
@@ -342,6 +365,7 @@ jobs:
           cargo test --locked -p airhand-server unauthorized_or_legacy_controller
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::term::tests::unix_pty_launches_an_interactive_shell_and_applies_resizes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib independent_recipients_receive_bytes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib account::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib stored_webdav_password_survives_serialization
@@ -449,8 +473,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
-    needs: [prepare, windows, android, macos, ios]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.relay.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
+    needs: [prepare, windows, android, macos, ios, relay]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -469,6 +493,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: "{windows-x64,android,macos-arm64,ios}"
           merge-multiple: true
 
       - name: Download compiled artifacts from existing run

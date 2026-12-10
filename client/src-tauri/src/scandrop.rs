@@ -41,18 +41,12 @@ pub const WINDOW_LABEL: &str = "scandrop";
 const IDLE_DESTROY: Duration = Duration::from_secs(5 * 60);
 const CHUNK_SIZE: usize = 256 * 1024;
 const P2P_CHUNK_SIZE: usize = 32 * 1024;
-const P2P_ACK_WINDOW: i64 = 32;
 const P2P_FRAME_TEXT: u8 = 1;
-const P2P_FRAME_BINARY: u8 = 2;
 const DATA_CHANNEL_CAP: usize = 16;
 const MAX_OOS_CHUNKS: usize = 64;
-const MAX_PREACCEPT_BYTES: usize = 2 * 1024 * 1024;
-const ACK_PENDING: i64 = i64::MIN;
-const ACK_DECLINED: i64 = i64::MIN + 1;
 const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
 
 static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
-static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
 static WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 static WINDOW_CLOSING: AtomicBool = AtomicBool::new(false);
 static LAST_OPEN_MS: AtomicU64 = AtomicU64::new(0);
@@ -99,9 +93,9 @@ pub(crate) fn cleanup_room_state() {
     clear_incoming_transfers();
     consent_waiters().lock().unwrap().clear();
     pending_remote_drops().lock().unwrap().clear();
-    outgoing_acks().lock().unwrap().clear();
+
     *p2p_out_channel().lock().unwrap() = None;
-    outgoing_ack_notify().notify_waiters();
+
 }
 
 struct IdleWatcherGuard;
@@ -280,7 +274,7 @@ struct IncomingTransfer {
     file: Option<File>,
     accepted: bool,
     ended: bool,
-    pending_bytes: usize,
+    received_bytes: u64,
     received_chunks: u32,
     next_contiguous: u32,
     oos: BTreeMap<u32, Vec<u8>>,
@@ -433,7 +427,7 @@ pub fn accept_incoming_transfer(id: &str) -> Result<()> {
         }
         let dir = crate::drop_sink::target_dir_for_item(&transfer.name, None, true);
         let dest = crate::drop_sink::allocate_unique_path(&dir, &transfer.name)?;
-        let file = File::create(&dest)?;
+        let file = File::options().write(true).create_new(true).open(&dest)?;
         transfer.dest = Some(dest);
         transfer.file = Some(file);
         transfer.accepted = true;
@@ -495,16 +489,6 @@ pub fn decline_incoming_transfer(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn outgoing_acks() -> &'static Mutex<HashMap<String, i64>> {
-    static MAP: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
-    MAP.get_or_init(Mutex::default)
-}
-
-fn outgoing_ack_notify() -> &'static Notify {
-    static NOTIFY: OnceLock<Notify> = OnceLock::new();
-    NOTIFY.get_or_init(Notify::new)
-}
-
 fn clear_incoming_transfers() {
     let mut map = incoming_transfers().lock().unwrap();
     for (_, tr) in map.drain() {
@@ -546,7 +530,7 @@ fn send_data_json_prefer_p2p(val: serde_json::Value, prefer_p2p: bool) {
     let (p2p_ok, self_id, ctrl_tx) = {
         let guard = active_room().lock().unwrap();
         match guard.as_ref() {
-            Some(r) => (r.p2p_connected, r.self_client_id.clone(), r.ctrl_tx.clone()),
+            Some(r) => (r.p2p_connected && r.p2p_peer_id.as_deref() == val["to"].as_str(), r.self_client_id.clone(), r.ctrl_tx.clone()),
             None => (false, None, None),
         }
     };
@@ -555,39 +539,6 @@ fn send_data_json_prefer_p2p(val: serde_json::Value, prefer_p2p: bool) {
     }
     if let Some(tx) = ctrl_tx {
         let _ = tx.send(Message::Text(val.to_string().into()));
-    }
-}
-
-fn is_p2p_active_for_room(room_id: &str) -> bool {
-    let guard = active_room().lock().unwrap();
-    guard
-        .as_ref()
-        .is_some_and(|r| r.room_id == room_id && r.p2p_connected)
-}
-
-fn current_acked(transfer_id: &str) -> i64 {
-    outgoing_acks()
-        .lock()
-        .unwrap()
-        .get(transfer_id)
-        .copied()
-        .unwrap_or(ACK_PENDING)
-}
-
-async fn wait_for_remote_accept(room_id: &str, transfer_id: &str) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(300);
-    loop {
-        let ack = current_acked(transfer_id);
-        if ack != ACK_PENDING {
-            return ack != ACK_DECLINED;
-        }
-        if !is_p2p_active_for_room(room_id) && Instant::now() >= deadline {
-            return false;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        let _ = tokio::time::timeout(Duration::from_millis(200), outgoing_ack_notify().notified()).await;
     }
 }
 
@@ -659,7 +610,7 @@ pub fn set_p2p_state(
         }
     };
     if updated {
-        outgoing_ack_notify().notify_waiters();
+
         emit_snapshot();
     }
 }
@@ -1200,6 +1151,9 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>) -> Resul
 
     {
         let mut guard = active_room().lock().unwrap();
+        if owner.is_some() && crate::account::load_session().as_ref().map(|session| session.user_id.as_str()) != owner {
+            bail!("account session changed during room lookup");
+        }
         if let Some(mut old) = guard.take() {
             old.stop.store(true, Ordering::Release);
             old.key_bytes.fill(0);
@@ -1233,8 +1187,8 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>) -> Resul
     }
 
     clear_incoming_transfers();
-    outgoing_acks().lock().unwrap().clear();
-    outgoing_ack_notify().notify_waiters();
+
+
     tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
     emit_snapshot();
     spawn_clipboard_preview_refresh();
@@ -1308,8 +1262,8 @@ pub fn start_or_refresh_room() {
     }
 
     clear_incoming_transfers();
-    outgoing_acks().lock().unwrap().clear();
-    outgoing_ack_notify().notify_waiters();
+
+
     if should_spawn {
         tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
     }
@@ -1887,26 +1841,6 @@ fn send_text_to_room(text: &str) -> Result<()> {
     Ok(())
 }
 
-async fn wait_p2p_ack_window(room_id: &str, transfer_id: &str, idx: u32) -> bool {
-    let mut waited = 0u32;
-    while (idx as i64) - current_acked(transfer_id) >= P2P_ACK_WINDOW {
-        if !is_p2p_active_for_room(room_id) {
-            return false;
-        }
-        if waited >= 50 {
-            warn!(transfer_id, idx, "ScanDrop P2P ack window stalled for 10s, aborting");
-            return false;
-        }
-        let _ = tokio::time::timeout(
-            Duration::from_millis(200),
-            outgoing_ack_notify().notified(),
-        )
-        .await;
-        waited += 1;
-    }
-    is_p2p_active_for_room(room_id)
-}
-
 #[derive(Clone)]
 enum TransferSource { Memory(Arc<[u8]>), Disk(PathBuf) }
 
@@ -2253,7 +2187,7 @@ fn handle_ws_text(
                     }
                 }
             }
-            outgoing_ack_notify().notify_waiters();
+
             emit_snapshot();
         }
         "crypto-hello" => {
@@ -2396,6 +2330,7 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
             let Ok(plain) = decrypt_payload(&key, &payload) else {
                 return;
             };
+            if sender_id.is_empty() || tid.len() > 96 { return }
             let Ok(meta) = serde_json::from_slice::<FileMeta>(&plain) else {
                 return;
             };
@@ -2417,6 +2352,7 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
                 .collect();
             {
                 let mut incoming = incoming_transfers().lock().unwrap();
+                if incoming.len() >= 64 || incoming.contains_key(tid) { return }
                 incoming.insert(
                     tid.to_string(),
                     IncomingTransfer {
@@ -2431,7 +2367,7 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
                         file: None,
                         accepted: false,
                         ended: false,
-                        pending_bytes: 0,
+                        received_bytes: 0,
                         received_chunks: 0,
                         next_contiguous: 0,
                         oos: BTreeMap::new(),
@@ -2450,6 +2386,7 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
             let finish = {
                 let mut incoming = incoming_transfers().lock().unwrap();
                 if let Some(tr) = incoming.get_mut(tid) {
+                    if val["from"].as_str() != Some(tr.sender_id.as_str()) { return }
                     tr.ended = true;
                     tr.accepted
                 } else {
@@ -2464,21 +2401,6 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
                     .is_some_and(|tr| tr.next_contiguous == tr.total_chunks && tr.oos.is_empty());
                 finish_incoming_transfer(tid, complete);
                 emit_snapshot();
-            }
-        }
-        "file-ack" => {
-            if let Some(tid) = val.get("transferId").and_then(|v| v.as_str()) {
-                let recv_idx = val.get("receivedIndex").and_then(|v| v.as_i64()).unwrap_or(-1);
-                let cont_idx = val.get("contiguousIndex").and_then(|v| v.as_i64()).unwrap_or(-1);
-                let best = recv_idx.max(cont_idx);
-                let mut acks = outgoing_acks().lock().unwrap();
-                if let Some(entry) = acks.get_mut(tid) {
-                    if best > *entry {
-                        *entry = best;
-                    }
-                }
-                drop(acks);
-                outgoing_ack_notify().notify_waiters();
             }
         }
         _ => {}
@@ -2504,7 +2426,7 @@ fn finish_incoming_transfer(transfer_id: &str, complete: bool) {
         let _ = file.flush();
     }
     let dest = transfer.dest.take();
-    if complete {
+    if complete && transfer.received_bytes == transfer.size {
         if let Some(path) = dest {
             let _ = crate::drop_sink::ingest_saved_files(
                 vec![crate::drop_sink::ReceivedFile {
@@ -2552,19 +2474,13 @@ fn handle_data_binary(room_id: &str, bin: &[u8], via_p2p: bool) {
         if idx < tr.next_contiguous || tr.oos.contains_key(&idx) {
             return;
         }
-        if !tr.accepted {
-            if tr.pending_bytes.saturating_add(plain.len()) > MAX_PREACCEPT_BYTES
-                || tr.oos.len() >= MAX_OOS_CHUNKS
-            {
-                reject_before_accept = true;
-                None
-            } else {
-                tr.pending_bytes += plain.len();
-                tr.received_chunks += 1;
-                tr.oos.insert(idx, plain);
-                None
-            }
+        if !tr.accepted { return }
+        if idx >= tr.total_chunks || plain.len() > CHUNK_SIZE || tr.oos.len() >= MAX_OOS_CHUNKS
+            || tr.received_bytes.saturating_add(plain.len() as u64) > tr.size {
+            reject_before_accept = true;
+            None
         } else {
+            tr.received_bytes += plain.len() as u64;
             tr.received_chunks += 1;
             tr.oos.insert(idx, plain);
             if write_contiguous_chunks(tr).is_err() {
@@ -2603,6 +2519,51 @@ fn handle_data_binary(room_id: &str, bin: &[u8], via_p2p: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn independent_recipients_receive_bytes_only_after_their_own_acceptance() {
+        let (tx, mut events) = mpsc::channel(12);
+        let key = [21; 32];
+        let name = "consent-test";
+        let room = RoomState {
+            account_owner: Some("test".into()), room_id: name.into(), self_client_id: Some("sender".into()),
+            key_bytes: key, key_b64: String::new(), key_fp: String::new(), base_url: String::new(), qr_url: String::new(),
+            ws_connected: true, peers: [("acceptor".into(), "Device A".into()), ("decliner".into(), "Device B".into())].into_iter().collect(),
+            p2p_connected: false, p2p_peer_id: None, p2p_route: None, status_text: String::new(), error_text: None,
+            clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
+            auto_send_on_join: false, auto_sent_once: false, last_activity: Instant::now(), ctrl_tx: None, data_tx: Some(tx),
+            stop: Arc::new(AtomicBool::new(false)), wake: Arc::new(Notify::new()),
+        };
+        *active_room().lock().unwrap() = Some(room);
+        send_memory_file_to_room("sample.txt", "text/plain", b"wanted").unwrap();
+        let mut offers = HashMap::new();
+        for _ in 0..2 {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            let val: serde_json::Value = serde_json::from_str(event.to_text().unwrap()).unwrap();
+            assert_eq!(val["type"], "file-offer");
+            offers.insert(val["to"].as_str().unwrap().to_owned(), val["transferId"].as_str().unwrap().to_owned());
+        }
+        assert!(events.try_recv().is_err());
+        for (peer, kind, id) in [("decliner", "file-accept", &offers["acceptor"]), ("decliner", "file-decline", &offers["decliner"])] {
+            handle_data_text(name, &serde_json::json!({"from":peer,"to":"sender","type":kind,"transferId":id}), false);
+        }
+        assert!(events.try_recv().is_err());
+        handle_data_text(name, &serde_json::json!({"from":"acceptor","to":"sender","type":"file-accept","transferId":offers["acceptor"]}), false);
+        for kind in ["file-chunk", "file-end"] {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            let val: serde_json::Value = serde_json::from_str(event.to_text().unwrap()).unwrap();
+            assert_eq!(val["type"], kind);
+            assert_eq!(val["to"], "acceptor");
+            if kind == "file-chunk" {
+                let bytes = URL_SAFE_NO_PAD.decode(val["frame"].as_str().unwrap()).unwrap();
+                let (id, index, iv, ct) = unpack_chunk_frame(&bytes).unwrap();
+                assert_eq!(id, offers["acceptor"]); assert_eq!(index, 0);
+                assert_eq!(decrypt_bytes(&key, &iv, ct).unwrap(), b"wanted");
+            }
+        }
+        assert!(events.try_recv().is_err());
+        cleanup_room_state();
+    }
 
     #[test]
     fn random_room_id_is_lowercase() {

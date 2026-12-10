@@ -235,6 +235,7 @@ class ScanDropClient(private val app: AirhandApp) {
         val totalChunks: Int,
         val tempFile: File,
         val out: FileOutputStream,
+        var receivedBytes: Long = 0,
         var nextContiguous: Int = 0,
         val oos: TreeMap<Int, ByteArray> = TreeMap(),
     )
@@ -788,7 +789,7 @@ class ScanDropClient(private val app: AirhandApp) {
                 runCatching { tr.out.flush() }
                 runCatching { tr.out.close() }
                 _state.value = _state.value.copy(busyText = null)
-                if (tr.nextContiguous == tr.totalChunks && tr.oos.isEmpty()) {
+                if (tr.nextContiguous == tr.totalChunks && tr.oos.isEmpty() && tr.tempFile.length() == tr.size) {
                     val savedUri = ClipFiles.saveStreamToDownloads(app, emptyList(), tr.name, tr.mime) { dst ->
                         tr.tempFile.inputStream().use { src -> src.copyTo(dst) }
                     }
@@ -840,6 +841,9 @@ class ScanDropClient(private val app: AirhandApp) {
         val plain = runCatching { ScanDropCrypto.decryptBytes(key, frame.iv, frame.cipher) }.getOrNull() ?: return
         synchronized(tr) {
             if (frame.chunkIndex < tr.nextContiguous || tr.oos.containsKey(frame.chunkIndex)) return
+            if (plain.size > 256 * 1024 || plain.size > tr.size - tr.receivedBytes) return
+            if (frame.chunkIndex != tr.nextContiguous && tr.oos.size >= MAX_OOS_CHUNKS) return
+            tr.receivedBytes += plain.size
             if (frame.chunkIndex == tr.nextContiguous) {
                 runCatching { tr.out.write(plain) }.onFailure { return }
                 tr.nextContiguous++
