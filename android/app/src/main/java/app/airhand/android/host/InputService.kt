@@ -415,12 +415,15 @@ class Injector(private val svc: AccessibilityService) {
 
         // 电脑上的人顺手按的键（手机的导航键、菜单发的是系统操作，不靠这些）
         when {
-            alt && code == "Tab" -> return global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-            code == "Escape" || code == "BrowserBack" -> return global(AccessibilityService.GLOBAL_ACTION_BACK)
-            code == "BrowserHome" -> return global(AccessibilityService.GLOBAL_ACTION_HOME)
-            code == "AudioVolumeUp" -> return volume(AudioManager.ADJUST_RAISE)
-            code == "AudioVolumeDown" -> return volume(AudioManager.ADJUST_LOWER)
-            code == "AudioVolumeMute" -> return volume(AudioManager.ADJUST_TOGGLE_MUTE)
+            alt && code == "Tab" -> global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            code == "Escape" || code == "BrowserBack" -> global(AccessibilityService.GLOBAL_ACTION_BACK)
+            code == "BrowserHome" -> global(AccessibilityService.GLOBAL_ACTION_HOME)
+            code == "AudioVolumeUp" -> volume(AudioManager.ADJUST_RAISE)
+            code == "AudioVolumeDown" -> volume(AudioManager.ADJUST_LOWER)
+            code == "AudioVolumeMute" -> volume(AudioManager.ADJUST_TOGGLE_MUTE)
+            else -> null
+        }?.let {
+            return
         }
         if (ctrl && !alt) {
             when (code) {
