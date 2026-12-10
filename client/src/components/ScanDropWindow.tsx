@@ -176,6 +176,15 @@ function subscribeEmbeddedDrop(cb: (s: ScanDropSnapshot) => void): () => void {
   };
 }
 
+/** Keep the authenticated account-room bridge alive while the main desktop role is logged in. */
+export function ScanDropRuntime({ active }: { active: boolean }) {
+  useEffect(() => {
+    if (!active) return;
+    return subscribeEmbeddedDrop(() => {});
+  }, [active]);
+  return null;
+}
+
 function formatRecordTime(ts: number): string {
   if (!ts || ts <= 0) return "";
   try {

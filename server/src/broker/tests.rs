@@ -318,7 +318,7 @@ async fn http_account_authorizer_checks_status_and_explicit_relay_permission() {
 async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
     let (url, http) = mock_auth_service(vec![
         (200, "OK", r#"{"id":"one"}"#),
-        (200, "OK", r#"{"id":"one"}"#),
+        (200, "OK", r#"{"id":"one","relay_allowed":true}"#),
         (200, "OK", r#"{"id":"two"}"#),
         (403, "Forbidden", "{}"),
     ]);
@@ -344,7 +344,13 @@ async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
     pinned.relay_token = Some(Arc::new(|| Some("mock-room-token".into())));
     let first = airhand_link::net::account_room(&pinned).await.unwrap();
     let second = airhand_link::net::account_room(&pinned).await.unwrap();
-    assert_eq!(first, second);
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.key, second.key);
+    assert_eq!(first.relay_allowed, Some(false));
+    assert_eq!(second.relay_allowed, Some(true));
+    assert!(first.ws_ticket.as_ref().unwrap().contains(".0."));
+    assert!(second.ws_ticket.as_ref().unwrap().contains(".1."));
+    assert_ne!(first.ws_ticket, second.ws_ticket);
     let other = airhand_link::net::account_room(&pinned).await.unwrap();
     assert_ne!(first.id, other.id);
     assert_ne!(first.key, other.key);

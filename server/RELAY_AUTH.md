@@ -23,6 +23,10 @@ Controllers try saved device identities and discovered local endpoints first, fo
 
 Any valid account can obtain its account transfer room through the pinned TLS signal connection. Room credentials derive from the verified account ID and the broker's persistent key. This operation does not grant relay authorization. Keep the broker database and key when upgrading so device ownership and account room credentials remain stable.
 
+The broker also returns a short-lived, signed WebSocket admission ticket for this room. The ticket binds the room ID, expiry and verified relay grant. Account-room clients obtain a fresh ticket on reconnect and send it in their first `room-auth` message over TLS. The service verifies it before sending `welcome` or exposing the room's peers. The ticket never appears in a share link.
+
+Install the matching ScanDrop integration with `server/scripts/configure-scandrop-relay.py`. Supply `--service-root`, `--broker-db` and `--service-uid`. Run once to validate the installed scripts, then use `--apply --backup-dir` with a new rollback directory. Restart the WebSocket service after applying. Its signing key is domain-separated from the broker key. The WebSocket service permits bounded signalling for every device and accepts file payloads only on connections admitted with relay permission. Each reconnect checks the latest account grant.
+
 ## Account service integration
 
 `server/scripts/configure-auth-relay.py` integrates the current account service and the `airhand-allowlist` admin tool. Pass the account service directory with `--auth-root` and the installed tool path with `--admin-cli`. A dry run validates both modified scripts. Applying requires `--apply` and `--backup-dir`, which creates rollback copies before atomic file replacement. Restart the account service after applying.

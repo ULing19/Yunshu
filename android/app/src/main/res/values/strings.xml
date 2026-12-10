@@ -971,6 +971,8 @@
     <string name="quick_transfer_waiting_host">Waiting for %1$s to come online…</string>
     <string name="quick_transfer_standby">Standby · connects automatically on send (%1$s)</string>
     <string name="quick_transfer_connect_failed">Could not connect to target computer</string>
+    <string name="scandrop_save_failed">Airhand could not save the received file.</string>
+    <string name="scandrop_receive_failed">The file transfer failed. The partial file was removed.</string>
     <string name="transfer_notif_bg_connected">Transfer ready · %1$s (screenless)</string>
     <string name="transfer_notif_bg_standby">Standby for transfer · %1$s</string>
     <string name="drop_channel_bg_transfer">PC quick transfer</string>

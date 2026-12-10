@@ -147,10 +147,27 @@ pub fn refresh_account_room() {
         let Some(cfg) = crate::config::try_link() else { return };
         if crate::config::drop_settings().scandrop_url.is_empty() { return }
         let Some(creds) = airhand_link::net::account_room(&cfg).await else { return };
+        let Some(ws_ticket) = creds.ws_ticket.as_deref().filter(|ticket| !ticket.is_empty()) else { return };
         let room_id = creds.id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        if active_room().lock().unwrap().as_ref().is_some_and(|r| r.room_id == room_id) { return }
         if crate::account::current_token().as_deref() != Some(session.access_token.as_str()) { return }
-        let _ = join_room(&room_id, &URL_SAFE_NO_PAD.encode(creds.key), Some(&session.user_id));
+        let ticket = ws_ticket.to_owned();
+        let relay_allowed = creds.relay_allowed;
+        let room_key = URL_SAFE_NO_PAD.encode(creds.key);
+        let already_active = {
+            let mut guard = active_room().lock().unwrap();
+            match guard.as_mut().filter(|room| room.room_id == room_id && room.account_owner.as_deref() == Some(&session.user_id)) {
+                Some(room) => {
+                    room.ws_ticket = Some(ticket);
+                    room.relay_allowed = relay_allowed;
+                    room.wake.notify_one();
+                    true
+                }
+                None => false,
+            }
+        };
+        if !already_active {
+            let _ = join_room(&room_id, &room_key, Some(&session.user_id), relay_allowed, Some(ticket));
+        }
     });
 }
 
@@ -210,6 +227,7 @@ pub struct ScanDropSnapshot {
     pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
     pub room_id: String,
+    pub relay_allowed: Option<bool>,
     pub self_client_id: Option<String>,
     pub qr_url: String,
     pub ws_connected: bool,
@@ -288,6 +306,8 @@ struct PendingRemoteDrop {
 
 struct RoomState {
     account_owner: Option<String>,
+    relay_allowed: Option<bool>,
+    ws_ticket: Option<String>,
     room_id: String,
     self_client_id: Option<String>,
     key_bytes: [u8; 32],
@@ -300,6 +320,7 @@ struct RoomState {
     p2p_connected: bool,
     p2p_peer_id: Option<String>,
     p2p_route: Option<String>,
+    p2p_peers: HashMap<String, String>,
     status_text: String,
     error_text: Option<String>,
     clip_preview: ClipboardPreview,
@@ -530,7 +551,7 @@ fn send_data_json_prefer_p2p(val: serde_json::Value, prefer_p2p: bool) {
     let (p2p_ok, self_id, ctrl_tx) = {
         let guard = active_room().lock().unwrap();
         match guard.as_ref() {
-            Some(r) => (r.p2p_connected && r.p2p_peer_id.as_deref() == val["to"].as_str(), r.self_client_id.clone(), r.ctrl_tx.clone()),
+            Some(r) => (val["to"].as_str().is_some_and(|peer| r.p2p_peers.contains_key(peer)), r.self_client_id.clone(), r.ctrl_tx.clone()),
             None => (false, None, None),
         }
     };
@@ -591,17 +612,19 @@ pub fn set_p2p_state(
                     return;
                 }
             }
-            let next_peer = if connected { peer_id } else { None };
-            let next_route = if connected { route } else { None };
-            if r.p2p_connected == connected
-                && r.p2p_peer_id == next_peer
-                && r.p2p_route == next_route
-            {
+            let Some(peer_id) = peer_id else { return };
+            let changed = if connected {
+                r.p2p_peers.insert(peer_id.clone(), route.clone().unwrap_or_else(|| "wan".into())) != route.clone().or_else(|| Some("wan".into()))
+            } else {
+                r.p2p_peers.remove(&peer_id).is_some()
+            };
+            if !changed {
                 return;
             }
-            r.p2p_connected = connected;
-            r.p2p_peer_id = next_peer;
-            r.p2p_route = next_route;
+            r.p2p_connected = !r.p2p_peers.is_empty();
+            let active = r.p2p_peers.iter().next();
+            r.p2p_peer_id = active.map(|(peer, _)| peer.clone());
+            r.p2p_route = active.map(|(_, route)| route.clone());
             r.last_activity = Instant::now();
             update_status_text(r);
             true
@@ -880,6 +903,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: r.room_id.clone(),
+            relay_allowed: r.relay_allowed,
             self_client_id: r.self_client_id.clone(),
             qr_url: if r.account_owner.is_some() { String::new() } else { r.qr_url.clone() },
             ws_connected: r.ws_connected,
@@ -906,6 +930,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: String::new(),
+            relay_allowed: None,
             self_client_id: None,
             qr_url: String::new(),
             ws_connected: false,
@@ -1111,10 +1136,10 @@ pub fn ensure_room_credentials() -> Option<(String, String)> {
 
 /// 加入对端提供的指定 ScanDrop 房间（用于 Windows 扫描/导入 Android 一码双联二维码时自动连入快传房间）
 pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Result<ScanDropSnapshot> {
-    join_room(raw_room_id, raw_key_b64, None)
+    join_room(raw_room_id, raw_key_b64, None, None, None)
 }
 
-fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>) -> Result<ScanDropSnapshot> {
+fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>, relay_allowed: Option<bool>, ws_ticket: Option<String>) -> Result<ScanDropSnapshot> {
     let cfg = crate::config::drop_settings();
     if cfg.scandrop_url.trim().is_empty() {
         bail!("ScanDrop service URL is not configured");
@@ -1151,7 +1176,7 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>) -> Resul
 
     {
         let mut guard = active_room().lock().unwrap();
-        if owner.is_some() && crate::account::load_session().as_ref().map(|session| session.user_id.as_str()) != owner {
+        if owner.is_some() && (crate::account::load_session().as_ref().map(|session| session.user_id.as_str()) != owner || ws_ticket.as_deref().is_none_or(str::is_empty)) {
             bail!("account session changed during room lookup");
         }
         if let Some(mut old) = guard.take() {
@@ -1161,6 +1186,8 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>) -> Resul
         }
         *guard = Some(RoomState {
             account_owner: owner.map(str::to_owned),
+            relay_allowed,
+            ws_ticket,
             room_id: room_id.clone(),
             self_client_id: None,
             key_bytes,
@@ -1173,6 +1200,7 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>) -> Resul
             p2p_connected: false,
             p2p_peer_id: None,
             p2p_route: None,
+            p2p_peers: HashMap::new(),
             status_text: "正在连接中继…".to_string(),
             error_text: None,
             clip_preview: preview,
@@ -1236,6 +1264,8 @@ pub fn start_or_refresh_room() {
         }
         *guard = Some(RoomState {
             account_owner: None,
+            relay_allowed: None,
+            ws_ticket: None,
             room_id: room_id.clone(),
             self_client_id: None,
             key_bytes,
@@ -1248,6 +1278,7 @@ pub fn start_or_refresh_room() {
             p2p_connected: false,
             p2p_peer_id: None,
             p2p_route: None,
+            p2p_peers: HashMap::new(),
             status_text,
             error_text: err_text,
             clip_preview: preview,
@@ -1821,23 +1852,25 @@ pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
 }
 
 fn send_text_to_room(text: &str) -> Result<()> {
-    let (key, tx, use_p2p, self_id) = {
+    let (key, peers, tx, self_id, relay_allowed) = {
         let mut guard = active_room().lock().unwrap();
         let r = guard.as_mut().context("ScanDrop room is not active")?;
         r.last_activity = Instant::now();
         let tx = r.ctrl_tx.clone().context("ScanDrop WebSocket not connected")?;
-        (r.key_bytes, tx, r.p2p_connected, r.self_client_id.clone())
+        let peers: Vec<_> = r.peers.keys().map(|peer| (peer.clone(),r.p2p_peers.contains_key(peer))).collect();
+        (r.key_bytes, peers, tx, r.self_client_id.clone(), r.relay_allowed == Some(true))
     };
     let payload = encrypt_payload(&key, text.as_bytes())?;
-    let msg = serde_json::json!({
-        "type": "text",
-        "payload": payload,
-    });
-    if use_p2p && send_p2p_json(self_id.as_deref(), msg.clone()) {
-        return Ok(());
+    let mut sent = false;
+    for (peer, direct) in peers {
+        let msg = serde_json::json!({"type":"text", "to":peer, "payload":payload});
+        if direct && send_p2p_json(self_id.as_deref(), msg.clone()) {
+            sent = true;
+        } else if relay_allowed {
+            sent |= tx.send(Message::Text(msg.to_string().into())).is_ok();
+        }
     }
-    tx.send(Message::Text(msg.to_string().into()))
-        .context("send text failed")?;
+    if !sent { bail!("no recipient has an available transfer path"); }
     Ok(())
 }
 
@@ -1856,12 +1889,15 @@ fn offer_to_room(name: &str, mime: &str, size: u64, source: TransferSource) -> R
     let sender = room.self_client_id.clone().context("ScanDrop is connecting")?;
     let tx = room.data_tx.clone().context("ScanDrop is disconnected")?;
     if room.peers.is_empty() { bail!("no connected devices") }
+    // Route policy is evaluated per recipient below. A peer that has no P2P
+    // path must not prevent other peers with a usable path from receiving.
+    let require_p2p = room.relay_allowed != Some(true);
     let total_chunks = u32::try_from(size.div_ceil(P2P_CHUNK_SIZE as u64))?;
     let meta = encrypt_payload(&room.key_bytes, &serde_json::to_vec(&FileMeta {
         name: name.to_owned(), size, mime: mime.to_owned(), total_chunks,
     })?)?;
     for peer in room.peers.keys() {
-        let route = FileRoute { room: room.room_id.clone(), sender: sender.clone(), peer: peer.clone(), tx: tx.clone() };
+        let route = FileRoute { room: room.room_id.clone(), sender: sender.clone(), peer: peer.clone(), tx: tx.clone(), require_p2p };
         let id = format!("{:032x}", rand::random::<u128>());
         let key = room.key_bytes;
         let meta = meta.clone();
@@ -1873,16 +1909,19 @@ fn offer_to_room(name: &str, mime: &str, size: u64, source: TransferSource) -> R
     Ok(())
 }
 
-struct FileRoute { room: String, sender: String, peer: String, tx: mpsc::Sender<Message> }
+struct FileRoute { room: String, sender: String, peer: String, tx: mpsc::Sender<Message>, require_p2p: bool }
 impl FileRoute {
     async fn send(&self, mut value: serde_json::Value) -> Result<()> {
         value["to"] = self.peer.clone().into();
         let direct = {
             let room = active_room().lock().unwrap();
             let r = room.as_ref().filter(|r| r.room_id == self.room && r.peers.contains_key(&self.peer)).context("recipient disconnected")?;
-            r.p2p_connected && r.p2p_peer_id.as_ref() == Some(&self.peer)
+            r.p2p_peers.contains_key(&self.peer)
         };
         if direct && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()) }
+        if self.require_p2p && value["type"] == "file-chunk" {
+            bail!("接收设备的 P2P 直连已断开，文件没有通过中继发送");
+        }
         self.tx.send(Message::Text(value.to_string().into())).await.context("room disconnected")
     }
 }
@@ -1974,7 +2013,38 @@ async fn connect_ws_direct(
 
 async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wake: Arc<Notify>) {
     let mut attempt = 0usize;
+    let mut connected_before = false;
     while !stop.load(Ordering::Acquire) {
+        // Account room tickets are short-lived. Refresh before every reconnect
+        // and accept the result only for the same authenticated account and room.
+        let account = {
+            let guard = active_room().lock().unwrap();
+            guard.as_ref().filter(|r| r.room_id == room_id)
+                .and_then(|r| r.account_owner.clone().map(|owner| (owner, r.ws_ticket.clone())))
+        };
+        let room_ticket = if let Some((owner, cached)) = account {
+            let ticket = if attempt == 0 && !connected_before { cached } else {
+                let refreshed = async {
+                    let session = crate::account::load_session()?;
+                    if session.user_id != owner { return None; }
+                    let cfg = crate::config::try_link()?;
+                    let creds = airhand_link::net::account_room(&cfg).await?;
+                    if crate::account::current_token().as_deref() != Some(session.access_token.as_str())
+                        || creds.id.iter().map(|b| format!("{b:02x}")).collect::<String>() != room_id { return None; }
+                    creds.ws_ticket.filter(|value| !value.is_empty())
+                }.await;
+                if let Some(ticket) = refreshed {
+                    if let Some(r) = active_room().lock().unwrap().as_mut().filter(|r| r.room_id == room_id && r.account_owner.as_deref() == Some(owner.as_str())) { r.ws_ticket = Some(ticket.clone()); }
+                }
+                refreshed
+            };
+            if ticket.is_none() {
+                tokio::time::sleep(Duration::from_millis(BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)])).await;
+                attempt = attempt.saturating_add(1);
+                continue;
+            }
+            ticket
+        } else { None };
         let connection = tokio::select! {
             biased;
             _ = wake.notified() => break,
@@ -1982,9 +2052,15 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
         };
         let connect_error = match connection {
             Ok(Ok((ws_stream, _))) => {
-                attempt = 0;
                 info!(room = %room_id, "ScanDrop WebSocket connected");
                 let (mut ws_write, mut ws_read) = ws_stream.split();
+                if let Some(ticket) = room_ticket.as_ref() {
+                    if ws_write.send(Message::Text(serde_json::json!({"type":"room-auth", "ticket":ticket}).to_string().into())).await.is_err() {
+                        continue;
+                    }
+                }
+                attempt = 0;
+                connected_before = true;
                 let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<Message>();
                 let (data_tx, mut data_rx) = mpsc::channel::<Message>(DATA_CHANNEL_CAP);
 
@@ -1998,6 +2074,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     r.p2p_connected = false;
                     r.p2p_peer_id = None;
                     r.p2p_route = None;
+                    r.p2p_peers.clear();
                     r.ws_connected = true;
                     r.error_text = None;
                     r.status_text = "已连接中继，等待手机加入…".into();
@@ -2074,6 +2151,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
             r.p2p_connected = false;
             r.p2p_peer_id = None;
             r.p2p_route = None;
+            r.p2p_peers.clear();
             r.ctrl_tx = None;
             r.data_tx = None;
             r.status_text = "正在重连中继…".into();
@@ -2145,6 +2223,7 @@ fn handle_ws_text(
                             should_auto_send = true;
                         }
                     } else {
+                        r.p2p_peers.clear();
                         r.p2p_connected = false;
                         r.p2p_peer_id = None;
                         r.p2p_route = None;
@@ -2175,11 +2254,11 @@ fn handle_ws_text(
                 let mut guard = active_room().lock().unwrap();
                 if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
                     r.peers.remove(id);
-                    if r.p2p_peer_id.as_deref() == Some(id) || r.peers.is_empty() {
-                        r.p2p_connected = false;
-                        r.p2p_peer_id = None;
-                        r.p2p_route = None;
-                    }
+                    r.p2p_peers.remove(id);
+                    r.p2p_connected = !r.p2p_peers.is_empty();
+                    let active = r.p2p_peers.iter().next();
+                    r.p2p_peer_id = active.map(|(peer, _)| peer.clone());
+                    r.p2p_route = active.map(|(_, route)| route.clone());
                     if r.peers.is_empty() {
                         r.status_text = "等待手机扫码加入…".into();
                     } else {
@@ -2242,6 +2321,10 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
         if !active_room().lock().unwrap().as_ref().is_some_and(|r| r.self_client_id.as_deref() == Some(target)) { return; }
     }
     let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let payload = matches!(kind, "file-chunk" | "text");
+    let p2p_required = active_room().lock().unwrap().as_ref().is_some_and(|r|
+        r.room_id == room_id && r.relay_allowed != Some(true));
+    if payload && p2p_required && !via_p2p { return; }
     match kind {
         "text" => {
             let Some(payload_val) = val.get("payload") else {
@@ -2526,10 +2609,11 @@ mod tests {
         let key = [21; 32];
         let name = "consent-test";
         let room = RoomState {
-            account_owner: Some("test".into()), room_id: name.into(), self_client_id: Some("sender".into()),
+            account_owner: Some("test".into()), relay_allowed: Some(true), ws_ticket: Some("test-ticket".into()),
+            room_id: name.into(), self_client_id: Some("sender".into()),
             key_bytes: key, key_b64: String::new(), key_fp: String::new(), base_url: String::new(), qr_url: String::new(),
             ws_connected: true, peers: [("acceptor".into(), "Device A".into()), ("decliner".into(), "Device B".into())].into_iter().collect(),
-            p2p_connected: false, p2p_peer_id: None, p2p_route: None, status_text: String::new(), error_text: None,
+            p2p_connected: false, p2p_peer_id: None, p2p_route: None, p2p_peers: HashMap::new(), status_text: String::new(), error_text: None,
             clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
             auto_send_on_join: false, auto_sent_once: false, last_activity: Instant::now(), ctrl_tx: None, data_tx: Some(tx),
             stop: Arc::new(AtomicBool::new(false)), wake: Arc::new(Notify::new()),

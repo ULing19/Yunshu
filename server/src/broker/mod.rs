@@ -90,7 +90,10 @@ type AuthFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
 
 trait RelayAuthorizer: Send + Sync {
     fn allowed(&self, token: Option<String>) -> AuthFuture;
-    fn account_id(&self, _token: String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
+    fn account(
+        &self,
+        _token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
         Box::pin(async { None })
     }
 }
@@ -190,9 +193,11 @@ impl RelayAuthorizer for HttpRelayAuthorizer {
         Box::pin(async move { lookup.await.is_some_and(|account| account.relay_allowed) })
     }
 
-    fn account_id(&self, token: String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
-        let lookup = self.lookup(token);
-        Box::pin(async move { lookup.await.map(|account| account.id) })
+    fn account(
+        &self,
+        token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
+        self.lookup(token)
     }
 }
 
@@ -427,15 +432,42 @@ impl Broker {
     }
 
     async fn account_room(&self, token: String) -> Option<airhand_proto::signal::AccountRoom> {
-        let id = timeout(AUTH_TIMEOUT, self.relay_authorizer.account_id(token))
+        let account = timeout(AUTH_TIMEOUT, self.relay_authorizer.account(token))
             .await
             .ok()??;
-        let room_id =
-            tokens::hmac_sha256(&self.key, &[b"yunshu account room id v1\0", id.as_bytes()]);
-        let key = tokens::hmac_sha256(&self.key, &[b"yunshu account room key v1\0", id.as_bytes()]);
+        let room_id = tokens::hmac_sha256(
+            &self.key,
+            &[b"yunshu account room id v1\0", account.id.as_bytes()],
+        );
+        let id: [u8; 16] = room_id[..16].try_into().ok()?;
+        let key = tokens::hmac_sha256(
+            &self.key,
+            &[b"yunshu account room key v1\0", account.id.as_bytes()],
+        );
+        let room_hex = id
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs()
+            + 90;
+        let payload = format!(
+            "v1.{room_hex}.{expires}.{}",
+            u8::from(account.relay_allowed)
+        );
+        let signing = tokens::hmac_sha256(&self.key, &[b"yunshu scandrop ticket signing v1\0"]);
+        let mac = tokens::hmac_sha256(&signing, &[payload.as_bytes()]);
+        let mac_hex = mac
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
         Some(airhand_proto::signal::AccountRoom {
-            id: room_id[..16].try_into().ok()?,
+            id,
             key,
+            relay_allowed: Some(account.relay_allowed),
+            ws_ticket: Some(format!("{payload}.{mac_hex}")),
         })
     }
 

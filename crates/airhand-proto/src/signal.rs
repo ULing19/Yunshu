@@ -251,6 +251,10 @@ pub struct AccountRoom {
     pub id: [u8; 16],
     #[cbor(n(1), with = "minicbor::bytes")]
     pub key: [u8; 32],
+    #[n(2)]
+    pub relay_allowed: Option<bool>,
+    #[n(3)]
+    pub ws_ticket: Option<String>,
 }
 
 impl std::fmt::Debug for AccountRoom {

@@ -176,7 +176,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_accountTransferRoom(
         let room = rt::rt().block_on(airhand_link::net::account_room(&link))?;
         let id = room.id.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(room.key);
-        Some(serde_json::json!({"id": id, "key": key}).to_string())
+        Some(serde_json::json!({"id": id, "key": key, "relayAllowed": room.relay_allowed == Some(true), "wsTicket": room.ws_ticket}).to_string())
     });
     new_string(&mut env, value)
 }

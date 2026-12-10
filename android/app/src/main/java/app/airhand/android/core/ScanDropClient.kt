@@ -209,7 +209,10 @@ object ScanDropCrypto {
  */
 /// 原生双向 ScanDrop 客户端（绑定直连物理网卡优先，若物理网卡握手不通自动回退系统默认路由，兼容代理与企业专网）：
 class ScanDropClient(private val app: AirhandApp) {
-    data class FileInvitation(val id: String, val sender: String, val name: String, val size: Long, val mime: String, val chunks: Int)
+    data class FileInvitation(
+        val id: String, val sender: String, val name: String, val size: Long, val mime: String, val chunks: Int,
+        val createdAtMs: Long = android.os.SystemClock.elapsedRealtime(),
+    )
     data class State(
         val offers: List<FileInvitation> = emptyList(),
         val active: Boolean = false,
@@ -271,6 +274,8 @@ class ScanDropClient(private val app: AirhandApp) {
     @Volatile private var activeKey: ByteArray? = null
     @Volatile private var activeKeyB64: String = ""
     private var accountRoom = false
+    @Volatile private var accountRelayAllowed = false
+    @Volatile private var accountRoomTicket = ""
 
     /** Called on an IO dispatcher. The broker authenticates each account before returning its room. */
     fun refreshAccountRoom() {
@@ -281,13 +286,17 @@ class ScanDropClient(private val app: AirhandApp) {
             if (app.account.currentToken() != token) return
             val id = credentials.optString("id")
             val key = credentials.optString("key")
+            val ticket = credentials.optString("wsTicket")
+            if (ticket.isBlank()) return
             if (id.length != 32 || key.isBlank() || activeRoomId == id && accountRoom) return
             val bytes = runCatching { ScanDropCrypto.decodeBase64Url(key) }.getOrNull() ?: return
             if (bytes.size != 32) return
             val base = runCatching { ScanDropCrypto.normalizeBaseUrl(app.settings.value.scandropUrl) }.getOrNull() ?: return
             activeKeyB64 = key
-            startRoomLocked(base, id, bytes, key.take(8), "")
+            accountRoomTicket = ticket
+            accountRelayAllowed = credentials.optBoolean("relayAllowed", false)
             accountRoom = true
+            startRoomLocked(base, id, bytes, key.take(8), "")
         }
     }
     @Volatile private var activeKeyFp: String = ""
@@ -299,8 +308,34 @@ class ScanDropClient(private val app: AirhandApp) {
     private var reconnectAttempt = 0
 
     private val peersMap = ConcurrentHashMap<String, String>()
+    private val rtc = ScanDropRtc(
+        app,
+        sendSignal = { signal -> activeWs?.send(signal.toString()) },
+        onMessage = { peerId, binary, bytes ->
+            scope.launch(rxDispatcher) {
+                val ws = activeWs ?: return@launch
+                val gen = sessionGen.get()
+                if (binary) handleBinaryMessage(ws, gen, bytes, peerId)
+                else handleTextMessage(ws, gen, String(bytes, Charsets.UTF_8), peerId)
+            }
+        },
+        onState = { peerId, connected ->
+            if (!connected) Log.d(TAG, "ScanDrop P2P closed for peer $peerId")
+        },
+    )
     private val pendingOffers = ConcurrentHashMap<String, FileInvitation>()
     private val waiting = ConcurrentHashMap<String, Pair<String, kotlinx.coroutines.CompletableDeferred<Boolean>>>()
+    private val offerExpiryJob = scope.launch {
+        while (true) {
+            delay(OFFER_EXPIRY_SWEEP_MS)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val expired = pendingOffers.values.filter { now - it.createdAtMs >= OFFER_TTL_MS }
+            if (expired.isNotEmpty()) {
+                expired.forEach { pendingOffers.remove(it.id, it) }
+                _state.value = _state.value.copy(offers = pendingOffers.values.toList())
+            }
+        }
+    }
 
     fun decideDownload(id: String, accept: Boolean) {
         scope.launch(rxDispatcher) {
@@ -312,7 +347,7 @@ class ScanDropClient(private val app: AirhandApp) {
                 incoming[id] = IncomingFile(id, offer.sender, offer.name, offer.size, offer.mime, offer.chunks, file, FileOutputStream(file))
                 true
             }.getOrDefault(false)
-            ws.send(JSONObject().put("type", if (permitted) "file-accept" else "file-decline")
+            sendToPeer(ws, offer.sender, JSONObject().put("type", if (permitted) "file-accept" else "file-decline")
                 .put("to", offer.sender).put("transferId", id).toString())
         }
     }
@@ -402,10 +437,13 @@ class ScanDropClient(private val app: AirhandApp) {
         reconnectJob?.cancel()
         reconnectJob = null
         activeWs?.close(1000, "user disconnect")
+        rtc.closeAll()
         activeWs = null
         activeKey?.fill(0)
         activeKey = null
         accountRoom = false
+        accountRelayAllowed = false
+        accountRoomTicket = ""
         activeKeyB64 = ""
         activeKeyFp = ""
         activeBaseUrl = ""
@@ -430,7 +468,9 @@ class ScanDropClient(private val app: AirhandApp) {
             val msg = JSONObject()
                 .put("type", "text")
                 .put("payload", payload)
-            val sent = ws.send(msg.toString())
+            val peers = peersMap.keys.toList()
+            val sent = if (peers.isEmpty()) sendRoomMessage(ws, msg.toString())
+                else peers.map { sendToPeer(ws, it, msg.toString()) }.any { it }
             if (sent) {
                 val isUrl = TransferHistory.isPureUrl(trimmed)
                 TransferHistory.record(
@@ -516,7 +556,7 @@ class ScanDropClient(private val app: AirhandApp) {
                     waiting[id] = peer to reply
                     try {
                         fun message(type: String) = JSONObject().put("type", type).put("to", peer).put("transferId", id)
-                        if (!ws.send(message("file-offer").put("meta", encrypted).toString())) return@async false
+                        if (!sendPeerMessage(ws, peer, message("file-offer").put("meta", encrypted).toString())) return@async false
                         if (kotlinx.coroutines.withTimeoutOrNull(300_000L) { reply.await() } != true) return@async false
                         val stream = staged?.inputStream() ?: context.contentResolver.openInputStream(uri) ?: return@async false
                         stream.use { input ->
@@ -529,10 +569,10 @@ class ScanDropClient(private val app: AirhandApp) {
                                 while (ws.queueSize() > 2 * 1024 * 1024 && sessionGen.get() == generation) delay(30)
                                 val (iv, cipher) = ScanDropCrypto.encryptBytes(key, buf.copyOf(n))
                                 val frame = ScanDropCrypto.encodeBase64Url(ScanDropCrypto.packChunkFrame(id, index++, iv, cipher))
-                                if (!ws.send(message("file-chunk").put("frame", frame).toString())) return@async false
+                                if (!sendPeerMessage(ws, peer, message("file-chunk").put("frame", frame).toString())) return@async false
                                 remaining -= n
                             }
-                            remaining == 0L && ws.send(message("file-end").toString())
+                            remaining == 0L && sendPeerMessage(ws, peer, message("file-end").toString())
                         }
                     } catch (_: java.io.IOException) { false }
                     finally { waiting.remove(id) }
@@ -558,6 +598,7 @@ class ScanDropClient(private val app: AirhandApp) {
         reconnectJob?.cancel()
         reconnectJob = null
         activeWs?.close(1000, "switch room")
+        rtc.closeAll()
         activeWs = null
         activeKey?.fill(0)
         clearIncoming()
@@ -605,7 +646,22 @@ class ScanDropClient(private val app: AirhandApp) {
                     reconnectAttempt = 0
                     peersMap.clear()
                     _state.value = _state.value.copy(wsConnected = true, peers = emptyMap(), error = null)
-                    sendCryptoHello(webSocket, to = null, reply = false)
+                    if (accountRoom) {
+                        val token = app.account.currentToken()
+                        val raw = token?.let { Native.accountTransferRoom(it) }
+                        val auth = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        if (auth == null || auth.optString("id") != activeRoomId ||
+                            auth.optString("key").trimEnd('=') != activeKeyB64.trimEnd('=') ||
+                            auth.optString("wsTicket").isBlank()) {
+                            webSocket.close(1008, "account room auth unavailable")
+                            return
+                        }
+                        accountRoomTicket = auth.optString("wsTicket")
+                        accountRelayAllowed = auth.optBoolean("relayAllowed", false)
+                        webSocket.send(JSONObject().put("type", "room-auth").put("ticket", accountRoomTicket).toString())
+                    } else {
+                        sendCryptoHello(webSocket, to = null, reply = false)
+                    }
                     TransferNotification.refresh(app)
                 }
 
@@ -638,6 +694,7 @@ class ScanDropClient(private val app: AirhandApp) {
     private fun handleDisconnect(gen: Int, errMsg: String?) {
         if (sessionGen.get() != gen) return
         activeWs = null
+        rtc.closeAll()
         peersMap.clear()
         clearIncoming()
         _state.value = _state.value.copy(wsConnected = false, peers = emptyMap(), error = errMsg, busyText = null)
@@ -657,15 +714,48 @@ class ScanDropClient(private val app: AirhandApp) {
             .put("type", "crypto-hello")
             .put("e2ee", true)
             .put("keyFp", activeKeyFp)
-            .put("noRtc", true)
+            .put("noRtc", false)
             .put("reply", reply)
         if (!to.isNullOrBlank()) msg.put("to", to)
         ws.send(msg.toString())
     }
 
-    private fun handleTextMessage(ws: WebSocket, gen: Int, raw: String) {
+    private fun sendRoomMessage(ws: WebSocket, raw: String): Boolean {
+        val peers = peersMap.keys.toList()
+        if (peers.isNotEmpty()) return peers.map { sendToPeer(ws, it, raw) }.any { it }
+        return false
+    }
+
+    private fun sendPeerMessage(ws: WebSocket, peer: String, raw: String): Boolean {
+        if (rtc.isOpen(peer)) return rtc.sendText(peer, raw)
+        if (JSONObject(raw).optString("type") in FILE_SIGNALS) return ws.send(raw)
+        // Give ICE a short window; manual rooms and non-relay accounts never send payloads over WS.
+        if (!accountRoom || !accountRelayAllowed) {
+            val generation = sessionGen.get()
+            val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
+            while (android.os.SystemClock.elapsedRealtime() < deadline && sessionGen.get() == generation) {
+                if (rtc.isOpen(peer)) return rtc.sendText(peer, raw)
+                Thread.sleep(100)
+            }
+            return false
+        }
+        return ws.send(raw)
+    }
+
+    private fun sendToPeer(ws: WebSocket, peer: String, raw: String): Boolean {
+        val addressed = runCatching { JSONObject(raw).put("to", peer).toString() }.getOrNull() ?: return false
+        return if (rtc.isOpen(peer)) rtc.sendText(peer, addressed)
+        else if ((accountRoom && accountRelayAllowed) || JSONObject(raw).optString("type") in FILE_SIGNALS) ws.send(addressed)
+        else false
+    }
+
+    private fun handleTextMessage(ws: WebSocket, gen: Int, raw: String, directFrom: String? = null) {
         if (sessionGen.get() != gen) return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (directFrom != null) {
+            if (directFrom !in peersMap || obj.optString("type") !in DIRECT_DATA_TYPES) return
+            obj.put("from", directFrom)
+        }
         if (obj.optString("to").let { it.isNotBlank() && it != selfClientId }) return
         when (obj.optString("type")) {
             "welcome", "peers", "peer-joined" -> {
@@ -696,7 +786,10 @@ class ScanDropClient(private val app: AirhandApp) {
                         peersMap[id] = dev
                     }
                 }
-                for (pid in newPeers) sendCryptoHello(ws, to = pid, reply = false)
+                for (pid in newPeers) {
+                    sendCryptoHello(ws, to = pid, reply = false)
+                    rtc.peerJoined(pid, selfClientId.orEmpty())
+                }
                 _state.value = _state.value.copy(peers = HashMap(peersMap))
                 TransferNotification.refresh(app)
             }
@@ -704,6 +797,7 @@ class ScanDropClient(private val app: AirhandApp) {
                 val id = obj.optString("clientId")
                 if (id.isNotBlank()) {
                     peersMap.remove(id)
+                    rtc.closePeer(id)
                     _state.value = _state.value.copy(peers = HashMap(peersMap))
                     TransferNotification.refresh(app)
                 }
@@ -723,14 +817,7 @@ class ScanDropClient(private val app: AirhandApp) {
                     sendCryptoHello(ws, to = from, reply = true)
                 }
             }
-            "rtc-offer" -> {
-                // 移动端使用端到端加密 WebSocket 通道，立即回复 rtc-bye 让桌面端跳过 10s WebRTC 探测超时
-                val from = obj.optString("from", "")
-                val sid = obj.optString("sid", "")
-                if (from.isNotEmpty() && sid.isNotEmpty()) {
-                    ws.send(JSONObject().put("type", "rtc-bye").put("to", from).put("sid", sid).toString())
-                }
-            }
+            "rtc-offer", "rtc-answer", "rtc-ice", "rtc-bye", "rtc-reprobe" -> rtc.handleSignal(obj, selfClientId.orEmpty())
             "text" -> {
                 val payload = obj.optJSONObject("payload") ?: return
                 val key = activeKey ?: return
@@ -750,20 +837,20 @@ class ScanDropClient(private val app: AirhandApp) {
             }
             "file-accept", "file-decline" -> {
                 val pending = waiting[obj.optString("transferId")] ?: return
-                if (pending.first == obj.optString("from")) pending.second.complete(obj.optString("type") == "file-accept")
+                if (pending.first == obj.optString("from").ifBlank { directFrom.orEmpty() }) pending.second.complete(obj.optString("type") == "file-accept")
             }
             "file-chunk" -> {
                 val id = obj.optString("transferId")
                 val tr = incoming[id] ?: return
-                if (tr.senderId != obj.optString("from")) return
+                if (tr.senderId != obj.optString("from").ifBlank { directFrom.orEmpty() }) return
                 val frame = obj.optString("frame")
                 if (frame.length > 512 * 1024) return
                 val bytes = runCatching { ScanDropCrypto.decodeBase64Url(frame) }.getOrNull() ?: return
-                if (runCatching { ScanDropCrypto.unpackChunkFrame(bytes).transferId }.getOrNull() == id) handleBinaryMessage(ws, gen, bytes)
+                if (runCatching { ScanDropCrypto.unpackChunkFrame(bytes).transferId }.getOrNull() == id) handleBinaryMessage(ws, gen, bytes, directFrom)
             }
             "file-start", "file-offer" -> {
                 val tid = obj.optString("transferId").takeIf { it.isNotBlank() } ?: return
-                val senderId = obj.optString("from", "")
+                val senderId = obj.optString("from").ifBlank { directFrom.orEmpty() }
                 val existing = incoming[tid]
                 if (existing != null) {
                     sendAck(ws, senderId.ifBlank { existing.senderId }, tid, -1, existing.nextContiguous - 1)
@@ -778,21 +865,30 @@ class ScanDropClient(private val app: AirhandApp) {
                 val mime = meta.optString("mime").takeIf { it.isNotBlank() && it != "application/octet-stream" }
                     ?: ClipFiles.inferMimeType(name)
                 val totalChunks = meta.optInt("totalChunks", 0)
-                if (senderId.isBlank() || tid.length > 96 || size < 0 || totalChunks < 0 || pendingOffers.size >= 64) return
+                if (senderId.isBlank() || senderId !in peersMap || tid.length > 96 || size < 0 ||
+                    totalChunks < 0 || totalChunks > MAX_TOTAL_CHUNKS ||
+                    ((size == 0L) != (totalChunks == 0)) || pendingOffers.size >= 64) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                pendingOffers.values.filter { now - it.createdAtMs >= OFFER_TTL_MS }.forEach { pendingOffers.remove(it.id, it) }
                 pendingOffers.putIfAbsent(tid, FileInvitation(tid, senderId, name, size, mime, totalChunks))
                 _state.value = _state.value.copy(offers = pendingOffers.values.toList())
             }
             "file-end" -> {
                 val tid = obj.optString("transferId").takeIf { it.isNotBlank() } ?: return
-                if (incoming[tid]?.senderId != obj.optString("from")) return
+                if (incoming[tid]?.senderId != obj.optString("from").ifBlank { directFrom.orEmpty() }) return
                 val tr = incoming.remove(tid) ?: return
-                runCatching { tr.out.flush() }
-                runCatching { tr.out.close() }
+                try {
+                    tr.out.flush()
+                    tr.out.close()
+                } catch (e: Exception) {
+                    failIncoming(tr, e)
+                    return
+                }
                 _state.value = _state.value.copy(busyText = null)
                 if (tr.nextContiguous == tr.totalChunks && tr.oos.isEmpty() && tr.tempFile.length() == tr.size) {
-                    val savedUri = ClipFiles.saveStreamToDownloads(app, emptyList(), tr.name, tr.mime) { dst ->
+                    val savedUri = runCatching { ClipFiles.saveStreamToDownloads(app, emptyList(), tr.name, tr.mime) { dst ->
                         tr.tempFile.inputStream().use { src -> src.copyTo(dst) }
-                    }
+                    } }.getOrNull()
                     tr.tempFile.delete()
                     if (savedUri != null) {
                         val isImg = tr.mime.startsWith("image/", ignoreCase = true) || ClipFiles.isImageFilename(tr.name)
@@ -823,7 +919,11 @@ class ScanDropClient(private val app: AirhandApp) {
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
+                    } else {
+                        Log.w(TAG, "ScanDrop received file could not be saved: ${tr.name}")
+                        _state.value = _state.value.copy(error = app.getString(R.string.scandrop_save_failed))
                     }
+                    runCatching { tr.tempFile.delete() }
                 } else {
                     Log.w(TAG, "ScanDrop incomplete file discarded: ${tr.name} (${tr.nextContiguous}/${tr.totalChunks})")
                     tr.tempFile.delete()
@@ -832,11 +932,12 @@ class ScanDropClient(private val app: AirhandApp) {
         }
     }
 
-    private fun handleBinaryMessage(ws: WebSocket, gen: Int, bin: ByteArray) {
+    private fun handleBinaryMessage(ws: WebSocket, gen: Int, bin: ByteArray, directFrom: String? = null) {
         if (sessionGen.get() != gen) return
         val key = activeKey ?: return
         val frame = runCatching { ScanDropCrypto.unpackChunkFrame(bin) }.getOrNull() ?: return
         val tr = incoming[frame.transferId] ?: return
+        if (!directFrom.isNullOrBlank() && tr.senderId != directFrom) return
         if (frame.chunkIndex !in 0 until tr.totalChunks) return
         val plain = runCatching { ScanDropCrypto.decryptBytes(key, frame.iv, frame.cipher) }.getOrNull() ?: return
         synchronized(tr) {
@@ -845,11 +946,17 @@ class ScanDropClient(private val app: AirhandApp) {
             if (frame.chunkIndex != tr.nextContiguous && tr.oos.size >= MAX_OOS_CHUNKS) return
             tr.receivedBytes += plain.size
             if (frame.chunkIndex == tr.nextContiguous) {
-                runCatching { tr.out.write(plain) }.onFailure { return }
+                try { tr.out.write(plain) } catch (e: Exception) {
+                    failIncoming(tr, e)
+                    return
+                }
                 tr.nextContiguous++
                 while (true) {
                     val next = tr.oos.remove(tr.nextContiguous) ?: break
-                    runCatching { tr.out.write(next) }.onFailure { return }
+                    try { tr.out.write(next) } catch (e: Exception) {
+                        failIncoming(tr, e)
+                        return
+                    }
                     tr.nextContiguous++
                 }
             } else if (tr.oos.size < MAX_OOS_CHUNKS) {
@@ -866,10 +973,18 @@ class ScanDropClient(private val app: AirhandApp) {
             .put("receivedIndex", receivedIdx)
             .put("contiguousIndex", contiguousIdx)
         if (to.isNotBlank()) msg.put("to", to)
-        ws.send(msg.toString())
+        sendToPeer(ws, to, msg.toString())
     }
 
     private fun rxTempDir(): File = File(app.cacheDir, "scandrop_rx").apply { mkdirs() }
+
+    private fun failIncoming(tr: IncomingFile, error: Throwable) {
+        incoming.remove(tr.id, tr)
+        runCatching { tr.out.close() }
+        runCatching { tr.tempFile.delete() }
+        Log.w(TAG, "ScanDrop receive failed for ${tr.name}", error)
+        _state.value = _state.value.copy(busyText = null, error = app.getString(R.string.scandrop_receive_failed))
+    }
 
     private fun clearIncoming() {
         pendingOffers.clear()
@@ -884,8 +999,13 @@ class ScanDropClient(private val app: AirhandApp) {
     }
 
     companion object {
+        private val DIRECT_DATA_TYPES = setOf("file-offer", "file-start", "file-accept", "file-decline", "file-ack", "file-end", "file-chunk", "text")
+        private val FILE_SIGNALS = setOf("file-offer", "file-accept", "file-decline", "file-end", "file-ack")
         private const val TAG = "ScanDropClient"
         private const val MAX_OOS_CHUNKS = 64
+        private const val MAX_TOTAL_CHUNKS = 1_000_000
+        private const val OFFER_TTL_MS = 5 * 60 * 1000L
+        private const val OFFER_EXPIRY_SWEEP_MS = 15_000L
         private val BACKOFF_MS = longArrayOf(1000L, 2000L, 4000L, 8000L, 15000L)
     }
 }
