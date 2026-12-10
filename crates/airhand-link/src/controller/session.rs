@@ -445,6 +445,7 @@ pub enum NoticeView {
         #[serde(rename = "retryAfterSecs")]
         retry_after_secs: u64,
     },
+    ActionRejected { action: SystemAction },
 }
 
 impl From<Notice> for NoticeView {
@@ -464,6 +465,7 @@ impl From<Notice> for NoticeView {
             Notice::UnlockCooldown { retry_after_secs } => {
                 NoticeView::UnlockCooldown { retry_after_secs }
             }
+            Notice::ActionRejected { action } => NoticeView::ActionRejected { action },
         }
     }
 }

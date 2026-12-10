@@ -3,6 +3,37 @@ use airhand_proto::session::UnlockSecret;
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
+#[tauri::command]
+pub async fn saved_device_unlock(
+    code: String,
+    host_key: String,
+    change: bool,
+    password: Option<UnlockSecret>,
+) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        let host_key = host_key.to_ascii_lowercase();
+        let allowed = crate::devices::load().iter().any(|device| {
+            device.code == code
+                && device.host_key.as_ref().is_some_and(|key| key.eq_ignore_ascii_case(&host_key))
+                && {
+                    let os = device.os.to_ascii_lowercase();
+                    os.starts_with("win") || os.contains("mac") || os.contains("darwin")
+                }
+        });
+        ensure!(allowed, "saved device identity is unavailable");
+        let configured = change && password.is_some();
+        let request = match (change, password) {
+            (true, Some(secret)) => UnlockVaultRequest::Save(secret),
+            (true, None) => UnlockVaultRequest::Forget,
+            (false, _) => UnlockVaultRequest::Read,
+        };
+        access(&host_key, request).map(|value| configured || value.is_some())
+    })
+    .await
+    .map_err(|_| "credential store unavailable".to_owned())?
+    .map_err(|error| error.to_string())
+}
+
 pub fn access(host_key: &str, request: UnlockVaultRequest) -> Result<Option<UnlockSecret>> {
     ensure!(crate::account::is_authenticated_local(), "login required");
     ensure!(

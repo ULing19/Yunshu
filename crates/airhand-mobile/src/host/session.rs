@@ -61,6 +61,7 @@ impl Phone {
         if let Some(f) = &senders.files {
             shared.files.lock().unwrap().insert(id, f.clone());
         }
+        shared.action_feedback.lock().unwrap().insert(id, senders.out.clone());
         Self {
             shared,
             id,
@@ -82,6 +83,7 @@ impl Phone {
 impl Drop for Phone {
     fn drop(&mut self) {
         self.shared.files.lock().unwrap().remove(&self.id);
+        self.shared.action_feedback.lock().unwrap().remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
         self.shared
@@ -217,7 +219,9 @@ impl Platform for Phone {
         let sh = &self.shared;
         match req {
             // 晚到太久的输入已经换成了"释放所有按键"
-            Request::Input(events) => sh.event(json!({ "type": "input", "events": events })),
+            Request::Input(events) => {
+                sh.event(json!({ "type": "input", "session": self.id.to_string(), "events": events }));
+            }
             Request::Settings(s) => sh.video.set_settings(self.id, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),

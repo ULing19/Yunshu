@@ -571,6 +571,7 @@
 
     <!-- System actions (phones) -->
     <string name="action_back">Back</string>
+    <string name="notice_action_rejected">The remote phone could not perform the system action. Check its remote input permission or current system screen.</string>
     <string name="action_home">Home</string>
     <string name="action_recents">Recent apps</string>
     <string name="action_notifications">Notifications</string>

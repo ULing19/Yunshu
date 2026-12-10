@@ -167,10 +167,10 @@ export class RemoteSession {
   private unlockAttempted = false;
 
   private trySavedUnlock() {
-    if (!this.hostLocked || this.viewOnly || this.unlockAttempted || this.sid === null || !api.unlockVault ||
+    if (this.hostLocked === null || this.viewOnly || this.unlockAttempted || this.sid === null || !api.unlockVault ||
         (this.hostPlatform !== "windows" && this.hostPlatform !== "mac")) return;
     this.unlockAttempted = true;
-    void api.unlockVault.submit(this.sid).catch(() => {});
+    if (this.hostLocked) void api.unlockVault.submit(this.sid).catch(() => {});
   }
 
   async configureUnlock(password: string | null) {
@@ -773,7 +773,6 @@ export class RemoteSession {
         break;
       case "lockState":
         this.hostLocked = ev.locked;
-        if (!ev.locked) this.unlockAttempted = false;
         this.trySavedUnlock();
         break;
       case "displays":
@@ -1874,7 +1873,14 @@ export class RemoteSession {
   /** 系统操作（对方是手机时的返回、主页……；只发对方在 hello 里列出的） */
   sendSystem(action: SystemAction) {
     if (this.viewOnly) return;
-    if (this.hostActions.includes(action)) this.enqueue([{ type: "system", action }], true);
+    const sid = this.sid;
+    if (sid !== null && this.state === "live" && this.hostActions.includes(action)) {
+      if (this.notice?.kind === "actionRejected") {
+        this.notice = null;
+        this.emit();
+      }
+      this.command({ cmd: "input", sid, events: [{ type: "system", action }] });
+    }
   }
 
   sendText(text: string) {

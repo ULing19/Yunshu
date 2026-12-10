@@ -159,7 +159,15 @@ class HostService : Service() {
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
                 // 输入直接交给注入线程，不经过主线程
-                "input" -> e.optJSONArray("events")?.let { InputService.inject(it) }
+                "input" -> e.optJSONArray("events")?.let { events ->
+                    val session = e.optString("session")
+                    InputService.inject(events) { action ->
+                        if (session.isNotEmpty() && handle == h) runCatching {
+                            Native.hostCall(h, JSONObject().put("op", "actionRejected")
+                                .put("session", session).put("action", action).toString())
+                        }
+                    }
+                }
                 else -> main.post { if (handle == h) onEvent(e) }
             }
         }

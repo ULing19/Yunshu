@@ -163,6 +163,7 @@ class ScreenCapture(
         val pacer = Pacer(settings.fps)
         val texMatrix = FloatArray(16)
         var lastPts = 0L
+        var hasTexture = false
         while (running) {
             if (displayChanged) {
                 displayChanged = false
@@ -174,6 +175,7 @@ class ScreenCapture(
                     // 尺寸变了（旋转）：按新尺寸重建编码器
                     encoder?.release()
                     encoder = null
+                    hasTexture = false
                 }
             }
             if (!active) {
@@ -181,6 +183,7 @@ class ScreenCapture(
                     encoder?.release()
                     encoder = null
                     virtualDisplay?.surface = null
+                    hasTexture = false
                     Log.i(TAG, "nobody is watching, capture paused")
                 }
                 synchronized(lock) { lock.wait(300) }
@@ -222,21 +225,29 @@ class ScreenCapture(
                 force = true
             }
             val enc = encoder!!
+            if (enc.stalled()) {
+                Log.w(TAG, "video encoder stopped producing frames, restarting it")
+                enc.release()
+                encoder = null
+                continue
+            }
 
             synchronized(lock) {
                 if (!frameAvailable && !force) lock.wait(40)
             }
-            if (consumeFrame()) dirty = true
-            if (!dirty && !force) continue
+            if (consumeFrame()) {
+                dirty = true
+                hasTexture = true
+            }
+            if (!hasTexture || (!dirty && !force)) continue
 
             // 帧率节流：按画面的时间戳排时间线（见 Pacer），不按上一帧画完的时刻
             val wait = pacer.waitNanos(System.nanoTime())
             if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
             // 在途帧控制：网络跟不上时在这里等，期间新的画面覆盖旧的
-            while (running && active && !Native.hostWaitWindow(h, 50)) {
-                if (consumeFrame()) dirty = true
-            }
-            if (!running || !active) continue
+            // Recheck settings, the current native handle and sync-frame
+            // requests even when all viewers stop acknowledging old frames.
+            if (!Native.hostWaitWindow(h, 50) || !running || !active || handle() != h) continue
             if (consumeFrame()) dirty = true
 
             texture.getTransformMatrix(texMatrix)
@@ -245,6 +256,7 @@ class ScreenCapture(
             try {
                 egl.makeCurrent(enc.eglSurface)
                 blit.draw(enc.width, enc.height, texMatrix)
+                enc.submittingFrame()
                 egl.swap(enc.eglSurface, pts)
                 egl.makeIdle()
             } catch (e: Exception) {
@@ -330,6 +342,9 @@ class ScreenCapture(
 
         @Volatile
         private var draining = true
+        @Volatile
+        private var lastOutput = 0L
+        private var firstSubmissionSinceOutput = 0L
         private val drain: Thread
 
         init {
@@ -338,12 +353,11 @@ class ScreenCapture(
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 60)
+                // Some codec drivers ignore an explicit sync-frame request.
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10)
             }
             /** 低延迟的设置；`tuned`：再加上省码率的档次和码率模式（见 [tune]） */
             fun full(tuned: Boolean) = basic().apply {
-                // 超长 GOP：只在需要时（新的控制端、解码出错）要关键帧
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3600)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
@@ -382,6 +396,15 @@ class ScreenCapture(
             mc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
         }
 
+        fun submittingFrame() {
+            if (firstSubmissionSinceOutput <= lastOutput) firstSubmissionSinceOutput = System.nanoTime()
+        }
+
+        fun stalled(): Boolean = !drain.isAlive || (
+            firstSubmissionSinceOutput > lastOutput &&
+                System.nanoTime() - firstSubmissionSinceOutput > ENCODER_TIMEOUT_NS
+            )
+
         private fun drainLoop() {
             val info = MediaCodec.BufferInfo()
             while (draining) {
@@ -398,6 +421,7 @@ class ScreenCapture(
                             var flags = 0
                             if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) flags = flags or 1
                             if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) flags = flags or 2
+                            if (flags and 2 == 0) lastOutput = System.nanoTime()
                             Native.hostVideo(h, buf, info.offset, info.size, flags, info.presentationTimeUs, codec.id, width, height)
                         }
                         runCatching { mc.releaseOutputBuffer(idx, false) }
@@ -431,6 +455,7 @@ class ScreenCapture(
 
     companion object {
         private const val TAG = "airhand"
+        private const val ENCODER_TIMEOUT_NS = 2_000_000_000L
 
         fun displayInfo(r: Point) = DisplayInfo(0, "Screen", r.x, r.y, true)
 

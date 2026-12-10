@@ -382,6 +382,10 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
 
 setInterval(() => {
   for (const v of views.values()) {
+    if (v.chan?.sid != null) {
+      const now = performance.now();
+      for (const screen of v.screens.values()) screen.video.recoverStalledDecoder(now);
+    }
     if (v.chan) post({ t: "stats", id: v.id, decodeMs: v.decodeMs, sync: v.sync.stats() });
   }
 }, STATS_MS);

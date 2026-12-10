@@ -565,6 +565,7 @@
 
     <!-- 系统操作（手机） -->
     <string name="action_back">返回</string>
+    <string name="notice_action_rejected">被控手机未执行系统操作。请检查手机的远程操作权限或当前系统界面。</string>
     <string name="action_home">主页</string>
     <string name="action_recents">最近任务</string>
     <string name="action_notifications">通知栏</string>

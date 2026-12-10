@@ -96,6 +96,7 @@ pub enum Op {
     Encoder { info: EncoderInfo },
     /// 无障碍服务开关变了
     Permissions { input: bool },
+    ActionRejected { session: String, action: SystemAction },
     /// 屏幕采集失败（`None` 表示恢复了）
     Capture { failure: Option<String> },
     /// 声音采集失败（`None` 表示恢复了）
@@ -142,6 +143,7 @@ pub(crate) struct Shared {
     identity: Identity,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
+    action_feedback: Mutex<HashMap<u64, Outbox>>,
 }
 
 /// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
@@ -271,6 +273,7 @@ impl Host {
             pairing,
             identity,
             files: Mutex::default(),
+            action_feedback: Mutex::default(),
         });
         // 启动局域网 / Tailscale 零中转直连监听与发现应答器（UDP 4434 + 4435），
         // 使 Android 被控端可被局域网与 Tailscale 控制端自动扫描并免中转直连。
@@ -397,6 +400,13 @@ impl Host {
                         screen: false,
                         input: !input,
                     });
+                }
+            }
+            Op::ActionRejected { session, action } => {
+                if let Ok(id) = session.parse::<u64>()
+                    && let Some(out) = sh.action_feedback.lock().unwrap().get(&id)
+                {
+                    let _ = out.send(&HostMsg::Notice(Some(Notice::ActionRejected { action })));
                 }
             }
             Op::Capture { failure } => {

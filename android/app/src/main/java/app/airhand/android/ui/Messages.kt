@@ -88,6 +88,7 @@ object Messages {
         "awdl" -> R.string.notice_mac_awdl
         "windowsToGo" -> R.string.notice_windows_to_go
         "unlockCooldown" -> R.string.notice_unlock_cooldown
+        "actionRejected" -> R.string.notice_action_rejected
         else -> null
     }
 

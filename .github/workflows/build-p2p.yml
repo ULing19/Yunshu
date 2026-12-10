@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.11"
+        default: "0.9.12"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.11' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.12' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -534,6 +534,10 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.12 ]; then
+            echo '更新远控工具栏，窄窗口可展开竖排操作。Windows 和 Mac 的电源管理及自动解锁采用新对话框，也可从设备列表配置自动解锁。Mac 锁屏密码写入后会向登录窗口发送回车。' >> notes.md
+            echo 'Android 被控端在编码输出停止后会尝试恢复，控制端也可从解码停滞中恢复。系统指令被手机拒绝时，控制端会显示提示。' >> notes.md
+          fi
           if [ "$v" = 0.9.9 ]; then
             echo '已配对的设备会先按保存的公钥尝试局域网或 Tailscale 直连。发现支持 IPv4 和 IPv6，健康的直连优先承载画面和声音。' >> notes.md
             echo '普通账号默认仅 P2P。管理员可在 airhand-allowlist 的中继权限管理菜单授予或撤销账号的中继兜底资格，后续连接按新权限校验。' >> notes.md

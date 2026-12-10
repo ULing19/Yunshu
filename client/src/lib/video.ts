@@ -83,6 +83,14 @@ export class VideoPlayer {
     this.last = null;
   }
 
+  recoverStalledDecoder(now: number) {
+    if (!this.pending.size || now - this.configuredAt < 2000) return;
+    const oldest = this.pending.values().next().value;
+    if (oldest === undefined || now - oldest < 2000 || now - this.lastPresentedAt < 2000) return;
+    this.reset();
+    this.options.requestKeyframe();
+  }
+
   /**
    * 画面怎么显示：显示区域 `area`（设备像素；null = 1:1 显示）、增强的强度（off = 不增强，由浏览器缩放）。
    * 变了就用最后一帧马上重画（画面静止时被控端不再发新的帧）

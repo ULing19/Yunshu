@@ -19,9 +19,10 @@ import {
   IconFolder,
   IconGamepad,
   IconKeyboard,
-  IconLock,
+  IconKey,
   IconMonitor,
-  IconMoon,
+  IconMore,
+  IconClose,
   IconMouse,
   IconPointer,
   IconPopIn,
@@ -37,6 +38,7 @@ import {
   IconVolumeOff,
   IconWarn,
 } from "./Icons";
+import { DevicePowerDialog, DeviceUnlockDialog } from "./DeviceControlDialogs";
 import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
@@ -106,7 +108,7 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "privacy" | "power" | "sessions" | "hud";
+type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "privacy" | "sessions" | "hud";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -177,6 +179,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [toast, setToast] = useState<string | null>(null);
   const [confirmPower, setConfirmPower] = useState<PowerAction | null>(null);
   const [unlockSid, setUnlockSid] = useState<number | null>(null);
+  const [powerOpen, setPowerOpen] = useState(false);
+  const [railOpen, setRailOpen] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState<{ open: boolean; cwd?: string }>({ open: false });
@@ -287,6 +291,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const runPower = async (action: PowerAction) => {
     setMenu(null);
     setConfirmPower(null);
+    setPowerOpen(false);
     if (powerBusy) return;
     setPowerBusy(true);
     const label = t(`power.${action}` as const);
@@ -469,7 +474,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
         </div>
 
-        <div className="tb-right">
+        <button className="tb-btn icon tb-rail-toggle" type="button" title={t("session.moreControls")}
+          aria-label={t("session.moreControls")} aria-expanded={railOpen}
+          onClick={() => { setRailOpen(!railOpen); setMenu(null); }}><IconMore size={18} /></button>
+        <div className={`tb-right${railOpen ? " rail-open" : ""}`} onKeyDown={event => {
+          if (event.key === "Escape" && railOpen && menu === null) setRailOpen(false);
+        }}>
           {(s.displays.length > 1 || s.extendState != null) && (
             <div className="menu-anchor">
               <button
@@ -565,7 +575,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
 
           <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}>
+            <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} title={t("session.quality")}
+              aria-label={t("session.quality")} onClick={() => toggleMenu("quality")}>
               <IconSliders size={17} />
               <span>{t("session.quality")}</span>
             </button>
@@ -603,6 +614,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       <button
                         key={a}
                         className="dd-item"
+                        disabled={!live || s.viewOnly}
                         onClick={() => {
                           s.sendSystem(a);
                           closeMenu();
@@ -880,37 +892,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </button>
           {live && s.hostLocked !== null && api.unlockVault && !s.viewOnly && (
             <button className="tb-btn icon" title={t("unlock.title")} aria-label={t("unlock.title")}
-              onClick={() => setUnlockSid(s.sid)}><IconLock size={16} /></button>
+              onClick={() => { setMenu(null); setUnlockSid(s.sid); }}><IconKey size={17} /></button>
           )}
           {live && s.supportsPower && !s.viewOnly && (
-            <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "power" ? "on" : ""}`}
-                title={t("power.menu")}
-                disabled={powerBusy}
-                onClick={() => toggleMenu("power")}
-              >
-                <IconLock size={16} />
-              </button>
-              {menu === "power" && (
-                <Dropdown onClose={closeMenu}>
-                  <div className="dd-title pop-title">{t("power.menu")}</div>
-                  <button className="dd-item" onClick={() => triggerPower("lock")}>
-                    <span className="dd-main"><IconLock size={15} /><span>{t("power.lock")}</span></span>
-                  </button>
-                  <button className="dd-item" onClick={() => triggerPower("sleep")}>
-                    <span className="dd-main"><IconMoon size={15} /><span>{t("power.sleep")}</span></span>
-                  </button>
-                  <div className="dd-sep" />
-                  <button className="dd-item" onClick={() => triggerPower("restart")}>
-                    <span className="dd-main"><IconRefresh size={15} /><span>{t("power.restart")}</span></span>
-                  </button>
-                  <button className="dd-item" style={{ color: "var(--err, #ef4444)" }} onClick={() => triggerPower("shutdown")}>
-                    <span className="dd-main"><IconPower size={15} /><span>{t("power.shutdown")}</span></span>
-                  </button>
-                </Dropdown>
-              )}
-            </div>
+            <button className="tb-btn icon" title={t("power.menu")} aria-label={t("power.menu")} disabled={powerBusy}
+              onClick={() => { setMenu(null); setPowerOpen(true); }}><IconPower size={17} /></button>
           )}
           <span className="tb-sep" />
           <button
@@ -921,8 +907,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
           </button>
           <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
-            <IconPower size={17} />
+          <button className="tb-btn icon danger" title={t("session.disconnect")} aria-label={t("session.disconnect")} onClick={() => closeTab(s.id)}>
+            <IconClose size={17} />
           </button>
         </div>
       </header>
@@ -1075,31 +1061,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
             }}
           />
         )}
-        {unlockSid !== null && unlockSid === s.sid && live && !s.viewOnly && (
-          <UnlockSettings key={unlockSid} session={s} sid={unlockSid} title={title} close={() => setUnlockSid(null)} />
+        {unlockSid !== null && unlockSid === s.sid && live && !s.viewOnly && api.unlockVault && (
+          <DeviceUnlockDialog key={unlockSid} device={title} load={() => api.unlockVault!.configured(unlockSid)}
+            save={password => s.configureUnlock(password)} close={() => { setUnlockSid(null); s.focus(); }} />
         )}
-        {confirmPower && (
-          <div
-            className="modal-backdrop"
-            data-tauri-drag-region="false"
-            onPointerDown={(e) => e.target === e.currentTarget && setConfirmPower(null)}
-          >
-            <div className="modal" role="alertdialog" aria-modal="true">
-              <div className="modal-icon">
-                <IconPower size={20} />
-              </div>
-              <h3>{t("power.confirmTitle", { action: t(`power.${confirmPower}` as const) })}</h3>
-              <p>{t("power.confirmBody", { name: title, action: t(`power.${confirmPower}` as const) })}</p>
-              <div className="modal-actions">
-                <button className="ghost-btn" onClick={() => setConfirmPower(null)}>
-                  {t("confirm.cancel")}
-                </button>
-                <button className="danger-btn" autoFocus onClick={() => void runPower(confirmPower)}>
-                  {t("power.confirmOk", { action: t(`power.${confirmPower}` as const) })}
-                </button>
-              </div>
-            </div>
-          </div>
+        {powerOpen && live && s.supportsPower && !s.viewOnly && (
+          <DevicePowerDialog device={title} action={confirmPower} choose={triggerPower} send={action => void runPower(action)}
+            close={() => { setPowerOpen(false); setConfirmPower(null); s.focus(); }} />
         )}
       </div>
     </div>
@@ -1409,38 +1377,4 @@ function Dropdown({ children, onClose, className = "" }: { children: ReactNode; 
       {children}
     </Popover>
   );
-}
-
-function UnlockSettings({ session, sid, title, close }: { session: RemoteSession; sid: number; title: string; close: () => void }) {
-  const [configured, setConfigured] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const field = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    let active = true;
-    void api.unlockVault?.configured(sid).then(value => { if (active) setConfigured(value); })
-      .catch(() => { if (active) setError(t("unlock.unavailable")); });
-    return () => { active = false; };
-  }, [sid]);
-  async function save(password: string | null) {
-    if (busy || session.sid !== sid) return;
-    setBusy(true);
-    try {
-      await session.configureUnlock(password);
-      close();
-    } catch { setError(t("unlock.unavailable")); }
-    finally { setBusy(false); }
-  }
-  return <div className="modal-backdrop"><form className="modal" role="dialog" aria-modal="true" aria-labelledby="unlock-title"
-    onSubmit={event => { event.preventDefault(); if (field.current?.value) void save(field.current.value); }}>
-    <h3 id="unlock-title">{t("unlock.title")} · {title}</h3>
-    <p>{t("unlock.help")}</p>
-    <label>{t("unlock.password")}<input ref={field} type="password" autoFocus required maxLength={512} autoComplete="off" /></label>
-    {error && <p role="alert">{error}</p>}
-    <div className="modal-actions">
-      <button type="button" className="ghost-btn" onClick={close}>{t("confirm.cancel")}</button>
-      {configured && <button type="button" className="ghost-btn" disabled={busy} onClick={() => void save(null)}>{t("unlock.forget")}</button>}
-      <button type="submit" className="btn btn-primary" disabled={busy || configured === null}>{t("unlock.save")}</button>
-    </div>
-  </form></div>;
 }
