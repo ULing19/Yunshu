@@ -501,6 +501,7 @@ mod tests {
             gate: DesktopGate::load(hub.clone()),
             code: code.clone(),
             server_key: server_key.clone(),
+            direct_port: None,
         };
         // 托盘里只有一份，被控端每次启动拿的是它的克隆
         let next_start = code.clone();
