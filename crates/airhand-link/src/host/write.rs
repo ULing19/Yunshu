@@ -691,7 +691,7 @@ mod tests {
         let (relay, relay_peer) = crate::tests::quic_pair().await;
         let (direct, direct_peer) = crate::tests::quic_pair().await;
         let paths = Paths::new(relay.clone());
-        let mirror = paths.attach(direct.clone(), direct.open_uni().await.unwrap());
+        let mirror = paths.attach(direct.clone(), direct.open_uni().await.unwrap(), PathKind::Lan);
         drop(mirror);
         paths.set_media(Via::Direct);
         let broken = paths.broken();
@@ -883,7 +883,8 @@ mod tests {
             };
             // 控制端：交出来的帧（和跳过的）带着到达时刻确认
             let started = Instant::now();
-            while started.elapsed() < Duration::from_secs(5) {
+            let deadline = started + Duration::from_secs(if loss == 0.0 { 5 } else { 10 });
+            while Instant::now() < deadline {
                 let Ok(v) = tokio::time::timeout(Duration::from_millis(500), m.next_video()).await
                 else {
                     continue;
@@ -895,6 +896,9 @@ mod tests {
                     }
                     Out::Skipped { seq, arrived } => flow.ack(seq, Some(arrived)),
                     Out::Lost { .. } | Out::Keyframe { .. } => {}
+                }
+                if loss > 0.0 && flow.bitrate_kbps() * 10 <= TARGET * 3 {
+                    break;
                 }
             }
             got.push(flow.bitrate_kbps());

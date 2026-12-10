@@ -4,7 +4,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, toProblem, type DiscoveredHost, type PowerAction, type SavedDevice } from "../lib/api";
 import { fmtCode, forgetDevice, openDirectSession, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup } from "../lib/actions";
-import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
+import { deviceOs as osKey, deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { errorText, problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
@@ -41,18 +41,10 @@ import { RemoteTerminalModal } from "./RemoteTerminalModal";
 import { netBadgeStyle, SshHostEditorModal, SshQuickConnectPanel, useIsDarkTheme } from "./SshWorkspace";
 import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, type SshHostProfile } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
+import { IOS } from "../lib/ios";
+import { IosScreenShare } from "./IosScreenShare";
 
 /** 根据主机系统名归类，用于设备行头像差异化色彩与分类筛选 */
-function osKey(os?: string): "win" | "mac" | "linux" | "android" | "ios" | "other" {
-  const s = (os ?? "").toLowerCase();
-  if (s.includes("win")) return "win";
-  if (s.includes("mac") || s.includes("darwin") || s.includes("osx")) return "mac";
-  if (s.includes("linux") || s.includes("ubuntu") || s.includes("debian") || s.includes("arch")) return "linux";
-  if (s.includes("android")) return "android";
-  if (s.includes("ios") || s.includes("iphone") || s.includes("ipad")) return "ios";
-  return "other";
-}
-
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
 
 const PRESET_SHORT_ZH: Record<PresetId, string> = {
@@ -730,6 +722,7 @@ export function ConnectView() {
   return (
     <div className={`uu-workbench uu-workbench-fill ${showHostPanel ? "two-col" : "single-col"}`}>
       {showHostPanel && <ThisPcPanel onShowQr={() => void openHostQr()} />}
+      {IOS && <IosScreenShare />}
 
       <section className="st-card uu-panel uu-connect-panel">
         <div className="uu-panel-head">
@@ -2229,7 +2222,8 @@ function DeviceRowItem({
   useSession(session);
   const title = deviceTitle(d);
   const off = disabled && !session;
-  const isWin = osKey(d.os) === "win";
+  const platform = osKey(d.os);
+  const supportsPower = session?.state === "live" ? session.supportsPower : ["win", "mac"].includes(platform);
   const isDesktop = osKey(d.os) !== "android" && osKey(d.os) !== "ios";
   const status = session
     ? session.state === "live"
@@ -2352,7 +2346,7 @@ function DeviceRowItem({
                     <span>{t("devices.rename")}</span>
                   </span>
                 </button>
-                {isWin && (
+                {supportsPower && !session?.viewOnly && (
                   <>
                     <div className="dd-sep" />
                     <button type="button" className="dd-item" disabled={off || powerBusy} onClick={() => onPower("lock")}>

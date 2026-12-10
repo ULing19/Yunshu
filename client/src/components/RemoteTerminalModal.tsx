@@ -2,6 +2,7 @@
 // 提供 ANSI 彩色渲染、字号缩放、历史命令回溯，以及基于历史/常用命令/子命令/远端真实文件目录的智能代码补全。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../lib/i18n";
+import { deviceOs } from "../lib/devices";
 import { errorText } from "../lib/messages";
 import { b64ToBytes, bytesToB64, RemoteToolLink, type RemoteTarget } from "../lib/remoteTools";
 import {
@@ -25,7 +26,7 @@ export function RemoteTerminalModal({
   onClose: () => void;
 }) {
   const t = useT();
-  const isWin = /win/i.test(target.os || "");
+  const isWin = deviceOs(target.os) === "win";
   const [shellPref, setShellPref] = useState<string>(isWin ? "powershell" : "");
   const [elevated, setElevated] = useState(false);
   const [minimized, setMinimized] = useState(false);

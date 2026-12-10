@@ -52,6 +52,38 @@ struct StoredAccountSession {
     token_sealed: Option<String>,
 }
 
+impl StoredAccountSession {
+    fn encode(session: &AccountSession) -> Self {
+        let mut disk = session.clone();
+        // Device-code sealing is DPAPI on Windows. On Unix that helper is a
+        // passthrough, so preserve the token in the owner-only session file.
+        let token_sealed = if cfg!(windows) && !disk.access_token.is_empty() {
+            crate::config::secret::seal_device_code(&disk.access_token).ok()
+        } else {
+            None
+        };
+        if token_sealed.is_some() {
+            disk.access_token.clear();
+        }
+        Self { session: disk, token_sealed }
+    }
+
+    fn decode(mut self) -> AccountSession {
+        if let Some(sealed) = self.token_sealed.as_deref() {
+            #[cfg(windows)]
+            if let Ok(plain) = crate::config::secret::open_device_code(sealed) {
+                self.session.access_token = plain;
+            }
+            // Older Apple builds placed the passthrough token in tokenSealed.
+            #[cfg(not(windows))]
+            if self.session.access_token.is_empty() {
+                self.session.access_token = sealed.to_string();
+            }
+        }
+        self.session
+    }
+}
+
 /// 暴露给前端渲染的账号状态（绝不向 WebView 暴露明文 JWT token）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -199,19 +231,15 @@ pub fn load_session() -> Option<AccountSession> {
     let _g = SESSION_LOCK.lock().unwrap();
     let path = session_path()?;
     let raw = std::fs::read_to_string(path).ok()?;
-    let mut stored: StoredAccountSession = serde_json::from_str(&raw).ok()?;
-    if let Some(sealed) = stored.token_sealed.as_deref()
-        && let Ok(plain) = crate::config::secret::open_device_code(sealed)
-    {
-        stored.session.access_token = plain;
-    }
-    if stored.session.access_token.trim().is_empty() {
+    let stored: StoredAccountSession = serde_json::from_str(&raw).ok()?;
+    let session = stored.decode();
+    if session.access_token.trim().is_empty() {
         return None;
     }
-    if stored.session.expires_at > 0 && stored.session.expires_at <= now_ms() {
+    if session.expires_at > 0 && session.expires_at <= now_ms() {
         return None;
     }
-    Some(stored.session)
+    Some(session)
 }
 
 pub fn save_session(session: &AccountSession) -> Result<()> {
@@ -220,19 +248,7 @@ pub fn save_session(session: &AccountSession) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut disk = session.clone();
-    let token_sealed = if !disk.access_token.is_empty() {
-        crate::config::secret::seal_device_code(&disk.access_token).ok()
-    } else {
-        None
-    };
-    if token_sealed.is_some() {
-        disk.access_token.clear();
-    }
-    let stored = StoredAccountSession {
-        session: disk,
-        token_sealed,
-    };
+    let stored = StoredAccountSession::encode(session);
     let text = serde_json::to_string_pretty(&stored)?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text.as_bytes())?;
@@ -833,6 +849,37 @@ fn url_encode_component(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_account_session_preserves_token_and_identity() {
+        let session = AccountSession {
+            access_token: "disposable-account-roundtrip".into(),
+            user_id: "fixture-user".into(),
+            expires_at: now_ms() + 60_000,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&StoredAccountSession::encode(&session)).unwrap();
+        let stored: StoredAccountSession = serde_json::from_str(&json).unwrap();
+        let restored = stored.decode();
+        assert_eq!(restored.access_token, session.access_token);
+        assert_eq!(restored.user_id, session.user_id);
+        assert_eq!(restored.expires_at, session.expires_at);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn restores_legacy_unix_passthrough_token() {
+        let stored: StoredAccountSession = serde_json::from_value(json!({
+            "accessToken": "",
+            "tokenSealed": "disposable-legacy-token",
+            "userId": "fixture-user"
+        })).unwrap();
+        let restored = stored.decode();
+        assert_eq!(restored.access_token, "disposable-legacy-token");
+        let encoded = StoredAccountSession::encode(&restored);
+        assert!(encoded.token_sealed.is_none());
+        assert_eq!(encoded.session.access_token, "disposable-legacy-token");
+    }
 
     #[test]
     fn maps_allowlist_and_cooldown_errors() {

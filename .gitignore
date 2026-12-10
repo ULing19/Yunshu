@@ -1,4 +1,5 @@
 target/
+/client/src-tauri/.cargo/ios-build-defaults.json
 node_modules/
 client/dist/
 client/src-tauri/gen/

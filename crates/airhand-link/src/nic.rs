@@ -367,50 +367,63 @@ fn discover_from_with_tuns(
     NicDiscovery { physical, tun }
 }
 
-/// 按目标 IPv4 查找同一子网的本机物理网卡路由（最长掩码优先），
-/// 避免多网卡环境下（如同时连接有线与 Wi-Fi、USB 共享网络）因默认网关指向另一网段而把局域网直连包发错网卡。
-pub fn same_subnet_route(target: IpAddr) -> Option<InterfaceRoute> {
-    let IpAddr::V4(target_v4) = target.to_canonical() else {
-        return None;
-    };
-    if target_v4.is_loopback() || target_v4.is_unspecified() || is_fake_ip(IpAddr::V4(target_v4)) {
+/// Return the matching prefix length only for a usable peer address on this link.
+pub(crate) fn on_link_prefix(iface: &Interface, target: IpAddr) -> Option<u32> {
+    let target = target.to_canonical();
+    if !iface.is_oper_up()
+        || !is_usable_unicast(iface.ip())
+        || !is_usable_unicast(target)
+        || iface.ip().to_canonical() == target
+    {
         return None;
     }
+    match (&iface.addr, target) {
+        (if_addrs::IfAddr::V4(v4), IpAddr::V4(peer)) => {
+            let prefix = u32::from(v4.prefixlen);
+            let mask = u32::MAX.checked_shl(32u32.checked_sub(prefix)?)?;
+            let peer = u32::from(peer);
+            let host_bits = peer & !mask;
+            ((u32::from(v4.ip) ^ peer) & mask == 0
+                && (prefix >= 31 || (host_bits != 0 && host_bits != !mask)))
+                .then_some(prefix)
+        }
+        (if_addrs::IfAddr::V6(v6), IpAddr::V6(peer)) => {
+            let prefix = u32::from(v6.prefixlen);
+            let mask = u128::MAX.checked_shl(128u32.checked_sub(prefix)?)?;
+            ((u128::from(v6.ip) ^ u128::from(peer)) & mask == 0).then_some(prefix)
+        }
+        _ => None,
+    }
+}
+
+/// 按目标地址查找同一子网的本机物理网卡路由（最长掩码优先），
+/// 避免多网卡环境下（如同时连接有线与 Wi-Fi、USB 共享网络）因默认网关指向另一网段而把局域网直连包发错网卡。
+pub fn same_subnet_route(target: IpAddr) -> Option<InterfaceRoute> {
     let ifaces = if_addrs::get_if_addrs().ok()?;
-    let target_u32 = u32::from(target_v4);
     let mut best: Option<(u32, bool, InterfaceRoute)> = None;
     for iface in ifaces {
-        if !iface.is_oper_up() || is_tun_proxy_name(&iface.name) || is_mesh_vpn_name(&iface.name) {
+        if iface.is_p2p() || is_tun_proxy_name(&iface.name) || is_mesh_vpn_name(&iface.name) {
             continue;
         }
-        let if_addrs::IfAddr::V4(v4) = iface.addr else {
+        let Some(prefix) = on_link_prefix(&iface, target) else {
             continue;
         };
-        if !is_usable_unicast(IpAddr::V4(v4.ip)) {
-            continue;
-        }
-        let mask = u32::from(v4.netmask);
-        if mask == 0 || (u32::from(v4.ip) & mask) != (target_u32 & mask) {
-            continue;
-        }
         #[cfg(any(windows, target_os = "macos"))]
         let Some(index) = iface.index else {
             continue;
         };
         let route = InterfaceRoute {
-            ip: IpAddr::V4(v4.ip),
+            ip: iface.ip(),
             #[cfg(any(windows, target_os = "macos"))]
             index,
         };
         let is_virtual = is_container_or_virtual_name(&iface.name);
         let replace = match best {
             None => true,
-            Some((best_mask, best_virt, _)) => {
-                (mask.count_ones(), !is_virtual) > (best_mask.count_ones(), !best_virt)
-            }
+            Some((best_prefix, best_virt, _)) => (prefix, !is_virtual) > (best_prefix, !best_virt),
         };
         if replace {
-            best = Some((mask, is_virtual, route));
+            best = Some((prefix, is_virtual, route));
         }
     }
     best.map(|(_, _, r)| r)

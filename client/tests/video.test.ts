@@ -149,3 +149,41 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     (globalThis as any).EncodedVideoChunk = chunks;
   }
 });
+
+test("a stalled desktop decoder skips obsolete draws, preserves reference decoding and presents the last frame", () => {
+  const originalDecoder = globalThis.VideoDecoder;
+  const originalChunk = globalThis.EncodedVideoChunk;
+  const drawn: number[] = [], decoded: number[] = [], closed: number[] = [];
+  let output!: (frame: VideoFrame) => void;
+  (globalThis as any).VideoDecoder = class {
+    state = "configured"; decodeQueueSize = 0;
+    constructor(options: VideoDecoderInit) { output = options.output; }
+    configure() {} close() { this.state = "closed"; }
+    decode(chunk: EncodedVideoChunk) { decoded.push(chunk.timestamp); }
+  };
+  (globalThis as any).EncodedVideoChunk = class {
+    timestamp: number;
+    constructor(init: EncodedVideoChunkInit) { this.timestamp = init.timestamp; }
+  };
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as OffscreenCanvas,
+    ctx: { drawImage(frame: VideoFrame) { drawn.push(frame.timestamp); } } as OffscreenCanvasRenderingContext2D,
+    sync: { enabled: false, onVideo: (_ts: number, now: number) => now } as any,
+    requestKeyframe() { assert.fail("decoded references remain valid"); },
+    resized() {}, recovered() {}, unsupported() { assert.fail("codec unexpectedly rejected"); },
+  });
+  try {
+    for (let seq = 1; seq <= 8; seq++) {
+      player.push({ codec: "av1", key: seq === 1, seq, width: 16, height: 16, captureUs: seq * 16_667 }, new Uint8Array([0]));
+    }
+    assert.equal(decoded.length, 8);
+    for (const ts of decoded) output({ timestamp: ts, displayWidth: 16, displayHeight: 16, close() { closed.push(ts); } } as VideoFrame);
+    assert.deepEqual(drawn, [decoded[0], ...decoded.slice(-2)]);
+    player.dispose();
+    assert.deepEqual([...closed].sort((a,b) => a-b), decoded);
+  } finally {
+    player.dispose();
+    globalThis.VideoDecoder = originalDecoder;
+    globalThis.EncodedVideoChunk = originalChunk;
+  }
+});

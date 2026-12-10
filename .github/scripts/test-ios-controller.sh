@@ -15,6 +15,68 @@ cleanup() {
   rm -f client/src/ios-controller-check.js client/src/ios-fixture.json
 }
 trap cleanup EXIT
+# Failure evidence is limited to this disposable simulator's fake-account UI.
+account_failure_diagnostics() {
+  local container=$1
+  local screenshot="$RUNNER_TEMP/airhand-ios-account-failure.png"
+  xcrun simctl io "$udid" screenshot "$screenshot" >/dev/null 2>&1 || true
+  echo "::error::Account login fixture failed; simulator screenshot: $screenshot"
+  echo 'Account fixture checkpoints (fixed marker contents only):'
+  for marker in "$container"/Documents/step-auth-*.txt; do
+    [[ -f $marker ]] || continue
+      case "$(basename "$marker")" in
+      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt|step-auth-qr-polling.txt|step-auth-login-observed.txt|step-auth-native-session-present.txt|step-auth-native-session-missing.txt|step-auth-appinfo-started.txt|step-auth-appinfo-complete.txt)
+        printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
+    esac
+  done
+  if [[ -f "$container/Documents/controller-result.txt" ]]; then
+    case "$(cat "$container/Documents/controller-result.txt")" in
+      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED)
+        printf '  controller-result=%s\n' "$(cat "$container/Documents/controller-result.txt")" ;;
+      *) echo '  controller-result=unrecognized' ;;
+    esac
+  fi
+  # Service counters contain no account fields or endpoint data.
+  if curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$fixture/failure-stats.json" 2>/dev/null; then
+    python3 - "$fixture/failure-stats.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+keys = ('repoGets', 'repoPuts', 'davGets', 'davPuts', 'qrCreates', 'qrPolls', 'profileGets')
+print('Account fixture counters: ' + ', '.join(f'{k}={d.get(k, 0)}' for k in keys))
+PY
+  else
+    echo 'Account fixture counters unavailable'
+  fi
+  # OCR only reports booleans for expected labels; recognized text is never logged.
+  swift - "$screenshot" <<'SWIFT' || echo 'Known-label OCR unavailable'
+import Foundation
+import Vision
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+let request = VNRecognizeTextRequest()
+request.recognitionLevel = .accurate
+request.usesLanguageCorrection = false
+request.recognitionLanguages = ["en-US", "zh-Hans"]
+do {
+    try VNImageRequestHandler(url: url).perform([request])
+    let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }
+    let joined = strings.joined(separator: " ")
+    let checks: [(String, [String])] = [
+        ("login_title", ["sign in", "登录云枢"]),
+        ("phone_label", ["mobile number", "手机号"]),
+        ("password_label", ["account password", "请输入登录密码"]),
+        ("submit_label", ["登录"]),
+        ("qr_label", ["scan to log in", "扫码登录"]),
+    ]
+    for (name, terms) in checks {
+        let found = terms.contains { joined.contains($0.lowercased()) }
+        print("Known OCR \(name)=\(found)")
+    }
+} catch {
+    fputs("Known-label OCR could not read screenshot\n", stderr)
+    exit(1)
+}
+SWIFT
+}
 # Generate isolated fixture credentials for this run. They stay on this disposable runner.
 interface=$(route -n get default | awk '/interface:/{print $2; exit}')
 fixture_host=$(ipconfig getifaddr "$interface")
@@ -44,6 +106,12 @@ class SftpFixture(asyncssh.SFTPServer):
 
 async def process_factory(process):
     if process.command:
+        # Refuse fixed power requests in the disposable fixture. This proves
+        # the client surfaces an SSH rejection without affecting its runner.
+        if shlex.split(process.command) in (["systemctl", "reboot"], ["systemctl", "poweroff"]):
+            process.stderr.write("Power requests denied by test policy\n")
+            process.exit(1)
+            return
         if shlex.split(process.command) == ["printf", "apple-controller"]:
             process.stdout.write("apple-controller\n")
             process.exit(0)
@@ -101,8 +169,14 @@ if ! ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMod
   exit 1
 fi
 test "$(cat "$fixture/ssh-cli.out")" = apple-controller
-python3 .github/scripts/test-webdav.py "$fixture/dav.port" "$fixture_host" > "$fixture/dav.log" 2>&1 &
+python3 .github/scripts/test-webdav.py "$fixture/dav.port" "$fixture_host" "$fixture/auth.port" > "$fixture/mock-services.log" 2>&1 &
 dav_pid=$!
+for _ in {1..40}; do
+  if test -s "$fixture/dav.port" && test -s "$fixture/auth.port"; then break; fi
+  if ! kill -0 "$dav_pid" 2>/dev/null; then cat "$fixture/mock-services.log" >&2; exit 1; fi
+  sleep 0.25
+done
+test -s "$fixture/dav.port" && test -s "$fixture/auth.port"
 cargo build --locked -p airhand-server
 cargo build --locked --manifest-path ios/native/Cargo.toml --example fake_host
 relay="$fixture_host:14433"
@@ -128,15 +202,12 @@ else:
     sys.exit('Test host did not register or create a pairing code')
 config = dict(sshHost=sys.argv[3], sshPort=int((root/'ssh.port').read_text()), user=getpass.getuser(), key=(root/'client-key').read_text(),
               path='transfer', dav='http://'+sys.argv[3]+':'+(root/'dav.port').read_text(),
+              auth='http://'+sys.argv[3]+':'+(root/'auth.port').read_text(),
               relay=sys.argv[2], code=code, pairing=pairing)
 Path('client/src/ios-fixture.json').write_text(json.dumps(config))
 PY
 cp .github/scripts/ios-controller-check.js client/src/
 printf '\nimport "./ios-controller-check.js";\n' >> client/src/main.tsx
-cd client
-npx tauri ios build --ci --target aarch64-sim --no-sign
-cd "$repo"
-app=client/src-tauri/gen/apple/build/arm64-sim/Airhand.app
 udid=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 for runtime, devices in reversed(list(json.load(sys.stdin)["devices"].items())):
@@ -146,28 +217,96 @@ for runtime, devices in reversed(list(json.load(sys.stdin)["devices"].items())):
 sys.exit("No iPhone simulator available")')
 xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid"
 xcrun simctl bootstatus "$udid" -b
-xcrun simctl install "$udid" "$app"
-# Exercise the fixture again after the simulator has booted. Cold boots can take several minutes.
-ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
-  -o UserKnownHostsFile="$fixture/ssh-known-hosts" -o StrictHostKeyChecking=yes \
-  -p "$ssh_port" "$(id -un)@$fixture_host" 'printf apple-controller'
-SIMCTL_CHILD_AIRHAND_LOG=airhand_ssh=debug xcrun simctl launch --stderr="$fixture/app-stderr.log" "$udid" app.airhand.client
-container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
-result="$container/Documents/controller-result.txt"
-for _ in {1..90}; do
-  test -f "$result" && break
-  sleep 2
+for mode in account public; do
+  if [[ $mode == account ]]; then
+    auth_url="http://$fixture_host:$(cat "$fixture/auth.port")"
+    export AIRHAND_AUTH_URL="$auth_url"
+    auth_mode=true
+  else
+    unset AIRHAND_AUTH_URL
+    auth_url=
+    auth_mode=false
+  fi
+  python3 - "$auth_mode" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path('client/src/ios-fixture.json')
+data = json.loads(p.read_text())
+data['authMode'] = sys.argv[1] == 'true'
+p.write_text(json.dumps(data))
+PY
+  python3 .github/scripts/ios-build-defaults.py
+  (cd client && npx tauri ios build --ci --target aarch64-sim --no-sign)
+  app=client/src-tauri/gen/apple/build/arm64-sim/Airhand.app
+  fixture_exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+  python3 .github/scripts/ios-build-defaults.py "$app/$fixture_exe"
+  xcrun simctl terminate "$udid" app.airhand.client 2>/dev/null || true
+  xcrun simctl uninstall "$udid" app.airhand.client 2>/dev/null || true
+  xcrun simctl install "$udid" "$app"
+  # Each build starts with a fresh app container so auth state cannot leak between modes.
+  ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o UserKnownHostsFile="$fixture/ssh-known-hosts" -o StrictHostKeyChecking=yes \
+    -p "$ssh_port" "$(id -un)@$fixture_host" 'printf apple-controller' > /dev/null
+  stats_before="$fixture/$mode-stats-before.json"
+  curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$stats_before"
+  SIMCTL_CHILD_AIRHAND_LOG=info,airhand_ssh=debug xcrun simctl launch --stderr="$fixture/$mode-app-stderr.log" "$udid" app.airhand.client
+  container=$(xcrun simctl get_app_container "$udid" app.airhand.client data)
+  result="$container/Documents/controller-result.txt"
+  if [[ $mode == account ]]; then
+    login_result="$container/Documents/step-auth-login-form-visible.txt"
+    for _ in {1..90}; do
+      [[ -f $login_result || -f $result ]] && break
+      sleep 1
+    done
+    if ! test -f "$login_result"; then
+      account_failure_diagnostics "$container"
+      echo 'The mock account service did not complete the login-form checkpoint' >&2; exit 1
+    fi
+    xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/login-form.png"
+    if ! swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png" > /dev/null 2>&1; then
+      account_failure_diagnostics "$container"
+      echo 'The native OCR login-form assertion failed' >&2
+      exit 1
+    fi
+    curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
+  fi
+  for _ in {1..90}; do test -f "$result" && break; sleep 2; done
+  if [[ ! -f "$result" ]]; then
+    if [[ $mode == account ]]; then
+      account_failure_diagnostics "$container"
+    else
+      xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller-$mode.png"
+    fi
+    echo "Timed out waiting for the $mode simulator controller" >&2; exit 1
+  fi
+  if [[ $(cat "$result") != passed ]]; then
+    find "$container/Documents" -type f -name 'step-*.txt' -exec basename {} \;
+    if [[ $mode == account ]]; then account_failure_diagnostics "$container"; fi
+    python3 - "$fixture/$mode-app-stderr.log" <<'PY'
+from pathlib import Path
+import sys
+text = Path(sys.argv[1]).read_text(errors='replace')
+for label in ('rejected a console connection', 'console connected', 'console disconnected', 'relay server changed'):
+    print('Native console ' + label + '=' + str(text.count(label)))
+PY
+    echo "::error::The $mode simulator did not finish the functional checks"
+    exit 1
+  fi
+  if [[ $mode == account ]]; then test "$(cat "$login_result")" = auth-login-form-visible; fi
+  cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
+  grep -Fq "Yunshu $mode input round trip" "$fixture/host.log"
+  curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$fixture/$mode-stats-after.json"
+  python3 - "$stats_before" "$fixture/$mode-stats-after.json" "$mode" <<'PY'
+import json, sys
+before, after = (json.load(open(p)) for p in sys.argv[1:3])
+delta = {k: after[k] - before[k] for k in after}
+mode = sys.argv[3]
+if mode == 'account':
+    ok = delta['repoGets'] > 0 and delta['repoPuts'] > 0 and delta['davGets'] == 0 and delta['davPuts'] == 0
+else:
+    ok = delta['davGets'] > 0 and delta['davPuts'] > 0 and delta['repoGets'] == 0 and delta['repoPuts'] == 0
+if not ok:
+    raise SystemExit(f'{mode} sync reached the wrong transport: {delta}')
+print(f'{mode} sync transport verified: {delta}')
+PY
 done
-if ! test -f "$result"; then
-  xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/controller.png"
-  find "$container/Documents" -name 'step-*.txt' -exec basename {} \;
-  echo 'Timed out waiting for the simulator controller' >&2
-  exit 1
-fi
-cat "$result"
-if [[ $(cat "$result") != passed ]]; then
-  grep -E 'SSH probe|SSH handshake|connection failed' "$fixture/app-stderr.log" || true
-  exit 1
-fi
-cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
-grep -q 'Airhand input round trip' "$fixture/host.log"

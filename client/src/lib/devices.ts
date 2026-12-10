@@ -5,6 +5,16 @@ import type { MouseMode, QualitySettings, ResumeToken, SavedDevice } from "./api
 /** 最多保存多少台（与 Rust 端 devices::MAX 相同） */
 export const MAX_DEVICES = 50;
 
+export function deviceOs(os?: string): "win" | "mac" | "linux" | "android" | "ios" | "other" {
+  const s = (os ?? "").toLowerCase();
+  if (/iphone|ipad|\bios\b/.test(s)) return "ios";
+  if (s.includes("android")) return "android";
+  if (/mac|darwin|os\s?x/.test(s)) return "mac";
+  if (/\bwin(?:dows|32|64)?\b/.test(s)) return "win";
+  if (/linux|ubuntu|debian|\barch\b/.test(s)) return "linux";
+  return "other";
+}
+
 /** 控制码显示成 "123 456" */
 export const fmtCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
 

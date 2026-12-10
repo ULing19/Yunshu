@@ -567,6 +567,9 @@ class SshTerminalManager(private val app: AirhandApp) {
         loadHosts()
     }
 
+    private fun hostFingerprintKey(host: String, port: Int): String =
+        "host_key_${host.trim().removePrefix("[").removeSuffix("]").lowercase()}:$port"
+
     fun openWorkspace() {
         workspaceOpen = true
         activeTabId?.let { id -> tabs.firstOrNull { it.id == id }?.unread = false }
@@ -655,6 +658,48 @@ class SshTerminalManager(private val app: AirhandApp) {
         activeTabId = tab.id
         workspaceOpen = true
         connectTab(tab)
+    }
+
+    fun requestPower(profile: SshHostProfile, action: String, onResult: (String) -> Unit) {
+        requestPower(profile, action, null, onResult)
+    }
+
+    fun requestPower(tab: SshTabState, action: String, onResult: (String) -> Unit) {
+        requestPower(tab.profile, action, tab.id, onResult)
+    }
+
+    private fun requestPower(profile: SshHostProfile, action: String, preferredTabId: String?, onResult: (String) -> Unit) {
+        require(action == "reboot" || action == "poweroff")
+        scope.launch {
+            val existing = tabs.firstOrNull { it.id == preferredTabId && it.status == "open" }
+                ?: tabs.firstOrNull {
+                    val p = it.profile
+                    p.id == profile.id && p.host.equals(profile.host, ignoreCase = true) && p.port == profile.port &&
+                        p.username == profile.username && p.authType == profile.authType && p.jump == profile.jump && it.status == "open"
+                }
+            val tab = existing ?: SshTabState(id = "ssh-${UUID.randomUUID().toString().take(8)}", profile = profile)
+            if (existing == null) {
+                tabs.add(tab)
+                activeTabId = tab.id
+                workspaceOpen = true
+                connectTab(tab)
+                var remaining = 300
+                while (tab.status == "connecting" && remaining-- > 0) delay(100L)
+            }
+            val ready = tab
+            if (ready.status != "open" || ready.sid == 0L) {
+                onResult("SSH 未连接：${ready.error ?: "连接失败或主机密钥校验未完成"}")
+                return@launch
+            }
+            val nativeAction = if (action == "reboot") "restart" else "shutdown"
+            val reply = withContext(Dispatchers.IO) {
+                runCatching { Native.sshPower(ready.sid, nativeAction) }.getOrElse {
+                    JSONObject().put("ok", false).put("error", it.message ?: "SSH 请求失败").toString()
+                }
+            }
+            val parsed = runCatching { JSONObject(reply) }.getOrNull()
+            onResult(if (parsed?.optBoolean("ok") == true) "已收到远程确认：${if (action == "reboot") "重启" else "关机"} 请求已执行。" else "远程操作未确认：${parsed?.optString("error")?.takeIf { it.isNotBlank() } ?: "连接中断或返回结果不明确"}")
+        }
     }
 
     fun reconnectTab(tab: SshTabState) {
@@ -856,6 +901,9 @@ class SshTerminalManager(private val app: AirhandApp) {
                     .put("term", "xterm-256color")
                     .put("keepaliveSecs", 15)
                     .put("enableProbe", true)
+                hostFingerprintKey(p.host, p.port).let { pinKey ->
+                    prefs.getString(pinKey, null)?.takeIf(String::isNotBlank)?.let { cfg.put("expectedFingerprint", it) }
+                }
                 if (p.authType == "password" && p.password.isNotEmpty()) cfg.put("password", p.password)
                 if (p.authType == "key" && p.privateKey.isNotBlank()) {
                     cfg.put("privateKey", p.privateKey)
@@ -914,6 +962,10 @@ class SshTerminalManager(private val app: AirhandApp) {
                 tab.status = "open"
                 tab.error = null
                 tab.fingerprint = ev.optString("fingerprint", "")
+                if (tab.fingerprint.isNotBlank()) {
+                    val key = hostFingerprintKey(tab.profile.host, tab.profile.port)
+                    if (prefs.getString(key, null).isNullOrBlank()) prefs.edit().putString(key, tab.fingerprint).apply()
+                }
                 tab.network = ev.optString("network", tab.network)
             }
             "output" -> {
@@ -2037,6 +2089,8 @@ private fun SshHostsHomePane(
             }
         } else {
             items(mgr.hosts.toList(), key = { it.id }) { h ->
+                var pendingPower by remember(h.id) { mutableStateOf<String?>(null) }
+                var powerResult by remember(h.id) { mutableStateOf<String?>(null) }
                 val (netLabel, netBg, netFg) = sshNetColors(classifySshNetwork(h.host), pal.isDark)
                 Surface(
                     onClick = { mgr.openTab(h) },
@@ -2094,6 +2148,22 @@ private fun SshHostsHomePane(
                         }
                     }
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { pendingPower = "reboot" }) { Text("重启") }
+                    TextButton(onClick = { pendingPower = "poweroff" }, colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = pal.danger)) { Text("关机") }
+                }
+                pendingPower?.let { action ->
+                    AlertDialog(
+                        onDismissRequest = { pendingPower = null },
+                        title = { Text("确认${if (action == "reboot") "重启" else "关机"}远程主机") },
+                        text = { Text("主机：${h.name}（${h.username}@${h.host}:${h.port}）\n\n将通过此主机已保存的 SSH 凭据并完成主机密钥校验后发送远程${if (action == "reboot") "重启" else "关机"}请求。") },
+                        confirmButton = { TextButton(onClick = { pendingPower = null; mgr.requestPower(h, action) { powerResult = it } }) { Text("确认${if (action == "reboot") "重启" else "关机"}") } },
+                        dismissButton = { TextButton(onClick = { pendingPower = null }) { Text("取消") } },
+                    )
+                }
+                powerResult?.let { message ->
+                    AlertDialog(onDismissRequest = { powerResult = null }, title = { Text("远程操作结果") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { powerResult = null }) { Text("知道了") } })
+                }
             }
         }
     }
@@ -2115,6 +2185,8 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState, pal
     var selectMode by remember(tab.id) { mutableStateOf(false) }
     var historyOpen by remember(tab.id) { mutableStateOf(false) }
     var sftpOpen by remember(tab.id) { mutableStateOf(false) }
+    var pendingPower by remember(tab.id) { mutableStateOf<String?>(null) }
+    var powerResult by remember(tab.id) { mutableStateOf<String?>(null) }
     var remoteEntries by remember(tab.id) { mutableStateOf<List<RemoteDirEntry>>(emptyList()) }
 
     val scrollState = rememberScrollState()
@@ -2591,6 +2663,8 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState, pal
                     }
                     SshKeyChip("Ctrl+D", pal = pal) { mgr.sendInput(tab, "\u0004") }
                     SshKeyChip("清屏", pal = pal) { mgr.clearTab(tab) }
+                    SshKeyChip("重启主机", pal = pal, danger = true) { pendingPower = "reboot" }
+                    SshKeyChip("关机主机", pal = pal, danger = true) { pendingPower = "poweroff" }
                 }
 
                 // 底部输入框（含 Fish 行内幽灵补全）
@@ -2728,6 +2802,18 @@ private fun SshActiveTerminalPane(mgr: SshTerminalManager, tab: SshTabState, pal
             },
             onDismiss = { sftpOpen = false },
         )
+    }
+    pendingPower?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingPower = null },
+            title = { Text("确认${if (action == "reboot") "重启" else "关机"}远程主机") },
+                        text = { Text("主机：${tab.profile.name}（${tab.profile.username}@${tab.profile.host}:${tab.profile.port}）\n\n将发送远程${if (action == "reboot") "重启" else "关机"}请求。服务器拒绝时会显示错误；若连接随操作中断，结果可能无法确认。") },
+            confirmButton = { TextButton(onClick = { pendingPower = null; mgr.requestPower(tab, action) { powerResult = it } }) { Text("确认${if (action == "reboot") "重启" else "关机"}") } },
+            dismissButton = { TextButton(onClick = { pendingPower = null }) { Text("取消") } },
+        )
+    }
+    powerResult?.let { message ->
+        AlertDialog(onDismissRequest = { powerResult = null }, title = { Text("远程操作结果") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { powerResult = null }) { Text("知道了") } })
     }
 }
 

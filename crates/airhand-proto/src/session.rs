@@ -615,6 +615,8 @@ pub const CAP_CONTENT_ADAPTIVE: u32 = 1 << 3;
 pub const CAP_HIGH_RES_WHEEL: u32 = 1 << 4;
 pub const CAP_DIRECT_SINGLE_CRYPTO: u32 = 1 << 5;
 pub const CAP_TRANSFER_ONLY: u32 = 1 << 6;
+/// Host can execute remote power actions (lock, sleep, restart, shutdown).
+pub const CAP_POWER_ACTIONS: u32 = 1 << 7;
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
@@ -820,7 +822,7 @@ open_enum! {
 }
 
 open_enum! {
-    /// 远程电源控制操作（Windows 被控端：锁屏 / 睡眠 / 重启 / 关机）
+    /// 经已授权的桌面会话请求锁屏、睡眠、重启或关机。
     pub enum PowerAction {
         Lock = 0 => "lock",
         Sleep = 1 => "sleep",

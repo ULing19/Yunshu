@@ -349,7 +349,8 @@ pub(crate) async fn run(mut s: Session) {
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "direct path established"
                 );
-                let ok = serve(&mut s, conn, first).await;
+                let kind = super::interfaces::connected_kind(&ours.interfaces, &conn);
+                let ok = serve(&mut s, conn, first, kind).await;
                 if let Some(ep) = aux_endpoint {
                     ep.close(0u32.into(), b"closed");
                 }
@@ -641,7 +642,7 @@ const FAST_PROBE_TICKS: u8 = 10;
 
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
 /// 本端的通道开不了（直连没用上）时返回 false
-async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
+async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathKind) -> bool {
     let mut tasks = JoinSet::new();
     tasks.spawn(accept_direct(
         conn.clone(),
@@ -651,7 +652,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     ));
     match open_lane(&conn, s.session_id, SessionLane::Control).await {
         Ok(send) => {
-            tasks.spawn(s.paths.attach(conn.clone(), send));
+            tasks.spawn(s.paths.attach(conn.clone(), send, kind));
         }
         Err(e) => {
             warn!(
@@ -662,7 +663,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
             return false;
         }
     }
-    let mut sel = Selector::with_direct_kind(classify_peer(conn.remote_address()));
+    let mut sel = Selector::with_direct_kind(kind);
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
     let mut fast_ticks = 0u8;

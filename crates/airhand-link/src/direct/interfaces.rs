@@ -91,7 +91,7 @@ pub(super) fn private_lan_v4s(
     }
     let mut seen = BTreeSet::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
-        if iface.is_p2p() || is_junk_virtual_iface(&iface.name) {
+        if !physical_lan_interface(iface) {
             continue;
         }
         if let IpAddr::V4(v4) = iface.ip().to_canonical()
@@ -108,6 +108,44 @@ pub(super) fn private_lan_v4s(
         }
     }
     out
+}
+
+fn physical_lan_interface(iface: &Interface) -> bool {
+    !iface.is_p2p() && !is_mesh_vpn_iface(&iface.name) && !is_junk_virtual_iface(&iface.name)
+}
+
+/// Match only addresses advertised by this peer, using interfaces the session socket can use.
+pub(super) fn on_link_peers(
+    interfaces: &[Interface],
+    bound_ip: IpAddr,
+    peers: &[SocketAddr],
+) -> Vec<SocketAddr> {
+    let bound_ip = bound_ip.to_canonical();
+    peers.iter().copied()
+        .filter(|peer| is_on_link(interfaces, bound_ip, peer.ip()))
+        .collect()
+}
+
+fn is_on_link(interfaces: &[Interface], bound_ip: IpAddr, ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    !super::is_tailscale_ip(ip)
+        && !interfaces.iter().any(|i| i.ip().to_canonical() == ip)
+        && interfaces.iter().any(|i| {
+            physical_lan_interface(i)
+                && (bound_ip.is_unspecified() || bound_ip == i.ip().to_canonical())
+                && crate::nic::on_link_prefix(i, ip).is_some()
+        })
+}
+
+/// Classify the authenticated connection, including on-link globally scoped IPv6.
+pub(super) fn connected_kind(interfaces: &[Interface], conn: &quinn::Connection) -> super::PathKind {
+    let peer = super::canonical(conn.remote_address());
+    let local = conn.local_ip().map(|ip| ip.to_canonical());
+    if is_on_link(interfaces, local.unwrap_or(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)), peer.ip()) {
+        super::PathKind::Lan
+    } else {
+        super::classify_peer(peer)
+    }
 }
 
 /// 地址优先级：公网 IPv6 > 公网 IPv4 > Tailscale/CGNAT Mesh > 局域网 IPv4 > ULA IPv6
@@ -186,6 +224,37 @@ mod tests {
             #[cfg(windows)]
             adapter_name: name.to_owned(),
         }
+    }
+
+    #[test]
+    fn only_advertised_peers_on_an_active_physical_prefix_get_a_head_start() {
+        let mut wifi = iface("Wi-Fi", "192.0.2.10");
+        if let IfAddr::V4(ref mut a) = wifi.addr {
+            a.prefixlen = 24;
+        }
+        let mut ethernet = iface("Ethernet", "2001:db8:1::1");
+        if let IfAddr::V6(ref mut a) = ethernet.addr {
+            a.prefixlen = 64;
+        }
+        let mut virtual_nic = iface("VMware", "198.51.100.1");
+        if let IfAddr::V4(ref mut a) = virtual_nic.addr {
+            a.prefixlen = 24;
+        }
+        let interfaces = [wifi.clone(), ethernet, virtual_nic];
+        let peers = ["192.0.2.8:80", "[2001:db8:1::7]:80", "198.51.100.5:80",
+            "[2001:db8:2::2]:80", "192.0.2.10:80", "192.0.2.255:80", "192.0.2.0:80"]
+            .map(|s| s.parse::<SocketAddr>().unwrap());
+        let any = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+        assert_eq!(on_link_peers(&interfaces, any, &peers), peers[..2]);
+        assert_eq!(on_link_peers(&interfaces, wifi.ip(), &peers), peers[..1]);
+        for name in ["Tailscale", "utun2", "docker0"] {
+            wifi.name = name.to_owned();
+            assert!(on_link_peers(&[wifi.clone()], any, &peers).is_empty());
+        }
+        wifi.name = "Wi-Fi".to_owned();
+        wifi.oper_status = IfOperStatus::Down;
+        assert!(on_link_peers(&[wifi], any, &peers).is_empty());
+        assert!(on_link_peers(&[iface("Ethernet", "192.0.2.1")], any, &peers).is_empty());
     }
 
     #[test]

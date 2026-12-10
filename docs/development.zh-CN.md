@@ -175,4 +175,4 @@ Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同�
 
 ### 图标
 
-源文件是 `assets/icon.png`。修改后在 `client/` 下运行 `npx tauri icon ../assets/icon.png -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。
+`assets/icon.png` 是完整系统图稿；`assets/brand-mark.png` 是供应用内底板和状态栏使用的透明标志。安装 Pillow 和客户端 npm 依赖后，在仓库根目录运行 `bash .github/scripts/generate-app-icons.sh` 生成各平台资源。

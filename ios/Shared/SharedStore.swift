@@ -9,8 +9,12 @@ enum SharedStore {
 
     static let dir: URL = {
         let fm = FileManager.default
+        #if YUNSHU_FOREGROUND
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #else
         let base = fm.containerURL(forSecurityApplicationGroupIdentifier: group)
             ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #endif
         let d = base.appendingPathComponent("Airhand", isDirectory: true)
         try? fm.createDirectory(at: d, withIntermediateDirectories: true)
         var u = d

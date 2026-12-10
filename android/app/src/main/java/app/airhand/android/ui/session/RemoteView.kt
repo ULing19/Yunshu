@@ -42,6 +42,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /**
  * 远程画面：SurfaceView 走硬件合成器（HWC）零拷贝直出解码画面，跳过 HWUI GPU 离屏合成与三缓冲，
@@ -244,6 +245,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(gameLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
         isFocusable = true
         isFocusableInTouchMode = true
     }
@@ -699,6 +701,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         density = density,
     )
     private val mouseButtons: Int get() = pointerButtons.pressedMask
+    private val swipeWheel = SwipeWheel(SwipeWheel.NOTCH_DP * density) { h, v, time ->
+        if (editor == null && externalPointerToRemote) wheelBy(h.toFloat(), v.toFloat(), time)
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -708,12 +713,15 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             pointerTouchpad.cancel()
             return false
         }
+        val fromMouse = isPointerMouse(e)
+        if (fromMouse) swipeWheel.pointerAt(e.x, e.y)
+        if (!fromMouse && swipeWheel.touch(e.actionMasked, e.x, e.y, e.eventTime, swipeLike(e))) return true
         if (e.actionMasked == MotionEvent.ACTION_DOWN && !hasFocus()) requestFocus()
         editor?.let {
             edit(it, e)
             return true
         }
-        if (isPointerMouse(e)) {
+        if (fromMouse) {
             if (!externalPointerToRemote) return false
             return mouse(e)
         }
@@ -725,6 +733,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (gestures.pressing != wasPressing) updateRelative()
         return true
     }
+
+    private fun swipeLike(e: MotionEvent) = e.pointerCount == 1 && e.buttonState == 0 &&
+        e.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN && e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
 
     /** 外接鼠标 / POGO 键盘触控板 / 蓝牙触控板（与本机手指触屏区分，避免误伤 `vivo_ts` 触屏手势） */
     private fun isPointerMouse(e: MotionEvent): Boolean =
@@ -924,6 +935,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (!interactive || !externalPointerToRemote || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
             return super.onGenericMotionEvent(e)
         }
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
         // 编辑方案时不操作对方
         if (editor != null) return true
         if (!host.isLive) return super.onGenericMotionEvent(e)
@@ -1018,12 +1030,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         gestures.dualEdgePinEnabled = dualEdgePin
     }
 
-    private fun scroll(e: MotionEvent) {
-        val (dx, dy) = wheel.steps(
-            e.getAxisValue(MotionEvent.AXIS_HSCROLL),
-            e.getAxisValue(MotionEvent.AXIS_VSCROLL),
-            e.eventTime,
-        ) ?: return
+    private fun scroll(e: MotionEvent) =
+        wheelBy(e.getAxisValue(MotionEvent.AXIS_HSCROLL), e.getAxisValue(MotionEvent.AXIS_VSCROLL), e.eventTime)
+
+    private fun wheelBy(h: Float, v: Float, time: Long) {
+        val (dx, dy) = wheel.steps(h, v, time) ?: return
         if (smoothWheel) smooth.add(dx, dy) else host.onWheel(dx, dy)
     }
 
@@ -1611,5 +1622,72 @@ internal class PointerTouchpadTracker(
 
     companion object {
         const val TAP_TIMEOUT_MS = 350L
+    }
+}
+
+// Adapted from sqlpxc/airhand commit 961f970.
+internal class SwipeWheel(
+    /** 一格滑多少像素 */
+    private val notchPx: Float,
+    /** 滚了 h / v 格（向右 / 向上为正，和 AXIS_HSCROLL / AXIS_VSCROLL 一样），t 是事件的时间 */
+    private val emit: (h: Int, v: Int, t: Long) -> Unit,
+) {
+    private var pointerX = Float.NaN
+    private var pointerY = Float.NaN
+
+    /** 这一串（按下到抬起）是滚轮：事件都吃掉 */
+    private var active = false
+
+    /** 中途不像滚轮了（又按下一个点等）：照样吃掉，只是不再滚 */
+    private var broken = false
+    private var lastX = 0f
+    private var lastY = 0f
+    private var restX = 0f
+    private var restY = 0f
+
+    /** 鼠标指针停在 ([x], [y])：悬停、按着键移动、松开都算 */
+    fun pointerAt(x: Float, y: Float) {
+        pointerX = x
+        pointerY = y
+    }
+
+    /** 一个触摸事件，[swipeLike] 见类的说明。返回 true：是滚轮，这个事件不用再处理了 */
+    fun touch(action: Int, x: Float, y: Float, t: Long, swipeLike: Boolean): Boolean {
+        if (action == MotionEvent.ACTION_DOWN) {
+            active = swipeLike && abs(x - pointerX) <= POINTER_SLOP_PX && abs(y - pointerY) <= POINTER_SLOP_PX
+            broken = false
+            lastX = x
+            lastY = y
+            return active
+        }
+        if (!active) return false
+        if (!swipeLike) broken = true
+        if (!broken && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
+            // 内容跟着手指走：手指往上滑是往下滚，往左滑是往右滚
+            restX = add(restX, lastX - x)
+            restY = add(restY, y - lastY)
+            lastX = x
+            lastY = y
+            val h = notches(restX)
+            val v = notches(restY)
+            restX -= h * notchPx
+            restY -= v * notchPx
+            if (h != 0 || v != 0) emit(h, v, t)
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) active = false
+        return true
+    }
+
+    private fun add(rest: Float, d: Float) = if (rest * d < 0f) d else rest + d
+
+    /** 攒够了几格（差一点点也算一格，免得换算的误差吞掉一格） */
+    private fun notches(rest: Float) = ((rest + sign(rest) * notchPx * 0.01f) / notchPx).toInt()
+
+    companion object {
+        /** 一格滑多远：MatePad 上实测 144 像素（360 dpi，即 2.25 倍） */
+        const val NOTCH_DP = 64f
+
+        /** 合成的滑动从鼠标指针所在的位置开始，留 1 像素的余量 */
+        private const val POINTER_SLOP_PX = 1f
     }
 }

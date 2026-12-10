@@ -4,9 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { b64ToBytes, bytesToB64 } from "./remoteTools";
+import { sshPinKey, type SshPowerAction } from "./sshPower";
 
 export type SshNetworkKind = "tailscale" | "lan" | "public";
 export type SshAuthType = "password" | "key" | "none";
+export type { SshPowerAction } from "./sshPower";
 
 export interface SshJumpProfile {
   host: string;
@@ -202,6 +204,8 @@ class SshClientStore {
   private outputSubs = new Map<string, Set<(bytes: Uint8Array) => void>>();
   private backlogs = new Map<string, { chunks: Uint8Array[]; total: number }>();
   private unlisten: Promise<UnlistenFn> | null = null;
+  private pendingConnects = 0;
+  private earlyEvents = new Map<number, SshEvent[]>();
   private tabSeq = 1;
   private onHostsChangedCb: (() => void) | null = null;
   private backendSynced = false;
@@ -273,7 +277,13 @@ class SshClientStore {
 
   private handleEvent(ev: SshEvent) {
     const idx = this.state.tabs.findIndex((t) => t.sid === ev.sid);
-    if (idx < 0) return;
+    if (idx < 0) {
+      if (this.pendingConnects && this.earlyEvents.size < 64 && ["connected", "error", "exited"].includes(ev.kind)) {
+        const queued = this.earlyEvents.get(ev.sid) ?? [];
+        if (queued.length < 4) this.earlyEvents.set(ev.sid, [...queued, ev]);
+      }
+      return;
+    }
     const tab = this.state.tabs[idx];
     if (ev.kind === "output") {
       const bytes = b64ToBytes(ev.data);
@@ -295,6 +305,18 @@ class SshClientStore {
 
     const nextTabs = [...this.state.tabs];
     if (ev.kind === "connected") {
+      try {
+        const key = sshPinKey(tab.profile);
+        const known = globalThis.localStorage?.getItem(key);
+        if (known && known !== ev.fingerprint) {
+          void invoke("ssh_close", { sid: ev.sid }).catch(() => {});
+          nextTabs[idx] = { ...tab, sid: null, status: "error", error: "SSH host key changed" };
+          this.state.tabs = nextTabs;
+          this.emit();
+          return;
+        }
+        if (!known && ev.fingerprint) globalThis.localStorage?.setItem(key, ev.fingerprint);
+      } catch { /* Native pin enforcement still applies when a prior pin can be read. */ }
       nextTabs[idx] = {
         ...tab,
         status: "open",
@@ -507,9 +529,13 @@ class SshClientStore {
   }
 
   private async connectTabInternal(tabId: string, profile: SshHostProfile, cols: number, rows: number) {
+    this.pendingConnects++;
     try {
+      await this.unlisten;
+      const pin = globalThis.localStorage?.getItem(sshPinKey(profile));
       const sid = await invoke<number>("ssh_connect", {
         config: {
+          expectedFingerprint: pin ?? null,
           host: profile.host,
           port: profile.port || 22,
           username: profile.username,
@@ -533,7 +559,13 @@ class SshClientStore {
           enableProbe: true,
         },
       });
+      if (!this.state.tabs.some(t => t.id === tabId)) {
+        await invoke("ssh_close", { sid });
+        return;
+      }
       this.state.tabs = this.state.tabs.map((t) => (t.id === tabId ? { ...t, sid } : t));
+      for (const ev of this.earlyEvents.get(sid) ?? []) this.handleEvent(ev);
+      this.earlyEvents.delete(sid);
       this.emit();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -541,6 +573,8 @@ class SshClientStore {
         t.id === tabId ? { ...t, status: "error", error: msg } : t,
       );
       this.emit();
+    } finally {
+      if (--this.pendingConnects === 0) this.earlyEvents.clear();
     }
   }
 
@@ -613,6 +647,18 @@ class SshClientStore {
     const tab = this.state.tabs.find((t) => t.id === tabId);
     if (!tab || tab.sid == null) return "";
     return await invoke<string>("ssh_exec_quick", { sid: tab.sid, cmd }).catch(() => "");
+  }
+
+  async powerAction(tabId: string, action: SshPowerAction): Promise<void> {
+    const getTab = () => this.state.tabs.find(t => t.id === tabId);
+    const deadline = Date.now() + 30_000;
+    let tab = getTab();
+    while (tab?.status === "connecting" && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      tab = getTab();
+    }
+    if (!tab || tab.sid == null || tab.status !== "open") throw new Error(tab?.error || "SSH session is not connected");
+    await invoke<void>("ssh_power", { sid: tab.sid, action });
   }
 
   async discoverTailscale(): Promise<DiscoveredSshHost[]> {

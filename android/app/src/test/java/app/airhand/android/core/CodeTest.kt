@@ -9,6 +9,13 @@ import org.junit.Test
 
 class CodeTest {
     @Test
+    fun recognizesMacAndIosPeerNamesBeforeConnecting() {
+        assertEquals(OsKind.MAC, OsKind.of("Darwin 25 arm64"))
+        assertEquals(OsKind.IOS, OsKind.of("iPadOS (Darwin)"))
+        assertEquals(OsKind.WINDOWS, OsKind.of("Windows 11"))
+    }
+
+    @Test
     fun parse() {
         // 与 airhand_proto::parse_code 相同的规则
         assertEquals("123456", Code.parse("123 456"))

@@ -326,6 +326,14 @@ private fun PhoneSessionControls(
     var confirmExit by remember { mutableStateOf(false) }
     var confirmPower by remember { mutableStateOf<String?>(null) }
     val viewOnlyOn by session.viewOnlyState.collectAsState()
+    val powerAllowed = PowerEligibility.canSend(
+        os = os,
+        paired = savedDevice != null,
+        live = live,
+        monitorMode = session.monitorMode,
+        viewOnly = viewOnlyOn,
+        supportsPower = hello?.supportsPower == true,
+    )
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式 / 扩展副屏没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
@@ -655,6 +663,7 @@ private fun PhoneSessionControls(
                     Page.MAIN -> MainMenu(
                         session, name, landscape, gameOn,
                         os = os,
+                        powerEnabled = powerAllowed,
                         viewOnlyOn = viewOnlyOn,
                         onToggleViewOnly = {
                             val next = !viewOnlyOn
@@ -761,7 +770,7 @@ private fun PhoneSessionControls(
                         DropCategoryPage(session)
                     }
                     Page.POWER -> SubPage(stringResource(R.string.power_menu), { page = Page.MAIN }) {
-                        PowerCategoryPage(
+                        if (powerAllowed) PowerCategoryPage(
                             onSelect = { action ->
                                 menu = false
                                 if (action == "lock") {
@@ -1374,7 +1383,7 @@ private fun MenuHandle(
                     contentAlignment = Alignment.Center,
                 ) {
                     androidx.compose.foundation.Image(
-                        painterResource(R.mipmap.ic_launcher),
+                        painterResource(R.drawable.ic_yunshu_brand),
                         stringResource(R.string.menu),
                         Modifier.size(32.dp),
                     )
@@ -1387,7 +1396,7 @@ private fun MenuHandle(
 @Composable
 private fun QuickPillBrandOrb(onClick: () -> Unit) {
     androidx.compose.foundation.Image(
-        painterResource(R.mipmap.ic_launcher),
+        painterResource(R.drawable.ic_yunshu_brand),
         stringResource(R.string.menu),
         Modifier.size(34.dp).clickable(onClick = onClick),
     )
@@ -1555,6 +1564,7 @@ private fun MainMenu(
     landscape: Boolean,
     gameOn: Boolean,
     os: OsKind,
+    powerEnabled: Boolean,
     viewOnlyOn: Boolean,
     onToggleViewOnly: () -> Unit,
     onRotate: () -> Unit,
@@ -1661,7 +1671,7 @@ private fun MainMenu(
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.Outlined.Visibility, stringResource(R.string.view_only_toggle), cell, active = viewOnlyOn, onClick = onToggleViewOnly)
         Action(Icons.Outlined.PictureInPictureAlt, "挂起后台", cell, onClick = onSuspend)
-        if (os == OsKind.WINDOWS) {
+        if (powerEnabled) {
             Action(Icons.Outlined.PowerSettingsNew, stringResource(R.string.power_menu), cell) { onPage(Page.POWER) }
         }
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.cat_help_info), cell) { onPage(Page.HELP) }

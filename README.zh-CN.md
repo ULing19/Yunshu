@@ -14,7 +14,7 @@
 
 > [!NOTE]
 > Windows、Android、macOS 和 iOS 安装包可从 [GitHub Releases](https://github.com/ULing19/Yunshu/releases/latest) 下载。
-> 从 v0.9.6 升级时，请下载 Windows 安装包或 Android APK 覆盖安装一次。旧版更新器校验旧仓库地址，v0.9.7 起使用 Yunshu 获取后续更新。
+> 从 v0.9.7 或更早版本升级时，请下载对应安装包覆盖安装一次。v0.9.8 起，更新器支持 Yunshu 文件名。
 >
 > 中转服务器、客户端和网页服务须从同一版 v10 源码构建，不能混用早期构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
 
@@ -57,11 +57,11 @@
 | 平台 | 被控端 | 控制端 | 说明 |
 |---|:-:|:-:|---|
 | Windows 10 / 11 | ✅ | ✅ | 需要安装，为所有用户安装时被控端作为系统服务运行 |
-| macOS 13+ | ✅ | ✅ | 被控端需要“屏幕与系统录音”和“辅助功能”权限 |
-| Linux | ✅ | ✅ | 被控端只支持 X11 桌面，目前只有软件编码 |
+| macOS 13+ · Apple silicon | ✅ | ✅ | 被控端需要“屏幕与系统录音”和“辅助功能”权限 |
+| Linux（SSH） | SSH 服务 | — | 使用现有 SSH 登录终端、传文件、重启或关机 |
 | Android 7+ 手机 / 平板 | ✅ | ✅ | 开启无障碍服务后才能被操作，否则只能被看；控制端同一时间连一台 |
 | Android TV / Google TV | — | 只看画面 | 全部用遥控器操作 |
-| iOS / iPadOS 17.4+（P2P 版） | — | ✅ | 真机 IPA，需自签安装 |
+| iOS / iPadOS 17.4+（P2P 版） | 前台屏幕共享 | ✅ | 真机 IPA，需自签安装；共享由用户确认，支持同时控制其他设备 |
 | 浏览器（网页控制台） | — | ✅ | Chrome / Edge、Safari 16.4+、Firefox 130+ |
 
 各平台的已知问题见[已知限制](docs/limitations.zh-CN.md)。
@@ -138,7 +138,7 @@ npm run tauri build
 |---|---|
 | Windows | `nsis/Airhand_<版本>_x64-setup.exe` |
 | macOS | `macos/Airhand.app`、`dmg/Airhand_<版本>_<架构>.dmg` |
-| Linux | `deb/Airhand_<版本>_amd64.deb` |
+| Linux（SSH） | SSH 服务 | — | 使用现有 SSH 登录终端、传文件、重启或关机 |
 
 装好之后也可以在 [`config.toml`](docs/usage.zh-CN.md#配置文件) 里修改服务器地址和指纹。Android APK 的构建见[构建 → Android](docs/building.zh-CN.md#androidapk)。
 

@@ -1,8 +1,7 @@
 //! Airhand 客户端：同一个二进制既是被控端也是控制端。
 //!
 //! * 启动后默认是**被控端**：只有托盘图标，没有任何窗口；
-//! * 托盘菜单可切换为**控制端**：打开现代化控制台，可同时控制多台电脑。Windows 上打开控制台时被控端照常运行，
-//!   macOS / Linux 上被控端暂停、关掉控制台再恢复（见 [`status::HOST_WITH_CONSOLE`]）；
+//! * 托盘菜单可切换为**控制端**：打开现代化控制台，可同时控制多台电脑。控制台打开期间桌面被控服务照常运行；
 //! * Windows 需要安装：为所有用户安装时被控端作为系统服务运行（见 `winsvc`），托盘只负责显示和操作；
 //!   仅为当前用户安装时（见 `winsvc::user`）没有系统服务，和调试构建直接运行时一样，被控端在本进程里运行。
 //!   macOS / Linux 的被控端一直在本进程里运行；
@@ -250,8 +249,7 @@ impl Hosting {
 // ───────────────────────────── 模式切换 ─────────────────────────────
 
 #[cfg(not(target_os = "ios"))]
-/// 切换后台服务（不涉及窗口）。Windows 上被控端一直运行（系统服务里，或者本进程里，见
-/// [`status::HOST_WITH_CONSOLE`]），只启停控制端；macOS / Linux 上本进程里的被控端和控制端轮流运行。
+/// 切换控制台身份。被控服务独立运行，开关控制台不会中断传入会话。
 fn switch_services(app: &AppHandle, mode: Mode) {
     let state = app.state::<AppState>();
     if !account::is_authenticated_local() {
@@ -268,30 +266,14 @@ fn switch_services(app: &AppHandle, mode: Mode) {
     let current = state.hub.borrow().mode;
     if current != mode {
         info!(?mode, "switching mode");
-        // 被控端跟着模式启停（打开控制台时停下）
-        let host_follows = !status::HOST_WITH_CONSOLE;
+        // Switching the console must not disconnect a peer already controlling this host.
         let mut sv = state.services.lock().unwrap();
-        // 先停止旧服务（Drop 即中止并断开连接），再启动新服务
         sv.controller = None;
-        if host_follows {
-            sv.host = None;
-        }
         state.hub.send_modify(|s| {
             s.mode = mode;
             s.controller = ServerState::Connecting;
-            if host_follows {
-                s.host = HostStatus::default();
-            }
         });
         match mode {
-            Mode::Host if host_follows => {
-                sv.host = Some(Hosting::InProcess(HostService::start(
-                    state.hub.clone(),
-                    state.host_code.clone(),
-                )));
-                #[cfg(target_os = "macos")]
-                host::macos::request_permissions();
-            }
             Mode::Host => {}
             Mode::Controller => {
                 // 控制台的身份（端到端加密）：第一次用时生成，记进 config.toml。
@@ -349,7 +331,10 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
 #[cfg(not(target_os = "ios"))]
 fn open_console(app: &AppHandle) {
     #[cfg(target_os = "macos")]
-    show_in_dock(app, true);
+    {
+        show_in_dock(app, true);
+        let _ = app.show();
+    }
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -406,7 +391,14 @@ fn open_console(app: &AppHandle) {
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
         #[cfg(windows)]
-        let builder = builder.additional_browser_args("--no-proxy-server");
+        let builder = {
+            let builder = builder.additional_browser_args("--no-proxy-server");
+            if let Some(icon) = app.default_window_icon() {
+                builder.icon(icon.clone()).expect("valid bundled Windows application icon")
+            } else {
+                builder
+            }
+        };
         #[cfg(not(target_os = "macos"))]
         let builder = builder.decorations(false);
         let built = builder.build();
@@ -530,39 +522,21 @@ pub(crate) fn activate_authenticated_services(app: &AppHandle) {
     let state = app.state::<AppState>();
     let console_open = app.get_webview_window(CONSOLE).is_some();
     let mode = if console_open { Mode::Controller } else { Mode::Host };
-    let need_host = {
-        let sv = state.services.lock().unwrap();
-        sv.host.is_none() && (status::HOST_WITH_CONSOLE || mode == Mode::Host)
-    };
-    if need_host {
-        let hosting = if state.service_mode {
-            #[cfg(windows)]
-            {
+    {
+        let mut services = state.services.lock().unwrap();
+        if services.host.is_none() {
+            services.host = Some(if state.service_mode {
                 start_service_link(app, &state.hub)
-            }
-            #[cfg(not(windows))]
-            {
-                Hosting::InProcess(HostService::start(
-                    state.hub.clone(),
-                    state.host_code.clone(),
-                ))
-            }
-        } else {
-            Hosting::InProcess(HostService::start(
-                state.hub.clone(),
-                state.host_code.clone(),
-            ))
-        };
-        state.services.lock().unwrap().host = Some(hosting);
-    }
-    if console_open {
-        let mut sv = state.services.lock().unwrap();
-        if sv.controller.is_none() {
+            } else {
+                Hosting::InProcess(HostService::start(state.hub.clone(), state.host_code.clone()))
+            });
+        }
+        if console_open && services.controller.is_none() {
             let (identity, new_key) = config::controller_identity();
             if let Some(key) = new_key {
-                save_controller_key(&sv, key);
+                save_controller_key(&services, key);
             }
-            sv.controller = Some(identity);
+            services.controller = Some(identity);
         }
     }
     state.hub.send_modify(|s| {
@@ -2367,6 +2341,7 @@ pub fn run() {
             ssh::ssh_close,
             ssh::ssh_sftp,
             ssh::ssh_exec_quick,
+            ssh::ssh_power,
             ssh::ssh_classify_network,
             ssh::ssh_discover_tailscale,
             ssh::ssh_probe_targets,
@@ -2457,10 +2432,6 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             {
-                // 直接进入控制端时用不到被控端的权限，切回被控端时再请求
-                if !dev_controller {
-                    host::macos::request_permissions();
-                }
                 watch_permissions(hub.clone());
                 login_item_startup(hub.clone());
             }
@@ -2537,6 +2508,10 @@ pub fn run() {
     };
 
     app.run(move |app, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Ready if !login_item::launched_at_login() => set_mode(app, Mode::Controller),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => set_mode(app, Mode::Controller),
         // 托盘程序：关闭所有窗口时不退出
         RunEvent::ExitRequested {
             code: None, api, ..

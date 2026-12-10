@@ -1,6 +1,72 @@
 use super::*;
 use std::io::Write;
 
+unsafe extern "C" {
+    fn yunshu_ios_foreground_share_start(server: *const std::ffi::c_char, fingerprint: *const std::ffi::c_char) -> i32;
+    fn yunshu_ios_foreground_share_stop();
+    fn yunshu_ios_foreground_share_state(buffer: *mut u8, capacity: usize) -> i32;
+}
+
+fn on_main_thread<T: Send + 'static>(app: AppHandle, operation: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let _ = send.send(operation());
+    })
+    .map_err(|error| error.to_string())?;
+    receive
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|error| format!("iOS screen sharing did not respond: {error}"))
+}
+
+#[tauri::command]
+async fn ios_share_start(app: AppHandle) -> Result<(), String> {
+    if !account::is_authenticated_local() {
+        return Err("Sign in before sharing this device".into());
+    }
+    let (server, fingerprint) = config::server_config();
+    if server.trim().is_empty() {
+        return Err("Configure a relay server before sharing this device".into());
+    }
+    let server = std::ffi::CString::new(server).map_err(|_| "invalid relay address")?;
+    let fingerprint = std::ffi::CString::new(fingerprint).map_err(|_| "invalid server fingerprint")?;
+    let accepted = on_main_thread(app, move || unsafe {
+        yunshu_ios_foreground_share_start(server.as_ptr(), fingerprint.as_ptr())
+    })?;
+    if accepted != 1 {
+        return Err("iOS could not start screen sharing. Check the ReplayKit consent and try again.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn ios_share_stop(app: AppHandle) {
+    let _ = on_main_thread(app, || unsafe {
+        yunshu_ios_foreground_share_stop();
+    });
+}
+
+#[tauri::command]
+async fn ios_share_state(app: AppHandle) -> Result<serde_json::Value, String> {
+    if !account::is_authenticated_local() {
+        return Err("Sign in before viewing screen sharing details".into());
+    }
+    on_main_thread(app, || {
+        let mut buffer = vec![0u8; 4096];
+        let length = unsafe { yunshu_ios_foreground_share_state(buffer.as_mut_ptr(), buffer.len()) };
+        if length < 0 || length as usize > buffer.len() {
+            return Err("Could not read screen sharing status".to_string());
+        }
+        serde_json::from_slice(&buffer[..length as usize]).map_err(|error| error.to_string())
+    })?
+}
+
+fn stop_foreground_sharing(app: &AppHandle) {
+    let app = app.clone();
+    let _ = app.run_on_main_thread(|| unsafe {
+        yunshu_ios_foreground_share_stop();
+    });
+}
+
 pub(super) fn current_host_code_str(_: &AppState) -> Option<String> {
     None
 }
@@ -23,6 +89,7 @@ pub(super) fn activate_authenticated_services(app: &AppHandle) {
 }
 
 pub(super) fn deactivate_authenticated_services(app: &AppHandle, auth: &account::AccountState) {
+    stop_foreground_sharing(app);
     let state = app.state::<AppState>();
     state.services.lock().unwrap().controller = None;
     state.server_gen.send_modify(|g| *g = g.wrapping_add(1));
@@ -83,6 +150,9 @@ async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
 
 #[tauri::mobile_entry_point]
 pub fn run() {
+    // Link the shared Swift host ABI into Tauri's single Rust static library.
+    debug_assert_eq!(airhand_ios::ah_protocol_version(), airhand_proto::SIGNAL_VERSION as i32);
+    std::hint::black_box(airhand_ios::ah_host_start as *const ());
     init_logging();
     let hub = status::new_hub();
     hub.send_modify(|s| s.mode = Mode::Controller);
@@ -147,6 +217,7 @@ pub fn run() {
             ssh::ssh_close,
             ssh::ssh_sftp,
             ssh::ssh_exec_quick,
+            ssh::ssh_power,
             ssh::ssh_classify_network,
             ssh::ssh_discover_tailscale,
             ssh::ssh_probe_targets,
@@ -154,6 +225,9 @@ pub fn run() {
             ssh::ssh_save_host,
             ssh::ssh_delete_host,
             ssh::ssh_import_hosts,
+            ios_share_start,
+            ios_share_stop,
+            ios_share_state,
             save_download,
         ])
         .run(tauri::generate_context!())

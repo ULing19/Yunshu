@@ -436,18 +436,39 @@ struct StoredWebDavConfig {
     password_sealed: Option<String>,
 }
 
+impl StoredWebDavConfig {
+    fn encode(mut cfg: WebDavConfig) -> Self {
+        let password_sealed = if cfg!(windows) && !cfg.password.is_empty() {
+            crate::config::secret::seal_device_code(&cfg.password).ok()
+        } else {
+            None
+        };
+        if password_sealed.is_some() {
+            cfg.password.clear();
+        }
+        Self { cfg, password_sealed }
+    }
+
+    fn decode(mut self) -> WebDavConfig {
+        if let Some(sealed) = self.password_sealed.as_deref() {
+            #[cfg(windows)]
+            if let Ok(plain) = crate::config::secret::open_device_code(sealed) {
+                self.cfg.password = plain;
+            }
+            #[cfg(not(windows))]
+            if self.cfg.password.is_empty() {
+                self.cfg.password = sealed.to_string();
+            }
+        }
+        self.cfg
+    }
+}
+
 pub fn load_config() -> WebDavConfig {
     let mut cfg = config_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str::<StoredWebDavConfig>(&s).ok())
-        .map(|mut stored| {
-            if let Some(sealed) = stored.password_sealed.as_deref() {
-                if let Ok(plain) = crate::config::secret::open_device_code(sealed) {
-                    stored.cfg.password = plain;
-                }
-            }
-            stored.cfg
-        })
+        .map(StoredWebDavConfig::decode)
         .unwrap_or_default();
     if cfg.remote_file.trim().is_empty() {
         cfg.remote_file = default_remote_file();
@@ -508,18 +529,7 @@ pub fn save_config(cfg: &WebDavConfig) -> Result<()> {
         let host = crate::sysinfo::host_identity().0;
         disk.profile_id = generate_profile_id(&host);
     }
-    let password_sealed = if !disk.password.is_empty() {
-        crate::config::secret::seal_device_code(&disk.password).ok()
-    } else {
-        None
-    };
-    if password_sealed.is_some() {
-        disk.password.clear();
-    }
-    let stored = StoredWebDavConfig {
-        cfg: disk,
-        password_sealed,
-    };
+    let stored = StoredWebDavConfig::encode(disk);
     let text = serde_json::to_string_pretty(&stored)?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text.as_bytes())?;
@@ -1650,6 +1660,30 @@ pub fn pull_or_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_webdav_password_survives_serialization() {
+        let cfg = WebDavConfig {
+            username: "fixture-user".into(),
+            password: "disposable-dav-password".into(),
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&StoredWebDavConfig::encode(cfg.clone())).unwrap();
+        let stored: StoredWebDavConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(stored.decode(), cfg);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn restores_legacy_unix_webdav_password() {
+        let stored = StoredWebDavConfig {
+            cfg: WebDavConfig::default(),
+            password_sealed: Some("disposable-legacy-dav-password".into()),
+        };
+        let cfg = stored.decode();
+        assert_eq!(cfg.password, "disposable-legacy-dav-password");
+        assert!(StoredWebDavConfig::encode(cfg).password_sealed.is_none());
+    }
 
     fn dev(code: &str, name: &str, last_used: i64) -> SyncDevice {
         SyncDevice {

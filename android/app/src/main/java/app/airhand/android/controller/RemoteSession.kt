@@ -20,6 +20,7 @@ import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
+import app.airhand.android.ui.session.PowerEligibility
 import app.airhand.android.core.PathKind
 import app.airhand.android.core.PipelineStages
 import app.airhand.android.core.Preset
@@ -929,6 +930,8 @@ class RemoteSession(
                     platform = OsKind.fromWire(e.optString("platform")),
                     touch = e.optBoolean("touch"),
                     actions = e.optJSONArray("actions").strings().mapNotNull { SystemAction.fromWire(it) },
+                    supportsPower = if (e.has("supportsPower")) e.optBoolean("supportsPower")
+                        else OsKind.fromWire(e.optString("platform")) == OsKind.WINDOWS,
                 )
                 hello.value = h
                 displays.value = h.displays
@@ -1287,6 +1290,15 @@ class RemoteSession(
 
     /** 向远端 Windows 主机发送电源控制指令（lock / sleep / restart / shutdown）。 */
     fun sendPower(action: String): Boolean {
+        if (action !in setOf("lock", "sleep", "restart", "shutdown")) return false
+        if (!PowerEligibility.canSend(
+                os = os,
+                paired = saved != null,
+                live = phase.value == Phase.Live,
+                monitorMode = monitorMode,
+                viewOnly = viewOnly,
+                supportsPower = hello.value?.supportsPower == true,
+            )) return false
         val h = handle
         val s = sid
         if (h == 0L || s < 0 || closed) return false

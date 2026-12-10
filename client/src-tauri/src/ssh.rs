@@ -291,6 +291,12 @@ pub async fn ssh_sftp(sid: u64, req: SftpReq) -> Result<SftpResp, String> {
 }
 
 #[tauri::command]
+pub async fn ssh_power(sid: u64, action: airhand_ssh::SshPowerAction) -> Result<(), String> {
+    if !crate::account::is_authenticated_local() { return Err("Sign in before sending an SSH power request".into()); }
+    manager().power(sid, action).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 pub async fn ssh_exec_quick(sid: u64, cmd: String) -> Result<String, String> {
     manager()
         .exec_quick(sid, &cmd)

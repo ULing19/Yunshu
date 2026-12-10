@@ -1,4 +1,19 @@
 fn main() {
+    let ios_defaults = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".cargo/ios-build-defaults.json");
+    println!("cargo:rerun-if-changed={}", ios_defaults.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") && ios_defaults.is_file() {
+        let data = std::fs::read(&ios_defaults).expect("read generated iOS build defaults");
+        let values: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&data).expect("parse generated iOS build defaults");
+        for key in ["AIRHAND_SERVER", "AIRHAND_SERVER_FP", "AIRHAND_SCANDROP_URL",
+            "AIRHAND_AUTH_URL", "AIRHAND_LOCK_SERVERS", "AIRHAND_UPDATE_REPO"] {
+            if let Some(value) = values.get(key) {
+                assert!(!value.chars().any(|c| c.is_control()), "invalid iOS build default");
+                println!("cargo:rustc-env={key}={value}");
+            }
+        }
+    }
     println!("cargo:rerun-if-env-changed=AIRHAND_UPDATE_REPO");
     println!("cargo:rerun-if-env-changed=AIRHAND_SERVER");
     println!("cargo:rerun-if-env-changed=AIRHAND_SERVER_FP");
@@ -18,6 +33,9 @@ fn main() {
     let mic = "src/host/mic";
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
+            let launch = "src/launch_macos.m";
+            println!("cargo:rerun-if-changed={launch}");
+            cc::Build::new().flag("-fobjc-arc").file(launch).compile("airhand_launch");
             println!("cargo:rerun-if-changed={mic}/pcm.h");
             println!("cargo:rerun-if-changed={mic}/tap.m");
             cc::Build::new()

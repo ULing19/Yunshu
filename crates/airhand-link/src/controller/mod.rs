@@ -404,6 +404,7 @@ struct Live {
 }
 
 struct SessionHandle {
+    power_available: Arc<AtomicBool>,
     tx: queue::Sender,
     /// 大块通道（剪贴板）：编码好的消息
     bulk: mpsc::Sender<Bytes>,
@@ -675,7 +676,9 @@ impl ControllerService {
             Frontend::Browser => (session::Mode::Browser, None),
         };
         let input_dgram = link.input_dgram.clone();
+        let power_available = Arc::new(AtomicBool::new(false));
         let io = session::SessionIo {
+            power_available: power_available.clone(),
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),
             bulk_tx: bulk_tx.clone(),
@@ -711,6 +714,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                power_available,
                 tx,
                 bulk: bulk_tx,
                 input_dgram,
@@ -837,7 +841,9 @@ impl ControllerService {
         };
         let input_dgram = link.input_dgram.clone();
         let nic = None;
+        let power_available = Arc::new(AtomicBool::new(false));
         let io = session::SessionIo {
+            power_available: power_available.clone(),
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),
             bulk_tx: bulk_tx.clone(),
@@ -870,6 +876,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                power_available,
                 tx,
                 bulk: bulk_tx,
                 input_dgram,
@@ -973,7 +980,14 @@ impl ControllerService {
                     spec: spec.map(airhand_proto::session::VirtualDisplaySpec::sanitized),
                 },
             ),
-            Command::Power { sid, action } => (sid, ControllerMsg::Power { action }),
+            Command::Power { sid, action } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let session = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if !session.power_available.load(Ordering::Acquire) || !action.is_known() {
+                    return Err(Problem::failed("this host has not advertised power controls"));
+                }
+                return session.tx.send(ControllerMsg::Power { action });
+            }
             Command::Term { sid, ctrl } => {
                 if let airhand_proto::remote::TermCtrl::Input { ref data, .. } = ctrl
                     && data.len() > airhand_proto::remote::TERM_MAX_INPUT

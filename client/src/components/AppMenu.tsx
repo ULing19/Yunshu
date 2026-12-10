@@ -318,7 +318,7 @@ export function SettingsModal() {
 
   const activeTab: SettingsTab = navItems.some((n) => n.id === tab) ? tab : "general";
 
-  const versionKey = web ? "menu.versionWeb" : OS === "win" ? "menu.versionBoth" : "menu.version";
+  const versionKey = web ? "menu.versionWeb" : api.frame ? "menu.versionBoth" : "menu.version";
 
   return (
     <div
@@ -508,8 +508,8 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
           <div className="st-card">
             <div className="st-row">
               <div className="st-row-main">
-                <span className="st-row-title">{t(OS === "win" ? "menu.closeToTray" : "menu.toHost")}</span>
-                <span className="st-row-hint">{t(OS === "win" ? "menu.closeToTrayHint" : "menu.toHostHint")}</span>
+                <span className="st-row-title">{t("menu.closeToTray")}</span>
+                <span className="st-row-hint">{t("menu.closeToTrayHint")}</span>
               </div>
               <button
                 type="button"
@@ -520,7 +520,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
                 }}
               >
                 <IconSwap size={14} />
-                <span>{t(OS === "win" ? "menu.closeToTray" : "menu.toHost")}</span>
+                <span>{t("menu.closeToTray")}</span>
               </button>
             </div>
             {api.tray && (

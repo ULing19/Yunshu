@@ -148,7 +148,7 @@ Android 被控端只有一个编码器，但每个观看者分别计在途字节
 | `ios/` | iOS / iPadOS 应用（SwiftUI + UIKit，`project.yml` 用 XcodeGen 生成工程）：VideoToolbox 解码 / 编码、AudioToolbox 的 Opus、手势和键鼠、屏幕广播扩展（被控端，只能看），见 [iOS](ios.zh-CN.md) |
 | `android/app/` | Android 应用（Kotlin + Jetpack Compose）：手机和电视界面、MediaCodec 解码 / 编码、屏幕录制、无障碍服务（远程操作） |
 | `client/src/` | `lib/session.ts` 管理会话，`connection-attempt.ts` 隔离连接代际，`media.ts` 解析媒体包，`video.ts` 管理解码 / 画面队列，`input.ts` 管理输入（含相对移动和指针锁定），`screens.ts` 摆放同时显示的几个显示器（多屏）；控制台界面（React 19 + TypeScript，不依赖 UI 库），桌面版和网页版共用，区别只在 `client/src/lib/backend/`；文案在 `client/src/locales/` |
-| `assets/icon.png` | 应用图标源文件 |
+| `assets/icon.png`、`assets/brand-mark.png` | 完整启动器图稿与透明界面内标；使用 `assets/generate-platform-icons.sh` 重新生成平台图标 |
 
 ### 被控端在各平台上的实现
 

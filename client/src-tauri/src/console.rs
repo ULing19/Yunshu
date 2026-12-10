@@ -219,6 +219,7 @@ mod tests {
         // 别的网页、不带 Origin 的（不是浏览器）
         assert!(!gate.allows(&req("/0123abcd", Some("https://evil.example"))));
         assert!(!gate.allows(&req("/0123abcd", Some("null"))));
+        assert!(!gate.allows(&req("/wrong-token", Some("null"))));
         assert!(!gate.allows(&req("/0123abcd", None)));
         // 发布版没有开发服务器
         let release = Gate {

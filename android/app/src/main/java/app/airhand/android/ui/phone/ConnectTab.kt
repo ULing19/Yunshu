@@ -130,6 +130,7 @@ import app.airhand.android.core.AirhandInvite
 import app.airhand.android.core.Code
 import app.airhand.android.core.DiscoveredHost
 import app.airhand.android.core.OsKind
+import app.airhand.android.ui.session.PowerEligibility
 import app.airhand.android.core.PathKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Problem
@@ -274,6 +275,8 @@ fun ConnectTab(
     var groupingSshHost by remember { mutableStateOf<SshHostProfile?>(null) }
     var editingSshHost by remember { mutableStateOf<SshHostProfile?>(null) }
     var sshEditorOpen by remember { mutableStateOf(false) }
+    var pendingSshPower by remember { mutableStateOf<Pair<SshHostProfile, String>?>(null) }
+    var sshPowerResult by remember { mutableStateOf<String?>(null) }
     var scanningSsh by remember { mutableStateOf(false) }
     var discoveredSsh by remember { mutableStateOf<List<DiscoveredSshPeer>>(emptyList()) }
     var renamingDeviceGroup by remember { mutableStateOf<String?>(null) }
@@ -1210,7 +1213,7 @@ fun ConnectTab(
                                         } else {
                                             null
                                         },
-                                        onPower = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) {
+                                        onPower = if (PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
                                             { action ->
                                                 if (action == "lock") {
                                                     executeDevicePower(d, action)
@@ -1326,6 +1329,16 @@ fun ConnectTab(
                                                     },
                                                 )
                                                 DropdownMenuItem(
+                                                    text = { Text("重启主机") },
+                                                    leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
+                                                    onClick = { sshMenu = false; pendingSshPower = h to "reboot" },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("关机主机", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
+                                                    onClick = { sshMenu = false; pendingSshPower = h to "poweroff" },
+                                                )
+                                                DropdownMenuItem(
                                                     text = { Text(stringResource(R.string.delete)) },
                                                     leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
                                                     onClick = { sshMenu = false; app.ssh.deleteHost(h.id) },
@@ -1347,6 +1360,19 @@ fun ConnectTab(
             app.ssh.hosts.mapNotNull { it.group?.trim()?.takeIf { g -> g.isNotEmpty() } })
             .distinct()
             .sorted()
+    }
+
+    pendingSshPower?.let { (host, action) ->
+        AlertDialog(
+            onDismissRequest = { pendingSshPower = null },
+            title = { Text("确认${if (action == "reboot") "重启" else "关机"}远程主机") },
+            text = { Text("主机：${host.name}（${host.username}@${host.host}:${host.port}）\n\n将使用此主机已保存的 SSH 凭据并完成主机密钥校验，然后发送远程${if (action == "reboot") "重启" else "关机"}请求。") },
+            confirmButton = { TextButton(onClick = { pendingSshPower = null; app.ssh.requestPower(host, action) { sshPowerResult = it } }) { Text("确认${if (action == "reboot") "重启" else "关机"}") } },
+            dismissButton = { TextButton(onClick = { pendingSshPower = null }) { Text("取消") } },
+        )
+    }
+    sshPowerResult?.let { result ->
+        AlertDialog(onDismissRequest = { sshPowerResult = null }, title = { Text("远程操作结果") }, text = { Text(result) }, confirmButton = { TextButton(onClick = { sshPowerResult = null }) { Text("知道了") } })
     }
 
     // 设置设备分组对话框（含已有分组快捷选择）

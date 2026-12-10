@@ -9,7 +9,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Wry};
 
 use crate::i18n::{self, Lang};
-use crate::status::{AppStatus, HOST_WITH_CONSOLE, Mode, ServiceStatus};
+use crate::status::{AppStatus, Mode, ServiceStatus};
 use crate::update::{Channel, UpdateProblem, UpdateState, UpdateStatus};
 use airhand_link::{Problem, ServerState};
 
@@ -204,50 +204,13 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     };
 
     // 1. 常用主入口与状态概要
-    match st.service {
-        Some(svc) => {
-            menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-            menu.append(&item(app, "scandrop", scandrop_label)?)?;
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-            service_top_items(app, &menu, st, svc)?;
-        }
-        None if HOST_WITH_CONSOLE => {
-            menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-            menu.append(&item(app, "scandrop", scandrop_label)?)?;
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-            host_top_items(app, &menu, st)?;
-        }
-        None => {
-            let mode = match st.mode {
-                Mode::Host => tr!("当前模式：被控端", "Mode: Host"),
-                Mode::Controller => tr!("当前模式：控制端", "Mode: Controller"),
-            };
-            menu.append(&label(app, mode)?)?;
-            if st.mode == Mode::Host {
-                host_top_items(app, &menu, st)?;
-            } else {
-                append_server_status(app, &menu, &st.controller)?;
-            }
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-            match st.mode {
-                Mode::Host => {
-                    menu.append(&item(
-                        app,
-                        "to_controller",
-                        tr!("切换为控制端", "Switch to controller"),
-                    )?)?;
-                }
-                Mode::Controller => {
-                    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-                    menu.append(&item(
-                        app,
-                        "to_host",
-                        tr!("切换为被控端", "Switch to host"),
-                    )?)?;
-                }
-            }
-            menu.append(&item(app, "scandrop", scandrop_label)?)?;
-        }
+    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
+    menu.append(&item(app, "scandrop", scandrop_label)?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    if let Some(svc) = st.service {
+        service_top_items(app, &menu, st, svc)?;
+    } else {
+        host_top_items(app, &menu, st)?;
     }
 
     #[cfg(target_os = "macos")]

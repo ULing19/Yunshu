@@ -17,9 +17,69 @@ async function until(check, label) {
 }
 
 async function testController() {
-  await api.appInfo();
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
-  await progress("console");
+  let authStage = "auth-runtime-enabled";
+  if (fixture.authMode) {
+    // auth_state is a native pre-login command. appInfo is an authenticated
+    // console RPC and cannot be used to probe the logged-out gate.
+    const authEnabled = !!(await invoke("auth_state")).enabled;
+    await progress(authEnabled ? "auth-runtime-enabled" : "auth-runtime-disabled");
+    if (!authEnabled) throw new Error("AUTH_RUNTIME_DISABLED");
+    let statusDenied = false;
+    try { await invoke("ios_share_state"); } catch { statusDenied = true; }
+    if (!statusDenied) throw new Error("AUTH_PERMISSION_STATE");
+    let shareDenied = false;
+    try { await invoke("ios_share_start"); } catch { shareDenied = true; }
+    if (!shareDenied) throw new Error("AUTH_PERMISSION_START");
+    await progress("auth-permissions-verified");
+    const loginCard = await until(() => document.querySelector(".auth-card"), "AUTH_GATE_RENDER");
+    const loginTitle = loginCard.querySelector("h1")?.textContent?.trim() ?? "";
+    const tabs = loginCard.querySelectorAll('[role="tab"]');
+    if (!loginTitle || tabs.length !== 3) throw new Error("AUTH_GATE_MARKUP");
+    await progress("auth-gate-visible");
+    tabs[2].click();
+    await until(() => {
+      const card = document.querySelector(".auth-card");
+      const phone = card?.querySelector('input[type="tel"]');
+      const password = card?.querySelector('input[type="password"]');
+      const submit = card?.querySelector('form button[type="submit"]');
+      const visible = element => {
+        const bounds = element?.getBoundingClientRect();
+        return !!bounds && bounds.width > 0 && bounds.height > 0 && bounds.bottom > 0 && bounds.top < innerHeight;
+      };
+      return visible(phone) && visible(password) && visible(submit);
+    }, "AUTH_PASSWORD_FORM");
+    await progress("auth-password-form-visible");
+    if (!loginCard.querySelector('input[type="tel"]')?.getAttribute("placeholder") ||
+        !loginCard.querySelector('input[type="password"]')?.getAttribute("placeholder")) {
+      throw new Error("AUTH_FIELD_LABELS");
+    }
+    await progress("auth-login-form-visible");
+    await new Promise(resolve => setTimeout(resolve, 20000));
+    authStage = "auth-qr-polling";
+    await progress(authStage);
+    loginCard.querySelectorAll('[role="tab"]')[0].click();
+    await until(() => store.get().account?.enabled && store.get().account.loggedIn,
+      "mock QR account login");
+    authStage = "auth-login-observed";
+    await progress(authStage);
+    authStage = "auth-appinfo-started";
+    await progress(authStage);
+    const nativeState = await invoke("auth_state");
+    await progress(nativeState.loggedIn ? "auth-native-session-present" : "auth-native-session-missing");
+    if (!nativeState.loggedIn) throw new Error("AUTH_NATIVE_SESSION_MISSING");
+    await Promise.race([
+      api.appInfo(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("AUTH_APPINFO_TIMEOUT")), 15000)),
+    ]);
+    authStage = "auth-appinfo-complete";
+    await progress(authStage);
+    await progress("console");
+  }
+  const idleShare = await invoke("ios_share_state");
+  if (idleShare.running || idleShare.capturing || idleShare.code || idleShare.pairingCode) {
+    throw new Error("A fresh iPhone unexpectedly advertised an active share");
+  }
   await until(async () => {
     const peers = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });
     return peers.some(peer => peer.sshOpen && peer.banner.startsWith("SSH-"));
@@ -52,11 +112,20 @@ async function testController() {
   const read = await invoke("ssh_sftp", {sid, req: {op: "read", path: fixture.path, offset: 0, len: 128}});
   if (write.kind !== "ok" || read.data !== data) throw new Error("SFTP byte comparison");
   await saveDownload(new Blob([atob(read.data)]), "sftp.txt");
+  for (const action of ["restart", "shutdown"]) {
+    let rejected = false;
+    try { await invoke("ssh_power", { sid, action }); }
+    catch (error) { rejected = String(error).includes("exit status 1"); }
+    if (!rejected) throw new Error("SSH power rejection was not reported");
+  }
+  await progress("ssh-power-denied");
   await invoke("ssh_close", {sid});
   await progress("ssh");
 
-  const dav = {...await api.webdav.loadConfig(), url: fixture.dav, remoteFile: "sync.json", backupRetention: 1, autoSync: false};
+  const dav = {...await api.webdav.loadConfig(), url: fixture.dav, username: "fixture-user", password: "disposable-dav-password", remoteFile: "sync.json", backupRetention: 1, autoSync: false};
   await api.webdav.saveConfig(dav);
+  const savedDav = await api.webdav.loadConfig();
+  if (savedDav.username !== dav.username || savedDav.password !== dav.password) throw new Error("WebDAV credentials did not survive saving");
   const backup = await api.webdav.backup({shared: {appleTest: "round trip"}});
   const found = await api.webdav.test(dav);
   if (!backup.ok || !found.profiles.some(p => p.platform === "ios")) throw new Error("WebDAV profile readback");
@@ -70,8 +139,17 @@ async function testController() {
   const session = await until(() => store.get().sessions.find(s => s.sid !== null), "paired controller session");
   // The size callback is emitted only after VideoDecoder outputs a frame in the actual WebKit worker.
   await until(() => session.frames.some(f => f.w > 16 && f.h > 9), "H.264 frame decode");
-  session.sendText("Airhand input round trip");
+  session.sendText(`Yunshu ${fixture.authMode ? "account" : "public"} input round trip`);
 }
 
 testController().then(() => saveDownload(new Blob(["passed"]), "controller-result.txt"))
-  .catch(e => saveDownload(new Blob(["failed: " + String(e?.message ?? e?.kind ?? e)]), "controller-result.txt"));
+  .catch(e => {
+    // Never persist exception text: network errors can contain fixture URLs or
+    // request details. The stage and fixed error code are sufficient to debug.
+    const message = String(e?.message ?? "");
+    const code = ["AUTH_RUNTIME_DISABLED", "AUTH_PERMISSION_STATE", "AUTH_PERMISSION_START",
+      "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS",
+      "AUTH_NATIVE_SESSION_MISSING", "AUTH_APPINFO_TIMEOUT"].includes(message)
+      ? message : (fixture.authMode ? "AUTH_POSTAPPROVAL_FAILED" : "CONTROLLER_CHECK_FAILED");
+    return saveDownload(new Blob(["failed:" + code]), "controller-result.txt");
+  });

@@ -739,6 +739,25 @@ pub extern "system" fn Java_app_airhand_android_core_Native_sshSftp(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_sshPower(
+    mut env: JNIEnv, _: JClass, sid: jlong, action: JString,
+) -> jstring {
+    let action = get_string(&mut env, &action).unwrap_or_default();
+    let json = guard(serde_json::json!({"ok": false, "error": "SSH request interrupted; outcome unknown"}), || {
+        let action = match action.as_str() {
+            "restart" => airhand_ssh::SshPowerAction::Restart,
+            "shutdown" => airhand_ssh::SshPowerAction::Shutdown,
+            _ => return serde_json::json!({"ok": false, "error": "Unsupported SSH power action"}),
+        };
+        match rt::rt().block_on(SSH_MGR.power(sid as u64, action)) {
+            Ok(()) => serde_json::json!({"ok": true}),
+            Err(e) => serde_json::json!({"ok": false, "error": format!("{e:#}")}),
+        }
+    });
+    new_string(&mut env, Some(json.to_string()))
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_sshExecQuick(
     mut env: JNIEnv,
     _: JClass,
