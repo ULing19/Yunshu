@@ -35,7 +35,7 @@ use crate::wire::{read_frame, write_frame};
 pub const DEFAULT_DIRECT_PORT: u16 = 4434;
 const PREHANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(6);
-const LAN_PRIMARY_DIAL_TIMEOUT: Duration = Duration::from_millis(2500);
+const SYSTEM_ROUTE_DELAY: Duration = Duration::from_millis(180);
 const FIRST_DIRECT_SESSION_ID: u64 = 1u64 << 62;
 
 #[derive(Debug, Clone)]
@@ -294,6 +294,14 @@ async fn dial_endpoint(
     init: Vec<u8>,
     dial_timeout: Duration,
 ) -> DialAttempt {
+    let conn = match connect_transport(target, &endpoint, cfg, dial_timeout).await {
+        Ok(conn) => conn,
+        Err(error) => return DialAttempt::Retryable(error),
+    };
+    complete_direct_dial(endpoint,conn,local_cert_fp,init).await
+}
+
+async fn connect_transport(target: SocketAddr, endpoint: &Endpoint, cfg: quinn::ClientConfig, timeout: Duration) -> Result<Connection> {
     let connect_target = if endpoint.local_addr().is_ok_and(|l| l.is_ipv6()) {
         match target {
             SocketAddr::V4(v4) => SocketAddr::new(IpAddr::V6(v4.ip().to_ipv6_mapped()), v4.port()),
@@ -302,18 +310,14 @@ async fn dial_endpoint(
     } else {
         target
     };
-    let connecting = match endpoint.connect_with(cfg, connect_target, SERVER_NAME) {
-        Ok(c) => c,
-        Err(e) => return DialAttempt::Retryable(anyhow!(e)),
-    };
-    let conn = match tokio::time::timeout(dial_timeout, connecting).await {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => return DialAttempt::Retryable(anyhow!(e)),
-        Err(_) => return DialAttempt::Retryable(anyhow!("timed out connecting to {target}")),
-    };
+    let connecting = endpoint.connect_with(cfg, connect_target, SERVER_NAME)?;
+    Ok(tokio::time::timeout(timeout, connecting).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "direct QUIC handshake timed out"))??)
+}
+
+async fn complete_direct_dial(endpoint: Endpoint, conn: Connection, local_cert_fp: [u8;32], init: Vec<u8>) -> DialAttempt {
     let Some(remote_cert_fp) = peer_fingerprint(&conn) else {
         conn.close(0u32.into(), b"no cert");
-        return DialAttempt::Retryable(anyhow!("missing TLS certificate from {target}"));
+        return DialAttempt::Retryable(anyhow!("missing TLS certificate on direct connection"));
     };
     let (mut send, mut recv) =
         match tokio::time::timeout(PREHANDSHAKE_TIMEOUT, conn.open_bi()).await {
@@ -398,6 +402,7 @@ impl DirectProbe {
             .local_addr()
             .map(|addr| addr.port())
             .unwrap_or(0);
+        let ipv6 = self.endpoint.local_addr().is_ok_and(|addr| addr.is_ipv6());
         let mut candidates: Vec<SocketAddr> = local_direct_addrs(port)
             .into_iter()
             .filter_map(|a| a.parse().ok())
@@ -434,6 +439,7 @@ impl DirectProbe {
                 candidates.push(addr);
             }
         }
+        candidates.retain(|addr| ipv6 || addr.is_ipv4());
         candidates.truncate(32);
         candidates
     }
@@ -485,6 +491,10 @@ impl DirectConnector {
             .collect()
     }
 
+    pub(crate) fn supports(&self, target: SocketAddr) -> bool {
+        target.is_ipv4() || self.probe.endpoint.local_addr().is_ok_and(|addr| addr.is_ipv6())
+    }
+
     pub(crate) async fn dial(&self, target: SocketAddr, init: Vec<u8>) -> Result<DirectDialed> {
         let cfg = lan_client_config(&self.cert, classify_peer(target))?;
         match dial_endpoint(
@@ -516,11 +526,21 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
     let mut last_err = None;
     for target in addrs {
         let kind = classify_peer(target);
+        let wildcard = if target.is_ipv6() {
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+        } else {
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+        };
         let use_system_only = kind == PathKind::Tailscale || target.ip().is_loopback();
         if use_system_only {
             let cfg = lan_client_config(&cert, kind)?;
-            let sock = udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-                .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))?;
+            let sock = match udp::bind_system_route(wildcard, false) {
+                Ok(sock) => sock,
+                Err(error) => {
+                    last_err = Some(error.into());
+                    continue;
+                }
+            };
             match dial_once(
                 target,
                 sock,
@@ -547,49 +567,35 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
         });
         let primary_sock = match primary_route.map(udp::bind_interface) {
             Some(Ok(s)) => Ok(s),
-            _ => udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-                .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false)),
+            _ => udp::bind(wildcard, false),
         };
-        if let Ok(sock) = primary_sock {
-            let cfg = lan_client_config(&cert, kind)?;
-            match dial_once(
-                target,
-                sock,
-                cfg,
-                runtime.clone(),
-                cert.fingerprint,
-                init.clone(),
-                LAN_PRIMARY_DIAL_TIMEOUT,
-            )
-            .await
-            {
-                DialAttempt::Connected(d) => return Ok(d),
-                DialAttempt::Rejected(e) => return Err(e),
-                DialAttempt::Retryable(e) => {
-                    debug!(%target, err = %e, "LAN primary interface dial failed, retrying via system route");
-                    last_err = Some(e);
-                }
-            }
+        // Race QUIC transport setup only. Send the authenticated connection
+        // request once, on the winner, so pairing and session creation cannot duplicate.
+        let system_sock = udp::bind_system_route(wildcard, false);
+        let primary_available = primary_sock.is_ok();
+        let mut routes = JoinSet::new();
+        for (socket,delay) in [(primary_sock,Duration::ZERO), (system_sock,if primary_available {SYSTEM_ROUTE_DELAY} else {Duration::ZERO})] {
+            let Ok(socket) = socket else {continue};
+            let runtime = runtime.clone();
+            let cfg = lan_client_config(&cert,kind)?;
+            routes.spawn(async move {
+                tokio::time::sleep(delay).await;
+                let ep = Endpoint::new(EndpointConfig::default(),None,socket,runtime)?;
+                let conn = connect_transport(target,&ep,cfg,DIAL_TIMEOUT).await?;
+                anyhow::Ok((ep,conn))
+            });
         }
-
-        if let Ok(fallback_sock) = udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-            .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))
-        {
-            let cfg = lan_client_config(&cert, kind)?;
-            match dial_once(
-                target,
-                fallback_sock,
-                cfg,
-                runtime.clone(),
-                cert.fingerprint,
-                init.clone(),
-                DIAL_TIMEOUT,
-            )
-            .await
-            {
-                DialAttempt::Connected(d) => return Ok(d),
-                DialAttempt::Rejected(e) => return Err(e),
-                DialAttempt::Retryable(e) => last_err = Some(e),
+        while let Some(result) = routes.join_next().await {
+            match result {
+                Ok(Ok((ep,conn))) => {
+                    match complete_direct_dial(ep,conn,cert.fingerprint,init.clone()).await {
+                        DialAttempt::Connected(d) => return Ok(d),
+                        DialAttempt::Rejected(e) => return Err(e),
+                        DialAttempt::Retryable(e) => last_err = Some(e),
+                    }
+                }
+                Ok(Err(e)) => last_err=Some(e),
+                Err(e) => last_err=Some(e.into()),
             }
         }
     }

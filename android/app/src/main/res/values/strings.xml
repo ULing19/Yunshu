@@ -942,7 +942,7 @@
     <string name="settings_clear_transfer_history">Clear transfer history</string>
     <string name="settings_clear_transfer_history_desc">%1$d record(s) stored</string>
     <string name="drop_channel_remote">Remote direct</string>
-    <string name="drop_channel_scandrop">ScanDrop room</string>
+    <string name="drop_channel_scandrop">All room devices</string>
     <string name="drop_sending_files">Sending %1$d item(s)…</string>
     <string name="drop_sending_failed">Transfer failed, check connection</string>
     <string name="drop_scandrop_not_connected">Not in a ScanDrop room yet — scan a QR code or open Quick Drop on PC</string>

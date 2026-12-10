@@ -238,7 +238,7 @@ pub enum Command {
     /// 向被控端发送锁屏解锁凭据（仅通过端到端加密控制流传输）
     Unlock {
         sid: u32,
-        secret: String,
+        secret: airhand_proto::session::UnlockSecret,
         #[serde(default = "default_true")]
         submit: bool,
         #[serde(default)]
@@ -407,6 +407,7 @@ struct Live {
 }
 
 struct SessionHandle {
+    host_key: [u8;32],
     power_available: Arc<AtomicBool>,
     tx: queue::Sender,
     /// 大块通道（剪贴板）：编码好的消息
@@ -480,7 +481,11 @@ const DIRECT_ADDRESS_BUDGET: Duration = Duration::from_millis(2200);
 fn is_direct_transport_failure(error: &anyhow::Error) -> bool {
     if error
         .chain()
-        .any(|cause| cause.is::<std::io::Error>() || cause.is::<quinn::ConnectionError>())
+        .any(|cause| {
+            cause.is::<std::io::Error>()
+                || cause.is::<quinn::ConnectionError>()
+                || cause.is::<quinn::ConnectError>()
+        })
     {
         return true;
     }
@@ -695,7 +700,10 @@ impl ControllerService {
                         let opts = &opts;
                         let connector = connector
                             .as_ref()
-                            .filter(|_| direct::classify_peer(addr) == direct::PathKind::P2p);
+                            .filter(|connector| {
+                                direct::classify_peer(addr) == direct::PathKind::P2p
+                                    && connector.supports(addr)
+                            });
                         async move {
                             let per_addr =
                                 (TokioInstant::now() + Duration::from_millis(1500)).min(until);
@@ -984,6 +992,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                host_key: peer,
                 power_available,
                 tx,
                 bulk: bulk_tx,
@@ -1199,6 +1208,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                host_key: peer,
                 power_available,
                 tx,
                 bulk: bulk_tx,
@@ -1247,6 +1257,11 @@ impl ControllerService {
         hosts
     }
 
+    /// Authenticated Noise identity of this live session.
+    pub fn session_host_key(&self, sid:u32) -> Option<String> {
+        self.inner.sessions.lock().unwrap().get(&sid).map(|session| secure::hex(&session.host_key))
+    }
+
     /// 执行界面的命令
     pub fn command(&self, cmd: Command) -> Result<(), Problem> {
         let msg = match cmd {
@@ -1285,7 +1300,7 @@ impl ControllerService {
             } => (
                 sid,
                 ControllerMsg::Unlock {
-                    secret: airhand_proto::session::UnlockSecret(secret),
+                    secret,
                     submit,
                     method,
                 },
@@ -1765,6 +1780,9 @@ mod tests {
         )));
         assert!(is_direct_transport_failure(&anyhow!(
             "direct handshake closed by peer"
+        )));
+        assert!(is_direct_transport_failure(&anyhow::Error::new(
+            quinn::ConnectError::InvalidRemoteAddress("[2001:db8::1]:4434".parse().unwrap())
         )));
         assert!(!is_direct_transport_failure(&anyhow!("wrong pairing code")));
         assert!(!is_direct_transport_failure(&anyhow!(

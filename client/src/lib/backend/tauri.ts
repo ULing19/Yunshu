@@ -221,6 +221,12 @@ class DesktopConsole extends ConsoleLink implements Backend {
     store.setNavPage("drop");
   }} : scandropApi;
 
+  readonly unlockVault = IOS ? undefined : {
+    configured: (sid: number) => this.nativeCall<boolean>("unlockConfigured", { sid }),
+    configure: (sid: number, secret: string | null) => this.nativeCall<boolean>("configureUnlock", { sid, secret }),
+    submit: (sid: number) => this.nativeCall<boolean>("unlockSaved", { sid }),
+  };
+
   readonly peerDirectHints = () => invoke<string[]>("peer_direct_hints");
 
   readonly offerDropPaths = (sid: number, paths: string[]) =>

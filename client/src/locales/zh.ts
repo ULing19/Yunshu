@@ -486,7 +486,7 @@ export default {
   "notice.windowsToGo":
     "对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码：帧率低、占 CPU。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启",
   "notice.unlockCooldown":
-    "远程自动解锁已暂停：短时间内连续失败，为防止触发 Windows 账户锁定，请在锁屏界面手动输入凭据，或约 {minutes} 分钟后再试",
+    "远程自动解锁已暂停：短时间内连续失败，为防止触发 系统账户锁定，请在锁屏界面手动输入凭据，或约 {minutes} 分钟后再试",
   // 本机产生的提示
   "notice.h264Undecodable": "本机无法解码 H.264 画面",
   "notice.codecFallback": "本机无法解码 {codec} 画面，已改用 {to}",
@@ -905,6 +905,12 @@ export default {
   "sd.emptyRecords": "暂无传输记录，拖入文件、发送文本或剪贴板即可快速互传",
 
   // 远端电源控制与仅观看模式
+  "unlock.title": "连接时自动解锁",
+  "unlock.help": "保存后，本机将在连接这台已锁定的电脑时，通过加密会话提交登录密码。密码保存在本机系统凭据库。",
+  "unlock.password": "远端系统登录密码",
+  "unlock.save": "保存并启用",
+  "unlock.forget": "关闭并删除密码",
+  "unlock.unavailable": "无法访问系统凭据库，请确认会话仍在线。",
   "power.menu": "电源控制",
   "power.lock": "锁屏",
   "power.sleep": "睡眠",

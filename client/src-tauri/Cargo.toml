@@ -96,6 +96,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
   "Win32_Security_Cryptography",
   "Win32_System_Performance",
   # 有会话时不熄屏、不睡眠（PowerSetRequest，见 src/host/power.rs）
@@ -147,6 +148,7 @@ libpulse-binding = "2"
 # NSPasteboard 检测剪贴板变化。与 Tauri 用同一套 objc2 绑定（版本一致，不会重复编译两份）；
 # 这些框架绑定的默认 feature 会把整个 AppKit / AVFoundation 都编译进来，所以只打开用到的部分。
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
 libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"

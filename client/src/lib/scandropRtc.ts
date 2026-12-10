@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 export interface ScanDropRtcSnapshot {
   roomId: string;
@@ -84,6 +85,7 @@ export class ScanDropRtcBridge {
   private roomId = "";
   private selfClientId = "";
   private unlistenSignal: UnlistenFn | null = null;
+  private unlistenAvailable: UnlistenFn | null = null;
   private started = false;
   private latestSnap: ScanDropRtcSnapshot | null = null;
   private disposed = false;
@@ -93,10 +95,9 @@ export class ScanDropRtcBridge {
   async start(): Promise<void> {
     const outChannel = new Channel<ArrayBuffer>();
     outChannel.onmessage = (buf) => this.handleRustOutbound(buf);
-    await invoke("scandrop_p2p_attach", { onOut: outChannel });
 
     if (this.disposed) return;
-    this.unlistenSignal = await listen<RtcSignalMessage>("scandrop://rtc-signal", (ev) => {
+    this.unlistenSignal = await getCurrentWebviewWindow().listen<RtcSignalMessage>("scandrop://rtc-signal", (ev) => {
       void this.handleSignal(ev.payload);
     });
     if (this.disposed) {
@@ -104,8 +105,14 @@ export class ScanDropRtcBridge {
       this.unlistenSignal = null;
       return;
     }
-    this.started = true;
-    if (this.latestSnap) this.reconcile(this.latestSnap);
+    const claim = async () => {
+      if (this.disposed || this.started) return;
+      this.started = await invoke<boolean>("scandrop_p2p_attach", { onOut: outChannel });
+      if (this.started && this.latestSnap) this.reconcile(this.latestSnap);
+    };
+    this.unlistenAvailable = await getCurrentWebviewWindow().listen("scandrop://bridge-available", () => void claim());
+    if (this.disposed) { this.unlistenAvailable(); return; }
+    await claim();
   }
 
   reconcile(snap: ScanDropRtcSnapshot): void {
@@ -116,7 +123,7 @@ export class ScanDropRtcBridge {
     const nextRoom = snap.roomId || "";
     const nextSelf = snap.selfClientId || "";
     const nextPeers = new Set(snap.peerIds || []);
-    if (this.roomId !== nextRoom) this.teardownAll(false);
+    if (this.roomId !== nextRoom || this.selfClientId !== nextSelf) this.teardownAll(false);
     this.roomId = nextRoom;
     this.selfClientId = nextSelf;
 
@@ -137,6 +144,12 @@ export class ScanDropRtcBridge {
         const state = this.newState(peerId, randomSid(), "waiting");
         this.connections.set(peerId, state);
         this.scheduleTimeout(state);
+        // Give an existing offer time to arrive before asking the peer to retry.
+        window.setTimeout(() => {
+          if (this.connections.get(peerId) === state && state.status === "waiting") {
+            this.sendSignal({ type: "rtc-reprobe", to: peerId, sid: state.sid });
+          }
+        }, 1200);
       }
     }
   }
@@ -144,6 +157,7 @@ export class ScanDropRtcBridge {
   dispose(): void {
     this.disposed = true;
     this.teardownAll(true);
+    this.unlistenAvailable?.();
     this.unlistenSignal?.();
     this.unlistenSignal = null;
   }
@@ -411,7 +425,7 @@ export class ScanDropRtcBridge {
   }
 
   private async handleSignal(msg: RtcSignalMessage): Promise<void> {
-    if (this.disposed || !msg?.type || !msg.from) return;
+    if (this.disposed || !this.started || !msg?.type || !msg.from) return;
     const peerId = msg.from;
     if (!this.latestSnap?.peerIds.includes(peerId)) return;
 
@@ -463,7 +477,7 @@ export class ScanDropRtcBridge {
       if (msg.sid === state.sid) this.teardownPeer(peerId, false, true);
       return;
     }
-    if (msg.type === "rtc-reprobe" && state.status !== "open" && this.selfClientId && this.selfClientId < peerId) {
+    if (msg.type === "rtc-reprobe" && state.status !== "open" && this.selfClientId < peerId) {
       this.teardownPeer(peerId, false);
       await this.startOffer(peerId, Boolean(msg.silent));
     }

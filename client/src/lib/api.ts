@@ -501,6 +501,7 @@ export type SessionEvent =
   | { type: "fs"; reqId: number; resp: FsResp }
   /** 远端交互式终端事件 */
   | { type: "term"; event: TermHost }
+  | { type: "lockState"; locked: boolean }
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -862,6 +863,11 @@ export interface Backend {
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
+  readonly unlockVault?: {
+    configured(sid: number): Promise<boolean>;
+    configure(sid: number, password: string | null): Promise<boolean>;
+    submit(sid: number): Promise<boolean>;
+  };
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
   localClipboardText(): Promise<string>;
   /** 切换到被控端（只有桌面版） */

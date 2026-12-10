@@ -93,9 +93,7 @@ pub(crate) fn cleanup_room_state() {
     clear_incoming_transfers();
     consent_waiters().lock().unwrap().clear();
     pending_remote_drops().lock().unwrap().clear();
-
-    *p2p_out_channel().lock().unwrap() = None;
-
+    emit_snapshot();
 }
 
 struct IdleWatcherGuard;
@@ -233,6 +231,7 @@ pub struct ScanDropSnapshot {
     pub peer_count: usize,
     pub peer_ids: Vec<String>,
     pub peer_name: Option<String>,
+    pub peer_names: Vec<String>,
     pub remote_peer_count: usize,
     pub remote_peer_name: Option<String>,
     pub p2p_connected: bool,
@@ -337,8 +336,9 @@ fn active_room() -> &'static Mutex<Option<RoomState>> {
     ROOM.get_or_init(Mutex::default)
 }
 
-fn p2p_out_channel() -> &'static Mutex<Option<tauri::ipc::Channel<tauri::ipc::Response>>> {
-    static CH: OnceLock<Mutex<Option<tauri::ipc::Channel<tauri::ipc::Response>>>> = OnceLock::new();
+type OutChannel = tauri::ipc::Channel<tauri::ipc::Response>;
+fn p2p_out_channel() -> &'static Mutex<Option<(String, OutChannel)>> {
+    static CH: OnceLock<Mutex<Option<(String, OutChannel)>>> = OnceLock::new();
     CH.get_or_init(Mutex::default)
 }
 
@@ -522,7 +522,7 @@ fn clear_incoming_transfers() {
 
 fn send_p2p_raw(kind: u8, payload: &[u8]) -> bool {
     let ch = p2p_out_channel().lock().unwrap().clone();
-    let Some(ch) = ch else {
+    let Some((_, ch)) = ch else {
         return false;
     };
     let mut buf = Vec::with_capacity(1 + payload.len());
@@ -580,8 +580,29 @@ fn update_status_text(r: &mut RoomState) {
     }
 }
 
-pub fn attach_p2p_channel(on_out: tauri::ipc::Channel<tauri::ipc::Response>) {
-    *p2p_out_channel().lock().unwrap() = Some(on_out);
+pub fn attach_p2p_channel(label: &str, on_out: OutChannel) -> bool {
+    if !matches!(label, "main" | WINDOW_LABEL) { return false; }
+    let mut slot = p2p_out_channel().lock().unwrap();
+    if slot.as_ref().is_some_and(|(owner, _)| owner != label) { return false; }
+    *slot = Some((label.to_owned(), on_out));
+    true
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn release_p2p_window(app: &AppHandle, label: &str) {
+    let mut slot = p2p_out_channel().lock().unwrap();
+    if !slot.as_ref().is_some_and(|(owner, _)| owner == label) { return; }
+    *slot = None;
+    drop(slot);
+    if let Some(room) = active_room().lock().unwrap().as_mut() {
+        room.p2p_peers.clear();
+        room.p2p_connected = false;
+        room.p2p_peer_id = None;
+        room.p2p_route = None;
+    }
+    emit_snapshot();
+    let other = if label == "main" { WINDOW_LABEL } else { "main" };
+    let _ = app.emit_to(other, "scandrop://bridge-available", ());
 }
 
 pub fn send_rtc_signal(raw_json: &str) -> Result<()> {
@@ -873,9 +894,8 @@ fn read_clipboard_preview_once() -> ClipboardPreview {
 }
 
 fn hostname_label() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "Airhand-Desktop".into())
+    let (name, os) = crate::sysinfo::host_identity();
+    if name.is_empty() { os } else { name }
 }
 
 pub fn current_snapshot() -> ScanDropSnapshot {
@@ -891,7 +911,9 @@ pub fn current_snapshot() -> ScanDropSnapshot {
     let (remote_peer_count, remote_peer_name) = remote_controllers_summary();
     let guard = active_room().lock().unwrap();
     if let Some(r) = guard.as_ref() {
-        let peer_name = r.peers.values().next().cloned();
+        let mut peer_names: Vec<_> = r.peers.values().cloned().collect();
+        peer_names.sort();
+        let peer_name = peer_names.first().cloned();
         let mut peer_ids: Vec<String> = r.peers.keys().cloned().collect();
         peer_ids.sort();
         ScanDropSnapshot {
@@ -909,6 +931,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             peer_count: r.peers.len(),
             peer_ids,
             peer_name,
+            peer_names,
             remote_peer_count,
             remote_peer_name,
             p2p_connected: r.p2p_connected,
@@ -936,6 +959,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             peer_count: 0,
             peer_ids: Vec::new(),
             peer_name: None,
+            peer_names: Vec::new(),
             remote_peer_count,
             remote_peer_name,
             p2p_connected: false,
@@ -1305,7 +1329,7 @@ pub fn start_or_refresh_room() {
 #[cfg(not(target_os = "ios"))]
 pub fn close_window(app: &AppHandle) {
     let main_open = app.get_webview_window("main").is_some();
-    if !main_open {
+    if !main_open && !active_room().lock().unwrap().as_ref().is_some_and(|room| room.account_owner.is_some()) {
         cleanup_room_state();
     }
     if WINDOW_CLOSING.swap(true, Ordering::AcqRel) {
@@ -1487,7 +1511,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
                         WINDOW_CLOSING.store(false, Ordering::Release);
                         // 主控制台还开着时保留房间供内嵌「文件快传」页继续使用；仅清理本窗口自己的临时目录
                         let main_open = app_for_ev.get_webview_window("main").is_some();
-                        if !main_open {
+                        if !main_open && !active_room().lock().unwrap().as_ref().is_some_and(|room| room.account_owner.is_some()) {
                             cleanup_room_state();
                         }
                         if let Some(d) = dir_for_ev.as_deref() {
@@ -1502,7 +1526,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
             Err(e) => {
                 warn!("can't open ScanDrop window: {e:#}");
                 let main_open = app.get_webview_window("main").is_some();
-                if !main_open {
+                if !main_open && !active_room().lock().unwrap().as_ref().is_some_and(|room| room.account_owner.is_some()) {
                     cleanup_room_state();
                 }
                 if let Some(d) = own_dir.as_deref() {
@@ -1606,8 +1630,9 @@ pub fn send_text_message(text: &str) -> Result<()> {
     if trimmed.is_empty() {
         bail!("text is empty");
     }
-    let via_remote = push_to_remote_controllers_text(trimmed.to_string());
-    let via_scandrop = if has_scandrop_peer() {
+    let has_drop = has_scandrop_peer();
+    let via_remote = !has_drop && push_to_remote_controllers_text(trimmed.to_string());
+    let via_scandrop = if has_drop {
         send_text_to_room(trimmed)?;
         true
     } else {
@@ -1660,7 +1685,7 @@ pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
     }
     let mut staged_path: Option<PathBuf> = None;
     let mut via_remote = false;
-    if has_remote {
+    if has_remote && !has_drop {
         let temp_path = crate::drop_sink::stage_outgoing_temp_file(safe_name, &data)?;
         if push_to_remote_controllers_files(vec![temp_path.clone()]) {
             via_remote = true;
@@ -1772,7 +1797,7 @@ pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
         bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
     }
 
-    let via_remote = if has_remote {
+    let via_remote = if has_remote && !has_drop {
         push_to_remote_controllers_files(files.clone())
     } else {
         false
@@ -1919,6 +1944,17 @@ impl FileRoute {
         };
         if direct && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()) }
         if self.require_p2p && value["type"] == "file-chunk" {
+            // An invitation can wake a closed WebView. Allow its ICE session to form after consent.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            while tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let ready = {
+                    let room = active_room().lock().unwrap();
+                    let r = room.as_ref().filter(|r| r.room_id == self.room && r.peers.contains_key(&self.peer)).context("recipient disconnected")?;
+                    r.p2p_peers.contains_key(&self.peer)
+                };
+                if ready && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()); }
+            }
             bail!("接收设备的 P2P 直连已断开，文件没有通过中继发送");
         }
         self.tx.send(Message::Text(value.to_string().into())).await.context("room disconnected")
@@ -2302,11 +2338,8 @@ fn handle_ws_text(
         }
         "rtc-offer" | "rtc-answer" | "rtc-ice" | "rtc-bye" | "rtc-reprobe" => {
             if let Some(app) = app_handle() {
-                if app.get_webview_window(WINDOW_LABEL).is_some() {
-                    let _ = app.emit_to(WINDOW_LABEL, "scandrop://rtc-signal", &val);
-                } else {
-                    let _ = app.emit_to("main", "scandrop://rtc-signal", &val);
-                }
+                let owner = p2p_out_channel().lock().unwrap().as_ref().map(|(label, _)| label.clone());
+                if let Some(label) = owner { let _ = app.emit_to(label, "scandrop://rtc-signal", &val); }
             }
         }
         _ => {

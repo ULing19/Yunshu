@@ -5,6 +5,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { setLang, useT, type Lang } from "../lib/i18n";
 import { encodeQrMatrix } from "../lib/qr";
 import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
+import { fmtBytes } from "../lib/remoteTools";
 import { ScanDropRtcBridge } from "../lib/scandropRtc";
 import {
   IconCheck,
@@ -12,6 +13,7 @@ import {
   IconCopy,
   IconDrop,
   IconExternal,
+  IconFileText,
   IconQr,
   IconRefresh,
   IconSettings,
@@ -37,23 +39,63 @@ interface DropRecord {
   timestampMs: number;
 }
 
-function DownloadRequests({ snap }: { snap: ScanDropSnapshot }) {
+interface DownloadOffer {
+  id: string;
+  senderName: string;
+  files: { name: string; size: number }[];
+  totalSize: number;
+}
+
+function DownloadRequest({ offer }: { offer: DownloadOffer }) {
   const t = useT();
   const [error, setError] = useState("");
-  const decide = async (id: string, accept: boolean) => {
-    try { await invoke("scandrop_decide_download", { id, accept }); setError(""); }
-    catch (err) { setError(String(err)); }
+  const [pending, setPending] = useState(false);
+  const decide = async (accept: boolean) => {
+    setPending(true);
+    setError("");
+    try {
+      await invoke("scandrop_decide_download", { id: offer.id, accept });
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setPending(false);
+    }
   };
-  return <>{snap.incomingTransfers?.map(offer => <section key={offer.id} className="st-card" aria-live="polite">
-    <strong>{offer.senderName || t("drop.offerTitle")}</strong>
-    <div>{offer.files.map(f => f.name).join(", ")}</div>
-    <button className="primary-btn small" onClick={() => void decide(offer.id, true)}>{t("drop.downloadOffer")}</button>
-    <button className="btn small" onClick={() => void decide(offer.id, false)}>{t("drop.declineOffer")}</button>
-  </section>)}{error && <div role="alert">{error}</div>}</>;
+  return (
+    <article className="sd-offer" aria-busy={pending}>
+      <div className="sd-offer-heading">
+        <span className="sd-offer-icon"><IconFileText size={20} aria-hidden="true" /></span>
+        <div className="sd-offer-summary">
+          <strong>{t("drop.offerTitle")}</strong>
+          <span className="sd-offer-sender" title={offer.senderName}>{offer.senderName}</span>
+        </div>
+        <span className="sd-offer-size">{fmtBytes(offer.totalSize)}</span>
+      </div>
+      <ul className="sd-offer-files">
+        {offer.files.map((file, index) => (
+          <li key={index} title={file.name}>{file.name}</li>
+        ))}
+      </ul>
+      {error && <div className="wd-status err" role="alert">{error}</div>}
+      <div className="sd-offer-actions">
+        <button type="button" className="btn btn-sm" disabled={pending} onClick={() => void decide(false)}>{t("drop.declineOffer")}</button>
+        <button type="button" className="btn btn-sm btn-primary" disabled={pending} onClick={() => void decide(true)}>{t("drop.downloadOffer")}</button>
+      </div>
+    </article>
+  );
+}
+
+function DownloadRequests({ snap }: { snap: ScanDropSnapshot }) {
+  if (!snap.incomingTransfers?.length) return null;
+  return (
+    <div className="sd-offers" aria-live="polite">
+      {snap.incomingTransfers.map(offer => <DownloadRequest key={offer.id} offer={offer} />)}
+    </div>
+  );
 }
 
 interface ScanDropSnapshot {
-  incomingTransfers?: { id: string; senderName: string; files: { name: string; size: number }[] }[];
+  incomingTransfers?: DownloadOffer[];
   configured: boolean;
   scandropUrl: string;
   scandropUrlLocked?: boolean;
@@ -67,6 +109,7 @@ interface ScanDropSnapshot {
   peerCount: number;
   peerIds: string[];
   peerName?: string | null;
+  peerNames: string[];
   remotePeerCount?: number;
   remotePeerName?: string | null;
   p2pConnected: boolean;
@@ -115,6 +158,7 @@ const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   peerCount: 0,
   peerIds: [],
   peerName: null,
+  peerNames: [],
   remotePeerCount: 0,
   remotePeerName: null,
   p2pConnected: false,
@@ -140,13 +184,14 @@ const embeddedListeners = new Set<(s: ScanDropSnapshot) => void>();
 
 function subscribeEmbeddedDrop(cb: (s: ScanDropSnapshot) => void): () => void {
   embeddedListeners.add(cb);
+  if (cachedDropSnap) cb(cachedDropSnap);
   if (!sharedEmbeddedRtc) {
     const rtc = new ScanDropRtcBridge();
     sharedEmbeddedRtc = rtc;
     void rtc.start();
   }
   if (!sharedEmbeddedUnlisten) {
-    sharedEmbeddedUnlisten = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
+    sharedEmbeddedUnlisten = getCurrentWebviewWindow().listen<ScanDropSnapshot>("scandrop://state", (ev) => {
       const next = ev.payload;
       cachedDropSnap = next;
       sharedEmbeddedRtc?.reconcile(next);
@@ -468,7 +513,7 @@ export function EmbeddedDropPanel({
                     {hasRemote && !hasScanDrop
                       ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
                       : paired
-                        ? t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })
+                        ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
                         : t("sd.noPeerBanner")}
                   </span>
                 </div>
@@ -483,9 +528,9 @@ export function EmbeddedDropPanel({
                       {snap.p2pRoute || "P2P"}
                     </span>
                   )}
-                  {snap.peerName && (
-                    <span className="dp-meta-pill">{snap.peerName}</span>
-                  )}
+                  {snap.peerNames.map((name, index) => (
+                    <span className="dp-meta-pill" key={`${name}-${index}`}>{name}</span>
+                  ))}
                 </div>
               </div>
             </div>
@@ -720,12 +765,12 @@ export function ScanDropWindow() {
 
     const unlistenLang = listen<Lang>("lang-changed", (ev) => setLang(ev.payload));
 
-    const unlistenState = listen<ScanDropSnapshot>("scandrop://state", (ev) => {
+    const unlistenState = getCurrentWebviewWindow().listen<ScanDropSnapshot>("scandrop://state", (ev) => {
       const next = ev.payload;
       cachedDropSnap = next;
       if (!alive) return;
       const prevPeers = prevPeersRef.current;
-      const nextPeers = next.peerCount + (next.remotePeerCount ?? 0);
+      const nextPeers = next.peerCount || (next.remotePeerCount ?? 0);
       prevPeersRef.current = nextPeers;
       setSnap(next);
       rtc.reconcile(next);
@@ -740,7 +785,7 @@ export function ScanDropWindow() {
       .then((s) => {
         cachedDropSnap = s;
         if (!alive) return;
-        const totalPeers = s.peerCount + (s.remotePeerCount ?? 0);
+        const totalPeers = s.peerCount || (s.remotePeerCount ?? 0);
         setSnap(s);
         rtc.reconcile(s);
         prevPeersRef.current = totalPeers;
@@ -931,10 +976,10 @@ export function ScanDropWindow() {
         ? t("sd.statusRemote", { name: snap.remotePeerName })
         : t("sd.statusRemoteCount", { count: snap.remotePeerCount ?? 1 })
       : hasRemote && hasScanDrop
-        ? t("sd.statusBoth", { name: snap.peerName || snap.remotePeerName || "" })
+        ? t("sd.statusBoth", { name: snap.peerNames.concat(snap.remotePeerName ? [snap.remotePeerName] : []).join("、") })
         : hasScanDrop
-          ? snap.peerName
-            ? t("sd.statusPeer", { route: routeLabel, name: snap.peerName })
+          ? snap.peerNames.length
+            ? t("sd.statusPeer", { route: routeLabel, name: snap.peerNames.join("、") })
             : t("sd.statusPeers", { count: snap.peerCount, route: routeLabel })
           : snap.wsConnected
             ? t("sd.statusWaiting")
@@ -1002,7 +1047,6 @@ export function ScanDropWindow() {
 
   return (
     <div className={`sd-shell ${dragActive ? "dragging" : ""}`}>
-      <DownloadRequests snap={snap} />
       {/* 顶部拖拽标题栏 */}
       <header className="sd-header">
         <div
@@ -1077,6 +1121,7 @@ export function ScanDropWindow() {
 
       {/* 主内容区 */}
       <main className="sd-body">
+        <DownloadRequests snap={snap} />
         {snap.errorText && (
           <div className="wd-status err" role="alert">
             {snap.errorText}
@@ -1156,7 +1201,7 @@ export function ScanDropWindow() {
               <>
                 {paired ? (
                   <div className="sd-banner ok">
-                    <span>{t("sd.pairOnline", { count: snap.peerCount + (snap.remotePeerCount ?? 0) })}</span>
+                    <span>{t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
                     <button type="button" className="chip-btn accent" onClick={() => setTab("transfer")}>
                       {t("sd.goTransfer")}
                     </button>

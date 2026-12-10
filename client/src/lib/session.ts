@@ -163,6 +163,25 @@ export class RemoteSession {
   hostOs = "";
   hostVersion = "";
   supportsPower = false;
+  hostLocked: boolean | null = null;
+  private unlockAttempted = false;
+
+  private trySavedUnlock() {
+    if (!this.hostLocked || this.viewOnly || this.unlockAttempted || this.sid === null || !api.unlockVault ||
+        (this.hostPlatform !== "windows" && this.hostPlatform !== "mac")) return;
+    this.unlockAttempted = true;
+    void api.unlockVault.submit(this.sid).catch(() => {});
+  }
+
+  async configureUnlock(password: string | null) {
+    const sid = this.sid;
+    if (!api.unlockVault || this.viewOnly || sid === null) throw new Error(t("unlock.unavailable"));
+    await api.unlockVault.configure(sid, password);
+    if (sid === this.sid && password !== null) {
+      this.unlockAttempted = false;
+      this.trySavedUnlock();
+    }
+  }
   displays: DisplayInfo[] = [];
   /** 第 0 路画面是哪个显示器 */
   currentDisplay = 0;
@@ -490,6 +509,8 @@ export class RemoteSession {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.hostLocked = null;
+    this.unlockAttempted = false;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
@@ -561,6 +582,7 @@ export class RemoteSession {
     this.pairing = null;
     this.connectedOnce = true;
     this.sid = info.sid;
+    this.trySavedUnlock();
     this.hostName = info.hostName;
     this.hostOs = info.hostOs;
     // 收到对方的 hello 才算开始；
@@ -730,6 +752,7 @@ export class RemoteSession {
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
+        this.trySavedUnlock();
         // 手机点的是触屏，没有鼠标模式（工具栏也不显示）：一律按自动
         if ((ev.platform === "android" || ev.platform === "ios") && this.input.mode !== "auto") {
           for (const input of this.inputs) input.setMode("auto", false);
@@ -747,6 +770,11 @@ export class RemoteSession {
         this.fitCodec();
         this.layout();
         this.updateView(true);
+        break;
+      case "lockState":
+        this.hostLocked = ev.locked;
+        if (!ev.locked) this.unlockAttempted = false;
+        this.trySavedUnlock();
         break;
       case "displays":
         // 对方补上了显示器（虚拟显示器）、插回了显示器：撤下"没有显示器"

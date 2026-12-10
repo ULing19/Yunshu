@@ -176,6 +176,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [menu, setMenu] = useState<Menu>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmPower, setConfirmPower] = useState<PowerAction | null>(null);
+  const [unlockSid, setUnlockSid] = useState<number | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState<{ open: boolean; cwd?: string }>({ open: false });
@@ -877,6 +878,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <IconEye size={17} />
             {s.viewOnly && <span className="tb-dot" />}
           </button>
+          {live && s.hostLocked !== null && api.unlockVault && !s.viewOnly && (
+            <button className="tb-btn icon" title={t("unlock.title")} aria-label={t("unlock.title")}
+              onClick={() => setUnlockSid(s.sid)}><IconLock size={16} /></button>
+          )}
           {live && s.supportsPower && !s.viewOnly && (
             <div className="menu-anchor">
               <button
@@ -1069,6 +1074,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
               s.focus();
             }}
           />
+        )}
+        {unlockSid !== null && unlockSid === s.sid && live && !s.viewOnly && (
+          <UnlockSettings key={unlockSid} session={s} sid={unlockSid} title={title} close={() => setUnlockSid(null)} />
         )}
         {confirmPower && (
           <div
@@ -1401,4 +1409,38 @@ function Dropdown({ children, onClose, className = "" }: { children: ReactNode; 
       {children}
     </Popover>
   );
+}
+
+function UnlockSettings({ session, sid, title, close }: { session: RemoteSession; sid: number; title: string; close: () => void }) {
+  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    let active = true;
+    void api.unlockVault?.configured(sid).then(value => { if (active) setConfigured(value); })
+      .catch(() => { if (active) setError(t("unlock.unavailable")); });
+    return () => { active = false; };
+  }, [sid]);
+  async function save(password: string | null) {
+    if (busy || session.sid !== sid) return;
+    setBusy(true);
+    try {
+      await session.configureUnlock(password);
+      close();
+    } catch { setError(t("unlock.unavailable")); }
+    finally { setBusy(false); }
+  }
+  return <div className="modal-backdrop"><form className="modal" role="dialog" aria-modal="true" aria-labelledby="unlock-title"
+    onSubmit={event => { event.preventDefault(); if (field.current?.value) void save(field.current.value); }}>
+    <h3 id="unlock-title">{t("unlock.title")} · {title}</h3>
+    <p>{t("unlock.help")}</p>
+    <label>{t("unlock.password")}<input ref={field} type="password" autoFocus required maxLength={512} autoComplete="off" /></label>
+    {error && <p role="alert">{error}</p>}
+    <div className="modal-actions">
+      <button type="button" className="ghost-btn" onClick={close}>{t("confirm.cancel")}</button>
+      {configured && <button type="button" className="ghost-btn" disabled={busy} onClick={() => void save(null)}>{t("unlock.forget")}</button>}
+      <button type="submit" className="btn btn-primary" disabled={busy || configured === null}>{t("unlock.save")}</button>
+    </div>
+  </form></div>;
 }

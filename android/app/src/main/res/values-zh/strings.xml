@@ -936,7 +936,7 @@
     <string name="settings_clear_transfer_history">清理传输记录</string>
     <string name="settings_clear_transfer_history_desc">当前保存 %1$d 条记录</string>
     <string name="drop_channel_remote">远控直传</string>
-    <string name="drop_channel_scandrop">ScanDrop 房间</string>
+    <string name="drop_channel_scandrop">房间内所有设备</string>
     <string name="drop_sending_files">正在发送 %1$d 个文件…</string>
     <string name="drop_sending_failed">发送失败，请确认连接状态</string>
     <string name="drop_scandrop_not_connected">尚未接入 ScanDrop 房间，可直接扫码加入或一键唤起电脑浮窗</string>

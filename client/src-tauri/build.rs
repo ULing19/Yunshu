@@ -35,7 +35,9 @@ fn main() {
         Ok("macos") => {
             let launch = "src/launch_macos.m";
             println!("cargo:rerun-if-changed={launch}");
-            cc::Build::new().flag("-fobjc-arc").file(launch).compile("airhand_launch");
+            let unlock = "src/host/unlock_macos.m";
+            println!("cargo:rerun-if-changed={unlock}");
+            cc::Build::new().flag("-fobjc-arc").file(launch).file(unlock).compile("airhand_launch");
             println!("cargo:rerun-if-changed={mic}/pcm.h");
             println!("cargo:rerun-if-changed={mic}/tap.m");
             cc::Build::new()
@@ -68,6 +70,7 @@ fn main() {
                 "AVFAudio",
                 "CoreAudio",
                 "CoreGraphics",
+                "ApplicationServices",
                 "Foundation",
             ] {
                 println!("cargo:rustc-link-lib=framework={framework}");

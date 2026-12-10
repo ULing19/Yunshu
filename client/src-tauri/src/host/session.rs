@@ -78,7 +78,7 @@ const WAKE_WAIT: Duration = Duration::from_secs(3);
 /// macOS：多久看一次是不是走 Wi-Fi、AWDL 开着（第一次在会话开始这么久之后：打开了暂停的话，先等它暂停上）
 const AWDL_CHECK: Duration = Duration::from_secs(5);
 /// Windows：轮询会话是否处于锁屏状态（`WTS_SESSIONSTATE_LOCK`）的间隔
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const LOCK_CHECK: Duration = Duration::from_millis(500);
 /// 首帧前等待防窥虚拟显示器隔离并稳定目标分辨率的最长时限
 const PRIVACY_STABILIZE_WAIT: Duration = Duration::from_secs(6);
@@ -320,9 +320,9 @@ struct Desktop {
     /// 首帧前等待防窥虚拟显示器稳定的超时截止时刻
     privacy_defer_deadline: Option<tokio::time::Instant>,
     /// Windows：定时轮询锁屏状态（与上次同步一致时不重复发）
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     lock_tick: Interval,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     lock_sent: Option<bool>,
     /// Windows：监听控制端点击事件并在短暂延迟后探测文本输入焦点（供手机/平板端自动弹出软键盘）
     #[cfg(windows)]
@@ -393,7 +393,7 @@ enum Tick {
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
     /// Windows：检查会话是否锁屏
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     LockState,
     /// Windows：控制端完成一次点击，安排延迟探测输入焦点
     #[cfg(windows)]
@@ -474,9 +474,9 @@ impl Desktop {
             nic,
             pending_privacy_view: None,
             privacy_defer_deadline: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             lock_tick: ticker(LOCK_CHECK),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             lock_sent: None,
             #[cfg(windows)]
             click_rx,
@@ -487,7 +487,7 @@ impl Desktop {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn send_lock_state(&mut self, locked: bool) -> Result<()> {
         if self.lock_sent == Some(locked) {
             return Ok(());
@@ -498,7 +498,10 @@ impl Desktop {
         if unlocked_now {
             // 人工或自动解锁成功后立即重置防爆破失败计数、通知控制端撤下冷却提示，
             // 并立即强制补发一帧关键帧，避免高延迟/丢包下桌面从 Winlogon 切回 Default 后画面短暂定格在锁屏界面。
+            #[cfg(windows)]
             super::unlock::reset_failures();
+            #[cfg(target_os="macos")]
+            super::unlock_mac::reset_failures();
             let _ = self
                 .out
                 .send(&notice(Notice::UnlockCooldown { retry_after_secs: 0 }));
@@ -1030,13 +1033,8 @@ impl Platform for Desktop {
         self.send_mic(status)?;
         self.send_privacy()?;
         self.send_extend()?;
-        #[cfg(windows)]
-        {
-            let locked = tokio::task::spawn_blocking(super::desktop::is_session_locked)
-                .await
-                .unwrap_or(false);
-            self.send_lock_state(locked)?;
-        }
+        #[cfg(any(windows,target_os="macos"))]
+        if let Some(locked) = current_screen_lock().await { self.send_lock_state(locked)?; }
         Ok(())
     }
 
@@ -1277,7 +1275,16 @@ impl Platform for Desktop {
                             }
                         });
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os="macos")]
+                {
+                    let out = self.out.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if method == airhand_proto::session::UnlockMethod::Pin { return; }
+                        let retry_after_secs = super::unlock_mac::submit_password(&secret,submit);
+                        let _ = out.send(&notice(Notice::UnlockCooldown {retry_after_secs}));
+                    });
+                }
+                #[cfg(not(any(windows,target_os="macos")))]
                 {
                     let _ = (secret, submit, method);
                 }
@@ -1316,9 +1323,9 @@ impl Platform for Desktop {
             return Tick::HostPush(recv_host_push(&mut self.push_rx).await);
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let lock_fut = self.lock_tick.tick();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows,target_os="macos")))]
         let lock_fut = std::future::pending::<tokio::time::Instant>();
         #[cfg(windows)]
         let click_fut = self.click_rx.changed();
@@ -1347,11 +1354,11 @@ impl Platform for Desktop {
             _ = watch_changed(&mut self.display_changes) => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
             _ = lock_fut => {
-                #[cfg(windows)]
+                #[cfg(any(windows,target_os="macos"))]
                 {
                     Tick::LockState
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows,target_os="macos")))]
                 {
                     unreachable!()
                 }
@@ -1551,12 +1558,9 @@ impl Platform for Desktop {
                     self.send_mic(status)?;
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Tick::LockState => {
-                let locked = tokio::task::spawn_blocking(super::desktop::is_session_locked)
-                    .await
-                    .unwrap_or(false);
-                self.send_lock_state(locked)?;
+                if let Some(locked) = current_screen_lock().await { self.send_lock_state(locked)?; }
             }
             #[cfg(windows)]
             Tick::ClickObserved => {
@@ -1720,4 +1724,12 @@ mod tests {
             view(&[0])
         );
     }
+}
+
+#[cfg(any(windows,target_os="macos"))]
+async fn current_screen_lock() -> Option<bool> {
+    tokio::task::spawn_blocking(|| {
+        #[cfg(windows)] { Some(super::desktop::is_session_locked()) }
+        #[cfg(target_os="macos")] { super::macos::screen_locked() }
+    }).await.ok().flatten()
 }
