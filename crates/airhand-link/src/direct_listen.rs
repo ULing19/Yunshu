@@ -402,6 +402,21 @@ impl DirectProbe {
             .into_iter()
             .filter_map(|a| a.parse().ok())
             .collect();
+        if let Ok(interfaces) = if_addrs::get_if_addrs() {
+            for interface in interfaces
+                .into_iter()
+                .filter(|interface| interface.is_oper_up())
+            {
+                if let IpAddr::V6(ip) = interface.ip().to_canonical()
+                    && crate::direct::stun::is_global_v6(ip)
+                {
+                    let addr = SocketAddr::new(IpAddr::V6(ip), port);
+                    if !candidates.contains(&addr) {
+                        candidates.push(addr);
+                    }
+                }
+            }
+        }
         let mapped = crate::direct::stun::probe(
             &self.punch,
             &self.endpoint,
@@ -460,7 +475,14 @@ impl DirectConnector {
     }
 
     pub(crate) async fn candidates(&self, relay: SocketAddr) -> Vec<SocketAddr> {
-        self.probe.candidates(relay).await
+        // Tailscale and LAN dials choose their own route. Only advertise the
+        // public candidates of this physically-bound socket for NAT traversal.
+        self.probe
+            .candidates(relay)
+            .await
+            .into_iter()
+            .filter(|addr| classify_peer(*addr) == PathKind::P2p)
+            .collect()
     }
 
     pub(crate) async fn dial(&self, target: SocketAddr, init: Vec<u8>) -> Result<DirectDialed> {

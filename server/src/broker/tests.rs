@@ -1381,16 +1381,27 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
     .await;
     let host_id = Identity::generate();
     let controller_id = Identity::generate();
-    struct DeviceGate(Identity, [u8; 32]);
+    struct NoPairingStore;
+    impl airhand_link::host::pairing::PairingStore for NoPairingStore {
+        fn changed(&self, _: &airhand_link::host::pairing::PairingState) {}
+    }
+    struct DeviceGate(Identity, [u8; 32], airhand_link::host::pairing::Pairing);
     impl Gate for DeviceGate {
         fn identity(&self) -> Identity {
             self.0.clone()
         }
         fn is_known(&self, key: &PublicKey) -> bool {
-            *key == self.1
+            *key == self.1 || self.2.is_known(key)
+        }
+        fn begin_pairing(&self) -> Option<Box<dyn secure::PairingAttempt + '_>> {
+            self.2.begin()
         }
     }
-    let gate = Arc::new(DeviceGate(host_id.clone(), *controller_id.public()));
+    let gate = Arc::new(DeviceGate(
+        host_id.clone(),
+        *controller_id.public(),
+        airhand_link::host::pairing::Pairing::new(None, NoPairingStore),
+    ));
     let dg = gate.clone();
     let listener = DirectListener::start(
         0,
@@ -1507,6 +1518,20 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
         break result.unwrap_err();
     };
     assert_eq!(denied, Problem::PairingRequired);
+    let paired = stranger
+        .connect(
+            &code.to_string(),
+            ConnectOptions {
+                pairing: Some(gate.2.state().code),
+                ..Default::default()
+            },
+            Arc::new(NoUi),
+            Frontend::Browser,
+        )
+        .await
+        .unwrap();
+    assert_eq!(paired.host_key, secure::hex(host_id.public()));
+    assert_eq!(gate.2.state().paired.len(), 1);
     assert_eq!(broker.stats().sessions, 0);
     host.abort();
 }

@@ -362,6 +362,9 @@ jobs:
           "$RUNNER_TEMP/mackeys"
           cargo test --locked -p airhand-server video_takes_the_direct_path_and_falls_back_to_the_relay
           cargo test --locked -p airhand-server account_
+          cargo test --locked -p airhand-server authenticated_direct_lookup_works_without_relay_authorization
+          cargo test --locked -p airhand-server http_account_authorizer
+          cargo test --locked -p airhand-server reconnect_is_reauthorized
           cargo test --locked -p airhand-server unauthorized_or_legacy_controller
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::term::tests::unix_pty_launches_an_interactive_shell_and_applies_resizes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::

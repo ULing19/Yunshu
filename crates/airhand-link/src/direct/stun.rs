@@ -639,7 +639,7 @@ pub(super) fn looks_hard_symmetric(addrs: &[SocketAddr]) -> bool {
     })
 }
 
-pub(super) fn is_global_v6(ip: Ipv6Addr) -> bool {
+pub(crate) fn is_global_v6(ip: Ipv6Addr) -> bool {
     let seg0 = ip.segments()[0];
     // 2000::/3 全球单播公网 IPv6
     (seg0 & 0xe000) == 0x2000
