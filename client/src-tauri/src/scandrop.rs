@@ -157,9 +157,8 @@ pub fn refresh_account_room() {
             let mut guard = active_room().lock().unwrap();
             match guard.as_mut().filter(|room| room.room_id == room_id && room.account_owner.as_deref() == Some(&session.user_id)) {
                 Some(room) => {
-                    room.ws_ticket = Some(ticket);
+                    room.ws_ticket = Some(ticket.clone());
                     room.relay_allowed = relay_allowed;
-                    room.wake.notify_one();
                     true
                 }
                 None => false,
@@ -2033,7 +2032,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                         || creds.id.iter().map(|b| format!("{b:02x}")).collect::<String>() != room_id { return None; }
                     creds.ws_ticket.filter(|value| !value.is_empty())
                 }.await;
-                if let Some(ticket) = refreshed {
+                if let Some(ticket) = &refreshed {
                     if let Some(r) = active_room().lock().unwrap().as_mut().filter(|r| r.room_id == room_id && r.account_owner.as_deref() == Some(owner.as_str())) { r.ws_ticket = Some(ticket.clone()); }
                 }
                 refreshed
