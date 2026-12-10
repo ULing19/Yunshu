@@ -18,6 +18,8 @@ services:
       - ./data:/data # 自动生成的 TLS 证书（保持不变，客户端靠指纹校验）和 SQLite 数据库 airhand.db（固定的控制码、给控制码密钥签名的服务器密钥）
     environment:
       RUST_LOG: info
+      AIRHAND_AUTH_URL: ${AIRHAND_AUTH_URL:-}
+      AIRHAND_RELAY_USER_IDS: ${AIRHAND_RELAY_USER_IDS:-}
       # 对外提供给客户端连接的公网地址（设置后启动日志直接输出配置码和二维码）
       # AIRHAND_PUBLIC_ADDR: relay.example.com:4433
       # 可选：写入配置码的节点显示名称

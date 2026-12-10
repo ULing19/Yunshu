@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_VIEW_SHORT, fitSize, stricter, targetSize, viewMaxShort } from "../src/lib/fit.ts";
+import { MIN_VIEW_SHORT, aspectWindowSize, fitSize, stricter, targetSize, viewMaxShort } from "../src/lib/fit.ts";
+
+test("Android portrait and landscape windows retain the full frame after subtracting controls", () => {
+  assert.deepEqual(aspectWindowSize(0.5, 1800, 1000, 100, 100), { width: 550, height: 1000 });
+  assert.deepEqual(aspectWindowSize(2, 1800, 1000, 100, 100), { width: 1800, height: 950 });
+  assert.equal(aspectWindowSize(0, 500, 500, 0, 0), null);
+});
 
 test("targetSize 与被控端 encoder::target_size 一致", () => {
   // 与 client/src-tauri/src/host/encoder/mod.rs 的 sizes 测试相同

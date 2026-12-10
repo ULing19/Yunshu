@@ -92,6 +92,8 @@ enum Denied {
     Flooding,
     /// 对方会话数已满
     Busy,
+    /// 本账号未获准通过服务端建立会话，需使用 LAN 或 Tailscale 直连。
+    DirectRequired,
 }
 
 impl Denied {
@@ -112,6 +114,7 @@ impl Denied {
                 "too many sessions requested to this host from this network in the last minute"
             }
             Denied::Busy => "the host already has as many sessions as it allows",
+            Denied::DirectRequired => "relay sessions require an authorized account",
         }
     }
 
@@ -122,6 +125,7 @@ impl Denied {
             Denied::Revoked => ConnectError::Revoked,
             Denied::Limited | Denied::Flooding => ConnectError::RateLimited,
             Denied::Busy => ConnectError::Busy,
+            Denied::DirectRequired => ConnectError::DirectRequired,
         }
     }
 }
@@ -177,6 +181,20 @@ impl Broker {
         let peer = host.peer;
         let conn_id = host.conn_id;
         while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+            match msg {
+                ClientMsg::DirectRendezvousHostData {
+                    rendezvous_id,
+                    data,
+                } => {
+                    self.rendezvous_frame(conn_id, rendezvous_id, true, Some(data));
+                    continue;
+                }
+                ClientMsg::DirectRendezvousHostCancel { rendezvous_id } => {
+                    self.rendezvous_frame(conn_id, rendezvous_id, true, None);
+                    continue;
+                }
+                _ => {}
+            }
             match (msg, *code) {
                 (
                     ClientMsg::Register {
@@ -486,11 +504,52 @@ impl Broker {
         let mut waiting: Vec<u32> = Vec::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+                match &msg {
+                    ClientMsg::DirectRendezvousStart {
+                        req_id,
+                        code,
+                        resume,
+                        init,
+                    } => {
+                        let result = self.start_direct_lookup(
+                            &ctrl,
+                            *req_id,
+                            *code,
+                            *resume,
+                            init,
+                            &mut waiting,
+                        );
+                        if matches!(result, Err(Denied::Unknown)) {
+                            self.record_failure(ctrl.ip);
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                        }
+                        let _ = tx.send(ServerMsg::DirectRendezvousStarted {
+                            req_id: *req_id,
+                            error: result.err().map(Denied::error),
+                        });
+                        continue;
+                    }
+                    ClientMsg::DirectRendezvousData { req_id, data } => {
+                        self.rendezvous_frame(conn_id, *req_id as u64, false, Some(data.clone()));
+                        continue;
+                    }
+                    ClientMsg::DirectRendezvousCancel { req_id } => {
+                        self.rendezvous_frame(conn_id, *req_id as u64, false, None);
+                        continue;
+                    }
+                    _ => {}
+                }
+                if let ClientMsg::AccountRoom { token } = msg {
+                    let room = self.account_room(token.to_string()).await;
+                    let _ = tx.send(ServerMsg::AccountRoom { room });
+                    continue;
+                }
                 let ClientMsg::Connect {
                     req_id,
                     code,
                     resume,
                     init,
+                    relay_token,
                 } = msg
                 else {
                     warn!(%peer, "invalid message from controller");
@@ -500,7 +559,14 @@ impl Broker {
                 if init.len() > MAX_MSG {
                     bail!("an oversized handshake message");
                 }
-                let result = self.connect(&ctrl, code, resume, init, &mut waiting);
+                let result = if self
+                    .relay_allowed(relay_token.map(|token| token.to_string()))
+                    .await
+                {
+                    self.connect(&ctrl, code, resume, init, &mut waiting)
+                } else {
+                    Err(Denied::DirectRequired)
+                };
                 if let Err(denied) = result {
                     if denied == Denied::Unknown {
                         self.record_failure(ctrl.ip);
@@ -524,15 +590,122 @@ impl Broker {
 
     /// `resume` 是控制端带来的重连凭证（见 [`Broker::resume_token`]）。
     /// `init`：控制端的端到端握手的第一条消息，原样交给被控端
-    fn connect(
+    fn start_direct_lookup(
         &self,
-        ctrl: &Ctrl,
+        ctrl: &Ctrl<'_>,
+        request_id: u32,
         code: u32,
         resume: Option<ResumeToken>,
-        init: Vec<u8>,
+        init: &[u8],
         waiting: &mut Vec<u32>,
-    ) -> Result<SessionGrant, Denied> {
+    ) -> Result<(), Denied> {
+        use super::*;
+        if init.is_empty() || init.len() > DIRECT_RENDEZVOUS_MAX_FRAME_BYTES {
+            return Err(Denied::Limited);
+        }
         let hosts = self.hosts.lock();
+        let host = self.checked_host(&hosts, ctrl, code, resume, waiting)?;
+        let mut state = self.direct_rendezvous.lock().unwrap();
+        if state.by_id.len() >= DIRECT_RENDEZVOUS_MAX_ACTIVE
+            || state
+                .by_id
+                .values()
+                .filter(|s| s.host_conn_id == host.conn_id)
+                .count()
+                >= DIRECT_RENDEZVOUS_MAX_PER_HOST
+            || state
+                .by_controller
+                .contains_key(&(ctrl.conn_id, request_id))
+            || state
+                .by_controller
+                .keys()
+                .filter(|(id, _)| *id == ctrl.conn_id)
+                .count()
+                >= DIRECT_RENDEZVOUS_MAX_PER_CONTROLLER
+        {
+            return Err(Denied::Busy);
+        }
+        let id = self.next_direct_rendezvous.fetch_add(1, Ordering::Relaxed);
+        host.tx
+            .send(ServerMsg::DirectRendezvousStart {
+                rendezvous_id: id,
+                code,
+                peer: Peer {
+                    name: ctrl.name.to_owned(),
+                    ip: ctrl.peer.ip(),
+                },
+                init: init.to_vec(),
+            })
+            .map_err(|_| Denied::Unknown)?;
+        state.by_id.insert(
+            id,
+            DirectRendezvous {
+                request_id,
+                controller_conn_id: ctrl.conn_id,
+                host_conn_id: host.conn_id,
+                controller: ctrl.tx.clone(),
+                host: host.tx.clone(),
+                started: Instant::now(),
+                total_bytes: init.len(),
+                frames: 1,
+            },
+        );
+        state.by_controller.insert((ctrl.conn_id, request_id), id);
+        self.connects.hit((ctrl.ip, code));
+        Ok(())
+    }
+
+    fn rendezvous_frame(&self, conn_id: u64, ref_id: u64, from_host: bool, frame: Option<Vec<u8>>) {
+        use super::*;
+        let mut state = self.direct_rendezvous.lock().unwrap();
+        let id = if from_host {
+            ref_id
+        } else if let Some(id) = state.by_controller.get(&(conn_id, ref_id as u32)) {
+            *id
+        } else {
+            return;
+        };
+        let Some(r) = state.by_id.get_mut(&id) else {
+            return;
+        };
+        if from_host && r.host_conn_id != conn_id {
+            return;
+        }
+        if let Some(data) = frame.filter(|d| {
+            !d.is_empty()
+                && d.len() <= DIRECT_RENDEZVOUS_MAX_FRAME_BYTES
+                && r.started.elapsed() < DIRECT_RENDEZVOUS_TTL
+                && r.frames < DIRECT_RENDEZVOUS_MAX_FRAMES
+                && r.total_bytes + d.len() <= DIRECT_RENDEZVOUS_MAX_TOTAL_BYTES
+        }) {
+            r.frames += 1;
+            r.total_bytes += data.len();
+            let sent = if from_host {
+                r.controller.send(ServerMsg::DirectRendezvousData {
+                    req_id: r.request_id,
+                    data,
+                })
+            } else {
+                r.host.send(ServerMsg::DirectRendezvousHostData {
+                    rendezvous_id: id,
+                    data,
+                })
+            };
+            if sent.is_ok() {
+                return;
+            }
+        }
+        state.finish(id);
+    }
+
+    fn checked_host<'a>(
+        &self,
+        hosts: &'a HashMap<u32, HostEntry>,
+        ctrl: &Ctrl<'_>,
+        code: u32,
+        resume: Option<ResumeToken>,
+        waiting: &mut Vec<u32>,
+    ) -> Result<&'a HostEntry, Denied> {
         let host = match resume {
             Some(token) => {
                 // 不是本服务器为这个控制码发的（伪造的、旧版本的、别的服务器的）：回答只取决于凭证本身，
@@ -574,6 +747,20 @@ impl Broker {
         if self.connects.count(source) >= self.cfg.connects_per_minute {
             return Err(Denied::Flooding);
         }
+        Ok(host)
+    }
+
+    fn connect(
+        &self,
+        ctrl: &Ctrl,
+        code: u32,
+        resume: Option<ResumeToken>,
+        init: Vec<u8>,
+        waiting: &mut Vec<u32>,
+    ) -> Result<SessionGrant, Denied> {
+        let hosts = self.hosts.lock();
+        let host = self.checked_host(&hosts, ctrl, code, resume, waiting)?;
+        let source = (ctrl.ip, code);
         // 预占一个会话槽位（超过上限时随之归还）
         let (slot, before) = SlotGuard::take(&host.sessions);
         if before >= self.cfg.max_sessions_per_host {

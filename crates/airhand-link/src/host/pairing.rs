@@ -199,6 +199,7 @@ impl Pairing {
         self.lock().saved.paired.iter().any(|p| p.key == k)
     }
 
+
     #[cfg(test)]
     fn pending(&self) -> u32 {
         self.lock().pending
@@ -335,6 +336,18 @@ mod tests {
         assert!(!p.state().locked);
         assert_eq!(store.last(), p.state());
         assert_eq!(p.state().paired.len(), 1);
+    }
+
+    #[test]
+    fn completed_pairing_is_revocable_and_persisted() {
+        let store = Saved::default();
+        let pairing = Pairing::new(None, store.clone());
+        let key = key();
+        assert!(pairing.begin().unwrap().complete(key, "LAN controller"));
+        assert!(pairing.is_known(&key));
+        assert_eq!(store.last().paired[0].name, "LAN controller");
+        pairing.forget();
+        assert!(!pairing.is_known(&key));
     }
 
     #[test]

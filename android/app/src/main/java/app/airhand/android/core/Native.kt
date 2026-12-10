@@ -24,6 +24,9 @@ object Native {
 
     // ── 控制端 ──
     @JvmStatic external fun ctlStart(configJson: String): Long
+    /** Update the in-memory pinned-relay credential; null clears it on logout. */
+    @JvmStatic external fun accountTransferRoom(token: String): String?
+    @JvmStatic external fun ctlSetRelayToken(handle: Long, token: String?)
     @JvmStatic external fun ctlStop(handle: Long)
     @JvmStatic external fun ctlPollEvent(handle: Long, timeoutMs: Int): String?
     @JvmStatic external fun ctlCall(handle: Long, json: String): String

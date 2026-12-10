@@ -6,9 +6,7 @@
 //! 拿排着队的时延去和闲着的那条比，就会换过去、那边又排上队、再换回来；排队归码率控制管（`crate::flow`），
 //! 选路只看路本身。
 //!
-//! * 直连不比中转慢（最多慢 [`PREFER_DIRECT_MS`]：差不多时走直连，省下中转的流量）就换到直连。
-//!   第一次是一量出来就换，之后要一直这样 [`SWITCH_AFTER`] 才换：免得来回切换；
-//! * 中转比直连快出一截（[`back_margin`]）、一直这样 [`SWITCH_BACK_AFTER`]，换回中转；
+//! * 直连有探测回声时优先走直连，首次需要量出稳定 RTT，之前掉线后需等 [`HOLD_AFTER_LOSS`]；
 //! * 直连 [`dead_after`] 没有回声（断了，或者堵死了），马上换回中转，并且说明在途的帧丢了
 //!   （[`Switch::lost`]：被控端随即编一个关键帧、不再等那些帧的确认）；之后 [`HOLD_AFTER_LOSS`] 内不换回去。
 
@@ -27,12 +25,8 @@ pub const SAMPLES: usize = 24;
 const MIN_SAMPLES: usize = 3;
 /// 局域网 / 超低延迟 P2P 首轮探针直接秒切的安全 RTT 上限（毫秒）
 const LAN_FAST_SWITCH_MS: f64 = 12.0;
-/// 直连比中转慢不超过这么多（毫秒）也走直连（兼顾直连高带宽与延迟优先，避免绕远路的慢直连拉高交互延迟）
-pub const PREFER_DIRECT_MS: f64 = 45.0;
 /// 直连一直不比中转慢这么久才换过去（第一次除外）
 pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
-/// 中转一直明显更快这么久才换回中转
-pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(3);
 /// 直连首次出问题之后这么久不换回去；若短时间内连续掉直连，则按 [`HOLD_BACKOFF`] 指数退避防抖
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
 const HOLD_BACKOFF: [Duration; 4] = [
@@ -49,20 +43,6 @@ const STABLE_DIRECT_RESET: Duration = Duration::from_secs(30);
 pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     let rtt = Duration::from_secs_f64(rtt_ms.unwrap_or(0.0) / 1000.0);
     (rtt * 6).clamp(Duration::from_millis(2500), Duration::from_secs(6))
-}
-
-/// 中转要比直连快这么多（毫秒）才换回去：至少 75 ms，或者中转往返时延的 40%
-pub fn back_margin(relay_ms: f64) -> f64 {
-    (relay_ms * 0.4).max(75.0)
-}
-
-/// Tailscale 疑退回 DERP 中继（直连基线 RTT > 60ms）时收紧回退门槛，避免死守慢 DERP
-fn back_margin_for(kind: PathKind, relay_ms: f64, direct_ms: f64) -> f64 {
-    if kind == PathKind::Tailscale && direct_ms > 60.0 {
-        (relay_ms * 0.25).max(30.0)
-    } else {
-        back_margin(relay_ms)
-    }
 }
 
 /// 换路
@@ -220,25 +200,14 @@ impl Selector {
         let (to, lost) = match self.media {
             Via::Direct if !direct_alive => (Via::Relay, true),
             Via::Direct => {
-                if self
-                    .direct_since
-                    .is_some_and(|since| now.saturating_duration_since(since) >= STABLE_DIRECT_RESET)
-                {
+                if self.direct_since.is_some_and(|since| {
+                    now.saturating_duration_since(since) >= STABLE_DIRECT_RESET
+                }) {
                     self.loss_streak = 0;
                 }
-                let (Some(d), Some(r)) = (self.direct.rtt(), self.relay.rtt()) else {
-                    self.better_since = None;
-                    return None;
-                };
-                if !(self.relay.alive(now) && r + back_margin_for(self.direct_kind, r, d) < d) {
-                    self.better_since = None;
-                    return None;
-                }
-                let since = *self.better_since.get_or_insert(now);
-                if now.saturating_duration_since(since) < SWITCH_BACK_AFTER {
-                    return None;
-                }
-                (Via::Relay, false)
+                // A live direct path stays preferred. Relay is a recovery path for loss.
+                self.better_since = None;
+                return None;
             }
             Via::Relay => {
                 let held = self.hold_until.is_some_and(|t| now < t);
@@ -248,28 +217,18 @@ impl Selector {
                     self.direct.rtt().or_else(|| {
                         ((self.direct_kind == PathKind::Lan || self.direct_kind == PathKind::P2p)
                             && !self.used_direct)
-                            .then(|| self.direct.latest_rtt().filter(|&r| r <= LAN_FAST_SWITCH_MS))
+                            .then(|| {
+                                self.direct
+                                    .latest_rtt()
+                                    .filter(|&r| r <= LAN_FAST_SWITCH_MS)
+                            })
                             .flatten()
                     })
                 };
-                let Some(d) = direct_rtt else {
+                let Some(_) = direct_rtt else {
                     self.better_since = None;
                     return None;
                 };
-                let prefer_ms = if self.direct_kind == PathKind::Tailscale && d > 80.0 {
-                    15.0
-                } else {
-                    PREFER_DIRECT_MS
-                };
-                // 中转上的探测没有回声（量不出来）：直连通着就走直连
-                let better = match self.relay.rtt() {
-                    Some(r) if self.relay.alive(now) => d <= r + prefer_ms,
-                    _ => true,
-                };
-                if !better {
-                    self.better_since = None;
-                    return None;
-                }
                 let since = *self.better_since.get_or_insert(now);
                 if self.used_direct && now.saturating_duration_since(since) < SWITCH_AFTER {
                     return None;
@@ -338,18 +297,14 @@ mod tests {
         assert_eq!(switches, [to(Via::Direct, false)]);
     }
 
-    /// 直连比中转慢很多（超过 PREFER_DIRECT_MS，例如严重绕路）：一直走中转；仅慢一点点（<= 45ms）则仍优先直连
+    /// 健康直连优先于中转，即使直连 RTT 更高
     #[test]
-    fn a_slower_direct_path_is_not_used() {
+    fn a_responding_direct_path_is_preferred_over_a_faster_relay() {
         let mut s = Selector::default();
         let mut now = Instant::now();
-        assert!(run(&mut s, &mut now, 40, Some(30.0), Some(130.0)).is_empty());
-        assert_eq!(s.media(), Via::Relay);
-
-        // 跨运营商直连比同城 BGP 中转慢 35ms（<= 45ms）：依然优先切到高带宽直连
-        let mut s2 = Selector::default();
-        let switches = run(&mut s2, &mut now, 4, Some(20.0), Some(55.0));
+        let switches = run(&mut s, &mut now, 3, Some(30.0), Some(130.0));
         assert_eq!(switches, [to(Via::Direct, false)]);
+        assert_eq!(s.media(), Via::Direct);
     }
 
     /// 画面走的直连上排着队（码率控制允许的那几十毫秒）：不算直连变慢，不换回中转
@@ -366,26 +321,15 @@ mod tests {
         }
     }
 
-    /// 直连本身严重变慢了（换了劣质路由）：中转一直明显更快（超出 back_margin）才换回去；直连又变快了也要等一会儿才换回来
+    /// 直连仍有回应时继续优先直连；持续失联才切回中转
     #[test]
-    fn switches_back_only_when_the_relay_is_clearly_faster_for_a_while() {
+    fn a_live_direct_path_stays_preferred_regardless_of_relay_rtt() {
         let mut s = Selector::default();
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        // 慢一些但仍在 back_margin(50.0) = 75ms 之内（50 + 75 = 125）：不换
-        assert!(run(&mut s, &mut now, 60, Some(50.0), Some(115.0)).is_empty());
-        // 一直明显更慢（200 > 125）：最快的那次也比中转慢（旧的样本出了窗口）之后再等一会儿才换
-        let ticks = SAMPLES + (SWITCH_BACK_AFTER.as_millis() / PROBE_EVERY.as_millis()) as usize;
-        let early = run(&mut s, &mut now, SAMPLES - 1, Some(50.0), Some(200.0));
-        assert!(early.is_empty(), "{early:?}");
-        let switches = run(&mut s, &mut now, ticks, Some(50.0), Some(200.0));
-        assert_eq!(switches, [to(Via::Relay, false)]);
-        // 又快回来了：不会马上换回去，过一会儿才换
-        let quick = run(&mut s, &mut now, 4, Some(50.0), Some(20.0));
-        assert!(quick.is_empty(), "{quick:?}");
-        let later = run(&mut s, &mut now, 16, Some(50.0), Some(20.0));
-        assert_eq!(later, [to(Via::Direct, false)]);
+        assert!(run(&mut s, &mut now, SAMPLES + 16, Some(20.0), Some(200.0)).is_empty());
+        assert_eq!(s.media(), Via::Direct);
     }
 
     /// 直连没有回声了：短暂丢 3 个探针不误切，连续超 dead_after 才换回中转，之后先等 HOLD_AFTER_LOSS
@@ -421,11 +365,17 @@ mod tests {
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
         // 第 1 次掉直连：保持 5s
-        assert_eq!(run(&mut s, &mut now, 10, Some(50.0), None), [to(Via::Relay, true)]);
+        assert_eq!(
+            run(&mut s, &mut now, 10, Some(50.0), None),
+            [to(Via::Relay, true)]
+        );
         let back1 = run(&mut s, &mut now, 36, Some(50.0), Some(20.0));
         assert_eq!(back1, [to(Via::Direct, false)]);
         // 未稳定满 30s 再次掉直连：退避升至 12s（前 11s 绝不切回直连）
-        assert_eq!(run(&mut s, &mut now, 10, Some(50.0), None), [to(Via::Relay, true)]);
+        assert_eq!(
+            run(&mut s, &mut now, 10, Some(50.0), None),
+            [to(Via::Relay, true)]
+        );
         assert!(run(&mut s, &mut now, 44, Some(50.0), Some(20.0)).is_empty());
         let back2 = run(&mut s, &mut now, 20, Some(50.0), Some(20.0));
         assert_eq!(back2, [to(Via::Direct, false)]);
@@ -448,8 +398,6 @@ mod tests {
         assert_eq!(dead_after(Some(20.0)), Duration::from_millis(2500));
         assert_eq!(dead_after(Some(500.0)), Duration::from_secs(3));
         assert_eq!(dead_after(Some(2000.0)), Duration::from_secs(6));
-        assert_eq!(back_margin(20.0), 75.0);
-        assert_eq!(back_margin(300.0), 120.0);
     }
 
     #[test]
@@ -471,19 +419,11 @@ mod tests {
     }
 
     #[test]
-    fn tailscale_derp_uses_tighter_prefer_and_back_margin() {
+    fn tailscale_direct_is_preferred_even_when_its_rtt_is_higher() {
         let mut s = Selector::with_direct_kind(PathKind::Tailscale);
         let mut now = Instant::now();
-        // Direct Tailscale DERP at 110ms vs Relay at 40ms -> delta 70ms (>15ms DERP threshold) stays on Relay
-        assert!(run(&mut s, &mut now, 5, Some(40.0), Some(110.0)).is_empty());
-        assert_eq!(s.media(), Via::Relay);
-
-        // Once on Tailscale, if direct degrades to 120ms vs Relay 40ms (40 + max(35, 12) = 75 < 120), switches back
-        let mut s2 = Selector::with_direct_kind(PathKind::Tailscale);
-        run(&mut s2, &mut now, 3, Some(40.0), Some(20.0));
-        assert_eq!(s2.media(), Via::Direct);
-        let ticks = SAMPLES + (SWITCH_BACK_AFTER.as_millis() / PROBE_EVERY.as_millis()) as usize;
-        let back = run(&mut s2, &mut now, ticks, Some(40.0), Some(120.0));
-        assert_eq!(back, [to(Via::Relay, false)]);
+        let switches = run(&mut s, &mut now, 3, Some(40.0), Some(110.0));
+        assert_eq!(switches, [to(Via::Direct, false)]);
+        assert_eq!(s.media(), Via::Direct);
     }
 }

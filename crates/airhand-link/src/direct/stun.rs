@@ -65,7 +65,7 @@ const MAX_PORT_PREDICTIONS: usize = 8;
 const MAX_POOL_PREDICTIONS: usize = 12;
 
 #[derive(Debug, Default, Clone)]
-pub(super) struct ProbeResult {
+pub(crate) struct ProbeResult {
     /// STUN 反射出的公网 IPv6 地址（无 NAT，直连首选）
     pub public_v6: Vec<SocketAddr>,
     /// STUN 反射出的真实外网 IPv4 地址
@@ -311,7 +311,7 @@ pub(super) fn spawn_prefetch(punch: Punch, endpoint: Endpoint, relay_addr: Socke
 
 /// 通过连中转的同一个 QUIC UDP socket 并行执行双栈 STUN 探测并预测 NAT 候选。
 /// 自动过滤代理 Fake-IP，优先零 DNS 并发直发 + 复用正在进行中的后台预热探测，30s 缓存命中 0ms 返回。
-pub(super) async fn probe(
+pub(crate) async fn probe(
     punch: &Punch,
     endpoint: &Endpoint,
     observed: SocketAddr,
@@ -639,7 +639,7 @@ pub(super) fn looks_hard_symmetric(addrs: &[SocketAddr]) -> bool {
     })
 }
 
-pub(super) fn is_global_v6(ip: Ipv6Addr) -> bool {
+pub(crate) fn is_global_v6(ip: Ipv6Addr) -> bool {
     let seg0 = ip.segments()[0];
     // 2000::/3 全球单播公网 IPv6
     (seg0 & 0xe000) == 0x2000

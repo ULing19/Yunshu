@@ -16,6 +16,8 @@ async function until(check, label) {
   throw new Error(label);
 }
 
+let controllerStage = "CONTROLLER_INITIALIZE";
+
 async function testController() {
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
   let authStage = "auth-runtime-enabled";
@@ -133,12 +135,19 @@ async function testController() {
   if (!restored.ok || restored.appliedShared?.appleTest !== "round trip") throw new Error("WebDAV restore");
 
   await progress("dav");
+  controllerStage = "CONTROLLER_SERVER_CONFIG";
   await api.saveServer(fixture.relay, "");
   await until(async () => (await api.serverStatus()).state === "connected", "relay configuration");
+  await progress("relay-connected");
+  controllerStage = "CONTROLLER_SESSION";
   await openSession(fixture.code, {codec: "h264", fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: false}, {pairing: fixture.pairing});
   const session = await until(() => store.get().sessions.find(s => s.sid !== null), "paired controller session");
+  await progress("session-connected");
+  controllerStage = "CONTROLLER_FRAME_DECODE";
   // The size callback is emitted only after VideoDecoder outputs a frame in the actual WebKit worker.
   await until(() => session.frames.some(f => f.w > 16 && f.h > 9), "H.264 frame decode");
+  await progress("frame-decoded");
+  controllerStage = "CONTROLLER_INPUT";
   session.sendText(`Yunshu ${fixture.authMode ? "account" : "public"} input round trip`);
 }
 
@@ -150,6 +159,6 @@ testController().then(() => saveDownload(new Blob(["passed"]), "controller-resul
     const code = ["AUTH_RUNTIME_DISABLED", "AUTH_PERMISSION_STATE", "AUTH_PERMISSION_START",
       "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS",
       "AUTH_NATIVE_SESSION_MISSING", "AUTH_APPINFO_TIMEOUT"].includes(message)
-      ? message : (fixture.authMode ? "AUTH_POSTAPPROVAL_FAILED" : "CONTROLLER_CHECK_FAILED");
+      ? message : controllerStage;
     return saveDownload(new Blob(["failed:" + code]), "controller-result.txt");
   });

@@ -151,6 +151,37 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlStart(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_ctlSetRelayToken(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    token: JString,
+) {
+    if let Some(c) = ctl(h) {
+        c.set_relay_token(get_string(&mut env, &token));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_accountTransferRoom(
+    mut env: JNIEnv, _: JClass, token: JString,
+) -> jstring {
+    let token = get_string(&mut env, &token);
+    let value = guard(None, || {
+        use airhand_link::edition::{EDITION_SERVER, EDITION_SERVER_FP};
+        use base64::Engine;
+        let mut link = airhand_link::LinkConfig::new(EDITION_SERVER, EDITION_SERVER_FP, "", "android").ok()?;
+        if !link.matches_pinned_relay(EDITION_SERVER, EDITION_SERVER_FP) { return None }
+        link.relay_token = Some(Arc::new(move || token.clone()));
+        let room = rt::rt().block_on(airhand_link::net::account_room(&link))?;
+        let id = room.id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(room.key);
+        Some(serde_json::json!({"id": id, "key": key, "relayAllowed": room.relay_allowed == Some(true), "wsTicket": room.ws_ticket}).to_string())
+    });
+    new_string(&mut env, value)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlStop(
     _: JNIEnv,
     _: JClass,

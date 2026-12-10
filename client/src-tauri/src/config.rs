@@ -563,8 +563,11 @@ fn build_server_runtime_from_list(
         .find(|p| p.addr == active_server)
         .ok_or_else(|| anyhow::anyhow!("active server not found in servers list"))?;
     let (name, os) = crate::sysinfo::host_identity();
-    let link = LinkConfig::new(active.addr.clone(), &active.fp, name, os)?
+    let mut link = LinkConfig::new(active.addr.clone(), &active.fp, name, os)?
         .with_store(Arc::new(FileTrust::default()));
+    if link.matches_pinned_relay(DEFAULT_SERVER, DEFAULT_SERVER_FP) && auth_required() {
+        link.relay_token = Some(Arc::new(crate::account::current_token));
+    }
     #[cfg(windows)]
     let link = LinkConfig {
         network_interface: settings().network_interface.clone(),
@@ -601,6 +604,7 @@ fn server_runtime() -> &'static RwLock<ServerRuntime> {
                             network_interface: s.network_interface.clone(),
                             server: s.server.clone(),
                             trust: Trust::Pinned([0; 32]),
+                            relay_token: None,
                             name,
                             os,
                         }))
@@ -854,6 +858,7 @@ pub fn direct_only_link() -> Arc<LinkConfig> {
         #[cfg(windows)]
         network_interface: settings().network_interface.clone(),
         server: String::new(),
+        relay_token: None,
         trust: Trust::FirstUse(Arc::new(airhand_link::net::MemoryTrust::default())),
         name,
         os,

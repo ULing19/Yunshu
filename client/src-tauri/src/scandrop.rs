@@ -27,19 +27,26 @@ use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
+#[cfg(not(target_os = "ios"))]
+use crate::{remote_controllers_summary, push_to_remote_controllers_text, push_to_remote_controllers_files};
+// ReplayKit publishes video; account-room delivery works independently of the broadcast session.
+#[cfg(target_os = "ios")]
+fn remote_controllers_summary() -> (usize, Option<String>) { (0, None) }
+#[cfg(target_os = "ios")]
+fn push_to_remote_controllers_files(_: Vec<PathBuf>) -> bool { false }
+#[cfg(target_os = "ios")]
+fn push_to_remote_controllers_text(_: String) -> bool { false }
+
 pub const WINDOW_LABEL: &str = "scandrop";
 const IDLE_DESTROY: Duration = Duration::from_secs(5 * 60);
 const CHUNK_SIZE: usize = 256 * 1024;
 const P2P_CHUNK_SIZE: usize = 32 * 1024;
-const P2P_ACK_WINDOW: i64 = 32;
 const P2P_FRAME_TEXT: u8 = 1;
-const P2P_FRAME_BINARY: u8 = 2;
 const DATA_CHANNEL_CAP: usize = 16;
 const MAX_OOS_CHUNKS: usize = 64;
 const BACKOFF_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
 
 static OPEN_REMOTE_HOOK: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
-static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
 static WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 static WINDOW_CLOSING: AtomicBool = AtomicBool::new(false);
 static LAST_OPEN_MS: AtomicU64 = AtomicU64::new(0);
@@ -60,6 +67,7 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn remove_webview_dir(dir: &Path) {
     let mut list = webview_dirs().lock().unwrap();
     if let Some(pos) = list.iter().position(|p| p == dir) {
@@ -83,9 +91,11 @@ pub(crate) fn cleanup_room_state() {
         }
     }
     clear_incoming_transfers();
-    outgoing_acks().lock().unwrap().clear();
+    consent_waiters().lock().unwrap().clear();
+    pending_remote_drops().lock().unwrap().clear();
+
     *p2p_out_channel().lock().unwrap() = None;
-    outgoing_ack_notify().notify_waiters();
+
 }
 
 struct IdleWatcherGuard;
@@ -95,6 +105,7 @@ impl Drop for IdleWatcherGuard {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn spawn_idle_watcher(app: AppHandle) {
     if IDLE_WATCHER_RUNNING.swap(true, Ordering::AcqRel) {
         return;
@@ -109,7 +120,7 @@ fn spawn_idle_watcher(app: AppHandle) {
             let expired = {
                 let guard = active_room().lock().unwrap();
                 match guard.as_ref() {
-                    Some(r) => r.last_activity.elapsed() >= IDLE_DESTROY,
+                    Some(r) => r.account_owner.is_none() && r.last_activity.elapsed() >= IDLE_DESTROY,
                     None => return,
                 }
             };
@@ -122,12 +133,66 @@ fn spawn_idle_watcher(app: AppHandle) {
     });
 }
 
+/// Keep a verified account's transfer connection available in either desktop role.
+/// Old brokers ignore account-room requests; manually joined rooms keep working there.
+static ACCOUNT_ROOM_LOOKUP: AtomicBool = AtomicBool::new(false);
+
+pub fn refresh_account_room() {
+    if !crate::config::auth_required() || ACCOUNT_ROOM_LOOKUP.swap(true, Ordering::AcqRel) { return; }
+    tauri::async_runtime::spawn(async {
+        struct Lookup;
+        impl Drop for Lookup { fn drop(&mut self) { ACCOUNT_ROOM_LOOKUP.store(false, Ordering::Release); } }
+        let _lookup = Lookup;
+        let Some(session) = crate::account::load_session() else { return };
+        let Some(cfg) = crate::config::try_link() else { return };
+        if crate::config::drop_settings().scandrop_url.is_empty() { return }
+        let Some(creds) = airhand_link::net::account_room(&cfg).await else { return };
+        let Some(ws_ticket) = creds.ws_ticket.as_deref().filter(|ticket| !ticket.is_empty()) else { return };
+        let room_id = creds.id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        if crate::account::current_token().as_deref() != Some(session.access_token.as_str()) { return }
+        let ticket = ws_ticket.to_owned();
+        let relay_allowed = creds.relay_allowed;
+        let room_key = URL_SAFE_NO_PAD.encode(creds.key);
+        let already_active = {
+            let mut guard = active_room().lock().unwrap();
+            match guard.as_mut().filter(|room| room.room_id == room_id && room.account_owner.as_deref() == Some(&session.user_id)) {
+                Some(room) => {
+                    room.ws_ticket = Some(ticket.clone());
+                    room.relay_allowed = relay_allowed;
+                    true
+                }
+                None => false,
+            }
+        };
+        if !already_active {
+            let _ = join_room(&room_id, &room_key, Some(&session.user_id), relay_allowed, Some(ticket));
+        }
+    });
+}
+
+#[cfg(target_os = "ios")]
+fn read_clipboard_preview_once() -> ClipboardPreview {
+    ClipboardPreview { kind: "none".into(), summary: String::new(), text: None, image_width: None, image_height: None }
+}
+
+#[cfg(target_os = "ios")]
+pub fn open_or_focus(app: &AppHandle) -> Result<()> {
+    app.emit_to("main", "scandrop-offer-available", ())?;
+    Ok(())
+}
+
+#[cfg(target_os = "ios")]
+pub fn send_clipboard_now() -> Result<()> {
+    bail!("Choose a file or paste text into the transfer view")
+}
+
 pub fn register_app(app: &AppHandle) {
     let cell = OPEN_REMOTE_HOOK.get_or_init(Mutex::default);
     *cell.lock().unwrap() = Some(app.clone());
 }
 
 /// 远控端 `ControllerMsg::OpenScanDrop` 触发弹出桌面浮窗（关闭浮窗开关、锁屏或无托盘时静默忽略）
+#[cfg(not(target_os = "ios"))]
 pub fn open_from_remote() {
     if !crate::config::drop_settings().scandrop_float_enabled {
         return;
@@ -161,6 +226,7 @@ pub struct ScanDropSnapshot {
     pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
     pub room_id: String,
+    pub relay_allowed: Option<bool>,
     pub self_client_id: Option<String>,
     pub qr_url: String,
     pub ws_connected: bool,
@@ -176,6 +242,24 @@ pub struct ScanDropSnapshot {
     pub clip_preview: ClipboardPreview,
     pub auto_send_on_join: bool,
     pub records: Vec<crate::drop_sink::DropRecord>,
+    pub incoming_transfers: Vec<IncomingTransferSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingTransferSummary {
+    pub id: String,
+    pub source: String,
+    pub sender_name: String,
+    pub files: Vec<IncomingFileSummary>,
+    pub total_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingFileSummary {
+    pub name: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,14 +285,28 @@ struct IncomingTransfer {
     name: String,
     size: u64,
     total_chunks: u32,
-    dest: PathBuf,
-    file: File,
+    sender_name: String,
+    via_p2p: bool,
+    dest: Option<PathBuf>,
+    file: Option<File>,
+    accepted: bool,
+    ended: bool,
+    received_bytes: u64,
     received_chunks: u32,
     next_contiguous: u32,
     oos: BTreeMap<u32, Vec<u8>>,
 }
 
+struct PendingRemoteDrop {
+    offer: airhand_link::files::RemoteOffer,
+    hint: airhand_proto::files::DropHint,
+    summary: IncomingTransferSummary,
+}
+
 struct RoomState {
+    account_owner: Option<String>,
+    relay_allowed: Option<bool>,
+    ws_ticket: Option<String>,
     room_id: String,
     self_client_id: Option<String>,
     key_bytes: [u8; 32],
@@ -221,6 +319,7 @@ struct RoomState {
     p2p_connected: bool,
     p2p_peer_id: Option<String>,
     p2p_route: Option<String>,
+    p2p_peers: HashMap<String, String>,
     status_text: String,
     error_text: Option<String>,
     clip_preview: ClipboardPreview,
@@ -248,22 +347,177 @@ fn incoming_transfers() -> &'static Mutex<HashMap<String, IncomingTransfer>> {
     MAP.get_or_init(Mutex::default)
 }
 
-fn outgoing_acks() -> &'static Mutex<HashMap<String, i64>> {
-    static MAP: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+fn pending_remote_drops() -> &'static Mutex<HashMap<String, PendingRemoteDrop>> {
+    static MAP: OnceLock<Mutex<HashMap<String, PendingRemoteDrop>>> = OnceLock::new();
     MAP.get_or_init(Mutex::default)
 }
 
-fn outgoing_ack_notify() -> &'static Notify {
-    static NOTIFY: OnceLock<Notify> = OnceLock::new();
-    NOTIFY.get_or_init(Notify::new)
+fn incoming_transfer_summaries() -> Vec<IncomingTransferSummary> {
+    let mut summaries: Vec<_> = incoming_transfers()
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|tr| !tr.accepted)
+        .map(|tr| IncomingTransferSummary {
+            id: format!("scandrop:{}", tr.id),
+            source: "scandrop".into(),
+            sender_name: tr.sender_name.clone(),
+            files: vec![IncomingFileSummary {
+                name: tr.name.clone(),
+                size: tr.size,
+            }],
+            total_size: tr.size,
+        })
+        .collect();
+    summaries.extend(
+        pending_remote_drops()
+            .lock()
+            .unwrap()
+            .values()
+            .map(|pending| pending.summary.clone()),
+    );
+    summaries.sort_by(|a, b| a.id.cmp(&b.id));
+    summaries
+}
+
+/// Queue a remote-session file drop for explicit desktop acceptance.
+pub fn queue_remote_drop(
+    offer: airhand_link::files::RemoteOffer,
+    mut hint: airhand_proto::files::DropHint,
+) {
+    let id = format!("remote:{}", offer.key());
+    let files: Vec<_> = offer
+        .items()
+        .iter()
+        .filter(|entry| entry.kind == airhand_proto::files::FileKind::File)
+        .map(|entry| IncomingFileSummary {
+            name: entry.name().to_owned(),
+            size: entry.size,
+        })
+        .collect();
+    if files.is_empty() {
+        offer.ready();
+        return;
+    }
+    let total_size = files.iter().map(|file| file.size).sum();
+    hint.auto_paste = false;
+    pending_remote_drops().lock().unwrap().insert(
+        id.clone(),
+        PendingRemoteDrop {
+            offer,
+            hint,
+            summary: IncomingTransferSummary {
+                id,
+                source: "remoteSession".into(),
+                sender_name: "Remote device".into(),
+                files,
+                total_size,
+            },
+        },
+    );
+    notify_records_changed();
+    if let Some(app) = app_handle() {
+        let _ = open_or_focus(&app);
+    }
+}
+
+pub fn accept_incoming_transfer(id: &str) -> Result<()> {
+    if id.starts_with("remote:") {
+        let pending = pending_remote_drops()
+            .lock()
+            .unwrap()
+            .remove(id)
+            .context("incoming transfer is no longer available")?;
+        pending.offer.ready();
+        crate::drop_sink::ingest_remote_offer(pending.offer, pending.hint);
+        notify_records_changed();
+        return Ok(());
+    }
+
+    let transfer_id = id
+        .strip_prefix("scandrop:")
+        .context("invalid incoming transfer id")?;
+    let (sender_id, via_p2p, cont, ended, completed) = {
+        let mut transfers = incoming_transfers().lock().unwrap();
+        let transfer = transfers
+            .get_mut(transfer_id)
+            .context("incoming transfer is no longer available")?;
+        if transfer.accepted {
+            return Ok(());
+        }
+        let dir = crate::drop_sink::target_dir_for_item(&transfer.name, None, true);
+        let dest = crate::drop_sink::allocate_unique_path(&dir, &transfer.name)?;
+        let file = File::options().write(true).create_new(true).open(&dest)?;
+        transfer.dest = Some(dest);
+        transfer.file = Some(file);
+        transfer.accepted = true;
+        write_contiguous_chunks(transfer)?;
+        let completed = transfer.next_contiguous == transfer.total_chunks && transfer.oos.is_empty();
+        (
+            transfer.sender_id.clone(),
+            transfer.via_p2p,
+            transfer.next_contiguous as i64 - 1,
+            transfer.ended,
+            completed,
+        )
+    };
+    send_data_json_prefer_p2p(
+        serde_json::json!({
+            "type": "file-accept",
+            "to": sender_id,
+            "transferId": transfer_id,
+            "receivedIndex": cont,
+            "contiguousIndex": cont,
+        }),
+        via_p2p,
+    );
+    if ended {
+        finish_incoming_transfer(transfer_id, completed);
+    }
+    notify_records_changed();
+    Ok(())
+}
+
+pub fn decline_incoming_transfer(id: &str) -> Result<()> {
+    if id.starts_with("remote:") {
+        if let Some(pending) = pending_remote_drops().lock().unwrap().remove(id) {
+            pending.offer.ready();
+        }
+        notify_records_changed();
+        return Ok(());
+    }
+    let transfer_id = id
+        .strip_prefix("scandrop:")
+        .context("invalid incoming transfer id")?;
+    if let Some(transfer) = incoming_transfers().lock().unwrap().remove(transfer_id) {
+        if let Some(file) = transfer.file {
+            drop(file);
+        }
+        if let Some(dest) = transfer.dest {
+            let _ = std::fs::remove_file(dest);
+        }
+        send_data_json_prefer_p2p(
+            serde_json::json!({
+                "type": "file-decline",
+                "to": transfer.sender_id,
+                "transferId": transfer_id,
+            }),
+            false,
+        );
+    }
+    notify_records_changed();
+    Ok(())
 }
 
 fn clear_incoming_transfers() {
     let mut map = incoming_transfers().lock().unwrap();
     for (_, tr) in map.drain() {
         drop(tr.file);
-        let _ = std::fs::remove_file(&tr.dest);
+        if let Some(dest) = tr.dest {
+            let _ = std::fs::remove_file(dest);
+        }
     }
+    pending_remote_drops().lock().unwrap().clear();
 }
 
 fn send_p2p_raw(kind: u8, payload: &[u8]) -> bool {
@@ -296,7 +550,7 @@ fn send_data_json_prefer_p2p(val: serde_json::Value, prefer_p2p: bool) {
     let (p2p_ok, self_id, ctrl_tx) = {
         let guard = active_room().lock().unwrap();
         match guard.as_ref() {
-            Some(r) => (r.p2p_connected, r.self_client_id.clone(), r.ctrl_tx.clone()),
+            Some(r) => (val["to"].as_str().is_some_and(|peer| r.p2p_peers.contains_key(peer)), r.self_client_id.clone(), r.ctrl_tx.clone()),
             None => (false, None, None),
         }
     };
@@ -306,22 +560,6 @@ fn send_data_json_prefer_p2p(val: serde_json::Value, prefer_p2p: bool) {
     if let Some(tx) = ctrl_tx {
         let _ = tx.send(Message::Text(val.to_string().into()));
     }
-}
-
-fn is_p2p_active_for_room(room_id: &str) -> bool {
-    let guard = active_room().lock().unwrap();
-    guard
-        .as_ref()
-        .is_some_and(|r| r.room_id == room_id && r.p2p_connected)
-}
-
-fn current_acked(transfer_id: &str) -> i64 {
-    outgoing_acks()
-        .lock()
-        .unwrap()
-        .get(transfer_id)
-        .copied()
-        .unwrap_or(-1)
 }
 
 fn update_status_text(r: &mut RoomState) {
@@ -373,17 +611,19 @@ pub fn set_p2p_state(
                     return;
                 }
             }
-            let next_peer = if connected { peer_id } else { None };
-            let next_route = if connected { route } else { None };
-            if r.p2p_connected == connected
-                && r.p2p_peer_id == next_peer
-                && r.p2p_route == next_route
-            {
+            let Some(peer_id) = peer_id else { return };
+            let changed = if connected {
+                r.p2p_peers.insert(peer_id.clone(), route.clone().unwrap_or_else(|| "wan".into())) != route.clone().or_else(|| Some("wan".into()))
+            } else {
+                r.p2p_peers.remove(&peer_id).is_some()
+            };
+            if !changed {
                 return;
             }
-            r.p2p_connected = connected;
-            r.p2p_peer_id = next_peer;
-            r.p2p_route = next_route;
+            r.p2p_connected = !r.p2p_peers.is_empty();
+            let active = r.p2p_peers.iter().next();
+            r.p2p_peer_id = active.map(|(peer, _)| peer.clone());
+            r.p2p_route = active.map(|(_, route)| route.clone());
             r.last_activity = Instant::now();
             update_status_text(r);
             true
@@ -392,7 +632,7 @@ pub fn set_p2p_state(
         }
     };
     if updated {
-        outgoing_ack_notify().notify_waiters();
+
         emit_snapshot();
     }
 }
@@ -575,6 +815,7 @@ pub fn unpack_chunk_frame(buf: &[u8]) -> Result<(String, u32, Vec<u8>, &[u8])> {
     Ok((id, chunk_index, iv, payload))
 }
 
+#[cfg(not(target_os = "ios"))]
 fn read_clipboard_preview_once() -> ClipboardPreview {
     if let Some(files) = crate::clipboard::read_copied_files_any() {
         let first = files
@@ -646,7 +887,8 @@ pub fn current_snapshot() -> ScanDropSnapshot {
         cfg.scandrop_url.clone()
     };
     let records = crate::drop_sink::recent_records();
-    let (remote_peer_count, remote_peer_name) = crate::remote_controllers_summary();
+    let incoming_transfers = incoming_transfer_summaries();
+    let (remote_peer_count, remote_peer_name) = remote_controllers_summary();
     let guard = active_room().lock().unwrap();
     if let Some(r) = guard.as_ref() {
         let peer_name = r.peers.values().next().cloned();
@@ -660,8 +902,9 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: r.room_id.clone(),
+            relay_allowed: r.relay_allowed,
             self_client_id: r.self_client_id.clone(),
-            qr_url: r.qr_url.clone(),
+            qr_url: if r.account_owner.is_some() { String::new() } else { r.qr_url.clone() },
             ws_connected: r.ws_connected,
             peer_count: r.peers.len(),
             peer_ids,
@@ -675,6 +918,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             clip_preview: r.clip_preview.clone(),
             auto_send_on_join: r.auto_send_on_join,
             records,
+            incoming_transfers,
         }
     } else {
         ScanDropSnapshot {
@@ -685,6 +929,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: String::new(),
+            relay_allowed: None,
             self_client_id: None,
             qr_url: String::new(),
             ws_connected: false,
@@ -706,6 +951,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             },
             auto_send_on_join: false,
             records,
+            incoming_transfers,
         }
     }
 }
@@ -800,6 +1046,7 @@ impl Drop for FullscreenWatcherGuard {
 }
 
 /// 轮询前台全屏/游戏状态：检测到其他应用全屏时自动隐藏独立快传浮窗，退出全屏后恢复显示
+#[cfg(not(target_os = "ios"))]
 fn spawn_fullscreen_watcher(app: AppHandle) {
     if FULLSCREEN_WATCHER_RUNNING.swap(true, Ordering::AcqRel) {
         return;
@@ -835,6 +1082,7 @@ fn spawn_fullscreen_watcher(app: AppHandle) {
 }
 
 /// 切换独立浮窗为「文件传输球」紧凑模式 / 完整展开模式
+#[cfg(not(target_os = "ios"))]
 pub fn set_window_compact(app: &AppHandle, compact: bool) -> Result<()> {
     let Some(win) = app.get_webview_window(WINDOW_LABEL) else {
         return Ok(());
@@ -854,6 +1102,7 @@ pub fn set_window_compact(app: &AppHandle, compact: bool) -> Result<()> {
 /// 确保已有活跃 ScanDrop 房间并返回 `(room_id, key_b64)`（供本机一码双联配对二维码嵌入，扫一次同时配对远控与文件快传）
 pub fn ensure_room_credentials() -> Option<(String, String)> {
     let cfg = crate::config::drop_settings();
+    if active_room().lock().unwrap().as_ref().is_some_and(|r| r.account_owner.is_some()) { return None; }
     if cfg.scandrop_url.trim().is_empty() {
         return None;
     }
@@ -886,6 +1135,10 @@ pub fn ensure_room_credentials() -> Option<(String, String)> {
 
 /// 加入对端提供的指定 ScanDrop 房间（用于 Windows 扫描/导入 Android 一码双联二维码时自动连入快传房间）
 pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Result<ScanDropSnapshot> {
+    join_room(raw_room_id, raw_key_b64, None, None, None)
+}
+
+fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>, relay_allowed: Option<bool>, ws_ticket: Option<String>) -> Result<ScanDropSnapshot> {
     let cfg = crate::config::drop_settings();
     if cfg.scandrop_url.trim().is_empty() {
         bail!("ScanDrop service URL is not configured");
@@ -922,12 +1175,18 @@ pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Resul
 
     {
         let mut guard = active_room().lock().unwrap();
+        if owner.is_some() && (crate::account::load_session().as_ref().map(|session| session.user_id.as_str()) != owner || ws_ticket.as_deref().is_none_or(str::is_empty)) {
+            bail!("account session changed during room lookup");
+        }
         if let Some(mut old) = guard.take() {
             old.stop.store(true, Ordering::Release);
             old.key_bytes.fill(0);
             old.wake.notify_one();
         }
         *guard = Some(RoomState {
+            account_owner: owner.map(str::to_owned),
+            relay_allowed,
+            ws_ticket,
             room_id: room_id.clone(),
             self_client_id: None,
             key_bytes,
@@ -940,6 +1199,7 @@ pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Resul
             p2p_connected: false,
             p2p_peer_id: None,
             p2p_route: None,
+            p2p_peers: HashMap::new(),
             status_text: "正在连接中继…".to_string(),
             error_text: None,
             clip_preview: preview,
@@ -954,8 +1214,8 @@ pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Resul
     }
 
     clear_incoming_transfers();
-    outgoing_acks().lock().unwrap().clear();
-    outgoing_ack_notify().notify_waiters();
+
+
     tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
     emit_snapshot();
     spawn_clipboard_preview_refresh();
@@ -963,6 +1223,7 @@ pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Resul
 }
 
 pub fn start_or_refresh_room() {
+    if active_room().lock().unwrap().as_ref().is_some_and(|r| r.account_owner.is_some()) { refresh_account_room(); return }
     let cfg = crate::config::drop_settings();
     let preview = ClipboardPreview {
         kind: "none".into(),
@@ -1001,6 +1262,9 @@ pub fn start_or_refresh_room() {
             old.wake.notify_one();
         }
         *guard = Some(RoomState {
+            account_owner: None,
+            relay_allowed: None,
+            ws_ticket: None,
             room_id: room_id.clone(),
             self_client_id: None,
             key_bytes,
@@ -1013,6 +1277,7 @@ pub fn start_or_refresh_room() {
             p2p_connected: false,
             p2p_peer_id: None,
             p2p_route: None,
+            p2p_peers: HashMap::new(),
             status_text,
             error_text: err_text,
             clip_preview: preview,
@@ -1027,8 +1292,8 @@ pub fn start_or_refresh_room() {
     }
 
     clear_incoming_transfers();
-    outgoing_acks().lock().unwrap().clear();
-    outgoing_ack_notify().notify_waiters();
+
+
     if should_spawn {
         tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
     }
@@ -1037,6 +1302,7 @@ pub fn start_or_refresh_room() {
 }
 
 /// 立即隐藏并异步销毁悬浮窗（不强制清空正在给主窗口内嵌页使用的房间，由 Destroyed 回调统一按主窗状态决定）
+#[cfg(not(target_os = "ios"))]
 pub fn close_window(app: &AppHandle) {
     let main_open = app.get_webview_window("main").is_some();
     if !main_open {
@@ -1071,12 +1337,14 @@ pub fn close_window(app: &AppHandle) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn destroy_room_and_window(app: &AppHandle) {
     cleanup_room_state();
     close_window(app);
 }
 
 /// 进程退出或让位时同步销毁浮窗并清理临时 WebView 数据目录
+#[cfg(not(target_os = "ios"))]
 pub fn shutdown(app: &AppHandle) {
     cleanup_room_state();
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
@@ -1088,6 +1356,7 @@ pub fn shutdown(app: &AppHandle) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn open_or_focus(app: &AppHandle) -> Result<()> {
     LAST_OPEN_MS.store(now_unix_ms(), Ordering::Release);
 
@@ -1246,6 +1515,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn toggle_window(app: &AppHandle) -> Result<()> {
     if !crate::config::drop_settings().scandrop_float_enabled {
         return Ok(());
@@ -1336,7 +1606,7 @@ pub fn send_text_message(text: &str) -> Result<()> {
     if trimmed.is_empty() {
         bail!("text is empty");
     }
-    let via_remote = crate::push_to_remote_controllers_text(trimmed.to_string());
+    let via_remote = push_to_remote_controllers_text(trimmed.to_string());
     let via_scandrop = if has_scandrop_peer() {
         send_text_to_room(trimmed)?;
         true
@@ -1383,7 +1653,7 @@ pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
         mime.trim()
     };
     let size = data.len();
-    let has_remote = crate::remote_controllers_summary().0 > 0;
+    let has_remote = remote_controllers_summary().0 > 0;
     let has_drop = has_scandrop_peer();
     if !has_remote && !has_drop {
         bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
@@ -1392,7 +1662,7 @@ pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
     let mut via_remote = false;
     if has_remote {
         let temp_path = crate::drop_sink::stage_outgoing_temp_file(safe_name, &data)?;
-        if crate::push_to_remote_controllers_files(vec![temp_path.clone()]) {
+        if push_to_remote_controllers_files(vec![temp_path.clone()]) {
             via_remote = true;
             staged_path = Some(temp_path);
         }
@@ -1448,6 +1718,7 @@ pub fn set_auto_send_on_join(on: bool) {
     emit_snapshot();
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn send_clipboard_now() -> Result<()> {
     let fresh = read_clipboard_preview_once();
     {
@@ -1489,32 +1760,25 @@ pub fn send_clipboard_now() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
     let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
     if files.is_empty() {
         bail!("未检测到可发送的文件（暂不支持直接拖入空文件夹）");
     }
-    let has_remote = crate::remote_controllers_summary().0 > 0;
+    let has_remote = remote_controllers_summary().0 > 0;
     let has_drop = has_scandrop_peer();
     if !has_remote && !has_drop {
         bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
     }
 
     let via_remote = if has_remote {
-        crate::push_to_remote_controllers_files(files.clone())
+        push_to_remote_controllers_files(files.clone())
     } else {
         false
     };
 
     if has_drop {
-        let (room_id, self_id, key, tx, use_p2p) = {
-            let mut guard = active_room().lock().unwrap();
-            let r = guard.as_mut().context("ScanDrop room is not active")?;
-            r.last_activity = Instant::now();
-            let tx = r.data_tx.clone().context("ScanDrop WebSocket not connected")?;
-            let use_p2p = r.p2p_connected && p2p_out_channel().lock().unwrap().is_some();
-            (r.room_id.clone(), r.self_client_id.clone(), r.key_bytes, tx, use_p2p)
-        };
         let files_for_drop = files.clone();
         tauri::async_runtime::spawn(async move {
             for path in files_for_drop {
@@ -1525,8 +1789,7 @@ pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
                     .to_string();
                 let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
                 if let Err(e) =
-                    stream_disk_file_to_room(&path, &room_id, self_id.as_deref(), key, &tx, use_p2p)
-                        .await
+                    offer_to_room(&name, "application/octet-stream", size, TransferSource::Disk(path.clone()))
                 {
                     warn!(path = %path.display(), "ScanDrop send file failed: {e:#}");
                     break;
@@ -1588,216 +1851,111 @@ pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
 }
 
 fn send_text_to_room(text: &str) -> Result<()> {
-    let (key, tx, use_p2p, self_id) = {
+    let (key, peers, tx, self_id, relay_allowed) = {
         let mut guard = active_room().lock().unwrap();
         let r = guard.as_mut().context("ScanDrop room is not active")?;
         r.last_activity = Instant::now();
         let tx = r.ctrl_tx.clone().context("ScanDrop WebSocket not connected")?;
-        (r.key_bytes, tx, r.p2p_connected, r.self_client_id.clone())
+        let peers: Vec<_> = r.peers.keys().map(|peer| (peer.clone(),r.p2p_peers.contains_key(peer))).collect();
+        (r.key_bytes, peers, tx, r.self_client_id.clone(), r.relay_allowed == Some(true))
     };
     let payload = encrypt_payload(&key, text.as_bytes())?;
-    let msg = serde_json::json!({
-        "type": "text",
-        "payload": payload,
-    });
-    if use_p2p && send_p2p_json(self_id.as_deref(), msg.clone()) {
-        return Ok(());
+    let mut sent = false;
+    for (peer, direct) in peers {
+        let msg = serde_json::json!({"type":"text", "to":peer, "payload":payload});
+        if direct && send_p2p_json(self_id.as_deref(), msg.clone()) {
+            sent = true;
+        } else if relay_allowed {
+            sent |= tx.send(Message::Text(msg.to_string().into())).is_ok();
+        }
     }
-    tx.send(Message::Text(msg.to_string().into()))
-        .context("send text failed")?;
+    if !sent { bail!("no recipient has an available transfer path"); }
     Ok(())
 }
 
-async fn wait_p2p_ack_window(room_id: &str, transfer_id: &str, idx: u32) -> bool {
-    let mut waited = 0u32;
-    while (idx as i64) - current_acked(transfer_id) >= P2P_ACK_WINDOW {
-        if !is_p2p_active_for_room(room_id) {
-            return false;
-        }
-        if waited >= 50 {
-            warn!(transfer_id, idx, "ScanDrop P2P ack window stalled for 10s, aborting");
-            return false;
-        }
-        let _ = tokio::time::timeout(
-            Duration::from_millis(200),
-            outgoing_ack_notify().notified(),
-        )
-        .await;
-        waited += 1;
-    }
-    is_p2p_active_for_room(room_id)
-}
+#[derive(Clone)]
+enum TransferSource { Memory(Arc<[u8]>), Disk(PathBuf) }
 
 fn send_memory_file_to_room(name: &str, mime: &str, data: &[u8]) -> Result<()> {
-    let (room_id, self_id, key, tx, use_p2p) = {
-        let mut guard = active_room().lock().unwrap();
-        let r = guard.as_mut().context("ScanDrop room is not active")?;
-        r.last_activity = Instant::now();
-        let tx = r.data_tx.clone().context("ScanDrop WebSocket not connected")?;
-        let use_p2p = r.p2p_connected && p2p_out_channel().lock().unwrap().is_some();
-        (r.room_id.clone(), r.self_client_id.clone(), r.key_bytes, tx, use_p2p)
-    };
-    let chunk_size = if use_p2p { P2P_CHUNK_SIZE } else { CHUNK_SIZE };
-    let transfer_id = format!("ah-{}", NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed));
-    let total_chunks = if data.is_empty() {
-        0
-    } else {
-        data.len().div_ceil(chunk_size) as u32
-    };
-    let meta = FileMeta {
-        name: name.to_string(),
-        size: data.len() as u64,
-        mime: mime.to_string(),
-        total_chunks,
-    };
-    let enc_meta = encrypt_payload(&key, &serde_json::to_vec(&meta)?)?;
-    let owned = data.to_vec();
-    tauri::async_runtime::spawn(async move {
-        let start_val = serde_json::json!({
-            "type": "file-start",
-            "transferId": transfer_id,
-            "meta": enc_meta,
+    offer_to_room(name, mime, data.len() as u64, TransferSource::Memory(Arc::from(data)))
+}
+
+// Each recipient gets a separately addressed invitation and must opt in. Bytes are
+// framed in targeted text messages so a room-wide binary broadcast cannot reach others.
+fn offer_to_room(name: &str, mime: &str, size: u64, source: TransferSource) -> Result<()> {
+    let guard = active_room().lock().unwrap();
+    let room = guard.as_ref().context("ScanDrop room is not active")?;
+    let sender = room.self_client_id.clone().context("ScanDrop is connecting")?;
+    let tx = room.data_tx.clone().context("ScanDrop is disconnected")?;
+    if room.peers.is_empty() { bail!("no connected devices") }
+    // Route policy is evaluated per recipient below. A peer that has no P2P
+    // path must not prevent other peers with a usable path from receiving.
+    let require_p2p = room.relay_allowed != Some(true);
+    let total_chunks = u32::try_from(size.div_ceil(P2P_CHUNK_SIZE as u64))?;
+    let meta = encrypt_payload(&room.key_bytes, &serde_json::to_vec(&FileMeta {
+        name: name.to_owned(), size, mime: mime.to_owned(), total_chunks,
+    })?)?;
+    for peer in room.peers.keys() {
+        let route = FileRoute { room: room.room_id.clone(), sender: sender.clone(), peer: peer.clone(), tx: tx.clone(), require_p2p };
+        let id = format!("{:032x}", rand::random::<u128>());
+        let key = room.key_bytes;
+        let meta = meta.clone();
+        let source = source.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = deliver_to_peer(route, id, key, meta, size, source).await;
         });
-        let end_val = serde_json::json!({
-            "type": "file-end",
-            "transferId": transfer_id,
-        });
-        if use_p2p {
-            outgoing_acks().lock().unwrap().insert(transfer_id.clone(), -1);
-            if !send_p2p_json(self_id.as_deref(), start_val) {
-                outgoing_acks().lock().unwrap().remove(&transfer_id);
-                return;
-            }
-            for (idx, chunk) in owned.chunks(chunk_size).enumerate() {
-                if !wait_p2p_ack_window(&room_id, &transfer_id, idx as u32).await {
-                    outgoing_acks().lock().unwrap().remove(&transfer_id);
-                    return;
-                }
-                let Ok((iv, ct)) = encrypt_bytes(&key, chunk) else {
-                    outgoing_acks().lock().unwrap().remove(&transfer_id);
-                    return;
-                };
-                let frame = pack_chunk_frame(&transfer_id, idx as u32, &iv, &ct);
-                if !send_p2p_raw(P2P_FRAME_BINARY, &frame) {
-                    outgoing_acks().lock().unwrap().remove(&transfer_id);
-                    return;
-                }
-            }
-            let _ = send_p2p_json(self_id.as_deref(), end_val);
-            outgoing_acks().lock().unwrap().remove(&transfer_id);
-            return;
-        }
-        if tx.send(Message::Text(start_val.to_string().into())).await.is_err() {
-            return;
-        }
-        for (idx, chunk) in owned.chunks(chunk_size).enumerate() {
-            let Ok((iv, ct)) = encrypt_bytes(&key, chunk) else {
-                return;
-            };
-            let frame = pack_chunk_frame(&transfer_id, idx as u32, &iv, &ct);
-            if tx.send(Message::Binary(frame.into())).await.is_err() {
-                return;
-            }
-        }
-        let _ = tx.send(Message::Text(end_val.to_string().into())).await;
-    });
+    }
     Ok(())
 }
 
-async fn stream_disk_file_to_room(
-    path: &Path,
-    room_id: &str,
-    self_id: Option<&str>,
-    key: [u8; 32],
-    tx: &mpsc::Sender<Message>,
-    use_p2p: bool,
-) -> Result<()> {
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file")
-        .to_string();
-    let size = tokio::fs::metadata(path).await?.len();
-    let chunk_size = if use_p2p { P2P_CHUNK_SIZE } else { CHUNK_SIZE };
-    let transfer_id = format!("ah-{}", NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed));
-    let total_chunks = if size == 0 {
-        0
-    } else {
-        size.div_ceil(chunk_size as u64) as u32
-    };
-    let meta = FileMeta {
-        name,
-        size,
-        mime: "application/octet-stream".into(),
-        total_chunks,
-    };
-    let enc_meta = encrypt_payload(&key, &serde_json::to_vec(&meta)?)?;
-    let start_val = serde_json::json!({
-        "type": "file-start",
-        "transferId": transfer_id,
-        "meta": enc_meta,
-    });
-    let end_val = serde_json::json!({
-        "type": "file-end",
-        "transferId": transfer_id,
-    });
-
-    if use_p2p {
-        outgoing_acks().lock().unwrap().insert(transfer_id.clone(), -1);
-        if !send_p2p_json(self_id, start_val) {
-            outgoing_acks().lock().unwrap().remove(&transfer_id);
-            bail!("ScanDrop P2P channel closed");
+struct FileRoute { room: String, sender: String, peer: String, tx: mpsc::Sender<Message>, require_p2p: bool }
+impl FileRoute {
+    async fn send(&self, mut value: serde_json::Value) -> Result<()> {
+        value["to"] = self.peer.clone().into();
+        let direct = {
+            let room = active_room().lock().unwrap();
+            let r = room.as_ref().filter(|r| r.room_id == self.room && r.peers.contains_key(&self.peer)).context("recipient disconnected")?;
+            r.p2p_peers.contains_key(&self.peer)
+        };
+        if direct && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()) }
+        if self.require_p2p && value["type"] == "file-chunk" {
+            bail!("接收设备的 P2P 直连已断开，文件没有通过中继发送");
         }
-        let mut file = tokio::fs::File::open(path).await?;
-        let mut buf = vec![0u8; chunk_size];
-        let mut idx = 0u32;
-        loop {
-            use tokio::io::AsyncReadExt;
-            let n = file.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            if !wait_p2p_ack_window(room_id, &transfer_id, idx).await {
-                outgoing_acks().lock().unwrap().remove(&transfer_id);
-                bail!("ScanDrop P2P disconnected during transfer");
-            }
-            let (iv, ct) = encrypt_bytes(&key, &buf[..n])?;
-            let frame = pack_chunk_frame(&transfer_id, idx, &iv, &ct);
-            if !send_p2p_raw(P2P_FRAME_BINARY, &frame) {
-                outgoing_acks().lock().unwrap().remove(&transfer_id);
-                bail!("ScanDrop P2P channel closed");
-            }
-            idx += 1;
-        }
-        let _ = send_p2p_json(self_id, end_val);
-        outgoing_acks().lock().unwrap().remove(&transfer_id);
-        return Ok(());
+        self.tx.send(Message::Text(value.to_string().into())).await.context("room disconnected")
     }
+}
 
-    tx.send(Message::Text(start_val.to_string().into()))
-        .await
-        .context("ScanDrop channel closed")?;
+fn consent_waiters() -> &'static Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<bool>)>> {
+    static WAITERS: OnceLock<Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<bool>)>>> = OnceLock::new();
+    WAITERS.get_or_init(Mutex::default)
+}
 
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut buf = vec![0u8; chunk_size];
-    let mut idx = 0u32;
-    loop {
-        use tokio::io::AsyncReadExt;
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        let (iv, ct) = encrypt_bytes(&key, &buf[..n])?;
-        let frame = pack_chunk_frame(&transfer_id, idx, &iv, &ct);
-        tx.send(Message::Binary(frame.into()))
-            .await
-            .context("ScanDrop channel closed")?;
-        idx += 1;
+async fn deliver_to_peer(route: FileRoute, id: String, key: [u8; 32], meta: EncPayload, size: u64, source: TransferSource) -> Result<()> {
+    use tokio::io::{AsyncRead, AsyncReadExt};
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    consent_waiters().lock().unwrap().insert(id.clone(), (route.peer.clone(), reply));
+    struct Cleanup(String);
+    impl Drop for Cleanup { fn drop(&mut self) { consent_waiters().lock().unwrap().remove(&self.0); } }
+    let _cleanup = Cleanup(id.clone());
+    route.send(serde_json::json!({"type":"file-offer", "transferId":id, "meta":meta})).await?;
+    if !tokio::time::timeout(Duration::from_secs(300), answer).await?? { return Ok(()) }
+    let mut reader: Box<dyn AsyncRead + Unpin + Send> = match source {
+        TransferSource::Disk(path) => Box::new(tokio::fs::File::open(path).await?),
+        TransferSource::Memory(bytes) => Box::new(std::io::Cursor::new(bytes)),
+    };
+    let mut buf = vec![0; P2P_CHUNK_SIZE];
+    let mut remaining = size;
+    let mut index = 0u32;
+    while remaining > 0 {
+        let n = remaining.min(buf.len() as u64) as usize;
+        reader.read_exact(&mut buf[..n]).await?;
+        let (iv, cipher) = encrypt_bytes(&key, &buf[..n])?;
+        let frame = URL_SAFE_NO_PAD.encode(pack_chunk_frame(&id, index, &iv, &cipher));
+        route.send(serde_json::json!({"type":"file-chunk", "transferId":id, "frame":frame})).await?;
+        remaining -= n as u64;
+        index += 1;
     }
-    tx.send(Message::Text(end_val.to_string().into()))
-        .await
-        .context("ScanDrop channel closed")?;
-    Ok(())
+    route.send(serde_json::json!({"type":"file-end", "transferId":id})).await
 }
 
 /// 通过绑定到物理网卡的直连 TCP 建立 ScanDrop WebSocket 连接；若物理绑定在部分虚拟网关/企业专网环境无法握手，自动无缝回退系统默认直连路由。
@@ -1854,7 +2012,38 @@ async fn connect_ws_direct(
 
 async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wake: Arc<Notify>) {
     let mut attempt = 0usize;
+    let mut connected_before = false;
     while !stop.load(Ordering::Acquire) {
+        // Account room tickets are short-lived. Refresh before every reconnect
+        // and accept the result only for the same authenticated account and room.
+        let account = {
+            let guard = active_room().lock().unwrap();
+            guard.as_ref().filter(|r| r.room_id == room_id)
+                .and_then(|r| r.account_owner.clone().map(|owner| (owner, r.ws_ticket.clone())))
+        };
+        let room_ticket = if let Some((owner, cached)) = account {
+            let ticket = if attempt == 0 && !connected_before { cached } else {
+                let refreshed = async {
+                    let session = crate::account::load_session()?;
+                    if session.user_id != owner { return None; }
+                    let cfg = crate::config::try_link()?;
+                    let creds = airhand_link::net::account_room(&cfg).await?;
+                    if crate::account::current_token().as_deref() != Some(session.access_token.as_str())
+                        || creds.id.iter().map(|b| format!("{b:02x}")).collect::<String>() != room_id { return None; }
+                    creds.ws_ticket.filter(|value| !value.is_empty())
+                }.await;
+                if let Some(ticket) = &refreshed {
+                    if let Some(r) = active_room().lock().unwrap().as_mut().filter(|r| r.room_id == room_id && r.account_owner.as_deref() == Some(owner.as_str())) { r.ws_ticket = Some(ticket.clone()); }
+                }
+                refreshed
+            };
+            if ticket.is_none() {
+                tokio::time::sleep(Duration::from_millis(BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)])).await;
+                attempt = attempt.saturating_add(1);
+                continue;
+            }
+            ticket
+        } else { None };
         let connection = tokio::select! {
             biased;
             _ = wake.notified() => break,
@@ -1862,9 +2051,15 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
         };
         let connect_error = match connection {
             Ok(Ok((ws_stream, _))) => {
-                attempt = 0;
                 info!(room = %room_id, "ScanDrop WebSocket connected");
                 let (mut ws_write, mut ws_read) = ws_stream.split();
+                if let Some(ticket) = room_ticket.as_ref() {
+                    if ws_write.send(Message::Text(serde_json::json!({"type":"room-auth", "ticket":ticket}).to_string().into())).await.is_err() {
+                        continue;
+                    }
+                }
+                attempt = 0;
+                connected_before = true;
                 let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<Message>();
                 let (data_tx, mut data_rx) = mpsc::channel::<Message>(DATA_CHANNEL_CAP);
 
@@ -1878,6 +2073,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     r.p2p_connected = false;
                     r.p2p_peer_id = None;
                     r.p2p_route = None;
+                    r.p2p_peers.clear();
                     r.ws_connected = true;
                     r.error_text = None;
                     r.status_text = "已连接中继，等待手机加入…".into();
@@ -1954,6 +2150,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
             r.p2p_connected = false;
             r.p2p_peer_id = None;
             r.p2p_route = None;
+            r.p2p_peers.clear();
             r.ctrl_tx = None;
             r.data_tx = None;
             r.status_text = "正在重连中继…".into();
@@ -2025,6 +2222,7 @@ fn handle_ws_text(
                             should_auto_send = true;
                         }
                     } else {
+                        r.p2p_peers.clear();
                         r.p2p_connected = false;
                         r.p2p_peer_id = None;
                         r.p2p_route = None;
@@ -2055,11 +2253,11 @@ fn handle_ws_text(
                 let mut guard = active_room().lock().unwrap();
                 if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
                     r.peers.remove(id);
-                    if r.p2p_peer_id.as_deref() == Some(id) || r.peers.is_empty() {
-                        r.p2p_connected = false;
-                        r.p2p_peer_id = None;
-                        r.p2p_route = None;
-                    }
+                    r.p2p_peers.remove(id);
+                    r.p2p_connected = !r.p2p_peers.is_empty();
+                    let active = r.p2p_peers.iter().next();
+                    r.p2p_peer_id = active.map(|(peer, _)| peer.clone());
+                    r.p2p_route = active.map(|(_, route)| route.clone());
                     if r.peers.is_empty() {
                         r.status_text = "等待手机扫码加入…".into();
                     } else {
@@ -2067,7 +2265,7 @@ fn handle_ws_text(
                     }
                 }
             }
-            outgoing_ack_notify().notify_waiters();
+
             emit_snapshot();
         }
         "crypto-hello" => {
@@ -2118,7 +2316,14 @@ fn handle_ws_text(
 }
 
 fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
+    if let Some(target) = val.get("to").and_then(|v| v.as_str()) {
+        if !active_room().lock().unwrap().as_ref().is_some_and(|r| r.self_client_id.as_deref() == Some(target)) { return; }
+    }
     let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let payload = matches!(kind, "file-chunk" | "text");
+    let p2p_required = active_room().lock().unwrap().as_ref().is_some_and(|r|
+        r.room_id == room_id && r.relay_allowed != Some(true));
+    if payload && p2p_required && !via_p2p { return; }
     match kind {
         "text" => {
             let Some(payload_val) = val.get("payload") else {
@@ -2145,30 +2350,43 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
                 Err(e) => warn!("ScanDrop text decrypt failed: {e:#}"),
             }
         }
-        "file-start" => {
+        "file-accept" | "file-decline" => {
+            if let (Some(id), Some(from)) = (val["transferId"].as_str(), val["from"].as_str()) {
+                let mut waiting = consent_waiters().lock().unwrap();
+                if waiting.get(id).is_some_and(|(peer, _)| peer == from) {
+                    if let Some((_, tx)) = waiting.remove(id) { let _ = tx.send(kind == "file-accept"); }
+                }
+            }
+        }
+        "file-chunk" => {
+            let (Some(id), Some(from), Some(frame)) = (val["transferId"].as_str(), val["from"].as_str(), val["frame"].as_str()) else { return };
+            if frame.len() > 512 * 1024 || !incoming_transfers().lock().unwrap().get(id).is_some_and(|tr| tr.accepted && tr.sender_id == from) { return }
+            if let Ok(bytes) = URL_SAFE_NO_PAD.decode(frame) && unpack_chunk_frame(&bytes).is_ok_and(|(tid, ..)| tid == id) {
+                handle_data_binary(room_id, &bytes, via_p2p);
+            }
+        }
+        "file-offer" | "file-start" => {
             let Some(tid) = val.get("transferId").and_then(|v| v.as_str()) else {
                 return;
             };
             {
                 let incoming = incoming_transfers().lock().unwrap();
                 if let Some(existing) = incoming.get(tid) {
-                    let sender_id = val
-                        .get("from")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&existing.sender_id)
-                        .to_string();
-                    let cont = existing.next_contiguous as i64 - 1;
-                    drop(incoming);
-                    send_data_json_prefer_p2p(
-                        serde_json::json!({
-                            "type": "file-ack",
-                            "to": sender_id,
-                            "transferId": tid,
-                            "receivedIndex": -1,
-                            "contiguousIndex": cont,
-                        }),
-                        via_p2p,
-                    );
+                    if existing.accepted {
+                        let sender_id = existing.sender_id.clone();
+                        let cont = existing.next_contiguous as i64 - 1;
+                        drop(incoming);
+                        send_data_json_prefer_p2p(
+                            serde_json::json!({
+                                "type": "file-ack",
+                                "to": sender_id,
+                                "transferId": tid,
+                                "receivedIndex": cont,
+                                "contiguousIndex": cont,
+                            }),
+                            via_p2p,
+                        );
+                    }
                     return;
                 }
             }
@@ -2194,91 +2412,122 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
             let Ok(plain) = decrypt_payload(&key, &payload) else {
                 return;
             };
+            if sender_id.is_empty() || tid.len() > 96 { return }
             let Ok(meta) = serde_json::from_slice::<FileMeta>(&plain) else {
                 return;
             };
-            let dir = crate::drop_sink::target_dir_for_item(&meta.name, None, true);
-            let Ok(dest) = crate::drop_sink::allocate_unique_path(&dir, &meta.name) else {
+            if meta.name.is_empty()
+                || meta.name.len() > 255
+                || meta.name.contains(['/', '\\', '\0'])
+                || meta.total_chunks > 1_000_000
+                || (meta.size == 0) != (meta.total_chunks == 0)
+            {
                 return;
-            };
-            let Ok(file) = File::create(&dest) else {
-                return;
-            };
+            }
+            let sender_name = val
+                .get("fromDevice")
+                .and_then(|v| v.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or("ScanDrop device")
+                .chars()
+                .take(64)
+                .collect();
             {
                 let mut incoming = incoming_transfers().lock().unwrap();
+                if incoming.len() >= 64 || incoming.contains_key(tid) { return }
                 incoming.insert(
                     tid.to_string(),
                     IncomingTransfer {
                         id: tid.to_string(),
                         sender_id: sender_id.clone(),
+                        sender_name,
+                        via_p2p,
                         name: meta.name,
                         size: meta.size,
                         total_chunks: meta.total_chunks,
-                        dest,
-                        file,
+                        dest: None,
+                        file: None,
+                        accepted: false,
+                        ended: false,
+                        received_bytes: 0,
                         received_chunks: 0,
                         next_contiguous: 0,
                         oos: BTreeMap::new(),
                     },
                 );
             }
-            send_data_json_prefer_p2p(
-                serde_json::json!({
-                    "type": "file-ack",
-                    "to": sender_id,
-                    "transferId": tid,
-                    "receivedIndex": -1,
-                    "contiguousIndex": -1,
-                }),
-                via_p2p,
-            );
+            notify_records_changed();
+            if let Some(app) = app_handle() {
+                let _ = open_or_focus(&app);
+            }
         }
         "file-end" => {
             let Some(tid) = val.get("transferId").and_then(|v| v.as_str()) else {
                 return;
             };
-            let tr_opt = incoming_transfers().lock().unwrap().remove(tid);
-            if let Some(mut tr) = tr_opt {
-                let _ = tr.file.flush();
-                drop(tr.file);
-                if tr.next_contiguous == tr.total_chunks && tr.oos.is_empty() {
-                    let _ = crate::drop_sink::ingest_saved_files(
-                        vec![crate::drop_sink::ReceivedFile {
-                            name: tr.name,
-                            path: tr.dest,
-                            size: tr.size,
-                        }],
-                        false,
-                    );
-                    emit_snapshot();
+            let finish = {
+                let mut incoming = incoming_transfers().lock().unwrap();
+                if let Some(tr) = incoming.get_mut(tid) {
+                    if val["from"].as_str() != Some(tr.sender_id.as_str()) { return }
+                    tr.ended = true;
+                    tr.accepted
                 } else {
-                    warn!(
-                        tid,
-                        contiguous = tr.next_contiguous,
-                        total = tr.total_chunks,
-                        oos = tr.oos.len(),
-                        "ScanDrop incomplete transfer discarded"
-                    );
-                    let _ = std::fs::remove_file(&tr.dest);
+                    false
                 }
-            }
-        }
-        "file-ack" => {
-            if let Some(tid) = val.get("transferId").and_then(|v| v.as_str()) {
-                let recv_idx = val.get("receivedIndex").and_then(|v| v.as_i64()).unwrap_or(-1);
-                let cont_idx = val.get("contiguousIndex").and_then(|v| v.as_i64()).unwrap_or(-1);
-                let best = recv_idx.max(cont_idx);
-                let mut acks = outgoing_acks().lock().unwrap();
-                if let Some(entry) = acks.get_mut(tid) {
-                    if best > *entry {
-                        *entry = best;
-                    }
-                }
-                drop(acks);
-                outgoing_ack_notify().notify_waiters();
+            };
+            if finish {
+                let complete = incoming_transfers()
+                    .lock()
+                    .unwrap()
+                    .get(tid)
+                    .is_some_and(|tr| tr.next_contiguous == tr.total_chunks && tr.oos.is_empty());
+                finish_incoming_transfer(tid, complete);
+                emit_snapshot();
             }
         }
         _ => {}
+    }
+}
+
+fn write_contiguous_chunks(transfer: &mut IncomingTransfer) -> Result<()> {
+    let Some(file) = transfer.file.as_mut() else {
+        bail!("incoming transfer has not been accepted");
+    };
+    while let Some(chunk) = transfer.oos.remove(&transfer.next_contiguous) {
+        file.write_all(&chunk)?;
+        transfer.next_contiguous += 1;
+    }
+    Ok(())
+}
+
+fn finish_incoming_transfer(transfer_id: &str, complete: bool) {
+    let Some(mut transfer) = incoming_transfers().lock().unwrap().remove(transfer_id) else {
+        return;
+    };
+    if let Some(mut file) = transfer.file.take() {
+        let _ = file.flush();
+    }
+    let dest = transfer.dest.take();
+    if complete && transfer.received_bytes == transfer.size {
+        if let Some(path) = dest {
+            let _ = crate::drop_sink::ingest_saved_files(
+                vec![crate::drop_sink::ReceivedFile {
+                    name: transfer.name,
+                    path,
+                    size: transfer.size,
+                }],
+                false,
+            );
+        }
+    } else if let Some(path) = dest {
+        warn!(
+            transfer_id,
+            contiguous = transfer.next_contiguous,
+            total = transfer.total_chunks,
+            oos = transfer.oos.len(),
+            "ScanDrop incomplete accepted transfer discarded"
+        );
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -2294,9 +2543,11 @@ fn handle_data_binary(room_id: &str, bin: &[u8], via_p2p: bool) {
         r.last_activity = Instant::now();
         r.key_bytes
     };
+    if !incoming_transfers().lock().unwrap().get(&tid).is_some_and(|tr| tr.accepted) { return }
     let Ok(plain) = decrypt_bytes(&key, &iv, cipher) else {
         return;
     };
+    let mut reject_before_accept = false;
     let ack_info = {
         let mut incoming = incoming_transfers().lock().unwrap();
         let Some(tr) = incoming.get_mut(&tid) else {
@@ -2305,32 +2556,34 @@ fn handle_data_binary(room_id: &str, bin: &[u8], via_p2p: bool) {
         if idx < tr.next_contiguous || tr.oos.contains_key(&idx) {
             return;
         }
-        tr.received_chunks += 1;
-        if idx == tr.next_contiguous {
-            if tr.file.write_all(&plain).is_err() {
-                return;
-            }
-            tr.next_contiguous += 1;
-            while let Some(buf) = tr.oos.remove(&tr.next_contiguous) {
-                if tr.file.write_all(&buf).is_err() {
-                    return;
-                }
-                tr.next_contiguous += 1;
-            }
-        } else if tr.oos.len() < MAX_OOS_CHUNKS {
-            tr.oos.insert(idx, plain);
-        } else {
-            warn!(tid = %tr.id, idx, "ScanDrop OOS buffer full, dropping out-of-order chunk");
-            return;
-        }
-        let is_complete = tr.next_contiguous == tr.total_chunks && tr.oos.is_empty();
-        let should_ack = is_complete || !via_p2p || tr.received_chunks == 1 || idx % 4 == 0;
-        if should_ack {
-            Some((tr.sender_id.clone(), tr.id.clone(), tr.next_contiguous as i64 - 1))
-        } else {
+        if !tr.accepted { return }
+        if idx >= tr.total_chunks || plain.len() > CHUNK_SIZE || tr.oos.len() >= MAX_OOS_CHUNKS
+            || tr.received_bytes.saturating_add(plain.len() as u64) > tr.size {
+            reject_before_accept = true;
             None
+        } else {
+            tr.received_bytes += plain.len() as u64;
+            tr.received_chunks += 1;
+            tr.oos.insert(idx, plain);
+            if write_contiguous_chunks(tr).is_err() {
+                reject_before_accept = true;
+                None
+            } else {
+                let is_complete = tr.next_contiguous == tr.total_chunks && tr.oos.is_empty();
+                let should_ack = is_complete || !via_p2p || tr.received_chunks == 1 || idx % 4 == 0;
+                if should_ack {
+                    Some((tr.sender_id.clone(), tr.id.clone(), tr.next_contiguous as i64 - 1))
+                } else {
+                    None
+                }
+            }
         }
     };
+    if reject_before_accept {
+        let id = format!("scandrop:{tid}");
+        let _ = decline_incoming_transfer(&id);
+        return;
+    }
     if let Some((sender_id, transfer_id, cont)) = ack_info {
         send_data_json_prefer_p2p(
             serde_json::json!({
@@ -2348,6 +2601,52 @@ fn handle_data_binary(room_id: &str, bin: &[u8], via_p2p: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn independent_recipients_receive_bytes_only_after_their_own_acceptance() {
+        let (tx, mut events) = mpsc::channel(12);
+        let key = [21; 32];
+        let name = "consent-test";
+        let room = RoomState {
+            account_owner: Some("test".into()), relay_allowed: Some(true), ws_ticket: Some("test-ticket".into()),
+            room_id: name.into(), self_client_id: Some("sender".into()),
+            key_bytes: key, key_b64: String::new(), key_fp: String::new(), base_url: String::new(), qr_url: String::new(),
+            ws_connected: true, peers: [("acceptor".into(), "Device A".into()), ("decliner".into(), "Device B".into())].into_iter().collect(),
+            p2p_connected: false, p2p_peer_id: None, p2p_route: None, p2p_peers: HashMap::new(), status_text: String::new(), error_text: None,
+            clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
+            auto_send_on_join: false, auto_sent_once: false, last_activity: Instant::now(), ctrl_tx: None, data_tx: Some(tx),
+            stop: Arc::new(AtomicBool::new(false)), wake: Arc::new(Notify::new()),
+        };
+        *active_room().lock().unwrap() = Some(room);
+        send_memory_file_to_room("sample.txt", "text/plain", b"wanted").unwrap();
+        let mut offers = HashMap::new();
+        for _ in 0..2 {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            let val: serde_json::Value = serde_json::from_str(event.to_text().unwrap()).unwrap();
+            assert_eq!(val["type"], "file-offer");
+            offers.insert(val["to"].as_str().unwrap().to_owned(), val["transferId"].as_str().unwrap().to_owned());
+        }
+        assert!(events.try_recv().is_err());
+        for (peer, kind, id) in [("decliner", "file-accept", &offers["acceptor"]), ("decliner", "file-decline", &offers["decliner"])] {
+            handle_data_text(name, &serde_json::json!({"from":peer,"to":"sender","type":kind,"transferId":id}), false);
+        }
+        assert!(events.try_recv().is_err());
+        handle_data_text(name, &serde_json::json!({"from":"acceptor","to":"sender","type":"file-accept","transferId":offers["acceptor"]}), false);
+        for kind in ["file-chunk", "file-end"] {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            let val: serde_json::Value = serde_json::from_str(event.to_text().unwrap()).unwrap();
+            assert_eq!(val["type"], kind);
+            assert_eq!(val["to"], "acceptor");
+            if kind == "file-chunk" {
+                let bytes = URL_SAFE_NO_PAD.decode(val["frame"].as_str().unwrap()).unwrap();
+                let (id, index, iv, ct) = unpack_chunk_frame(&bytes).unwrap();
+                assert_eq!(id, offers["acceptor"]); assert_eq!(index, 0);
+                assert_eq!(decrypt_bytes(&key, &iv, ct).unwrap(), b"wanted");
+            }
+        }
+        assert!(events.try_recv().is_err());
+        cleanup_room_state();
+    }
 
     #[test]
     fn random_room_id_is_lowercase() {

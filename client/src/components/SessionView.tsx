@@ -181,6 +181,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [terminalOpen, setTerminalOpen] = useState<{ open: boolean; cwd?: string }>({ open: false });
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
+  const [nativeDropPaths, setNativeDropPaths] = useState<string[]>([]);
+  const live = s.state === "live";
   // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
   const [inputText, setInputText] = useState("");
   const [pairing, setPairing] = useState("");
@@ -198,6 +200,50 @@ export function SessionView({ s }: { s: RemoteSession }) {
     s.focus();
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+
+  useEffect(() => {
+    if (api.kind !== "desktop" || !api.onNativeFileDrop) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void api.onNativeFileDrop((event) => {
+      if (!s.sid || !live || s.viewOnly) {
+        setNativeDropPaths([]);
+        setDropping(false);
+        return;
+      }
+      if (event.type === "leave") {
+        setNativeDropPaths([]);
+        setDropping(false);
+        return;
+      }
+      const stage = document.elementFromPoint(event.x, event.y)?.closest(".stage");
+      if (!stage) {
+        setNativeDropPaths([]);
+        setDropping(false);
+        return;
+      }
+      setDropping(true);
+      if (event.type === "enter") setNativeDropPaths(event.paths);
+      if (event.type === "drop") {
+        const paths = event.paths.length > 0 ? event.paths : nativeDropPaths;
+        setNativeDropPaths([]);
+        setDropping(false);
+        void api.offerDropPaths?.(s.sid, paths)
+          .then(() => setToast(t("session.filesTransferred")))
+          .catch((error) => {
+            console.warn("couldn't transfer the dropped files", error);
+            setToast(t("session.filesTransferFailed"));
+          });
+      }
+    }).then((stop) => {
+      if (active) unlisten = stop;
+      else stop();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [s, live, nativeDropPaths]);
 
   useEffect(() => {
     if (!toast) return;
@@ -234,7 +280,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   };
 
   const st = s.stats;
-  const live = s.state === "live";
   const isDesktopHost = s.hostPlatform !== "android" && s.hostPlatform !== "ios";
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
 
@@ -879,7 +924,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}
-        // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
+        // 网页拖放由 DOM 接收，桌面原生路径由 Tauri 事件转交远端安全文件流。
         onDragOver={(e) => {
           if (api.kind !== "web" || !live || s.viewOnly || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
@@ -894,7 +939,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
           e.preventDefault();
           setDropping(false);
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
-          if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
+          if (files) {
+            api.offerDropFiles(s.sid!, files)
+              .then(() => setToast(t("session.filesTransferred")))
+              .catch((error) => {
+                console.warn("couldn't transfer the dropped files", error);
+                setToast(t("session.filesTransferFailed"));
+              });
+          }
         }}
       >
         <CanvasHost s={s} interactive={s.state === "live" && !s.viewOnly} />
@@ -1100,6 +1152,12 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const zoomed = s.scaleMode === "native" && s.zoom !== 1;
   return (
     <Dropdown onClose={onClose} className="scale-menu">
+      {s.hostPlatform === "android" && api.frame?.fitAndroidScreen && (
+        <button type="button" aria-pressed={s.followAndroidAspect} className={`dd-item ${s.followAndroidAspect ? "active" : ""}`}
+          onClick={() => { s.setFollowAndroidAspect(!s.followAndroidAspect); onClose(); }}>
+          {t("scale.followAndroid")}
+        </button>
+      )}
       {SCALE_MODES.map((m) => (
         <button
           key={m}

@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+#[cfg(not(target_os = "ios"))]
 use image::ImageReader;
 use serde::Serialize;
 use tracing::{debug, info, warn};
@@ -185,6 +186,7 @@ fn notify_user(title: &str, body: &str, dangerous: bool) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn mark_text_synced(text: &str) {
     let h = crate::clipboard::text_hash(text);
     crate::clipboard::mark_hash_synced(h);
@@ -193,6 +195,7 @@ fn mark_text_synced(text: &str) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn trigger_auto_paste() {
     if is_screen_locked() {
         debug!("skipping auto-paste because the desktop is locked");
@@ -227,11 +230,17 @@ fn is_screen_locked() -> bool {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub fn downloads_root() -> PathBuf {
+    dirs::document_dir().expect("iOS application Documents directory").join("Yunshu")
+}
+
+#[cfg(not(target_os = "ios"))]
 pub fn downloads_root() -> PathBuf {
     dirs::download_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Airhand")
+        .join("Yunshu")
 }
 
 pub fn temp_root() -> PathBuf {
@@ -344,6 +353,7 @@ fn preview_chars(s: &str, max_chars: usize) -> String {
 }
 
 /// 接收文本 / URL（不落盘，写剪贴板前提前登记防回环哈希）。
+#[cfg(not(target_os = "ios"))]
 pub fn ingest_text(text: &str, auto_paste: bool) -> Result<()> {
     let trimmed = text.trim();
     if is_pure_url(trimmed) {
@@ -386,7 +396,23 @@ pub struct ReceivedFile {
     pub size: u64,
 }
 
+#[cfg(target_os = "ios")]
+pub fn ingest_saved_files(files: Vec<ReceivedFile>, _: bool) -> Result<()> {
+    for file in files {
+        let dangerous = is_dangerous_filename(&file.name);
+        push_record(DropKind::File, file.name, format!("{} bytes", file.size), Some(file.path), None, dangerous);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "ios")]
+pub fn ingest_text(text: &str, _: bool) -> Result<()> {
+    push_record(DropKind::Text, text.chars().take(80).collect(), text.to_owned(), None, None, false);
+    Ok(())
+}
+
 /// 接收已安全落盘的一批文件/图片，执行智能分流、EXIF 转正、位图防爆、高危隔离与剪贴板写入。
+#[cfg(not(target_os = "ios"))]
 pub fn ingest_saved_files(files: Vec<ReceivedFile>, auto_paste: bool) -> Result<()> {
     if files.is_empty() {
         return Ok(());
@@ -493,6 +519,7 @@ pub fn ingest_saved_files(files: Vec<ReceivedFile>, auto_paste: bool) -> Result<
 }
 
 /// 若图片 ≤ 25 MiB 且 ≤ 25 MP，按 EXIF 方向转正后写入剪贴板位图并返回 `Ok(true)`；超限返回 `Ok(false)`。
+#[cfg(not(target_os = "ios"))]
 fn try_write_bitmap(path: &Path, size_bytes: u64) -> Result<bool> {
     if size_bytes > MAX_BITMAP_BYTES {
         return Ok(false);
@@ -511,6 +538,7 @@ fn try_write_bitmap(path: &Path, size_bytes: u64) -> Result<bool> {
     Ok(true)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn apply_exif_orientation(img: image::DynamicImage, orientation: u16) -> image::DynamicImage {
     match orientation {
         2 => img.fliph(),

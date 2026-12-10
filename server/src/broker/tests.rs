@@ -18,7 +18,11 @@ use airhand_proto::signal::{
 use airhand_proto::{CODE_MAX, CODE_MIN, SessionLane, datagram};
 use quinn::VarInt;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use std::time::Instant;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use super::limits::{FAIL_LIMIT, limiter_key, registration_key};
@@ -107,6 +111,15 @@ fn answer(sig: Signal, code: u32) -> tokio::task::JoinHandle<()> {
         while let Ok(Some(m)) =
             read_msg::<_, ServerMsg>(&mut sig.recv, MAX_SIGNAL_MSG, &mut buf).await
         {
+            if let ServerMsg::DirectRendezvousStart { rendezvous_id, .. } = m {
+                write_msg(
+                    &mut sig.send,
+                    &ClientMsg::DirectRendezvousHostCancel { rendezvous_id },
+                )
+                .await
+                .unwrap();
+                continue;
+            }
             if let ServerMsg::Incoming { .. } = m {
                 let (inc, kick) = incoming(&sig, &router, code, m);
                 if let Ok(s) = HostStreams::open(&inc, 2, 16, &gate).await {
@@ -211,9 +224,16 @@ fn test_endpoint() -> (quinn::Endpoint, CertificateDer<'static>) {
 }
 
 async fn start_cfg(cfg: Config) -> (Arc<Broker>, LinkConfig) {
+    start_cfg_with_authorizer(cfg, Arc::new(super::TestRelayAuthorizer(true))).await
+}
+
+async fn start_cfg_with_authorizer(
+    cfg: Config,
+    authorizer: Arc<dyn super::RelayAuthorizer>,
+) -> (Arc<Broker>, LinkConfig) {
     let (endpoint, _) = test_endpoint();
     let server = endpoint.local_addr().unwrap().to_string();
-    let broker = Broker::new(cfg).unwrap();
+    let broker = Broker::new_with_authorizer(cfg, authorizer).unwrap();
     let b = broker.clone();
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
@@ -222,6 +242,210 @@ async fn start_cfg(cfg: Config) -> (Arc<Broker>, LinkConfig) {
     });
     let cfg = LinkConfig::new(server, "", "test", "test").unwrap();
     (broker, cfg)
+}
+
+#[tokio::test]
+async fn unauthorized_or_legacy_controller_cannot_create_a_broker_session() {
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::TestRelayAuthorizer(false)),
+    )
+    .await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+
+    assert_eq!(
+        ask(&mut ctrl, 1, 123_456, None).await.unwrap_err(),
+        ConnectError::DirectRequired
+    );
+    assert_eq!(broker.stats().sessions, 0);
+}
+
+#[tokio::test]
+async fn account_authorization_outage_rejects_a_token_bearing_connect() {
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::TestRelayAuthorizer(false)),
+    )
+    .await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+
+    assert_eq!(
+        ask_with_token(&mut ctrl, 1, 123_456, None, Vec::new(), Some("test-token"))
+            .await
+            .unwrap_err(),
+        ConnectError::DirectRequired
+    );
+    assert_eq!(broker.stats().sessions, 0);
+}
+
+#[tokio::test]
+async fn http_account_authorizer_checks_status_and_explicit_relay_permission() {
+    let responses = vec![
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":true}"#),
+        (200, "OK", r#"{"id":"other-user"}"#),
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":false}"#),
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":"true"}"#),
+        (302, "Found", ""),
+        (401, "Unauthorized", "{}"),
+        (200, "OK", "not-json"),
+    ];
+    let (url, server) = mock_auth_service(responses);
+    let authorizer = super::HttpRelayAuthorizer::for_test(url);
+
+    let mut results = Vec::new();
+    for _ in 0..7 {
+        results.push(
+            authorizer
+                .allowed(Some("mock-bearer-token".to_owned()))
+                .await,
+        );
+    }
+    assert_eq!(results, [true, false, false, false, false, false, false]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 7);
+    assert!(
+        requests.iter().all(|request| {
+            request.starts_with("GET /v1/me HTTP/1.1")
+                && request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer mock-bearer-token")
+        }),
+        "{requests:#?}"
+    );
+}
+
+#[tokio::test]
+async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
+    let (url, http) = mock_auth_service(vec![
+        (200, "OK", r#"{"id":"one"}"#),
+        (200, "OK", r#"{"id":"one","relay_allowed":true}"#),
+        (200, "OK", r#"{"id":"two"}"#),
+        (403, "Forbidden", "{}"),
+    ]);
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::HttpRelayAuthorizer::for_test(url)),
+    )
+    .await;
+    let fp = match &cfg.trust {
+        airhand_link::net::Trust::FirstUse(store) => {
+            let _signal = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+            store.load(&cfg.server).unwrap()
+        }
+        _ => unreachable!(),
+    };
+    let mut pinned = LinkConfig::new(
+        &cfg.server,
+        &airhand_link::net::format_fingerprint(&fp),
+        "",
+        "test",
+    )
+    .unwrap();
+    pinned.relay_token = Some(Arc::new(|| Some("mock-room-token".into())));
+    let first = airhand_link::net::account_room(&pinned).await.unwrap();
+    let second = airhand_link::net::account_room(&pinned).await.unwrap();
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.key, second.key);
+    assert_eq!(first.relay_allowed, Some(false));
+    assert_eq!(second.relay_allowed, Some(true));
+    assert!(first.ws_ticket.as_ref().unwrap().contains(".0."));
+    assert!(second.ws_ticket.as_ref().unwrap().contains(".1."));
+    assert_ne!(first.ws_ticket, second.ws_ticket);
+    let other = airhand_link::net::account_room(&pinned).await.unwrap();
+    assert_ne!(first.id, other.id);
+    assert_ne!(first.key, other.key);
+    assert!(airhand_link::net::account_room(&pinned).await.is_none());
+    assert_eq!(broker.stats().sessions, 0);
+    assert_eq!(http.join().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn missing_token_does_not_call_the_account_service() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/v1/me", listener.local_addr().unwrap());
+    let authorizer = super::HttpRelayAuthorizer::for_test(url);
+
+    assert!(!authorizer.allowed(None).await);
+    assert!(listener.accept().is_err());
+}
+
+#[tokio::test]
+async fn reconnect_is_reauthorized_before_a_second_broker_session() {
+    let (url, server) = mock_auth_service(vec![
+        (200, "OK", r#"{"id":"allowed-user","relay_allowed":true}"#),
+        (401, "Unauthorized", "{}"),
+    ]);
+    let authorizer = Arc::new(super::HttpRelayAuthorizer::for_test(url));
+    let (broker, cfg) = start_cfg_with_authorizer(test_config(None), authorizer).await;
+    let (mut host, host_id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+
+    let grant = ask_with_token(
+        &mut ctrl,
+        1,
+        host_id.code,
+        None,
+        Vec::new(),
+        Some("test-token"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ask_with_token(
+            &mut ctrl,
+            2,
+            host_id.code,
+            Some(grant.resume),
+            Vec::new(),
+            Some("test-token"),
+        )
+        .await
+        .unwrap_err(),
+        ConnectError::DirectRequired
+    );
+    assert_eq!(broker.stats().sessions, 1);
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+fn mock_auth_service(
+    responses: Vec<(u16, &'static str, &'static str)>,
+) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::with_capacity(responses.len());
+        for (status, reason, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            loop {
+                let count = stream.read(&mut chunk).unwrap();
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            requests.push(String::from_utf8(request).unwrap());
+            write!(
+                stream,
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            )
+            .unwrap();
+            if status == 302 {
+                stream.write_all(b"Location: /redirect\r\n").unwrap();
+            }
+            stream.write_all(b"\r\n").unwrap();
+            stream.write_all(body.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (format!("http://{address}/v1/me"), server)
 }
 
 #[tokio::test]
@@ -314,6 +538,7 @@ async fn the_client_reports_the_servers_signal_version() {
         write_msg(
             &mut send,
             &ServerHello {
+                direct_lookup: None,
                 version,
                 file_limit: None,
             },
@@ -335,14 +560,31 @@ async fn the_client_reports_the_servers_signal_version() {
 
 async fn next(sig: &mut Signal) -> ServerMsg {
     let mut buf = Vec::new();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        read_msg(&mut sig.recv, MAX_SIGNAL_MSG, &mut buf),
-    )
-    .await
-    .expect("timed out waiting for a server message")
-    .unwrap()
-    .expect("the server closed the control stream")
+    loop {
+        let message = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_msg(&mut sig.recv, MAX_SIGNAL_MSG, &mut buf),
+        )
+        .await
+        .expect("timed out waiting for a server message")
+        .unwrap()
+        .expect("the server closed the control stream");
+        // Raw relay fixtures have no direct listener. Decline the optional
+        // lookup so the production controller exercises its relay fallback.
+        if let ServerMsg::DirectRendezvousStart { rendezvous_id, .. } = message {
+            write_msg(
+                &mut sig.send,
+                &ClientMsg::DirectRendezvousHostCancel { rendezvous_id },
+            )
+            .await
+            .unwrap();
+            continue;
+        }
+        if matches!(message, ServerMsg::DirectRendezvousHostEnded { .. }) {
+            continue;
+        }
+        return message;
+    }
 }
 
 async fn register(cfg: &LinkConfig, reclaim: Option<Reclaim>) -> (Signal, Reclaim) {
@@ -396,6 +638,17 @@ async fn ask_with(
     resume: Option<ResumeToken>,
     init: Vec<u8>,
 ) -> Result<SessionGrant, ConnectError> {
+    ask_with_token(ctrl, req_id, code, resume, init, None).await
+}
+
+async fn ask_with_token(
+    ctrl: &mut Signal,
+    req_id: u32,
+    code: u32,
+    resume: Option<ResumeToken>,
+    init: Vec<u8>,
+    relay_token: Option<&str>,
+) -> Result<SessionGrant, ConnectError> {
     write_msg(
         &mut ctrl.send,
         &ClientMsg::Connect {
@@ -403,6 +656,7 @@ async fn ask_with(
             code,
             resume,
             init,
+            relay_token: relay_token.map(|token| token.to_owned().into()),
         },
     )
     .await
@@ -1118,6 +1372,174 @@ async fn repeated_rekey_preserves_the_last_confirmed_secret() {
         crate::codes::Owner::Other
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A controller with no relay authorization can authenticate through the bounded
+/// signal exchange, then connect to the direct listener. No broker session exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authenticated_direct_lookup_works_without_relay_authorization() {
+    use airhand_link::direct_listen::DirectListener;
+    use airhand_link::host::{HostCmd, HostEvents, HostStreams};
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::TestRelayAuthorizer(false)),
+    )
+    .await;
+    let host_id = Identity::generate();
+    let controller_id = Identity::generate();
+    struct NoPairingStore;
+    impl airhand_link::host::pairing::PairingStore for NoPairingStore {
+        fn changed(&self, _: &airhand_link::host::pairing::PairingState) {}
+    }
+    struct DeviceGate(Identity, [u8; 32], airhand_link::host::pairing::Pairing);
+    impl Gate for DeviceGate {
+        fn identity(&self) -> Identity {
+            self.0.clone()
+        }
+        fn is_known(&self, key: &PublicKey) -> bool {
+            *key == self.1 || self.2.is_known(key)
+        }
+        fn begin_pairing(&self) -> Option<Box<dyn secure::PairingAttempt + '_>> {
+            self.2.begin()
+        }
+    }
+    let gate = Arc::new(DeviceGate(
+        host_id.clone(),
+        *controller_id.public(),
+        airhand_link::host::pairing::Pairing::new(None, NoPairingStore),
+    ));
+    let dg = gate.clone();
+    let listener = DirectListener::start(
+        0,
+        secure::hex(host_id.public()),
+        "Host".into(),
+        "macos".into(),
+        false,
+        move |inc| {
+            let gate = dg.clone();
+            async move {
+                if let Ok((streams, _)) = HostStreams::open(&inc, 4, 4, &*gate).await {
+                    streams.started().notify_one();
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert!(
+        !listener.addrs().is_empty(),
+        "test requires a local interface"
+    );
+    struct Events {
+        gate: Arc<dyn Gate>,
+        probe: airhand_link::direct_listen::DirectProbe,
+        registered: mpsc::UnboundedSender<Reclaim>,
+    }
+    impl HostEvents for Events {
+        fn rendezvous(
+            self: &Arc<Self>,
+        ) -> Option<(Arc<dyn Gate>, airhand_link::direct_listen::DirectProbe)> {
+            Some((self.gate.clone(), self.probe.clone()))
+        }
+        fn server(&self, _: airhand_link::ServerState) {}
+        async fn registered(&self, code: Reclaim, _: bool) {
+            let _ = self.registered.send(code);
+        }
+        async fn released(&self) {}
+        fn ended(&self, _: u64) {}
+        fn offline(&self) {}
+    }
+    let (saved, mut codes) = mpsc::unbounded_channel();
+    let (_commands, rx) = mpsc::unbounded_channel::<HostCmd>();
+    let host = tokio::spawn(airhand_link::host::run(
+        Arc::new(cfg.clone()),
+        false,
+        None,
+        Arc::new(Events {
+            gate: gate.clone(),
+            probe: listener.probe(),
+            registered: saved,
+        }),
+        |_| async {},
+        rx,
+    ));
+    let code = tokio::time::timeout(Duration::from_secs(3), codes.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .code;
+    struct NoUi;
+    impl SessionUi for NoUi {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, _: SessionEvent) -> Result<(), UiClosed> {
+            Ok(())
+        }
+    }
+    let service = ControllerService::start(
+        Arc::new(cfg.clone()),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        controller_id,
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let session = service
+        .connect(
+            &code.to_string(),
+            ConnectOptions {
+                host_key: Some(secure::hex(host_id.public())),
+                ..Default::default()
+            },
+            Arc::new(NoUi),
+            Frontend::Browser,
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.host_key, secure::hex(host_id.public()));
+    assert_eq!(broker.stats().sessions, 0);
+    assert_eq!(broker.relayed_file_bytes(), 0);
+    let stranger = ControllerService::start(
+        Arc::new(cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let denied = loop {
+        let result = stranger
+            .connect(
+                &code.to_string(),
+                ConnectOptions::default(),
+                Arc::new(NoUi),
+                Frontend::Browser,
+            )
+            .await;
+        if matches!(result, Err(Problem::NotConnected)) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        break result.unwrap_err();
+    };
+    assert_eq!(denied, Problem::PairingRequired);
+    let paired = stranger
+        .connect(
+            &code.to_string(),
+            ConnectOptions {
+                pairing: Some(gate.2.state().code),
+                ..Default::default()
+            },
+            Arc::new(NoUi),
+            Frontend::Browser,
+        )
+        .await
+        .unwrap();
+    assert_eq!(paired.host_key, secure::hex(host_id.public()));
+    assert_eq!(gate.2.state().paired.len(), 1);
+    assert_eq!(broker.stats().sessions, 0);
+    host.abort();
 }
 
 /// 被控端服务（airhand-link）：本机用户断开所有控制端时请服务器换密钥，并保存新密钥；被断开的控制端拿着旧凭证连不回来

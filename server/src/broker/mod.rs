@@ -53,8 +53,11 @@
 //! （见 [`lock`]），按相反的顺序拿会直接 panic，而不是偶尔死锁。
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -64,7 +67,7 @@ use airhand_proto::signal::{ClientHello, ServerHello, ServerMsg};
 use airhand_proto::{MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, bail};
 use quinn::{SendStream, VarInt};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
@@ -83,11 +86,173 @@ use lock::{Rank, Ranked};
 use registry::{HostConn, HostEntry, Reserved, Waiter};
 use relay::Session;
 
+type AuthFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+trait RelayAuthorizer: Send + Sync {
+    fn allowed(&self, token: Option<String>) -> AuthFuture;
+    fn account(
+        &self,
+        _token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
+        Box::pin(async { None })
+    }
+}
+
+struct HttpRelayAuthorizer {
+    me_url: Option<String>,
+    in_flight: Arc<Semaphore>,
+}
+
+impl HttpRelayAuthorizer {
+    fn from_env() -> Self {
+        let base = std::env::var("AIRHAND_AUTH_URL").ok();
+        // A co-located account service may use an explicitly configured loopback
+        // endpoint. Public account endpoints continue to require TLS.
+        let local = std::env::var("AIRHAND_AUTH_LOCAL_PORT")
+            .ok()
+            .and_then(|port| port.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .map(|port| format!("http://{}:{port}/v1/me", std::net::Ipv4Addr::LOCALHOST));
+        let me_url = local.or_else(|| {
+            base.and_then(|base| {
+                let base = base.trim_end_matches('/');
+                (base.starts_with("https://")
+                    && !base.contains('?')
+                    && !base.contains('#')
+                    && base.len() > "https://".len())
+                .then(|| format!("{base}/v1/me"))
+            })
+        });
+        if me_url.is_none() {
+            warn!("relay account authorization is unavailable; broker sessions will be denied");
+        }
+        Self {
+            me_url,
+            in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test(me_url: String) -> Self {
+        Self {
+            me_url: Some(me_url),
+            in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
+        }
+    }
+
+    fn check_blocking(me_url: String, token: String) -> Option<VerifiedAccount> {
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(AUTH_HTTP_TIMEOUT))
+                .max_redirects(0)
+                .build(),
+        );
+        let response = match agent
+            .get(&me_url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+        {
+            Ok(response) if response.status() == 200 => response,
+            _ => return None,
+        };
+        let mut response = response;
+        let body = match response
+            .body_mut()
+            .with_config()
+            .limit(MAX_AUTH_RESPONSE_BYTES)
+            .read_to_string()
+        {
+            Ok(body) => body,
+            Err(_) => return None,
+        };
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let id = value.get("id")?.as_str()?.to_owned();
+        if id.is_empty() || id.len() > 256 {
+            return None;
+        }
+        Some(VerifiedAccount {
+            id,
+            relay_allowed: value.get("relay_allowed").and_then(|value| value.as_bool())
+                == Some(true),
+        })
+    }
+}
+
+struct VerifiedAccount {
+    id: String,
+    relay_allowed: bool,
+}
+
+impl RelayAuthorizer for HttpRelayAuthorizer {
+    fn allowed(&self, token: Option<String>) -> AuthFuture {
+        let Some(token) = token else {
+            return Box::pin(async { false });
+        };
+        let lookup = self.lookup(token);
+        Box::pin(async move { lookup.await.is_some_and(|account| account.relay_allowed) })
+    }
+
+    fn account(
+        &self,
+        token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
+        self.lookup(token)
+    }
+}
+
+impl HttpRelayAuthorizer {
+    fn lookup(
+        &self,
+        token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
+        let Some(me_url) = self.me_url.clone() else {
+            return Box::pin(async { None });
+        };
+        let Some(token) = Some(token).filter(|token| {
+            !token.is_empty()
+                && token.len() <= MAX_AUTH_TOKEN_BYTES
+                && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        }) else {
+            return Box::pin(async { None });
+        };
+        let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
+            return Box::pin(async { None });
+        };
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                Self::check_blocking(me_url, token)
+            })
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+}
+
+#[cfg(test)]
+struct TestRelayAuthorizer(bool);
+
+#[cfg(test)]
+impl RelayAuthorizer for TestRelayAuthorizer {
+    fn allowed(&self, _token: Option<String>) -> AuthFuture {
+        let allowed = self.0;
+        Box::pin(async move { allowed })
+    }
+}
+
 /// 握手、等第一条消息、等会话头最多等这么久
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 绑定变化等待落盘的最长时间（超过了记日志，按内存里的状态继续）
 const PERSIST_WAIT: Duration = Duration::from_secs(6);
+
+const AUTH_TIMEOUT: Duration = Duration::from_secs(4);
+const AUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_AUTH_TOKEN_BYTES: usize = 8 * 1024;
+const MAX_AUTH_RESPONSE_BYTES: u64 = 32 * 1024;
+const MAX_AUTH_REQUESTS: usize = 16;
 
 /// 关闭连接的原因（QUIC 的应用错误码）
 mod close {
@@ -132,6 +297,46 @@ struct SignalTx {
     conn: quinn::Connection,
 }
 
+const DIRECT_RENDEZVOUS_TTL: Duration = Duration::from_secs(8);
+const DIRECT_RENDEZVOUS_MAX_TOTAL_BYTES: usize = 16 * 1024;
+const DIRECT_RENDEZVOUS_MAX_FRAME_BYTES: usize = 4096;
+const DIRECT_RENDEZVOUS_MAX_FRAMES: u8 = 8;
+const DIRECT_RENDEZVOUS_MAX_ACTIVE: usize = 128;
+const DIRECT_RENDEZVOUS_MAX_PER_HOST: usize = 4;
+const DIRECT_RENDEZVOUS_MAX_PER_CONTROLLER: usize = 8;
+
+struct DirectRendezvous {
+    request_id: u32,
+    controller_conn_id: u64,
+    host_conn_id: u64,
+    controller: SignalTx,
+    host: SignalTx,
+    started: Instant,
+    total_bytes: usize,
+    frames: u8,
+}
+
+#[derive(Default)]
+struct DirectRendezvousState {
+    by_id: HashMap<u64, DirectRendezvous>,
+    by_controller: HashMap<(u64, u32), u64>,
+}
+
+impl DirectRendezvousState {
+    fn finish(&mut self, id: u64) {
+        if let Some(r) = self.by_id.remove(&id) {
+            self.by_controller
+                .remove(&(r.controller_conn_id, r.request_id));
+            let _ = r.controller.send(ServerMsg::DirectRendezvousEnded {
+                req_id: r.request_id,
+            });
+            let _ = r
+                .host
+                .send(ServerMsg::DirectRendezvousHostEnded { rendezvous_id: id });
+        }
+    }
+}
+
 impl SignalTx {
     pub(super) fn send(&self, msg: ServerMsg) -> Result<(), ()> {
         self.tx.try_send(msg).map_err(|_| {
@@ -143,6 +348,7 @@ impl SignalTx {
 
 pub struct Broker {
     cfg: Config,
+    relay_authorizer: Arc<dyn RelayAuthorizer>,
     /// 给控制码密钥签名的服务器密钥（随数据库保存，见 [`Bindings::server_key`]）
     key: [u8; 32],
     // 锁的先后见模块说明的"锁"（按字段的顺序排）
@@ -152,6 +358,9 @@ pub struct Broker {
     reserved: Ranked<HashMap<u32, Reserved>>,
     /// 会话（会话 ID → 两端），从服务器批准到控制通道结束：转发通道和数据报用
     sessions: Ranked<HashMap<u64, Session>>,
+    /// Temporary, bounded Noise handshakes used only to discover direct endpoints.
+    direct_rendezvous: Mutex<DirectRendezvousState>,
+    next_direct_rendezvous: AtomicU64,
     /// 固定的控制码
     bindings: Ranked<Bindings>,
     /// 控制码 → 等它上线的控制端
@@ -194,13 +403,23 @@ async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
 
 impl Broker {
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
+        Self::new_with_authorizer(cfg, Arc::new(HttpRelayAuthorizer::from_env()))
+    }
+
+    fn new_with_authorizer(
+        cfg: Config,
+        relay_authorizer: Arc<dyn RelayAuthorizer>,
+    ) -> Result<Arc<Self>> {
         let bindings = Bindings::open(cfg.db.as_deref())?;
         Ok(Arc::new(Self {
             cfg,
+            relay_authorizer,
             key: bindings.server_key(),
             hosts: Ranked::default_with(Rank::Hosts),
             reserved: Ranked::default_with(Rank::Reserved),
             sessions: Ranked::default_with(Rank::Sessions),
+            direct_rendezvous: Mutex::default(),
+            next_direct_rendezvous: AtomicU64::new(1),
             bindings: Ranked::new(Rank::Bindings, bindings),
             waiters: Ranked::default_with(Rank::Waiters),
             failures: Limiter::new(Rank::Failures, limits::FAIL_WINDOW),
@@ -212,6 +431,53 @@ impl Broker {
         }))
     }
 
+    async fn account_room(&self, token: String) -> Option<airhand_proto::signal::AccountRoom> {
+        let account = timeout(AUTH_TIMEOUT, self.relay_authorizer.account(token))
+            .await
+            .ok()??;
+        let room_id = tokens::hmac_sha256(
+            &self.key,
+            &[b"yunshu account room id v1\0", account.id.as_bytes()],
+        );
+        let id: [u8; 16] = room_id[..16].try_into().ok()?;
+        let key = tokens::hmac_sha256(
+            &self.key,
+            &[b"yunshu account room key v1\0", account.id.as_bytes()],
+        );
+        let room_hex = id
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs()
+            + 90;
+        let payload = format!(
+            "v1.{room_hex}.{expires}.{}",
+            u8::from(account.relay_allowed)
+        );
+        let signing = tokens::hmac_sha256(&self.key, &[b"yunshu scandrop ticket signing v1\0"]);
+        let mac = tokens::hmac_sha256(&signing, &[payload.as_bytes()]);
+        let mac_hex = mac
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Some(airhand_proto::signal::AccountRoom {
+            id,
+            key,
+            relay_allowed: Some(account.relay_allowed),
+            ws_ticket: Some(format!("{payload}.{mac_hex}")),
+        })
+    }
+
+    async fn relay_allowed(&self, token: Option<String>) -> bool {
+        matches!(
+            timeout(AUTH_TIMEOUT, self.relay_authorizer.allowed(token)).await,
+            Ok(true)
+        )
+    }
+
     /// 周期性清理过期数据。
     pub async fn janitor(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -221,6 +487,22 @@ impl Broker {
             let now = Instant::now();
             self.expire_reserved(now);
             self.expire_sessions(now);
+            {
+                let mut state = self.direct_rendezvous.lock().unwrap();
+                let expired: Vec<_> = state
+                    .by_id
+                    .iter()
+                    .filter(|(_, r)| {
+                        r.started.elapsed() >= DIRECT_RENDEZVOUS_TTL
+                            || r.controller.conn.close_reason().is_some()
+                            || r.host.conn.close_reason().is_some()
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in expired {
+                    state.finish(id)
+                }
+            }
             self.failures.cleanup();
             self.connects.cleanup();
             self.new_codes.cleanup();
@@ -324,7 +606,9 @@ impl Broker {
             mut name,
             mut os,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
-        write_msg(&mut send, &ServerHello::new(self.cfg.file_limit)).await?;
+        let mut hello = ServerHello::new(self.cfg.file_limit);
+        hello.direct_lookup = Some(true);
+        write_msg(&mut send, &hello).await?;
         if version != SIGNAL_VERSION {
             info!(%peer, version, "rejected client: signal version mismatch");
             send.finish()?;

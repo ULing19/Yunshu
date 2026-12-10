@@ -1,4 +1,5 @@
 [package]
+build = "build.rs"
 name = "airhand-link"
 description = "Airhand client side of the relay link: QUIC with certificate pinning and reconnects, session streams, UI-independent controller sessions and the host's server connection"
 version = "0.4.1"
@@ -18,6 +19,7 @@ client = [
     "dep:bytes",
     "dep:curve25519-dalek",
     "dep:if-addrs",
+    "dep:futures-util",
     "dep:libc",
     "dep:quinn",
     "dep:rand",

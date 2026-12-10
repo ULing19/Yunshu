@@ -127,6 +127,7 @@ pub(crate) struct Info {
 
 /// 会话之间共享的东西
 pub(crate) struct Shared {
+    direct: Mutex<Option<airhand_link::direct_listen::DirectProbe>>,
     pub info: Mutex<Info>,
     pub events: Arc<Queue<String>>,
     pub video: video::VideoHub,
@@ -248,6 +249,7 @@ impl Host {
         KotlinStore(events.clone()).changed(&pairing.state());
         let (broadcast, _) = broadcast::channel(32);
         let shared = Arc::new(Shared {
+            direct: Default::default(),
             info: Mutex::new(Info {
                 hostname: cfg.link.name.clone(),
                 os: cfg.link.os.clone(),
@@ -297,6 +299,9 @@ impl Host {
                 }
             }
         };
+        if let Some(listener) = &direct {
+            *shared.direct.lock().unwrap() = Some(listener.probe());
+        }
         let reclaim = cfg.reclaim.and_then(|s| {
             Some(Reclaim {
                 code: s.code,
@@ -436,6 +441,11 @@ impl Drop for Host {
 
 /// 被控端服务发生的事变成给 Kotlin 的事件（控制码由 Kotlin 保存）
 impl HostEvents for Shared {
+    fn rendezvous(
+        self: &Arc<Self>,
+    ) -> Option<(Arc<dyn Gate>, airhand_link::direct_listen::DirectProbe)> {
+        Some((self.clone(), self.direct.lock().unwrap().clone()?))
+    }
     fn server(&self, state: ServerState) {
         self.event(json!({ "type": "server", "state": state }));
     }

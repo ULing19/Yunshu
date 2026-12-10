@@ -635,6 +635,7 @@
     <string name="problem_invalid_code">The control code has 6 digits</string>
     <string name="problem_code_not_found">Control code not found, or the device is offline</string>
     <string name="problem_rate_limited">Too many attempts, please try again later</string>
+    <string name="problem_direct_required">Relay access is restricted. Select a device from the LAN or Tailscale scan, or enter its direct address.</string>
     <string name="problem_host_busy">The other device has too many connections</string>
     <string name="problem_server_timeout">The server didn\'t answer in time</string>
     <string name="problem_host_offline">The device is offline</string>
@@ -970,6 +971,8 @@
     <string name="quick_transfer_waiting_host">Waiting for %1$s to come online…</string>
     <string name="quick_transfer_standby">Standby · connects automatically on send (%1$s)</string>
     <string name="quick_transfer_connect_failed">Could not connect to target computer</string>
+    <string name="scandrop_save_failed">Airhand could not save the received file.</string>
+    <string name="scandrop_receive_failed">The file transfer failed. The partial file was removed.</string>
     <string name="transfer_notif_bg_connected">Transfer ready · %1$s (screenless)</string>
     <string name="transfer_notif_bg_standby">Standby for transfer · %1$s</string>
     <string name="drop_channel_bg_transfer">PC quick transfer</string>
@@ -1128,5 +1131,8 @@
     <string name="terminal_clear">Clear</string>
     <string name="terminal_input_hint">Type command and tap send…</string>
     <string name="terminal_send">Send</string>
+    <string name="file_invitation">Incoming file</string>
+    <string name="file_accept_download">Download</string>
+    <string name="file_decline_download">Decline</string>
 </resources>
 

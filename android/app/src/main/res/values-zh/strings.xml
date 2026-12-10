@@ -629,6 +629,7 @@
     <string name="problem_invalid_code">控制码应为 6 位数字</string>
     <string name="problem_code_not_found">控制码不存在或对方不在线</string>
     <string name="problem_rate_limited">尝试过于频繁，请稍后再试</string>
+    <string name="problem_direct_required">当前账号无中继权限。请从局域网或 Tailscale 扫描结果选择设备，或输入直连地址。</string>
     <string name="problem_host_busy">对方当前连接的设备数已满</string>
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
@@ -964,6 +965,8 @@
     <string name="quick_transfer_waiting_host">正在等待 %1$s 上线…</string>
     <string name="quick_transfer_standby">待命 · 发送时自动连接（%1$s）</string>
     <string name="quick_transfer_connect_failed">未能连上目标电脑，请检查其是否在线</string>
+    <string name="scandrop_save_failed">Airhand 无法保存收到的文件。</string>
+    <string name="scandrop_receive_failed">文件传输失败，已删除未完成的文件。</string>
     <string name="transfer_notif_bg_connected">免远控传文件已就绪 · %1$s</string>
     <string name="transfer_notif_bg_standby">免远控传文件待命 · %1$s</string>
     <string name="drop_channel_bg_transfer">免远控直传</string>
@@ -1122,5 +1125,8 @@
     <string name="terminal_clear">清屏</string>
     <string name="terminal_input_hint">输入命令并发送…</string>
     <string name="terminal_send">发送</string>
+    <string name="file_invitation">收到文件邀请</string>
+    <string name="file_accept_download">下载</string>
+    <string name="file_decline_download">拒绝</string>
 </resources>
 

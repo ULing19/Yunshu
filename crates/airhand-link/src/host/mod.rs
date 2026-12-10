@@ -81,6 +81,10 @@ impl HostCmd {
 
 /// 被控端服务发生的事（桌面版写进托盘的状态，Android 变成给 Kotlin 的事件）
 pub trait HostEvents: Send + Sync + 'static {
+    /// A registered host can use the same device gate for an authenticated direct-address lookup.
+    fn rendezvous(self: &Arc<Self>) -> Option<(Arc<dyn Gate>, crate::direct_listen::DirectProbe)> {
+        None
+    }
     /// 与服务器的连接状态（注册成功之后才算 `Connected`）
     fn server(&self, state: ServerState);
     /// 注册成功（每次连上服务器都会），或者服务器换了密钥（本机用户断开所有控制端之后）。
@@ -150,7 +154,7 @@ pub async fn run<E, S, F>(
     };
     loop {
         reconnect.begin();
-        let result = connect_once(&link, keep, &mut id, &*events, &session, &mut cmds).await;
+        let result = connect_once(&link, keep, &mut id, &events, &session, &mut cmds).await;
         events.offline();
         reconnect.end("host", result).await;
     }
@@ -170,7 +174,7 @@ async fn connect_once<E, S, F>(
     link: &LinkConfig,
     keep: bool,
     id: &mut Identity,
-    events: &E,
+    events: &Arc<E>,
     session: &S,
     cmds: &mut mpsc::UnboundedReceiver<HostCmd>,
 ) -> Result<()>
@@ -241,6 +245,9 @@ where
         .inspect_err(|e| warn!("direct paths are unavailable: {e:#}"))
         .ok();
 
+    let (rv_tx, mut rv_rx) = mpsc::channel::<ClientMsg>(32);
+    let mut lookups = std::collections::HashMap::<u64, mpsc::Sender<Vec<u8>>>::new();
+    let mut lookup_tasks = JoinSet::new();
     let mut sessions: JoinSet<u64> = JoinSet::new();
     // 每次发送都会让所有会话向控制端发送 Bye（带上这个原因）并结束
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
@@ -249,6 +256,23 @@ where
     loop {
         tokio::select! {
             msg = rx.recv() => match msg {
+                Some(ServerMsg::DirectRendezvousStart { rendezvous_id, code: requested, init, .. }) if requested == code => {
+                    if let Some((gate,probe)) = events.rendezvous().filter(|_| lookups.len() < 4) {
+                        let (tx,rx) = mpsc::channel(6);
+                        lookups.insert(rendezvous_id,tx);
+                        let replies = rv_tx.clone();
+                        let relay = sig.conn.remote_address();
+                        lookup_tasks.spawn(async move {
+                            let _ = crate::rendezvous::host(gate, probe, relay, rendezvous_id, code, init, rx, replies.clone()).await;
+                            let _ = replies.send(ClientMsg::DirectRendezvousHostCancel { rendezvous_id }).await;
+                            rendezvous_id
+                        });
+                    } else { write_msg(&mut sig.send, &ClientMsg::DirectRendezvousHostCancel { rendezvous_id }).await?; }
+                }
+                Some(ServerMsg::DirectRendezvousHostData { rendezvous_id, data }) => {
+                    if let Some(tx) = lookups.get(&rendezvous_id) { let _ = tx.try_send(data); }
+                }
+                Some(ServerMsg::DirectRendezvousHostEnded { rendezvous_id }) => { lookups.remove(&rendezvous_id); }
                 Some(ServerMsg::Incoming { session_id, peer, observed, init }) => {
                     info!(session_id, name = %peer.name, ip = %peer.ip, "controller wants to connect");
                     // 收到入站会话请求立即预热双栈 STUN（与 Noise 握手和编码器初始化并行，消除冷启动 STUN 等待）
@@ -301,7 +325,10 @@ where
                     events.ended(id);
                 }
             }
+            Some(msg) = rv_rx.recv() => { write_msg(&mut sig.send,&msg).await?; }
+            Some(Ok(id)) = lookup_tasks.join_next(), if !lookup_tasks.is_empty() => {lookups.remove(&id);}
             Some(cmd) = cmds.recv() => {
+                lookup_tasks.abort_all(); lookups.clear();
                 info!(?cmd, "command from the local user");
                 if cmd == HostCmd::KickAll {
                     // 先让服务器换密钥（之前发出的重连凭证随之作废），再让会话发 Bye：

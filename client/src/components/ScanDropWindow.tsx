@@ -37,7 +37,23 @@ interface DropRecord {
   timestampMs: number;
 }
 
+function DownloadRequests({ snap }: { snap: ScanDropSnapshot }) {
+  const t = useT();
+  const [error, setError] = useState("");
+  const decide = async (id: string, accept: boolean) => {
+    try { await invoke("scandrop_decide_download", { id, accept }); setError(""); }
+    catch (err) { setError(String(err)); }
+  };
+  return <>{snap.incomingTransfers?.map(offer => <section key={offer.id} className="st-card" aria-live="polite">
+    <strong>{offer.senderName || t("drop.offerTitle")}</strong>
+    <div>{offer.files.map(f => f.name).join(", ")}</div>
+    <button className="primary-btn small" onClick={() => void decide(offer.id, true)}>{t("drop.downloadOffer")}</button>
+    <button className="btn small" onClick={() => void decide(offer.id, false)}>{t("drop.declineOffer")}</button>
+  </section>)}{error && <div role="alert">{error}</div>}</>;
+}
+
 interface ScanDropSnapshot {
+  incomingTransfers?: { id: string; senderName: string; files: { name: string; size: number }[] }[];
   configured: boolean;
   scandropUrl: string;
   scandropUrlLocked?: boolean;
@@ -158,6 +174,15 @@ function subscribeEmbeddedDrop(cb: (s: ScanDropSnapshot) => void): () => void {
   return () => {
     embeddedListeners.delete(cb);
   };
+}
+
+/** Keep the authenticated account-room bridge alive while the main desktop role is logged in. */
+export function ScanDropRuntime({ active }: { active: boolean }) {
+  useEffect(() => {
+    if (!active) return;
+    return subscribeEmbeddedDrop(() => {});
+  }, [active]);
+  return null;
 }
 
 function formatRecordTime(ts: number): string {
@@ -426,6 +451,7 @@ export function EmbeddedDropPanel({
 
   return (
     <div className="st-stack">
+      <DownloadRequests snap={snap} />
       {/* 分组 1：连接状态与文件 / 文字 / 剪贴板快传 */}
       <section className="st-section">
         <div className="st-section-title">{t("sd.tabTransfer")}</div>
@@ -976,6 +1002,7 @@ export function ScanDropWindow() {
 
   return (
     <div className={`sd-shell ${dragActive ? "dragging" : ""}`}>
+      <DownloadRequests snap={snap} />
       {/* 顶部拖拽标题栏 */}
       <header className="sd-header">
         <div

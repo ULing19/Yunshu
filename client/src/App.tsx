@@ -7,6 +7,7 @@ import { Popouts } from "./components/PopoutView";
 import { QrShareModal } from "./components/QrModal";
 import { ServerOnboarding } from "./components/ServerOnboarding";
 import { SessionView } from "./components/SessionView";
+import { ScanDropRuntime } from "./components/ScanDropWindow";
 import { GlobalSshDock } from "./components/SshWorkspace";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
@@ -211,6 +212,7 @@ function Console() {
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
+      <ScanDropRuntime active={api.kind === "desktop" && !!account?.enabled && !!account.loggedIn} />
       {!immersive && <TitleBar />}
       <main className="main">
         {authChecking ? (

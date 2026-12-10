@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.8"
+        default: "0.9.9"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.8' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.9' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -75,6 +75,29 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  relay:
+    name: Compile the relay service
+    if: ${{ inputs.reuse_run_id == '' }}
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build the standalone backend
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y musl-tools
+          cargo build --locked --release -p airhand-server --target x86_64-unknown-linux-musl
+          test -x target/x86_64-unknown-linux-musl/release/airhand-server
+      - uses: actions/upload-artifact@v7
+        with:
+          name: relay-service
+          path: target/x86_64-unknown-linux-musl/release/airhand-server
+          if-no-files-found: error
 
   windows:
     name: Windows x64 (P2P Edition)
@@ -338,8 +361,14 @@ jobs:
           rustc --edition=2024 --test client/src-tauri/src/host/input/mackeys.rs -o "$RUNNER_TEMP/mackeys"
           "$RUNNER_TEMP/mackeys"
           cargo test --locked -p airhand-server video_takes_the_direct_path_and_falls_back_to_the_relay
+          cargo test --locked -p airhand-server account_
+          cargo test --locked -p airhand-server authenticated_direct_lookup_works_without_relay_authorization
+          cargo test --locked -p airhand-server http_account_authorizer
+          cargo test --locked -p airhand-server reconnect_is_reauthorized
+          cargo test --locked -p airhand-server unauthorized_or_legacy_controller
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::term::tests::unix_pty_launches_an_interactive_shell_and_applies_resizes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib independent_recipients_receive_bytes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib account::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib stored_webdav_password_survives_serialization
@@ -447,8 +476,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
-    needs: [prepare, windows, android, macos, ios]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish_release && needs.prepare.result == 'success' && (inputs.reuse_run_id != '' || (needs.relay.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success')) }}
+    needs: [prepare, windows, android, macos, ios, relay]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -467,6 +496,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: "{windows-x64,android,macos-arm64,ios}"
           merge-multiple: true
 
       - name: Download compiled artifacts from existing run
@@ -504,6 +534,11 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.9 ]; then
+            echo '已配对的设备会先按保存的公钥尝试局域网或 Tailscale 直连。发现支持 IPv4 和 IPv6，健康的直连优先承载画面和声音。' >> notes.md
+            echo '普通账号默认仅 P2P。管理员可在 airhand-allowlist 的中继权限管理菜单授予或撤销账号的中继兜底资格，后续连接按新权限校验。' >> notes.md
+            echo '同账号在线设备可在快传房间双向发送文件，每台接收设备独立选择下载或拒绝。' >> notes.md
+          fi
           if [ "$v" = 0.9.8 ]; then
             echo 'v0.9.8 修复了 Android 8 及以上打开登录页、主页或远控菜单时的图标加载闪退，并修复了 macOS 从 Finder 打开或再次点击应用时没有显示控制台的问题。' >> notes.md
             echo '同网段的设备会优先尝试局域网直连。Mac 打开控制台时可以保持已有被控会话，Windows 和 Mac 的远控画面在解码积压时会跳过过时的画面。' >> notes.md

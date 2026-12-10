@@ -86,6 +86,7 @@ export type Problem =
   | { kind: "invalidCode" }
   | { kind: "codeNotFound" }
   | { kind: "rateLimited" }
+  | { kind: "directRequired" }
   | { kind: "hostBusy" }
   | { kind: "serverTimeout" }
   /** 重连时对方不在线（服务器确认过是之前连上的那台）：对方重新上线时会收到 onHostOnline */
@@ -820,6 +821,12 @@ export interface PopoutFrames {
   close(label: string): Promise<void>;
 }
 
+export type NativeFileDropEvent =
+  | { type: "enter"; paths: string[]; x: number; y: number }
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; paths: string[]; x: number; y: number }
+  | { type: "leave" };
+
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
 export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
@@ -886,6 +893,12 @@ export interface Backend {
    * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步，只有拖放走这里
    */
   offerFiles(sid: number, files: LocalFiles): Promise<void>;
+  /** 将画面拖入的文件直接传到被控端的文件接收目录。 */
+  offerDropFiles(sid: number, files: LocalFiles): Promise<void>;
+  /** Tauri 桌面原生拖放事件与取消订阅函数。 */
+  readonly onNativeFileDrop?: (cb: (event: NativeFileDropEvent) => void) => Promise<() => void>;
+  /** Tauri 桌面原生拖放的本地路径，服务端通过安全文件提供器读取。 */
+  readonly offerDropPaths?: (sid: number, paths: string[]) => Promise<void>;
   /** 被控端复制的文件（clipboardFiles 事件）：列出目录 */
   remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]>;
   /** 被控端复制的文件：从 offset 开始最多读 len 字节（`file` 是这边选的编号，一个文件一个；读完了 remoteClose） */
@@ -936,6 +949,8 @@ export interface Backend {
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */
 export interface WindowFrame {
+  fitAndroidScreen?(ratio: number, viewport: HTMLElement): Promise<void>;
+  restoreAndroidWindow?(): Promise<void>;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;

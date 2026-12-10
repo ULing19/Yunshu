@@ -1086,10 +1086,10 @@ impl Platform for Desktop {
                         if crate::winsvc::is_agent() {
                             crate::winsvc::clip::place_drop(offer, hint);
                         } else {
-                            crate::drop_sink::ingest_remote_offer(offer, hint);
+                            crate::scandrop::queue_remote_drop(offer, hint);
                         }
                         #[cfg(not(windows))]
-                        crate::drop_sink::ingest_remote_offer(offer, hint);
+                        crate::scandrop::queue_remote_drop(offer, hint);
                     } else {
                         self.clip.apply_files(offer);
                     }
@@ -1169,10 +1169,10 @@ impl Platform for Desktop {
                     if crate::winsvc::is_agent() {
                         crate::winsvc::clip::place_drop(offer, hint);
                     } else {
-                        crate::drop_sink::ingest_remote_offer(offer, hint);
+                        crate::scandrop::queue_remote_drop(offer, hint);
                     }
                     #[cfg(not(windows))]
-                    crate::drop_sink::ingest_remote_offer(offer, hint);
+                    crate::scandrop::queue_remote_drop(offer, hint);
                 } else {
                     self.clip.apply_files(offer);
                 }

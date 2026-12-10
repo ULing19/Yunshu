@@ -202,6 +202,10 @@ export class ConsoleLink {
     });
   }
 
+  protected nativeCall<T>(cmd: string, args: object = {}): Promise<T> {
+    return this.call<T>(cmd, args);
+  }
+
   /** 不要回复的命令 */
   private notify(c: Command): Promise<void> {
     if (!this.connected) return Promise.reject(LOST);
@@ -469,6 +473,12 @@ export class ConsoleLink {
     this.local.push(files);
     while (this.local.length > KEEP_LOCAL) this.local.shift();
     await this.call<void>("offerFiles", { sid, items: files.items() });
+  }
+
+  async offerDropFiles(sid: number, files: LocalFiles): Promise<void> {
+    this.local.push(files);
+    while (this.local.length > KEEP_LOCAL) this.local.shift();
+    await this.call<void>("offerDropFiles", { sid, items: files.items() });
   }
 
   async remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]> {

@@ -203,11 +203,16 @@ val cargoBuild by tasks.registering(Exec::class) {
     inputs.files(nativeDir.resolve("Cargo.toml"), nativeDir.resolve("Cargo.lock"))
     inputs.dir(rootProject.file("../crates"))
     inputs.property("abis", rustAbis)
+    inputs.property("relayServer", defaultServer)
+    inputs.property("relayFingerprint", defaultFingerprint)
     outputs.dir(outDir)
     doFirst {
         environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
         // CI 的运行环境预先把 ANDROID_NDK_ROOT 设成它自带的 NDK：不一致的话 cargo-ndk 会警告（它用的是 ANDROID_NDK_HOME）
         environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
+        // The shared Rust relay-token allowlist must use the same address and pin as BuildConfig.
+        environment("AIRHAND_SERVER", defaultServer)
+        environment("AIRHAND_SERVER_FP", defaultFingerprint)
     }
     val args = mutableListOf("cargo", "ndk")
     rustAbis.forEach { args += listOf("-t", it) }
@@ -228,6 +233,7 @@ dependencies {
     implementation(libs.androidx.compose.material.icons)
     implementation(libs.zxing.core)
     implementation(libs.okhttp)
+    implementation(libs.webrtc)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

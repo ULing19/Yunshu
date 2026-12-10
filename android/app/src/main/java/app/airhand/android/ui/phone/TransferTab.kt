@@ -918,6 +918,15 @@ fun TransferTab(
         )
     }
 
+    dropState.offers.firstOrNull()?.let { offer ->
+        AlertDialog(
+            onDismissRequest = { app.scandrop.decideDownload(offer.id, false) },
+            title = { Text(stringResource(R.string.file_invitation)) },
+            text = { Text("${offer.name} · ${TransferHistory.formatSize(offer.size)}") },
+            confirmButton = { TextButton(onClick = { app.scandrop.decideDownload(offer.id, true) }) { Text(stringResource(R.string.file_accept_download)) } },
+            dismissButton = { TextButton(onClick = { app.scandrop.decideDownload(offer.id, false) }) { Text(stringResource(R.string.file_decline_download)) } },
+        )
+    }
     if (showRoomQr && dropState.qrUrl.isNotBlank()) {
         QrShareDialog(
             title = stringResource(R.string.scandrop_room_qr_title, dropState.roomId),

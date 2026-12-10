@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
     rename_all_fields = "camelCase"
 )]
 pub enum Problem {
+    /// This account can use a direct connection only.
+    DirectRequired,
     // ── 与中转服务器的连接 ──
     /// 连不上服务器（解析地址失败、网络不通、超时……）
     ServerUnreachable { detail: String },
@@ -111,7 +113,8 @@ impl Problem {
     pub fn is_final(&self) -> bool {
         matches!(
             self,
-            Problem::Kicked
+            Problem::DirectRequired
+                | Problem::Kicked
                 | Problem::CodeChanged
                 | Problem::RateLimited
                 | Problem::HostKeyChanged
@@ -126,6 +129,7 @@ impl Problem {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Problem::DirectRequired => f.write_str("relay access requires an approved account; use a direct connection"),
             Problem::ServerUnreachable { detail } => {
                 write!(f, "can't connect to the server: {detail}")
             }
@@ -180,6 +184,7 @@ impl From<ConnectError> for Problem {
             ConnectError::Busy => Problem::HostBusy,
             ConnectError::Offline => Problem::HostOffline,
             ConnectError::Revoked => Problem::Kicked,
+            ConnectError::DirectRequired => Problem::DirectRequired,
             // 服务器的版本更新，拒绝的原因这边不认识
             ConnectError::Unknown(n) => {
                 Problem::failed(format!("the server refused the connection (reason {n})"))

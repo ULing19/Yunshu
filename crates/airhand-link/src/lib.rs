@@ -58,6 +58,8 @@ pub mod merge;
 #[cfg(feature = "client")]
 pub mod net;
 #[cfg(feature = "client")]
+mod rendezvous;
+#[cfg(feature = "client")]
 pub mod nic;
 #[cfg(feature = "client")]
 pub mod paths;

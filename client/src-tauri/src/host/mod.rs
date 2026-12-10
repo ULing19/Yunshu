@@ -316,7 +316,7 @@ async fn run(
             }
         },
     ) {
-        Ok(l) => Some(l),
+        Ok(l) => Some(Arc::new(l)),
         Err(e) => {
             warn!("couldn't start direct LAN listener: {e:#}");
             None
@@ -363,6 +363,7 @@ async fn run(
         // 按当前中转服务器加载对应的固定控制码，避免热切换时把旧服务器的控制码发给新服务器
         let reclaim = code.current_for(&server_key);
         let events = Arc::new(TrayStatus {
+            direct: direct_listener.clone(),
             hub: hub.clone(),
             gate: gate.clone(),
             code: code.clone(),
@@ -421,6 +422,7 @@ async fn run(
 
 /// 被控端的状态写进托盘的 [`StatusHub`]，控制码记在 [`HostCode`] 里，并保存在 config.toml 里
 struct TrayStatus {
+    direct: Option<Arc<DirectListener>>,
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
@@ -429,13 +431,19 @@ struct TrayStatus {
 
 /// 按签发服务器保存控制码（找不到配置文件的位置时什么也不做），避免热切换瞬间旧回调写串新节点
 async fn save_code(server_key: String, code: Option<Reclaim>) {
-    let r = tokio::task::spawn_blocking(move || config::save_code_for_server(&server_key, code)).await;
+    let r =
+        tokio::task::spawn_blocking(move || config::save_code_for_server(&server_key, code)).await;
     if let Ok(Err(e)) = r {
         warn!("can't save the control code: {e:#}");
     }
 }
 
 impl HostEvents for TrayStatus {
+    fn rendezvous(
+        self: &Arc<Self>,
+    ) -> Option<(Arc<dyn Gate>, airhand_link::direct_listen::DirectProbe)> {
+        Some((self.gate.clone(), self.direct.as_ref()?.probe()))
+    }
     fn server(&self, state: ServerState) {
         self.hub.send_if_modified(|st| {
             let changed = st.host.server != state;
@@ -495,6 +503,7 @@ mod tests {
             gate: DesktopGate::load(hub.clone()),
             code: code.clone(),
             server_key: server_key.clone(),
+            direct: None,
         };
         // 托盘里只有一份，被控端每次启动拿的是它的克隆
         let next_start = code.clone();

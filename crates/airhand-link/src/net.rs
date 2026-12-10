@@ -55,6 +55,8 @@ pub struct LinkConfig {
     pub name: String,
     /// 本机操作系统，仅用于展示
     pub os: String,
+    /// Reads current account credentials at admission time, only for a trusted first-party relay.
+    pub relay_token: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
     /// Windows 上用户为 Airhand 指定的网卡名称。
     #[cfg(windows)]
     pub network_interface: Option<String>,
@@ -130,6 +132,7 @@ impl LinkConfig {
             trust,
             name: name.into(),
             os: os.into(),
+            relay_token: None,
             #[cfg(windows)]
             network_interface: None,
         })
@@ -141,6 +144,14 @@ impl LinkConfig {
             self.trust = Trust::FirstUse(store);
         }
         self
+    }
+
+    /// Credentials are scoped to a build-configured relay and its certificate, independent of TOFU.
+    pub fn matches_pinned_relay(&self, addr: &str, fingerprint: &str) -> bool {
+        let Trust::Pinned(actual) = self.trust else { return false };
+        let Ok(expected_addr) = crate::invite::normalize_addr(addr) else { return false };
+        crate::invite::normalize_addr(&self.server).ok().as_ref() == Some(&expected_addr)
+            && parse_fingerprint(fingerprint).ok().flatten() == Some(actual)
     }
 
     /// 是否配置了固定的指纹（否则是第一次连上时记下的，见模块说明）
@@ -205,6 +216,7 @@ pub enum ServerState {
 pub type Report = Arc<dyn Fn(ServerState) + Send + Sync>;
 
 pub struct Signal {
+    pub direct_lookup: bool,
     pub conn: Connection,
     pub send: SendStream,
     pub recv: RecvStream,
@@ -508,6 +520,23 @@ pub async fn connect_signal(
         })
 }
 
+/// Obtain this login's transfer room independently of control/host mode. An old
+/// broker may ignore the extension. Time out without creating a control session.
+pub async fn account_room(cfg: &LinkConfig) -> Option<airhand_proto::signal::AccountRoom> {
+    use airhand_proto::signal::ServerMsg;
+    if !cfg.pinned() { return None }
+    let token = (cfg.relay_token.as_ref()?)()?;
+    let request = ClientMsg::AccountRoom { token: token.into() };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut signal = connect_signal(cfg, Role::Controller, Some(&request)).await.ok()?;
+        let mut buf = Vec::new();
+        match crate::wire::read_msg::<_, ServerMsg>(&mut signal.recv, airhand_proto::MAX_SIGNAL_MSG, &mut buf).await.ok()?? {
+            ServerMsg::AccountRoom { room } => room,
+            _ => None,
+        }
+    }).await.ok().flatten()
+}
+
 async fn handshake(
     cfg: &LinkConfig,
     role: Role,
@@ -703,6 +732,7 @@ async fn handshake(
         send,
         recv,
         file_limit: resp.file_limit,
+        direct_lookup: resp.direct_lookup.unwrap_or(false),
         endpoint,
         punch,
         nic,
@@ -876,6 +906,18 @@ impl Reconnect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_tokens_require_both_release_address_and_pin() {
+        let pin = "ab".repeat(32);
+        let trusted = LinkConfig::new("relay.example.com:4433", &pin, "test", "test").unwrap();
+        assert!(trusted.matches_pinned_relay("relay.example.com:4433", &pin));
+        assert!(!trusted.matches_pinned_relay("other.example.com:4433", &pin));
+        assert!(!trusted.matches_pinned_relay("relay.example.com:4433", &"cd".repeat(32)));
+        assert!(!trusted.matches_pinned_relay("relay.example.com:4433", ""));
+        let tofu = LinkConfig::new("relay.example.com:4433", "", "test", "test").unwrap();
+        assert!(!tofu.matches_pinned_relay("relay.example.com:4433", &pin));
+    }
 
     #[test]
     fn fingerprint() {
