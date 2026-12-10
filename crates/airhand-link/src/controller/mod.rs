@@ -481,7 +481,11 @@ const DIRECT_ADDRESS_BUDGET: Duration = Duration::from_millis(2200);
 fn is_direct_transport_failure(error: &anyhow::Error) -> bool {
     if error
         .chain()
-        .any(|cause| cause.is::<std::io::Error>() || cause.is::<quinn::ConnectionError>())
+        .any(|cause| {
+            cause.is::<std::io::Error>()
+                || cause.is::<quinn::ConnectionError>()
+                || cause.is::<quinn::ConnectError>()
+        })
     {
         return true;
     }
@@ -696,7 +700,10 @@ impl ControllerService {
                         let opts = &opts;
                         let connector = connector
                             .as_ref()
-                            .filter(|_| direct::classify_peer(addr) == direct::PathKind::P2p);
+                            .filter(|connector| {
+                                direct::classify_peer(addr) == direct::PathKind::P2p
+                                    && connector.supports(addr)
+                            });
                         async move {
                             let per_addr =
                                 (TokioInstant::now() + Duration::from_millis(1500)).min(until);
@@ -1773,6 +1780,9 @@ mod tests {
         )));
         assert!(is_direct_transport_failure(&anyhow!(
             "direct handshake closed by peer"
+        )));
+        assert!(is_direct_transport_failure(&anyhow::Error::new(
+            quinn::ConnectError::InvalidRemoteAddress("[2001:db8::1]:4434".parse().unwrap())
         )));
         assert!(!is_direct_transport_failure(&anyhow!("wrong pairing code")));
         assert!(!is_direct_transport_failure(&anyhow!(

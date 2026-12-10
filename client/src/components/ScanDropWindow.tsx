@@ -5,6 +5,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { setLang, useT, type Lang } from "../lib/i18n";
 import { encodeQrMatrix } from "../lib/qr";
 import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
+import { fmtBytes } from "../lib/remoteTools";
 import { ScanDropRtcBridge } from "../lib/scandropRtc";
 import {
   IconCheck,
@@ -12,6 +13,7 @@ import {
   IconCopy,
   IconDrop,
   IconExternal,
+  IconFileText,
   IconQr,
   IconRefresh,
   IconSettings,
@@ -37,23 +39,63 @@ interface DropRecord {
   timestampMs: number;
 }
 
-function DownloadRequests({ snap }: { snap: ScanDropSnapshot }) {
+interface DownloadOffer {
+  id: string;
+  senderName: string;
+  files: { name: string; size: number }[];
+  totalSize: number;
+}
+
+function DownloadRequest({ offer }: { offer: DownloadOffer }) {
   const t = useT();
   const [error, setError] = useState("");
-  const decide = async (id: string, accept: boolean) => {
-    try { await invoke("scandrop_decide_download", { id, accept }); setError(""); }
-    catch (err) { setError(String(err)); }
+  const [pending, setPending] = useState(false);
+  const decide = async (accept: boolean) => {
+    setPending(true);
+    setError("");
+    try {
+      await invoke("scandrop_decide_download", { id: offer.id, accept });
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setPending(false);
+    }
   };
-  return <>{snap.incomingTransfers?.map(offer => <section key={offer.id} className="st-card" aria-live="polite">
-    <strong>{offer.senderName || t("drop.offerTitle")}</strong>
-    <div>{offer.files.map(f => f.name).join(", ")}</div>
-    <button className="primary-btn small" onClick={() => void decide(offer.id, true)}>{t("drop.downloadOffer")}</button>
-    <button className="btn small" onClick={() => void decide(offer.id, false)}>{t("drop.declineOffer")}</button>
-  </section>)}{error && <div role="alert">{error}</div>}</>;
+  return (
+    <article className="sd-offer" aria-busy={pending}>
+      <div className="sd-offer-heading">
+        <span className="sd-offer-icon"><IconFileText size={20} aria-hidden="true" /></span>
+        <div className="sd-offer-summary">
+          <strong>{t("drop.offerTitle")}</strong>
+          <span className="sd-offer-sender" title={offer.senderName}>{offer.senderName}</span>
+        </div>
+        <span className="sd-offer-size">{fmtBytes(offer.totalSize)}</span>
+      </div>
+      <ul className="sd-offer-files">
+        {offer.files.map((file, index) => (
+          <li key={index} title={file.name}>{file.name}</li>
+        ))}
+      </ul>
+      {error && <div className="wd-status err" role="alert">{error}</div>}
+      <div className="sd-offer-actions">
+        <button type="button" className="btn btn-sm" disabled={pending} onClick={() => void decide(false)}>{t("drop.declineOffer")}</button>
+        <button type="button" className="btn btn-sm btn-primary" disabled={pending} onClick={() => void decide(true)}>{t("drop.downloadOffer")}</button>
+      </div>
+    </article>
+  );
+}
+
+function DownloadRequests({ snap }: { snap: ScanDropSnapshot }) {
+  if (!snap.incomingTransfers?.length) return null;
+  return (
+    <div className="sd-offers" aria-live="polite">
+      {snap.incomingTransfers.map(offer => <DownloadRequest key={offer.id} offer={offer} />)}
+    </div>
+  );
 }
 
 interface ScanDropSnapshot {
-  incomingTransfers?: { id: string; senderName: string; files: { name: string; size: number }[] }[];
+  incomingTransfers?: DownloadOffer[];
   configured: boolean;
   scandropUrl: string;
   scandropUrlLocked?: boolean;
@@ -1005,7 +1047,6 @@ export function ScanDropWindow() {
 
   return (
     <div className={`sd-shell ${dragActive ? "dragging" : ""}`}>
-      <DownloadRequests snap={snap} />
       {/* 顶部拖拽标题栏 */}
       <header className="sd-header">
         <div
@@ -1080,6 +1121,7 @@ export function ScanDropWindow() {
 
       {/* 主内容区 */}
       <main className="sd-body">
+        <DownloadRequests snap={snap} />
         {snap.errorText && (
           <div className="wd-status err" role="alert">
             {snap.errorText}

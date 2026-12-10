@@ -402,6 +402,7 @@ impl DirectProbe {
             .local_addr()
             .map(|addr| addr.port())
             .unwrap_or(0);
+        let ipv6 = self.endpoint.local_addr().is_ok_and(|addr| addr.is_ipv6());
         let mut candidates: Vec<SocketAddr> = local_direct_addrs(port)
             .into_iter()
             .filter_map(|a| a.parse().ok())
@@ -438,6 +439,7 @@ impl DirectProbe {
                 candidates.push(addr);
             }
         }
+        candidates.retain(|addr| ipv6 || addr.is_ipv4());
         candidates.truncate(32);
         candidates
     }
@@ -489,6 +491,10 @@ impl DirectConnector {
             .collect()
     }
 
+    pub(crate) fn supports(&self, target: SocketAddr) -> bool {
+        target.is_ipv4() || self.probe.endpoint.local_addr().is_ok_and(|addr| addr.is_ipv6())
+    }
+
     pub(crate) async fn dial(&self, target: SocketAddr, init: Vec<u8>) -> Result<DirectDialed> {
         let cfg = lan_client_config(&self.cert, classify_peer(target))?;
         match dial_endpoint(
@@ -520,11 +526,21 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
     let mut last_err = None;
     for target in addrs {
         let kind = classify_peer(target);
+        let wildcard = if target.is_ipv6() {
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+        } else {
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+        };
         let use_system_only = kind == PathKind::Tailscale || target.ip().is_loopback();
         if use_system_only {
             let cfg = lan_client_config(&cert, kind)?;
-            let sock = udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-                .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false))?;
+            let sock = match udp::bind_system_route(wildcard, false) {
+                Ok(sock) => sock,
+                Err(error) => {
+                    last_err = Some(error.into());
+                    continue;
+                }
+            };
             match dial_once(
                 target,
                 sock,
@@ -551,13 +567,11 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
         });
         let primary_sock = match primary_route.map(udp::bind_interface) {
             Some(Ok(s)) => Ok(s),
-            _ => udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-                .or_else(|_| udp::bind((Ipv4Addr::UNSPECIFIED, 0).into(), false)),
+            _ => udp::bind(wildcard, false),
         };
         // Race QUIC transport setup only. Send the authenticated connection
         // request once, on the winner, so pairing and session creation cannot duplicate.
-        let system_sock = udp::bind_system_route((Ipv6Addr::UNSPECIFIED, 0).into(), true)
-            .or_else(|_| udp::bind_system_route((Ipv4Addr::UNSPECIFIED, 0).into(), false));
+        let system_sock = udp::bind_system_route(wildcard, false);
         let primary_available = primary_sock.is_ok();
         let mut routes = JoinSet::new();
         for (socket,delay) in [(primary_sock,Duration::ZERO), (system_sock,if primary_available {SYSTEM_ROUTE_DELAY} else {Duration::ZERO})] {
