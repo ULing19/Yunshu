@@ -753,7 +753,7 @@ class ScanDropClient(private val app: AirhandApp) {
         if (sessionGen.get() != gen) return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         if (directFrom != null) {
-            if (directFrom !in peersMap || obj.optString("type") !in DIRECT_DATA_TYPES) return
+            if (!peersMap.containsKey(directFrom) || obj.optString("type") !in DIRECT_DATA_TYPES) return
             obj.put("from", directFrom)
         }
         if (obj.optString("to").let { it.isNotBlank() && it != selfClientId }) return
@@ -865,7 +865,7 @@ class ScanDropClient(private val app: AirhandApp) {
                 val mime = meta.optString("mime").takeIf { it.isNotBlank() && it != "application/octet-stream" }
                     ?: ClipFiles.inferMimeType(name)
                 val totalChunks = meta.optInt("totalChunks", 0)
-                if (senderId.isBlank() || senderId !in peersMap || tid.length > 96 || size < 0 ||
+                if (senderId.isBlank() || !peersMap.containsKey(senderId) || tid.length > 96 || size < 0 ||
                     totalChunks < 0 || totalChunks > MAX_TOTAL_CHUNKS ||
                     ((size == 0L) != (totalChunks == 0)) || pendingOffers.size >= 64) return
                 val now = android.os.SystemClock.elapsedRealtime()
