@@ -5674,3 +5674,73 @@ html[data-os="win"] .settings-modal {
 .os-ios .toolbar { flex-wrap: wrap; height: auto; }
 .os-ios .ios-text-entry { gap: .5rem; }
 .os-ios .ios-text-entry input { min-width: 0; flex: 1; }
+
+.ios-share-panel { grid-column: 1 / -1; }
+.ios-share-copy { margin: 0; }
+.ios-share-panel .nt-status-pill { flex-shrink: 0; }
+.ios-share-panel .uu-pairing-box { flex-wrap: wrap; justify-content: flex-start; }
+.ios-share-viewers { flex: 1 1 9rem; }
+.ssh-quick-discovery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.os-ios .ws-page-inner.ws-page-inner-fill,
+.os-ios .uu-workbench-fill {
+  flex: 0 0 auto;
+}
+.os-ios .uu-panel-title-wrap > div { min-width: 0; }
+.os-ios .uu-panel-sub { white-space: normal; overflow-wrap: anywhere; }
+.os-ios .uu-connect-panel .nt-label { flex-wrap: wrap; gap: 4px 10px; }
+.os-ios .uu-connect-panel .nt-known { overflow-wrap: anywhere; }
+.os-ios .uu-connect-panel .uu-code-tools { margin-inline-start: auto; }
+.os-ios .ssh-quick-discovery-head,
+.os-ios .uu-connect-panel .uu-code-tools { flex-wrap: wrap; }
+.os-ios .uu-connect-panel .segmented button {
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.os-ios .connect-modes svg { flex: none; }
+.os-ios .ios-share-panel .btn,
+.os-ios .uu-connect-btn { min-height: 44px; }
+
+@media (max-width: 560px) {
+  .os-ios .titlebar.is-workbench { display: none; }
+  .os-ios .ws-shell { flex-direction: column; }
+  .os-ios .ws-sidebar {
+    order: 1;
+    width: 100%;
+    padding: 4px 6px;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+    overflow: visible;
+  }
+  .os-ios .ws-sidebar .ws-brand,
+  .os-ios .ws-sidebar-foot { display: none; }
+  .os-ios .ws-nav-group { flex-direction: row; width: 100%; }
+  .os-ios .ws-nav-item {
+    flex: 1 1 0;
+    flex-direction: column;
+    justify-content: center;
+    width: auto;
+    min-width: 0;
+    min-height: 48px;
+    gap: 3px;
+    padding: 4px;
+    font-size: 11px;
+  }
+  .os-ios .ws-nav-label { display: block; flex: none; max-width: 100%; }
+  .os-ios .ws-page { padding: 12px; }
+  .os-ios .ws-page-head { flex-wrap: wrap; gap: 8px 12px; }
+  .os-ios .ws-page-head-text { flex: 1 1 12rem; min-width: 0; }
+  .os-ios .uu-panel-head,
+  .os-ios .uu-panel-body,
+  .os-ios .uu-panel-foot { padding: 12px; }
+  .os-ios .uu-connect-panel .uu-panel-head { flex-wrap: wrap; }
+  .os-ios .uu-connect-panel .nt-known { display: block; margin-left: 0; }
+}

@@ -59,22 +59,20 @@ export function IosScreenShare() {
 
   const running = state.running || state.capturing;
   return (
-    <section className="st-card uu-panel" style={{ gridColumn: "1 / -1" }}>
+    <section className="st-card uu-panel ios-share-panel">
       <div className="uu-panel-head">
         <div className="uu-panel-title-wrap">
           <span className="uu-panel-badge"><span aria-hidden="true">▣</span></span>
-          <div>
-            <h2 className="uu-panel-title">{t("iosShare.title")}</h2>
-            <p className="uu-panel-sub">{t("iosShare.explanation")}</p>
-          </div>
+          <h2 className="uu-panel-title">{t("iosShare.title")}</h2>
         </div>
         <span className={`nt-status-pill ${running ? "connected" : "offline"}`}>
           <span className={`dot ${running ? "live" : "closed"}`} />
           {running ? t("iosShare.active") : t("iosShare.inactive")}
         </span>
       </div>
-      <div className="uu-panel-body" style={{ display: "grid", gap: 12 }}>
-        <p className="muted small" style={{ margin: 0 }}>{t("iosShare.controls")}</p>
+      <div className="uu-panel-body">
+        <p className="muted small ios-share-copy">{t("iosShare.explanation")}</p>
+        {running && <p className="muted small ios-share-copy">{t("iosShare.controls")}</p>}
         {running && state.code && <div className="uu-code-block">
           <span className="uu-code-label">{t("hostCard.code")}</span>
           <code className="uu-big-code">{state.code}</code>
@@ -82,7 +80,7 @@ export function IosScreenShare() {
         {running && state.pairingCode && <div className="uu-pairing-box">
           <span className="uu-code-label">{t("connect.pairing")}</span>
           <code className="uu-sub-code">{state.pairingLocked ? t("tray.pairingLocked") : state.pairingCode}</code>
-          <span className="muted small">{t("iosShare.viewers", { count: state.viewerCount })} · {t("tray.pairedReady", { count: state.pairedCount })}</span>
+          <span className="muted small ios-share-viewers">{t("iosShare.viewers", { count: state.viewerCount })} · {t("tray.pairedReady", { count: state.pairedCount })}</span>
         </div>}
         {(error || state.error || state.serverProblem) && <p role="alert" className="small" style={{ color: "var(--bad, #ef4444)", margin: 0 }}>{error || state.error || state.serverProblem}</p>}
         <div>

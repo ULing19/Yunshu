@@ -10,6 +10,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../lib/i18n";
 import { b64ToBytes, bytesToB64, fmtBytes } from "../lib/remoteTools";
 import {
   classifyHostNetwork,
@@ -126,6 +127,7 @@ export function netBadgeStyle(kind: SshNetworkKind, dark: boolean): { label: str
 
 /** 1. 嵌入「远程连接」卡片第三分段的 SSH 快捷连接 + Tailscale SSH 一键扫描面板 */
 export function SshQuickConnectPanel() {
+  const t = useT();
   const dark = useIsDarkTheme();
   const hosts = useSshStore((s) => s.hosts);
   const tabs = useSshStore((s) => s.tabs);
@@ -177,7 +179,7 @@ export function SshQuickConnectPanel() {
   const connectQuick = async () => {
     const parsed = parseQuickSshTarget(quickTarget);
     if (!parsed) {
-      setQuickErr("请输入有效目标，如 root@100.88.1.2 或 ubuntu@box.ts.net:2222");
+      setQuickErr(t("sshQuick.invalidTarget"));
       return;
     }
     setQuickErr(null);
@@ -231,15 +233,15 @@ export function SshQuickConnectPanel() {
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="nt-field">
         <div className="nt-label">
-          <span>SSH 主机地址（Tailscale / 局域网 / 公网）</span>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <span>{t("sshQuick.target")}</span>
+          <div className="uu-code-tools">
             {tabs.length > 0 && (
               <button
                 type="button"
                 className="text-btn uu-inline-link"
                 onClick={() => sshStore.openWorkspace()}
               >
-                恢复已打开的 {tabs.length} 个 SSH
+                {t("sshQuick.resume", { count: tabs.length })}
               </button>
             )}
             <button
@@ -249,7 +251,7 @@ export function SshQuickConnectPanel() {
                 setEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
               }
             >
-              + 高级 / 跳板机
+              {t("sshQuick.advanced")}
             </button>
           </div>
         </div>
@@ -262,29 +264,25 @@ export function SshQuickConnectPanel() {
             setQuickErr(null);
           }}
           onKeyDown={(e) => e.key === "Enter" && void connectQuick()}
-          placeholder="root@100.88.1.2 或 ubuntu@server.ts.net:2222"
+          aria-label={t("sshQuick.target")}
+          placeholder="user@host.example:22"
         />
       </div>
 
       <div className="nt-field">
         <div className="nt-label">
-          <span>认证方式</span>
+          <span>{t("sshQuick.auth")}</span>
         </div>
         <div className="segmented">
-          {(
-            [
-              { id: "password", label: "密码认证" },
-              { id: "none", label: "Tailscale 免密" },
-              { id: "key", label: "私钥 PEM" },
-            ] as { id: SshAuthType; label: string }[]
-          ).map((opt) => (
+          {(["password", "none", "key"] as const).map((method) => (
             <button
-              key={opt.id}
+              key={method}
               type="button"
-              className={quickAuth === opt.id ? "active" : ""}
-              onClick={() => setQuickAuth(opt.id)}
+              className={quickAuth === method ? "active" : ""}
+              aria-pressed={quickAuth === method}
+              onClick={() => setQuickAuth(method)}
             >
-              {opt.label}
+              {t(`sshQuick.auth.${method}`)}
             </button>
           ))}
         </div>
@@ -298,7 +296,8 @@ export function SshQuickConnectPanel() {
             value={quickPassword}
             onChange={(e) => setQuickPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void connectQuick()}
-            placeholder="SSH 密码（连接后将自动保存到设备列表）"
+            aria-label={t("sshQuick.auth.password")}
+            placeholder={t("sshQuick.password")}
           />
         </div>
       )}
@@ -310,7 +309,8 @@ export function SshQuickConnectPanel() {
           style={{ width: "100%", padding: "10px 12px", borderRadius: 10, fontSize: 11.5 }}
           value={quickKey}
           onChange={(e) => setQuickKey(e.target.value)}
-          placeholder="粘贴 OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY----- ...）"
+          aria-label={t("sshQuick.auth.key")}
+          placeholder={t("sshQuick.key")}
         />
       )}
 
@@ -328,10 +328,10 @@ export function SshQuickConnectPanel() {
           gap: 8,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <div className="ssh-quick-discovery-head">
           <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
             <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text)" }}>
-              Tailscale 可 SSH 主机
+              {t("sshQuick.discoverTitle")}
             </span>
             {tsPeers.length > 0 && (
               <span
@@ -358,7 +358,7 @@ export function SshQuickConnectPanel() {
             onClick={() => void runTailscaleScan()}
           >
             <IconRefresh size={13} />
-            <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
+            <span>{t(scanningTs ? "sshQuick.scanning" : "sshQuick.scan")}</span>
           </button>
         </div>
 
@@ -366,7 +366,7 @@ export function SshQuickConnectPanel() {
 
         {tsScanned && !tsErr && tsPeers.length === 0 && (
           <div style={{ fontSize: 12, color: "var(--text-3)" }}>
-            未发现其他在线的 Tailscale 桌面/Linux 节点。
+            {t("sshQuick.noPeers")}
           </div>
         )}
 
@@ -428,7 +428,7 @@ export function SshQuickConnectPanel() {
                           flexShrink: 0,
                         }}
                       >
-                        {peer.tailscaleSsh ? "Tailscale 免密" : peer.sshOpen ? "SSH 22" : "22 关闭"}
+                        {peer.tailscaleSsh ? t("sshQuick.auth.none") : peer.sshOpen ? "SSH 22" : t("sshQuick.portClosed")}
                       </span>
                       {peer.rttMs != null && (
                         <span
@@ -451,7 +451,7 @@ export function SshQuickConnectPanel() {
                     style={{ whiteSpace: "nowrap", flexShrink: 0, height: 27, padding: "0 11px", fontSize: 11.5 }}
                     onClick={() => oneClickConnectPeer(peer)}
                   >
-                    {savedHost ? "直连" : peer.tailscaleSsh ? "免密连接" : "连接"}
+                    {t(savedHost ? "sshQuick.direct" : peer.tailscaleSsh ? "sshQuick.passwordless" : "sshQuick.connect")}
                   </button>
                 </div>
               );
@@ -467,7 +467,7 @@ export function SshQuickConnectPanel() {
         onClick={() => void connectQuick()}
       >
         <IconBolt size={17} />
-        <span>连接 SSH 终端</span>
+        <span>{t("sshQuick.openTerminal")}</span>
       </button>
 
       {editorHost && (
