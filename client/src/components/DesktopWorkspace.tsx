@@ -123,6 +123,7 @@ export function DesktopWorkspace() {
               key={item.id}
               type="button"
               className={`ws-nav-item ${activePage === item.id ? "active" : ""}`}
+              aria-label={item.label}
               aria-current={activePage === item.id ? "page" : undefined}
               onClick={() => store.setNavPage(item.id)}
             >

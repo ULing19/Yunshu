@@ -496,6 +496,7 @@ export function ConnectView() {
   const error = draft?.error ?? null;
 
   useEffect(() => {
+    if (IOS) return;
     const digits = store.get().draft?.digits ?? [];
     const i = digits.findIndex((d) => !d);
     inputs.current[i < 0 ? 5 : i]?.focus();
@@ -736,7 +737,7 @@ export function ConnectView() {
               <h2 className="uu-panel-title">{t("connect.title")}</h2>
               <p className="uu-panel-sub">
                 {connectMode === "ssh"
-                  ? "连接 Tailscale / 局域网 / 公网 Linux 服务器，支持扫描可 SSH 节点一键直连"
+                  ? t("connect.sshShortHint")
                   : t(connectMode === "direct" ? "connect.directShortHint" : "connect.shortHint")}
               </p>
             </div>
@@ -761,30 +762,33 @@ export function ConnectView() {
             <button
               type="button"
               className={connectMode === "relay" ? "active" : ""}
+              aria-pressed={connectMode === "relay"}
               disabled={busy}
               onClick={() => setConnectMode("relay")}
             >
               <IconBolt size={14} />
-              <span>连接码</span>
+              <span>{t("connect.modeCode")}</span>
             </button>
             <button
               type="button"
               className={connectMode === "direct" ? "active" : ""}
+              aria-pressed={connectMode === "direct"}
               disabled={busy}
               onClick={() => setConnectMode("direct")}
             >
               <IconServer size={14} />
-              <span>局域网 / Tailscale</span>
+              <span>{t("connect.modeLan")}</span>
             </button>
             {api.kind !== "web" && (
               <button
                 type="button"
                 className={connectMode === "ssh" ? "active" : ""}
+                aria-pressed={connectMode === "ssh"}
                 disabled={busy}
                 onClick={() => setConnectMode("ssh")}
               >
                 <IconTerminal size={14} />
-                <span>SSH 终端</span>
+                <span>{t("connect.modeSsh")}</span>
               </button>
             )}
           </div>
