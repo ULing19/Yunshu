@@ -298,7 +298,7 @@ impl InjectorThread {
     }
 
     /// 订阅左键点击 / 触摸抬起通知（供会话在点击后异步探测文本输入框焦点）
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn click_receiver(&self) -> tokio::sync::watch::Receiver<u64> {
         self.state.click_tx.subscribe()
     }

@@ -14,6 +14,9 @@ pub(crate) mod input;
 #[cfg(windows)]
 pub(crate) mod input_focus;
 #[cfg(target_os = "macos")]
+#[path = "input_focus_mac.rs"]
+pub(crate) mod input_focus;
+#[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub(crate) mod mic;
 mod pace;

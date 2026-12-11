@@ -1202,7 +1202,7 @@ fun ConnectTab(
                                         onCancel = { app.endSession() },
                                         onRename = { renaming = d },
                                         onGroup = { groupingDevice = d },
-                                        onUnlock = if (OsKind.of(d.hostOs) == OsKind.WINDOWS) ({ unlocking = d }) else null,
+                                        onUnlock = if (OsKind.of(d.hostOs) in setOf(OsKind.WINDOWS, OsKind.MAC)) ({ unlocking = d }) else null,
                                         onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
                                             { explorerDevice = d }
                                         } else {
@@ -1592,8 +1592,9 @@ fun ConnectTab(
     }
     unlocking?.let { d ->
         val hasCred = remember(vaultRev, d.code, d.hostKey) { app.unlockVault.hasCredential(d.code, d.hostKey) }
-        WindowsUnlockDialog(
+        DesktopUnlockDialog(
             code = d.code,
+            mac = OsKind.of(d.hostOs) == OsKind.MAC,
             deviceTitle = d.title().ifBlank { Code.format(d.code) },
             hostKey = d.hostKey,
             initialAutoUnlock = d.autoUnlock,
@@ -1921,7 +1922,7 @@ private fun DeviceRow(
                         )
                         if (onUnlock != null) {
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.win_unlock_title)) },
+                                text = { Text(stringResource(if (OsKind.of(d.hostOs) == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)) },
                                 leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
                                 onClick = { menu = false; onUnlock() },
                             )

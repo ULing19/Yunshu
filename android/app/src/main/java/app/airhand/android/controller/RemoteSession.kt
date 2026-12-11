@@ -197,14 +197,15 @@ class RemoteSession(
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
 
-    /** Windows 被控端当前是否真正处于锁屏状态（由被控端 WTS_SESSIONSTATE_LOCK 实时同步，排除 UAC） */
+    /** Windows 或 Mac 被控端当前是否处于系统锁屏状态。 */
     val hostLocked = MutableStateFlow(false)
 
     /** 正在执行一次远程解锁注入（防止连点重复输入） */
     val unlockBusy = MutableStateFlow(false)
 
     @Volatile
-    private var autoUnlockTriedThisLock = false
+    private var autoUnlockChecked = false
+    private var lockStateReceived = false
     private var unlockBusyJob: Job? = null
 
     /** 要防窥模式（开关）：首次连接按「自动开启防窥模式」设置初始化，重连时在连接选项里带上，对方就一直保持着 */
@@ -628,7 +629,8 @@ class RemoteSession(
             }
         }
         _phase.value = Phase.Live
-        if (hostLocked.value) maybeAutoUnlock()
+        // The initial lockState follows Hello, or may already have arrived.
+        if (lockStateReceived) maybeAutoUnlock()
         if (firstFrameDecoded) scheduleAudio()
         checkSettleReady()
     }
@@ -1145,15 +1147,13 @@ class RemoteSession(
             }
             "lockState" -> {
                 val locked = e.optBoolean("locked")
-                val wasLocked = hostLocked.value
+                lockStateReceived = true
                 hostLocked.value = locked
                 if (!locked) {
-                    autoUnlockTriedThisLock = false
                     unlockBusy.value = false
                     unlockBusyJob?.cancel()
-                } else if (!wasLocked) {
-                    maybeAutoUnlock()
                 }
+                maybeAutoUnlock()
             }
             "textInputFocus" -> {
                 _textInputFocus.tryEmit(e.optBoolean("active"))
@@ -1213,7 +1213,8 @@ class RemoteSession(
     private fun resetUnlockState() {
         hostLocked.value = false
         unlockBusy.value = false
-        autoUnlockTriedThisLock = false
+        autoUnlockChecked = false
+        lockStateReceived = false
         unlockBusyJob?.cancel()
         unlockBusyJob = null
     }
@@ -1249,20 +1250,22 @@ class RemoteSession(
         return null
     }
 
-    /** 是否已为当前 Windows 主机保存了与当前公钥绑定的锁屏凭据。 */
+    /** 是否已为当前电脑保存了与当前公钥绑定的锁屏凭据。 */
     fun hasSavedUnlock(): Boolean = loadSavedUnlockSecret() != null
 
     /**
-     * 检测到 Windows 锁屏时，若用户为该设备打开了「连接时自动解锁」开关且本地保险箱存有匹配凭据，
-     * 则本次锁屏周期最多自动尝试一次（防止 PIN/密码改动后反复重试触发系统锁定）。
+     * 首次收到锁屏状态后，按该设备的「连接时自动解锁」设置尝试一次。
+     * 会话内重新锁屏由用户手动解锁。
      */
     private fun maybeAutoUnlock() {
-        if (viewOnly || closed || sid < 0 || autoUnlockTriedThisLock) return
+        if (viewOnly || closed || sid < 0 || autoUnlockChecked || phase.value !is Phase.Live || transferOnly) return
+        if (os != OsKind.WINDOWS && os != OsKind.MAC) return
+        autoUnlockChecked = true
+        if (!hostLocked.value) return
         val dev = resolveDevice() ?: return
         if (!dev.autoUnlock) return
         val secret = loadSavedUnlockSecret() ?: return
-        autoUnlockTriedThisLock = true
-        sendUnlock(secret, dev.unlockAutoSubmit, dev.unlockMethod.wire)
+        sendUnlock(secret, dev.unlockAutoSubmit, if (os == OsKind.MAC) "password" else dev.unlockMethod.wire)
     }
 
     /** 用户手动点击「一键解锁电脑」：无论自动解锁开关是否开启都立即执行一次解锁。 */
@@ -1271,7 +1274,7 @@ class RemoteSession(
         val secret = loadSavedUnlockSecret() ?: return false
         val dev = resolveDevice()
         val submit = dev?.unlockAutoSubmit ?: true
-        val method = dev?.unlockMethod?.wire ?: "auto"
+        val method = if (os == OsKind.MAC) "password" else dev?.unlockMethod?.wire ?: "auto"
         sendUnlock(secret, submit, method)
         return true
     }

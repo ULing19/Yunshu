@@ -201,6 +201,7 @@ pub fn run() {
 
             set_language,
             devices_load,
+            unlock_vault::saved_device_unlock,
             devices_save,
             save_server,
             save_servers,

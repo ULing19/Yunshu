@@ -1601,6 +1601,7 @@ select.sp-input option {
 }
 .device-control-dialog .device-control-help { margin: 15px 0; }
 .device-control-password { font-size: 13px; margin-top: 12px; }
+.device-unlock-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; font-size: 13px; }
 .device-control-status { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; }
 .device-control-status span { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
 .device-control-status[data-enabled="true"] span { background: var(--good); }

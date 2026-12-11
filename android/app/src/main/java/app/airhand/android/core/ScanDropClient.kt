@@ -308,6 +308,19 @@ class ScanDropClient(private val app: AirhandApp) {
     private var reconnectAttempt = 0
 
     private val peersMap = ConcurrentHashMap<String, String>()
+    private val sameMachinePeers = ConcurrentHashMap.newKeySet<String>()
+    private val installationIdentity: String by lazy {
+        android.provider.Settings.Secure.getString(app.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+            ?.takeIf { it.isNotBlank() } ?: app.settings.identity()
+    }
+
+    private fun machineTag(): String {
+        val key = activeKey ?: return ""
+        val prefix = "yunshu/scandrop/machine/v1\u0000$activeRoomId\u0000$installationIdentity"
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        hash.update(prefix.toByteArray(Charsets.UTF_8))
+        return ScanDropCrypto.encodeBase64Url(hash.digest(key))
+    }
     private val rtc = ScanDropRtc(
         app,
         sendSignal = { signal -> activeWs?.send(signal.toString()) },
@@ -451,6 +464,7 @@ class ScanDropClient(private val app: AirhandApp) {
         activeQrUrl = ""
         selfClientId = null
         peersMap.clear()
+        sameMachinePeers.clear()
         clearIncoming()
         _state.value = State()
         TransferNotification.refresh(app)
@@ -468,7 +482,7 @@ class ScanDropClient(private val app: AirhandApp) {
             val msg = JSONObject()
                 .put("type", "text")
                 .put("payload", payload)
-            val peers = peersMap.keys.toList()
+            val peers = peersMap.keys.filter { it != selfClientId && it !in sameMachinePeers }
             val sent = if (peers.isEmpty()) sendRoomMessage(ws, msg.toString())
                 else peers.map { sendToPeer(ws, it, msg.toString()) }.any { it }
             if (sent) {
@@ -543,10 +557,10 @@ class ScanDropClient(private val app: AirhandApp) {
         val chunkSize = 32 * 1024
         val chunkCount = (size + chunkSize - 1) / chunkSize
         if (chunkCount > Int.MAX_VALUE) { tempCopy?.delete(); return false }
-        val meta = JSONObject().put("name", safeName).put("size", size).put("mime", mime).put("totalChunks", chunkCount.toInt())
+        val meta = JSONObject().put("senderMachine", machineTag()).put("name", safeName).put("size", size).put("mime", mime).put("totalChunks", chunkCount.toInt())
         val encrypted = ScanDropCrypto.encryptPayloadJson(key, meta.toString().toByteArray(Charsets.UTF_8))
         val generation = sessionGen.get()
-        val peers = peersMap.keys.toList()
+        val peers = peersMap.keys.filter { it != selfClientId && it !in sameMachinePeers }
         val staged = tempCopy
         return try {
             kotlinx.coroutines.coroutineScope {
@@ -603,6 +617,7 @@ class ScanDropClient(private val app: AirhandApp) {
         activeKey?.fill(0)
         clearIncoming()
         peersMap.clear()
+        sameMachinePeers.clear()
 
         activeKey = keyBytes
         activeKeyFp = keyFp
@@ -645,6 +660,7 @@ class ScanDropClient(private val app: AirhandApp) {
                     activeWs = webSocket
                     reconnectAttempt = 0
                     peersMap.clear()
+                    sameMachinePeers.clear()
                     _state.value = _state.value.copy(wsConnected = true, peers = emptyMap(), error = null)
                     if (accountRoom) {
                         val token = app.account.currentToken()
@@ -696,6 +712,7 @@ class ScanDropClient(private val app: AirhandApp) {
         activeWs = null
         rtc.closeAll()
         peersMap.clear()
+        sameMachinePeers.clear()
         clearIncoming()
         _state.value = _state.value.copy(wsConnected = false, peers = emptyMap(), error = errMsg, busyText = null)
         TransferNotification.refresh(app)
@@ -714,6 +731,7 @@ class ScanDropClient(private val app: AirhandApp) {
             .put("type", "crypto-hello")
             .put("e2ee", true)
             .put("keyFp", activeKeyFp)
+            .put("machineTag", machineTag())
             .put("noRtc", false)
             .put("reply", reply)
         if (!to.isNullOrBlank()) msg.put("to", to)
@@ -721,12 +739,13 @@ class ScanDropClient(private val app: AirhandApp) {
     }
 
     private fun sendRoomMessage(ws: WebSocket, raw: String): Boolean {
-        val peers = peersMap.keys.toList()
+        val peers = peersMap.keys.filter { it != selfClientId && it !in sameMachinePeers }
         if (peers.isNotEmpty()) return peers.map { sendToPeer(ws, it, raw) }.any { it }
         return false
     }
 
     private fun sendPeerMessage(ws: WebSocket, peer: String, raw: String): Boolean {
+        if (peer == selfClientId || peer in sameMachinePeers) return false
         if (rtc.isOpen(peer)) return rtc.sendText(peer, raw)
         if (JSONObject(raw).optString("type") in FILE_SIGNALS) return ws.send(raw)
         // Give ICE a short window; manual rooms and non-relay accounts never send payloads over WS.
@@ -734,6 +753,7 @@ class ScanDropClient(private val app: AirhandApp) {
             val generation = sessionGen.get()
             val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
             while (android.os.SystemClock.elapsedRealtime() < deadline && sessionGen.get() == generation) {
+                if (peer == selfClientId || peer in sameMachinePeers) return false
                 if (rtc.isOpen(peer)) return rtc.sendText(peer, raw)
                 Thread.sleep(100)
             }
@@ -743,6 +763,7 @@ class ScanDropClient(private val app: AirhandApp) {
     }
 
     private fun sendToPeer(ws: WebSocket, peer: String, raw: String): Boolean {
+        if (peer == selfClientId || peer in sameMachinePeers) return false
         val addressed = runCatching { JSONObject(raw).put("to", peer).toString() }.getOrNull() ?: return false
         return if (rtc.isOpen(peer)) rtc.sendText(peer, addressed)
         else if ((accountRoom && accountRelayAllowed) || JSONObject(raw).optString("type") in FILE_SIGNALS) ws.send(addressed)
@@ -757,6 +778,8 @@ class ScanDropClient(private val app: AirhandApp) {
             obj.put("from", directFrom)
         }
         if (obj.optString("to").let { it.isNotBlank() && it != selfClientId }) return
+        val fromId = obj.optString("from")
+        if (fromId == selfClientId || fromId in sameMachinePeers && obj.optString("type") != "crypto-hello") return
         when (obj.optString("type")) {
             "welcome", "peers", "peer-joined" -> {
                 val kind = obj.optString("type")
@@ -772,7 +795,7 @@ class ScanDropClient(private val app: AirhandApp) {
                         for (i in 0 until arr.length()) {
                             val p = arr.optJSONObject(i) ?: continue
                             val id = p.optString("clientId").takeIf { it.isNotBlank() } ?: continue
-                            if (id == selfClientId) continue
+                            if (id == selfClientId || id in sameMachinePeers) continue
                             val dev = p.optString("device").ifBlank { app.getString(R.string.unknown_device) }
                             if (id !in prev) newPeers.add(id)
                             peersMap[id] = dev
@@ -780,7 +803,7 @@ class ScanDropClient(private val app: AirhandApp) {
                     }
                 } else {
                     val id = obj.optString("clientId").takeIf { it.isNotBlank() }
-                    if (id != null && id != selfClientId) {
+                    if (id != null && id != selfClientId && id !in sameMachinePeers) {
                         val dev = obj.optString("device").ifBlank { app.getString(R.string.unknown_device) }
                         if (!peersMap.containsKey(id)) newPeers.add(id)
                         peersMap[id] = dev
@@ -797,6 +820,7 @@ class ScanDropClient(private val app: AirhandApp) {
                 val id = obj.optString("clientId")
                 if (id.isNotBlank()) {
                     peersMap.remove(id)
+                    sameMachinePeers.remove(id)
                     rtc.closePeer(id)
                     _state.value = _state.value.copy(peers = HashMap(peersMap))
                     TransferNotification.refresh(app)
@@ -812,6 +836,14 @@ class ScanDropClient(private val app: AirhandApp) {
                     sessionGen.incrementAndGet()
                     ws.close(1000, "key mismatch")
                     return
+                }
+                val ownTag = machineTag()
+                if (from.isNotBlank() && ownTag.isNotEmpty() && obj.optString("machineTag") == ownTag) {
+                    sameMachinePeers.add(from)
+                    peersMap.remove(from)
+                    rtc.closePeer(from)
+                    _state.value = _state.value.copy(peers = HashMap(peersMap))
+                    TransferNotification.refresh(app)
                 }
                 if (!isReply && from.isNotEmpty()) {
                     sendCryptoHello(ws, to = from, reply = true)
@@ -860,6 +892,8 @@ class ScanDropClient(private val app: AirhandApp) {
                 val key = activeKey ?: return
                 val metaBytes = runCatching { ScanDropCrypto.decryptPayloadJson(key, encMeta) }.getOrNull() ?: return
                 val meta = runCatching { JSONObject(String(metaBytes, Charsets.UTF_8)) }.getOrNull() ?: return
+                val ownTag = machineTag()
+                if (ownTag.isNotEmpty() && meta.optString("senderMachine") == ownTag) return
                 val name = ClipFiles.sanitizeFilename(meta.optString("name", "file"))
                 val size = meta.optLong("size", 0L)
                 val mime = meta.optString("mime").takeIf { it.isNotBlank() && it != "application/octet-stream" }

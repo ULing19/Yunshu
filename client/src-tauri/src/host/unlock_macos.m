@@ -14,6 +14,25 @@ static bool screenLocked(void) {
     return [session[@"CGSSessionScreenIsLocked"] boolValue];
 }
 
+bool yunshu_text_input_focused(void) {
+    @autoreleasepool {
+        if (screenLocked() || !AXIsProcessTrusted()) return false;
+        id system = CFBridgingRelease(AXUIElementCreateSystemWide());
+        AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)system, 0.2f);
+        id field = attribute((__bridge AXUIElementRef)system, kAXFocusedUIElementAttribute);
+        if (!field || CFGetTypeID((__bridge CFTypeRef)field) != AXUIElementGetTypeID()) return false;
+        AXUIElementRef element = (__bridge AXUIElementRef)field;
+        NSString *role = attribute(element, kAXRoleAttribute);
+        NSString *subrole = attribute(element, kAXSubroleAttribute);
+        if ([subrole isEqualToString:(__bridge NSString *)kAXSecureTextFieldSubrole]) return true;
+        if (![role isEqualToString:(__bridge NSString *)kAXTextFieldRole] &&
+            ![role isEqualToString:(__bridge NSString *)kAXTextAreaRole] &&
+            ![role isEqualToString:(__bridge NSString *)kAXComboBoxRole]) return false;
+        Boolean editable = false;
+        return AXUIElementIsAttributeSettable(element, kAXValueAttribute, &editable) == kAXErrorSuccess && editable;
+    }
+}
+
 // Only write to the secure field owned by the system login window. If focus
 // changes, accessibility operations still address that specific element.
 bool yunshu_submit_lock_password(const unsigned char *bytes, size_t length, bool submit) {

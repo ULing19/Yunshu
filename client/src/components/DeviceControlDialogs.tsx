@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { PowerAction } from "../lib/api";
+import type { PowerAction, UnlockOptions } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { IconClose, IconKey, IconLock, IconMoon, IconPower, IconRefresh } from "./Icons";
 
@@ -28,26 +28,33 @@ function DeviceDialog({ title, device, icon, danger, close, children }: {
   );
 }
 
-export function DeviceUnlockDialog({ device, load, save, close }: {
-  device: string; load: () => Promise<boolean>; save: (password: string | null) => Promise<void>; close: () => void;
+export function DeviceUnlockDialog({ device, windows, load, save, unlockNow, close }: {
+  device: string; windows: boolean; load: () => Promise<UnlockOptions | null>;
+  save: (password: string | null, options: UnlockOptions | null) => Promise<void>;
+  unlockNow?: () => Promise<boolean>; close: () => void;
 }) {
   const t = useT();
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [options, setOptions] = useState<UnlockOptions>({ method: windows ? "auto" : "password", autoUnlock: true, submit: true });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const initialLoad = useRef(load);
   useEffect(() => {
     let active = true;
-    void initialLoad.current().then(value => { if (active) setConfigured(value); }, () => { if (active) setError(true); });
+    void initialLoad.current().then(value => {
+      if (!active) return;
+      setConfigured(value !== null);
+      if (value) setOptions(windows ? value : { ...value, method: "password" });
+    }, () => { if (active) setError(true); });
     return () => { active = false; };
-  }, []);
-  async function commit(password: string | null) {
+  }, [windows]);
+  async function commit(password: string | null, next: UnlockOptions | null) {
     if (busy) return;
     setBusy(true);
     setError(false);
     try {
-      await save(password);
+      await save(password, next);
       close();
     } catch {
       setError(true);
@@ -57,18 +64,32 @@ export function DeviceUnlockDialog({ device, load, save, close }: {
   }
   return (
     <DeviceDialog title={t("unlock.title")} device={device} icon={<IconKey size={21} />} close={close}>
-      <form onSubmit={e => { e.preventDefault(); if (field.current?.value) void commit(field.current.value); }}>
-        <p className="device-control-help">{t("unlock.help")}</p>
-        {configured !== null && <div className="device-control-status" data-enabled={configured}>
-          <span />{t(configured ? "unlock.enabled" : "unlock.disabled")}
+      <form onSubmit={e => { e.preventDefault(); if (configured || field.current?.value) void commit(field.current?.value || null, options); }}>
+        <p className="device-control-help">{t(windows ? "unlock.windowsHelp" : "unlock.help")}</p>
+        {configured !== null && <div className="device-control-status" data-enabled={configured && options.autoUnlock}>
+          <span />{t(configured && options.autoUnlock ? "unlock.enabled" : "unlock.disabled")}
         </div>}
         <label className="sp-input-group device-control-password">
-          <span>{t("unlock.password")}</span>
-          <input ref={field} className="sp-input" type="password" autoFocus required maxLength={512} autoComplete="new-password" />
+          <span>{t(windows && options.method !== "password" ? "unlock.pinOrPassword" : "unlock.password")}</span>
+          <input ref={field} className="sp-input" type="password" autoFocus required={!configured} maxLength={512} autoComplete="new-password" />
         </label>
+        {windows && <label className="sp-input-group device-control-password">
+          <span>{t("unlock.method")}</span>
+          <select className="sp-input" value={options.method} onChange={e => setOptions({ ...options, method: e.target.value as UnlockOptions["method"] })}>
+            {(["auto", "pin", "password"] as const).map(method => <option value={method} key={method}>{t(`unlock.method.${method}`)}</option>)}
+          </select>
+        </label>}
+        <label className="device-unlock-toggle">{t("unlock.auto")}<input className="switch" type="checkbox" checked={options.autoUnlock} onChange={e => setOptions({ ...options, autoUnlock: e.target.checked })} /></label>
+        <label className="device-unlock-toggle">{t("unlock.submit")}<input className="switch" type="checkbox" checked={options.submit} onChange={e => setOptions({ ...options, submit: e.target.checked })} /></label>
         {error && <p className="device-control-error" role="alert">{t("unlock.unavailable")}</p>}
         <div className="modal-actions">
-          {configured && <button type="button" className="ghost-btn" disabled={busy} onClick={() => void commit(null)}>{t("unlock.forget")}</button>}
+          {configured && <button type="button" className="ghost-btn" disabled={busy} onClick={() => void commit(null, null)}>{t("unlock.forget")}</button>}
+          {configured && unlockNow && <button type="button" className="btn" disabled={busy} onClick={async () => {
+            setBusy(true);
+            setError(false);
+            try { if (await unlockNow()) close(); else setError(true); } catch { setError(true); }
+            finally { setBusy(false); }
+          }}>{t("unlock.now")}</button>}
           <button type="submit" className="btn btn-primary" disabled={busy || configured === null}>{t("unlock.save")}</button>
         </div>
       </form>

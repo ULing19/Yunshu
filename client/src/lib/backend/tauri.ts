@@ -34,6 +34,7 @@ import type {
   TraySnapshot,
   SyncSelection,
   UpdateStatus,
+  UnlockOptions,
   Updates,
   WebDavApi,
   WebDavConfig,
@@ -221,13 +222,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
     store.setNavPage("drop");
   }} : scandropApi;
 
-  readonly unlockVault = IOS ? undefined : {
-    configured: (sid: number) => this.nativeCall<boolean>("unlockConfigured", { sid }),
-    configure: (sid: number, secret: string | null) => this.nativeCall<boolean>("configureUnlock", { sid, secret }),
-    submit: (sid: number) => this.nativeCall<boolean>("unlockSaved", { sid }),
+  readonly unlockVault = {
+    configured: (sid: number) => this.nativeCall<UnlockOptions | null>("unlockConfigured", { sid }),
+    configure: (sid: number, secret: string | null, options: UnlockOptions | null) =>
+      this.nativeCall<UnlockOptions | null>("configureUnlock", { sid, secret, options }),
+    submit: (sid: number, manual = false) => this.nativeCall<boolean>("unlockSaved", { sid, manual }),
   };
-  readonly savedDeviceUnlock = IOS ? undefined : (code: string, hostKey: string, change: boolean, password?: string | null) =>
-    invoke<boolean>("saved_device_unlock", { code, hostKey, change, password: password ?? null });
+  readonly savedDeviceUnlock = (code: string, hostKey: string, change: boolean, password?: string | null, options?: UnlockOptions | null) =>
+    invoke<UnlockOptions | null>("saved_device_unlock", { code, hostKey, change, password: password ?? null, options: options ?? null });
 
   readonly peerDirectHints = () => invoke<string[]>("peer_direct_hints");
 

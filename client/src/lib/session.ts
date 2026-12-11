@@ -42,6 +42,7 @@ import {
   type VirtualDisplaySpec,
   type StreamView,
   type SystemAction,
+  type UnlockOptions,
   type FileEntry,
   type FileError,
 } from "./api";
@@ -173,14 +174,10 @@ export class RemoteSession {
     if (this.hostLocked) void api.unlockVault.submit(this.sid).catch(() => {});
   }
 
-  async configureUnlock(password: string | null) {
+  async configureUnlock(password: string | null, options: UnlockOptions | null) {
     const sid = this.sid;
     if (!api.unlockVault || this.viewOnly || sid === null) throw new Error(t("unlock.unavailable"));
-    await api.unlockVault.configure(sid, password);
-    if (sid === this.sid && password !== null) {
-      this.unlockAttempted = false;
-      this.trySavedUnlock();
-    }
+    await api.unlockVault.configure(sid, password, options);
   }
   displays: DisplayInfo[] = [];
   /** 第 0 路画面是哪个显示器 */

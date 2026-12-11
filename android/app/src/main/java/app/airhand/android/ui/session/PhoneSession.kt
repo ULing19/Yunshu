@@ -183,7 +183,7 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.phone.TransferRecordCard
-import app.airhand.android.ui.phone.WindowsUnlockDialog
+import app.airhand.android.ui.phone.DesktopUnlockDialog
 import app.airhand.android.ui.phone.presetDesc
 import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.phone.wheelModeDesc
@@ -414,7 +414,7 @@ private fun PhoneSessionControls(
         }
         imeWasVisible = imeVisible
     }
-    LaunchedEffect(session, settings.autoShowKeyboard, settings.externalKeyboardToRemote) {
+    LaunchedEffect(session, live, menu, editor != null, settings.autoShowKeyboard, settings.externalKeyboardToRemote) {
         session.textInputFocus.collect { active ->
             if (active) {
                 if (!live || menu || editor != null || session.viewOnly || !settings.autoShowKeyboard) return@collect
@@ -517,8 +517,8 @@ private fun PhoneSessionControls(
                         NoticePill(text) { dismissed = dismissed + key }
                     }
                 }
-                if (os == OsKind.WINDOWS && hostLocked && live && !covered) {
-                    WindowsUnlockPill(
+                if ((os == OsKind.WINDOWS || os == OsKind.MAC) && hostLocked && live && !covered) {
+                    DesktopUnlockPill(
                         busy = unlockBusy,
                         hasCredential = hasUnlockCred,
                         onUnlock = { session.unlockNow() },
@@ -928,8 +928,9 @@ private fun PhoneSessionControls(
 
     if (unlockDialog) {
         val unlockCode = session.effectiveUnlockCode()
-        WindowsUnlockDialog(
+        DesktopUnlockDialog(
             code = unlockCode,
+            mac = os == OsKind.MAC,
             deviceTitle = name.ifBlank { Code.format(unlockCode) },
             hostKey = session.currentHostKey(),
             initialAutoUnlock = savedDevice?.autoUnlock == true,
@@ -945,7 +946,7 @@ private fun PhoneSessionControls(
 }
 
 @Composable
-private fun WindowsUnlockPill(
+private fun DesktopUnlockPill(
     busy: Boolean,
     hasCredential: Boolean,
     onUnlock: () -> Unit,
@@ -2386,10 +2387,11 @@ private fun KeyboardCategoryPage(
     onSendAction: (SystemAction) -> Unit,
     onClose: () -> Unit,
 ) {
-    if (os == OsKind.WINDOWS) {
-        MenuSection(stringResource(R.string.win_unlock_title))
+    if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+        val title = stringResource(if (os == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)
+        MenuSection(title)
         MenuRow(
-            title = stringResource(R.string.win_unlock_title),
+            title = title,
             desc = stringResource(
                 when {
                     hasUnlockCred && autoUnlock -> R.string.win_unlock_status_auto

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.media.AudioManager
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
@@ -158,20 +159,44 @@ class HostService : Service() {
             val text = Native.hostPollEvent(h, 500) ?: continue
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
-                // 输入直接交给注入线程，不经过主线程
+                // 媒体音量由服务处理，其余输入直接交给注入线程。
                 "input" -> e.optJSONArray("events")?.let { events ->
                     val session = e.optString("session")
-                    InputService.inject(events) { action ->
+                    val rejected: (String) -> Unit = { action ->
                         if (session.isNotEmpty() && handle == h) runCatching {
                             Native.hostCall(h, JSONObject().put("op", "actionRejected")
                                 .put("session", session).put("action", action).toString())
                         }
                     }
+                    val inputs = JSONArray()
+                    for (index in 0 until events.length()) {
+                        val input = events.optJSONObject(index) ?: continue
+                        val action = input.optString("action")
+                        when {
+                            input.optString("type") == "system" && action == "volumeUp" ->
+                                main.post { if (handle == h && !stepMediaVolume(1)) rejected(action) }
+                            input.optString("type") == "system" && action == "volumeDown" ->
+                                main.post { if (handle == h && !stepMediaVolume(-1)) rejected(action) }
+                            else -> inputs.put(input)
+                        }
+                    }
+                    if (inputs.length() > 0) InputService.inject(inputs, rejected)
                 }
                 else -> main.post { if (handle == h) onEvent(e) }
             }
         }
     }
+
+    private fun stepMediaVolume(step: Int): Boolean = runCatching {
+        val audio = getSystemService(AudioManager::class.java) ?: return false
+        if (audio.isVolumeFixed) return false
+        val stream = AudioManager.STREAM_MUSIC
+        val current = audio.getStreamVolume(stream)
+        val minimum = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) audio.getStreamMinVolume(stream) else 0
+        val next = (current + step).coerceIn(minimum, audio.getStreamMaxVolume(stream))
+        audio.setStreamVolume(stream, next, AudioManager.FLAG_SHOW_UI)
+        next == current || audio.getStreamVolume(stream) != current
+    }.getOrDefault(false)
 
     private fun onEvent(e: JSONObject) {
         when (e.optString("type")) {

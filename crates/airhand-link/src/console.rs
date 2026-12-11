@@ -70,6 +70,7 @@ use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
 use airhand_proto::files::{FileEntry, FileError};
+use airhand_proto::session::{UnlockMethod, UnlockSecret};
 use std::collections::HashMap;
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
@@ -110,11 +111,28 @@ pub enum WsMessage {
     Close,
 }
 
-/// 一个控制台用到的、由宿主（桌面版 / 网页版）给的东西
-pub type UnlockVault = fn(&str, UnlockVaultRequest) -> Result<Option<airhand_proto::session::UnlockSecret>>;
+pub type UnlockVault = fn(&str, UnlockVaultRequest) -> Result<Option<UnlockCredential>>;
 
-pub enum UnlockVaultRequest { Read, Save(airhand_proto::session::UnlockSecret), Forget }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlockOptions {
+    pub method: UnlockMethod,
+    pub auto_unlock: bool,
+    pub submit: bool,
+}
 
+pub struct UnlockCredential {
+    pub secret: UnlockSecret,
+    pub options: UnlockOptions,
+}
+
+pub enum UnlockVaultRequest {
+    Read,
+    Save { secret: Option<UnlockSecret>, options: UnlockOptions },
+    Forget,
+}
+
+/// 一个控制台用到的、由宿主提供的设置。
 pub struct Setup {
     pub unlock_vault: Option<UnlockVault>,
     pub link: Arc<LinkConfig>,
@@ -196,9 +214,9 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Call {
     AppInfo,
-    UnlockSaved { sid: u32 },
+    UnlockSaved { sid: u32, #[serde(default)] manual: bool },
     UnlockConfigured { sid: u32 },
-    ConfigureUnlock { sid: u32, secret: Option<airhand_proto::session::UnlockSecret> },
+    ConfigureUnlock { sid: u32, secret: Option<UnlockSecret>, options: Option<UnlockOptions> },
     /// 连接被控端：`code`、`ch`、`clipboard`（桌面版：开始时是否同步剪贴板），加上 [`ConnectOptions`] 的字段
     /// （重连凭证、记下的对方公钥、配对码、开始时的画质和声音，和 Android 一样）
     Connect {
@@ -753,23 +771,32 @@ impl Console {
         };
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
-            Call::UnlockSaved {sid} | Call::UnlockConfigured {sid} | Call::ConfigureUnlock {sid,..} => {
+            Call::UnlockSaved { sid, .. } | Call::UnlockConfigured { sid } | Call::ConfigureUnlock { sid, .. } => {
                 let Some(vault) = self.unlock_vault else { self.out.reply(req.id, Err(Problem::failed("credential vault unavailable"))); return; };
                 let Some(key) = self.svc.session_host_key(sid) else { self.out.reply(req.id,Err(Problem::NoSession)); return; };
                 let action = req.call;
                 let svc = self.svc.clone(); let out = self.out.clone();
                 self.tasks.spawn(async move {
-                    let load = matches!(&action, Call::UnlockSaved {..});
+                    let unlock = match &action { Call::UnlockSaved { manual, .. } => Some(*manual), _ => None };
                     let op = match action {
-                        Call::ConfigureUnlock {secret:Some(value),..} => UnlockVaultRequest::Save(value),
-                        Call::ConfigureUnlock {secret:None,..} => UnlockVaultRequest::Forget,
+                        Call::ConfigureUnlock { secret, options: Some(options), .. } => UnlockVaultRequest::Save { secret, options },
+                        Call::ConfigureUnlock { .. } => UnlockVaultRequest::Forget,
                         _ => UnlockVaultRequest::Read,
                     };
-                    let saving = matches!(&op, UnlockVaultRequest::Save(_));
-                    let value = tokio::task::spawn_blocking(move || vault(&key,op)).await;
+                    let value = tokio::task::spawn_blocking(move || vault(&key, op)).await;
                     let result = match value {
-                        Ok(Ok(Some(secret))) if load => svc.command(Command::Unlock {sid,secret,submit:true,method:airhand_proto::session::UnlockMethod::Password}).map(|_| Value::Bool(true)),
-                        Ok(Ok(value)) => Ok(Value::Bool(saving || value.is_some())),
+                        Ok(Ok(value)) => match (unlock, value) {
+                            (Some(manual), Some(credential)) if manual || credential.options.auto_unlock => {
+                                svc.command(Command::Unlock {
+                                    sid,
+                                    secret: credential.secret,
+                                    submit: credential.options.submit,
+                                    method: credential.options.method,
+                                }).map(|_| Value::Bool(true))
+                            }
+                            (Some(_), _) => Ok(Value::Bool(false)),
+                            (None, value) => Ok(serde_json::json!(value.map(|credential| credential.options))),
+                        },
                         _ => Err(Problem::failed("operating system credential store unavailable")),
                     };
                     out.reply(req.id,result);
