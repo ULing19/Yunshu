@@ -686,6 +686,10 @@
     <string name="g_four_swipe_desc">上滑任务视图 · 下滑桌面 · 左右切虚拟桌面</string>
 
     <!-- Windows 锁屏解锁 -->
+    <string name="mac_unlock_title">Mac 锁屏解锁</string>
+    <string name="mac_unlock_desc">登录密码由 Android Keystore 加密并绑定到这台 Mac 的身份。Mac 被控端需允许辅助功能。</string>
+    <string name="mac_unlock_secret_hint">Mac 登录密码</string>
+    <string name="mac_unlock_submit_toggle_desc">输入密码后按回车提交</string>
     <string name="win_unlock_title">Windows 锁屏解锁</string>
     <string name="win_unlock_desc">PIN 或密码经 Android Keystore 本地硬件加密并与该电脑公钥绑定；需在 Windows 端为所有用户安装（SYSTEM 服务）生效。</string>
     <string name="win_unlock_need_connect_first">请先成功连接一次这台电脑以绑定公钥，再保存锁屏 PIN 或密码。</string>

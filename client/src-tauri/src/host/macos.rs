@@ -40,12 +40,29 @@ unsafe extern "C" {
     /// 返回的字典交给 `IOServiceGetMatchingService`（它负责释放）
     fn IOServiceMatching(name: *const c_char) -> *mut c_void;
     fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> IoObject;
+    fn IOObjectRelease(object: IoObject) -> i32;
     fn IORegistryEntryCreateCFProperty(
         entry: IoObject,
         key: &CFString,
         allocator: *const c_void,
         options: u32,
     ) -> Option<NonNull<CFType>>;
+}
+
+pub fn platform_uuid() -> Option<String> {
+    let service = unsafe {
+        IOServiceGetMatchingService(0, IOServiceMatching(c"IOPlatformExpertDevice".as_ptr()))
+    };
+    if service == 0 {
+        return None;
+    }
+    let key = CFString::from_static_str("IOPlatformUUID");
+    let value = unsafe {
+        let value = IORegistryEntryCreateCFProperty(service, &key, std::ptr::null(), 0);
+        IOObjectRelease(service);
+        CFRetained::from_raw(value?)
+    };
+    value.downcast_ref::<CFString>().map(ToString::to_string)
 }
 
 /// 被控端需要的系统权限是否已经授予。

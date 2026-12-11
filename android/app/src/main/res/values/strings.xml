@@ -692,6 +692,10 @@
     <string name="g_four_swipe_desc">Up: Task View · Down: Desktop · Left/Right: Switch desktop</string>
 
     <!-- Windows lock-screen unlock -->
+    <string name="mac_unlock_title">Mac lock-screen unlock</string>
+    <string name="mac_unlock_desc">The Mac login password is encrypted in Android Keystore and bound to the Mac identity. The Mac needs Accessibility permission.</string>
+    <string name="mac_unlock_secret_hint">Mac login password</string>
+    <string name="mac_unlock_submit_toggle_desc">Press Return after entering the password</string>
     <string name="win_unlock_title">Windows lock-screen unlock</string>
     <string name="win_unlock_desc">Encrypted locally with Android Keystore and bound to this PC\'s key. Works when 云枢 is installed for all users (SYSTEM service) on Windows.</string>
     <string name="win_unlock_need_connect_first">Connect to this PC once to bind its encryption key before saving a PIN or password.</string>

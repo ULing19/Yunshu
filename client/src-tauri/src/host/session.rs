@@ -324,12 +324,12 @@ struct Desktop {
     lock_tick: Interval,
     #[cfg(any(windows, target_os = "macos"))]
     lock_sent: Option<bool>,
-    /// Windows：监听控制端点击事件并在短暂延迟后探测文本输入焦点（供手机/平板端自动弹出软键盘）
-    #[cfg(windows)]
+    /// 监听控制端点击事件并在短暂延迟后探测文本输入焦点（供手机/平板端自动弹出软键盘）
+    #[cfg(any(windows, target_os = "macos"))]
     click_rx: watch::Receiver<u64>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     focus_probe_at: Option<tokio::time::Instant>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     text_focus_sent: Option<bool>,
 }
 
@@ -392,14 +392,14 @@ enum Tick {
     PrivacyDeferTimeout,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
-    /// Windows：检查会话是否锁屏
+    /// 检查会话是否锁屏
     #[cfg(any(windows, target_os = "macos"))]
     LockState,
-    /// Windows：控制端完成一次点击，安排延迟探测输入焦点
-    #[cfg(windows)]
+    /// 控制端完成一次点击，安排延迟探测输入焦点
+    #[cfg(any(windows, target_os = "macos"))]
     ClickObserved,
-    /// Windows：执行点击后的文本输入焦点探测
-    #[cfg(windows)]
+    /// 执行点击后的文本输入焦点探测
+    #[cfg(any(windows, target_os = "macos"))]
     FocusProbe,
 }
 
@@ -411,7 +411,7 @@ impl Desktop {
         nic: Option<String>,
     ) -> Self {
         let injector = InjectorThread::for_session(session_id);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let click_rx = injector.click_receiver();
         Self {
             session_id,
@@ -478,11 +478,11 @@ impl Desktop {
             lock_tick: ticker(LOCK_CHECK),
             #[cfg(any(windows, target_os = "macos"))]
             lock_sent: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             click_rx,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             focus_probe_at: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             text_focus_sent: None,
         }
     }
@@ -1327,13 +1327,13 @@ impl Platform for Desktop {
         let lock_fut = self.lock_tick.tick();
         #[cfg(not(any(windows,target_os="macos")))]
         let lock_fut = std::future::pending::<tokio::time::Instant>();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let click_fut = self.click_rx.changed();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let click_fut = std::future::pending::<Result<(), watch::error::RecvError>>();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let focus_deadline = self.focus_probe_at;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let focus_deadline: Option<tokio::time::Instant> = None;
 
         tokio::select! {
@@ -1364,7 +1364,7 @@ impl Platform for Desktop {
                 }
             }
             res = click_fut => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     if res.is_ok() {
                         Tick::ClickObserved
@@ -1372,18 +1372,18 @@ impl Platform for Desktop {
                         std::future::pending().await
                     }
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "macos")))]
                 {
                     let _ = res;
                     unreachable!()
                 }
             }
             () = deadline_due(focus_deadline) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     Tick::FocusProbe
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "macos")))]
                 {
                     unreachable!()
                 }
@@ -1562,13 +1562,13 @@ impl Platform for Desktop {
             Tick::LockState => {
                 if let Some(locked) = current_screen_lock().await { self.send_lock_state(locked)?; }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Tick::ClickObserved => {
                 // 等待 90ms 让目标窗口完成焦点切换与光标创建，再异步探测是否点进了可编辑输入框
                 self.focus_probe_at =
                     Some(tokio::time::Instant::now() + Duration::from_millis(90));
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Tick::FocusProbe => {
                 self.focus_probe_at = None;
                 let active = tokio::task::spawn_blocking(super::input_focus::is_text_input_focused)

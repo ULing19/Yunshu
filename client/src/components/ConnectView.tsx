@@ -2155,9 +2155,9 @@ export function MyDevices({
           close={() => setConfirmPower(null)} />
       )}
       {unlockDevice && api.savedDeviceUnlock && (
-        <DeviceUnlockDialog key={unlockDevice.code} device={deviceTitle(unlockDevice)}
+        <DeviceUnlockDialog key={unlockDevice.code} device={deviceTitle(unlockDevice)} windows={osKey(unlockDevice.os) === "win"}
           load={() => api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, false)}
-          save={async password => { await api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, true, password); }}
+          save={async (password, options) => { await api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, true, password, options); }}
           close={() => setUnlockDevice(null)} />
       )}
     </div>

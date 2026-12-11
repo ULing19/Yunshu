@@ -1062,8 +1062,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           />
         )}
         {unlockSid !== null && unlockSid === s.sid && live && !s.viewOnly && api.unlockVault && (
-          <DeviceUnlockDialog key={unlockSid} device={title} load={() => api.unlockVault!.configured(unlockSid)}
-            save={password => s.configureUnlock(password)} close={() => { setUnlockSid(null); s.focus(); }} />
+          <DeviceUnlockDialog key={unlockSid} device={title} windows={s.hostPlatform === "windows"} load={() => api.unlockVault!.configured(unlockSid)}
+            unlockNow={s.hostLocked ? () => api.unlockVault!.submit(unlockSid, true) : undefined}
+            save={(password, options) => s.configureUnlock(password, options)} close={() => { setUnlockSid(null); s.focus(); }} />
         )}
         {powerOpen && live && s.supportsPower && !s.viewOnly && (
           <DevicePowerDialog device={title} action={confirmPower} choose={triggerPower} send={action => void runPower(action)}

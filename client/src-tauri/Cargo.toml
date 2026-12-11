@@ -63,6 +63,9 @@ fast_image_resize = "6"
 opus = "0.4"
 semver = "1"
 
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+security-framework = "3"
+
 [target.'cfg(target_os = "ios")'.dependencies]
 airhand-ios = { path = "../../ios/native" }
 tempfile = "3"
@@ -148,7 +151,6 @@ libpulse-binding = "2"
 # NSPasteboard 检测剪贴板变化。与 Tauri 用同一套 objc2 绑定（版本一致，不会重复编译两份）；
 # 这些框架绑定的默认 feature 会把整个 AppKit / AVFoundation 都编译进来，所以只打开用到的部分。
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
 libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"

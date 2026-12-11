@@ -24,7 +24,7 @@ mod clipboard;
 mod clipfiles;
 mod config;
 mod console;
-#[cfg(any(windows,target_os="macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 mod unlock_vault;
 mod devices;
 mod drop_sink;

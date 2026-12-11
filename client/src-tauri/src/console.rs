@@ -137,9 +137,9 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         #[cfg(target_os = "ios")]
         clipboard: None,
         local_drop_paths: !cfg!(target_os = "ios"),
-        #[cfg(any(windows,target_os="macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
         unlock_vault: Some(crate::unlock_vault::access),
-        #[cfg(not(any(windows,target_os="macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
         unlock_vault: None,
         session: session_guard(),
     };

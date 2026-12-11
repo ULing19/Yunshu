@@ -726,6 +726,7 @@ class DeviceStore(
         unlockMethod: UnlockMethod = UnlockMethod.AUTO,
         hostKey: String? = null,
         hostName: String = "",
+        hostOs: String = "Windows",
     ) {
         val now = System.currentTimeMillis()
         val cur = _flow.value
@@ -746,7 +747,7 @@ class DeviceStore(
             cur + SavedDevice(
                 code = code,
                 hostName = hostName,
-                hostOs = "Windows",
+                hostOs = hostOs,
                 lastUsed = now,
                 hostKey = hostKey?.takeIf { it.isNotBlank() },
                 autoUnlock = autoUnlock,
