@@ -208,4 +208,6 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose 
 
 ## 许可证
 
-[MIT](LICENSE)
+按[云枢商业条款](LICENSE)首次发布的云枢原创内容，使用或再分发需取得单独授权。商业授权请联系 [ULing19](https://github.com/ULing19)。
+
+Airhand 上游代码继续适用 MIT，先前以 MIT 发布的版本仍适用原许可。第三方组件继续遵循各自的许可证。

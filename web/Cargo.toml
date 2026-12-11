@@ -3,7 +3,7 @@ name = "airhand-web"
 description = "Airhand web console: runs the controller on a server or in a container and serves the console to browsers"
 version = "0.4.1"
 edition = "2024"
-license = "MIT"
+license-file = "../LICENSE"
 
 # 独立工作区（和 client/src-tauri 一样）：中转服务器的工作区和 Docker 构建都不需要网页控制台的代码
 [workspace]

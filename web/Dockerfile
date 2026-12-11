@@ -14,6 +14,7 @@ RUN npm run build
 # web/ 是独立的 Cargo 工作区，只用到 crates/ 里的两个库，不需要根目录的工作区和中转服务器
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /src/web
+COPY LICENSE /src/
 COPY crates /src/crates
 COPY web/Cargo.toml web/Cargo.lock ./
 COPY web/src ./src
@@ -27,6 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # 自己 mkdir 的属于你的用户，nonroot（65532）都写不进去，服务会因为写不了证书而退出。代价：data/ 里生成的文件在宿主机上属于 root。
 FROM gcr.io/distroless/cc-debian12
 COPY --from=builder /airhand-web /usr/local/bin/airhand-web
+COPY --from=builder /src/LICENSE /usr/share/doc/airhand-web/LICENSE
 COPY --from=ui /ui/dist /usr/share/airhand/www
 ENV AIRHAND_WEB_LISTEN=0.0.0.0:8080 \
     AIRHAND_WEB_ROOT=/usr/share/airhand/www \
