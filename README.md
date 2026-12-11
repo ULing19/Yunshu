@@ -198,4 +198,6 @@ See the full [Contributors](https://github.com/learning-kai/airhand/graphs/contr
 
 ## License
 
-[MIT](LICENSE)
+New original Yunshu material released under the [Yunshu commercial terms](LICENSE) requires a separate license for use or redistribution. Contact [ULing19](https://github.com/ULing19) for commercial licensing.
+
+The Airhand upstream code retains its MIT license, and earlier MIT releases retain their original terms. Third-party components retain their respective licenses.

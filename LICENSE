@@ -1,3 +1,28 @@
+Yunshu Commercial License and Third-Party Notices
+
+Commercial terms
+
+All rights are reserved for original Yunshu material first released under
+these commercial terms, to the extent that the Yunshu project has authority
+to license that material. Installing, using, copying, modifying, sublicensing,
+or distributing that material requires a separate written license from the
+applicable rights holder, except as permitted by applicable law or another
+express grant. For commercial licensing, contact the Yunshu maintainer at
+https://github.com/ULing19.
+
+Airhand, other third-party material, and earlier releases
+
+The Airhand code incorporated from sqlpxc/airhand and learning-kai/airhand
+remains available under the MIT License below. Third-party components with
+their own license notices continue to be governed by those licenses. All rights
+already granted in versions or contributions released under MIT or another
+open-source license remain in effect for those materials. An MIT-licensed
+main-branch baseline is available at
+https://github.com/ULing19/Yunshu/tree/529e90f4b935e6fde9bd41be664deccbfee3a836.
+
+In the notice below, "Software" refers to the material covered by the MIT
+License.
+
 MIT License
 
 Copyright (c) 2026 sqlpxc

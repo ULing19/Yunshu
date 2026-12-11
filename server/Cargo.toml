@@ -3,7 +3,7 @@ name = "airhand-server"
 description = "Airhand signaling and relay server (QUIC)"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 airhand-proto = { path = "../crates/airhand-proto" }
