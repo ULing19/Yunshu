@@ -132,7 +132,8 @@ const accountApi: AccountApi = {
   setPassword: (password: string, currentPassword?: string | null) =>
     invoke<AccountState>("auth_set_password", { password, currentPassword: currentPassword ?? null }),
   qrCreate: (deviceName?: string | null) => invoke<QrCreateResult>("auth_qr_create", { deviceName: deviceName ?? null }),
-  qrPoll: (qrId: string, pollSecret: string) => invoke<QrPollResult>("auth_qr_poll", { qrId, pollSecret }),
+  qrPoll: (qrId: string) => invoke<QrPollResult>("auth_qr_poll", { qrId }),
+  qrCancel: (qrId: string) => invoke<void>("auth_qr_cancel", { qrId }),
   sessions: () => invoke<SessionListResult>("auth_sessions"),
   revokeSession: (sessionId: string) => invoke<SessionListResult>("auth_revoke_session", { sessionId }),
   revokeOtherSessions: () => invoke<SessionListResult>("auth_revoke_other_sessions"),

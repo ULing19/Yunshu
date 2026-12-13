@@ -151,7 +151,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.airhand.android.AirhandApp
@@ -338,9 +342,28 @@ private fun PhoneSessionControls(
     // 防窥模式 / 扩展副屏没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(extend) { if (extend != ExtendState.FAILED) dismissed = dismissed - EXTEND_NOTICE }
-    val gm = gestureMode(mode, os, touch)
+    val panelAllowed = live && !covered && !inPip && !viewOnlyOn && !session.monitorMode && os != OsKind.IOS
+    var panel by remember(session, panelAllowed) { mutableStateOf<VirtualPanel?>(null) }
+    var panelHeight by remember(panel) { mutableIntStateOf(0) }
+    var panelSpeed by remember(session, settings.trackpadSensitivity) { mutableIntStateOf(settings.trackpadSensitivity) }
+    val virtualMouse = panel == VirtualPanel.MOUSE
+    val gm = if (virtualMouse) Gestures.Mode.TRACKPAD else gestureMode(mode, os, touch)
+    val inputSpeed = if (virtualMouse) panelSpeed else settings.trackpadSensitivity
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, session, panelAllowed) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                panel = null
+                kb.mods.clear()
+                kb.releaseKeys()
+                view.gestures.cancel()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     val tipKey = gm.name.lowercase()
-    val showTips = live && tipKey !in settings.tipsSeen
+    val showTips = live && panel == null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
@@ -366,7 +389,7 @@ private fun PhoneSessionControls(
     LaunchedEffect(
         settings.threeFingerDrag,
         settings.pinchRemoteZoom,
-        settings.trackpadSensitivity,
+        inputSpeed,
         settings.twoFingerSwipeNav,
         settings.dualEdgePin,
         os,
@@ -374,7 +397,7 @@ private fun PhoneSessionControls(
         view.setTrackpad(
             settings.threeFingerDrag,
             settings.pinchRemoteZoom,
-            settings.trackpadSensitivity,
+            inputSpeed,
             os == OsKind.MAC,
             settings.twoFingerSwipeNav,
             settings.dualEdgePin,
@@ -400,7 +423,21 @@ private fun PhoneSessionControls(
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     var keyboardAutoOpened by remember { mutableStateOf(false) }
+    fun openPanel(next: VirtualPanel?) {
+        keyboardAutoOpened = false
+        keyboardOpen.value = false
+        kb.mods.clear()
+        menu = false
+        panel = if (panelAllowed) next else null
+    }
+    fun openIme() {
+        panel = null
+        menu = false
+        keyboardAutoOpened = false
+        if (panelAllowed) keyboardOpen.value = true
+    }
     LaunchedEffect(viewOnlyOn) {
+        if (viewOnlyOn) kb.mods.clear()
         if (viewOnlyOn && keyboardOpen.value) {
             keyboardOpen.value = false
             keyboardAutoOpened = false
@@ -414,10 +451,10 @@ private fun PhoneSessionControls(
         }
         imeWasVisible = imeVisible
     }
-    LaunchedEffect(session, live, menu, editor != null, settings.autoShowKeyboard, settings.externalKeyboardToRemote) {
+    LaunchedEffect(session, live, menu, panel, editor != null, settings.autoShowKeyboard, settings.externalKeyboardToRemote) {
         session.textInputFocus.collect { active ->
             if (active) {
-                if (!live || menu || editor != null || session.viewOnly || !settings.autoShowKeyboard) return@collect
+                if (!live || menu || panel != null || editor != null || session.viewOnly || !settings.autoShowKeyboard) return@collect
                 val cfg = ctx.resources.configuration
                 val hwKbControllingRemote = settings.externalKeyboardToRemote &&
                     cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
@@ -453,20 +490,22 @@ private fun PhoneSessionControls(
         }
     }
 
-    BackHandler(enabled = !inPip && !menu && editor == null) { confirmExit = true }
+    BackHandler(enabled = !inPip && !menu && editor == null) {
+        if (panel != null) openPanel(null) else confirmExit = true
+    }
 
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keysBar = if (imeVisible) (if (landscape) 36.dp else 44.dp) else 0.dp
     val navActions = androidNavActions.filter { it in actions }
-    val navBar = if (live && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
+    val navBar = if (live && panel == null && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
-    val imeInsetPx = if (imeVisible) with(density) { (imeBottom + keysBar).toPx() } else 0f
+    val imeInsetPx = if (imeVisible) with(density) { (imeBottom + keysBar).toPx() } else panelHeight.toFloat()
     LaunchedEffect(imeInsetPx, landscape) { view.setKeyboardInset(imeInsetPx) }
 
     Box(Modifier.fillMaxSize()) {
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val showGame = !inPip && gameOn && live && !covered && !imeVisible && editor == null
+        val showGame = !inPip && gameOn && live && !covered && !imeVisible && editor == null && panel == null && !viewOnlyOn
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -577,6 +616,12 @@ private fun PhoneSessionControls(
                     .padding(bottom = imeBottom)
                     .height(keysBar),
             )
+        } else if (panel == VirtualPanel.KEYBOARD && panelAllowed && !menu && editor == null) {
+            VirtualControls(
+                session, os,
+                change = ::openPanel, onIme = ::openIme,
+                modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { panelHeight = it.height },
+            )
         } else if (!inPip && navBar > 0.dp) {
             AndroidNavBar(
                 navActions,
@@ -587,25 +632,36 @@ private fun PhoneSessionControls(
             )
         }
 
+        if (panel == VirtualPanel.MOUSE && panelAllowed && !menu && editor == null && !inPip) {
+            FloatingVirtualMouse(
+                session = session,
+                speed = panelSpeed,
+                onSpeed = { panelSpeed = it },
+                change = ::openPanel,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         if (!inPip && !covered && editor == null) {
             val audioOn by session.audioOn.collectAsState()
             MenuHandle(
-                bottomInset = imeBottom + keysBar + navBar,
+                bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
                 autoHide = settings.floatingHandleAutoHide,
                 opacityPct = settings.floatingHandleOpacity,
                 menuOpen = menu,
                 audioOn = audioOn,
                 showTransferQuick = settings.transferFloatMenu,
-                onKeyboard = {
-                    keyboardAutoOpened = false
-                    keyboardOpen.value = !keyboardOpen.value
-                },
+                onKeyboard = { openPanel(if (panel == VirtualPanel.KEYBOARD) null else VirtualPanel.KEYBOARD) },
+                onMouse = { openPanel(if (panel == VirtualPanel.MOUSE) null else VirtualPanel.MOUSE) },
+                allowInput = panelAllowed,
                 onToggleAudio = { session.setAudio(!audioOn) },
                 onTransfer = {
+                    panel = null
                     page = Page.DROP
                     menu = true
                 },
                 onOpenMenu = {
+                    panel = null
                     page = Page.MAIN
                     menu = true
                 },
@@ -678,13 +734,8 @@ private fun PhoneSessionControls(
                             menu = false
                             onRotate()
                         },
-                        onKeyboard = {
-                            menu = false
-                            if (!viewOnlyOn) {
-                                keyboardAutoOpened = false
-                                keyboardOpen.value = true
-                            }
-                        },
+                        onKeyboard = ::openIme,
+                        onVirtual = ::openPanel,
                         onPage = { page = it },
                         onClose = { menu = false },
                         onSuspend = {
@@ -1117,6 +1168,8 @@ private fun MenuHandle(
     audioOn: Boolean,
     showTransferQuick: Boolean,
     onKeyboard: () -> Unit,
+    onMouse: () -> Unit,
+    allowInput: Boolean,
     onToggleAudio: () -> Unit,
     onTransfer: () -> Unit,
     onOpenMenu: () -> Unit,
@@ -1152,7 +1205,7 @@ private fun MenuHandle(
     val isLeft = side < 0.5f
     val isDocked = docked && drag == null && !quickBarOpen
     val ballSize = 46.dp
-    val quickCount = if (showTransferQuick) 4 else 3
+    val quickCount = 2 + (if (showTransferQuick) 1 else 0) + (if (allowInput) 2 else 0)
     val expandedWidth = 46.dp + (quickCount * 38).dp + 12.dp
 
     val handleWidth by animateDpAsState(
@@ -1336,10 +1389,17 @@ private fun MenuHandle(
                             wakeTick++
                         }
                     }
-                    QuickPillIcon(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard)) {
-                        quickBarOpen = false
-                        wakeTick++
-                        onKeyboard()
+                    if (allowInput) {
+                        QuickPillIcon(Icons.Outlined.Keyboard, stringResource(R.string.vi_keyboard)) {
+                            quickBarOpen = false
+                            wakeTick++
+                            onKeyboard()
+                        }
+                        QuickPillIcon(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse)) {
+                            quickBarOpen = false
+                            wakeTick++
+                            onMouse()
+                        }
                     }
                     QuickPillIcon(
                         if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
@@ -1570,6 +1630,7 @@ private fun MainMenu(
     onToggleViewOnly: () -> Unit,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
+    onVirtual: (VirtualPanel) -> Unit,
     onPage: (Page) -> Unit,
     onClose: () -> Unit,
     onSuspend: () -> Unit,
@@ -1618,13 +1679,18 @@ private fun MainMenu(
     }
     Spacer(Modifier.height(10.dp))
 
-    // 4 个最高频单步快捷动作
+    if (!viewOnlyOn && os != OsKind.IOS) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            Action(Icons.Outlined.Keyboard, stringResource(R.string.vi_keyboard), Modifier.weight(1f)) { onVirtual(VirtualPanel.KEYBOARD) }
+            Action(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse), Modifier.weight(1f)) { onVirtual(VirtualPanel.MOUSE) }
+            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.vi_ime), Modifier.weight(1f), onClick = onKeyboard)
+        }
+    }
     FlowRow(
         Modifier.padding(horizontal = 12.dp),
-        maxItemsInEachRow = 4,
+        maxItemsInEachRow = 3,
     ) {
         val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -1671,7 +1737,7 @@ private fun MainMenu(
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.Outlined.Visibility, stringResource(R.string.view_only_toggle), cell, active = viewOnlyOn, onClick = onToggleViewOnly)
-        Action(Icons.Outlined.PictureInPictureAlt, "挂起后台", cell, onClick = onSuspend)
+        Action(Icons.Outlined.PictureInPictureAlt, stringResource(R.string.vi_suspend), cell, onClick = onSuspend)
         if (powerEnabled) {
             Action(Icons.Outlined.PowerSettingsNew, stringResource(R.string.power_menu), cell) { onPage(Page.POWER) }
         }
@@ -1842,10 +1908,12 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
     content()
 }
 
-private data class Combo(val label: Int, val codes: List<String>)
+internal data class Combo(val label: Int, val codes: List<String>)
 
-private fun combos(os: OsKind): List<Combo> = when (os) {
+internal fun combos(os: OsKind): List<Combo> = when (os) {
     OsKind.MAC -> listOf(
+        Combo(R.string.vi_mac_region, listOf("MetaLeft", "ShiftLeft", "Digit4")),
+        Combo(R.string.vi_mac_full, listOf("MetaLeft", "ShiftLeft", "Digit3")),
         Combo(R.string.combo_cmd_tab, listOf("MetaLeft", "Tab")),
         Combo(R.string.combo_spotlight, listOf("MetaLeft", "Space")),
         Combo(R.string.combo_mission_control, listOf("ControlLeft", "ArrowUp")),
@@ -1858,7 +1926,18 @@ private fun combos(os: OsKind): List<Combo> = when (os) {
         Combo(R.string.combo_paste_mac, listOf("MetaLeft", "KeyV")),
         Combo(R.string.combo_undo_mac, listOf("MetaLeft", "KeyZ")),
     )
+    OsKind.LINUX -> listOf(
+        Combo(R.string.combo_print_screen, listOf("PrintScreen")),
+        Combo(R.string.combo_alt_tab, listOf("AltLeft", "Tab")),
+        Combo(R.string.combo_alt_f4, listOf("AltLeft", "F4")),
+        Combo(R.string.combo_copy, listOf("ControlLeft", "KeyC")),
+        Combo(R.string.combo_paste, listOf("ControlLeft", "KeyV")),
+        Combo(R.string.combo_undo, listOf("ControlLeft", "KeyZ")),
+    )
     else -> listOf(
+        Combo(R.string.vi_win_region, listOf("MetaLeft", "ShiftLeft", "KeyS")),
+        Combo(R.string.vi_win_window, listOf("AltLeft", "PrintScreen")),
+        Combo(R.string.vi_win_full, listOf("MetaLeft", "PrintScreen")),
         Combo(R.string.combo_ctrl_alt_del, listOf("ControlLeft", "AltLeft", "Delete")),
         Combo(R.string.combo_alt_tab, listOf("AltLeft", "Tab")),
         Combo(R.string.combo_win, listOf("MetaLeft")),

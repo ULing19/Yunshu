@@ -27,20 +27,8 @@ use crate::status::StatusHub;
 
 pub use install::{Target, open_url};
 
-/// 默认更新源（本项目的独立仓库，或私有定制版仓库）
+/// 默认更新源（本项目的公开 GitHub Releases 仓库）
 pub const DEFAULT_REPO: &str = airhand_link::edition::EDITION_UPDATE_REPO;
-
-/// 可选：私有 GitHub 仓库检查与下载 Release 资产所需的只读 Token（公开版为空）
-pub const UPDATE_TOKEN: Option<&str> = match option_env!("AIRHAND_UPDATE_TOKEN") {
-    Some(t) if !t.is_empty() => Some(t),
-    _ => {
-        if airhand_link::edition::EDITION_UPDATE_TOKEN.is_empty() {
-            None
-        } else {
-            Some(airhand_link::edition::EDITION_UPDATE_TOKEN)
-        }
-    }
-};
 
 /// 更新源：GitHub 仓库 `owner/repo`，构建时可用环境变量 `AIRHAND_UPDATE_REPO` 覆盖；
 /// 未设置时默认使用 [`DEFAULT_REPO`]（`ULing19/Yunshu`），显式设为空字符串时禁用自动更新。
@@ -266,8 +254,6 @@ pub fn pick(
     suffix: &str,
 ) -> Option<Release> {
     let download = format!("https://github.com/{repo}/releases/download/");
-    let api_assets = format!("https://api.github.com/repos/{repo}/releases/assets/");
-    let use_api_asset = UPDATE_TOKEN.is_some();
     let page = format!("https://github.com/{repo}/releases/");
     releases
         .into_iter()
@@ -287,24 +273,14 @@ pub fn pick(
                         .find(|a| a.name == name && a.browser_download_url.starts_with(&download))
                         .map(|a| (name, a))
                 })?;
-            let asset_url = if use_api_asset && a.url.starts_with(&api_assets) {
-                a.url.clone()
-            } else {
-                a.browser_download_url.clone()
-            };
+            let asset_url = a.browser_download_url.clone();
             let sums = r
                 .assets
                 .iter()
                 .find(|a| {
                     a.name == "SHA256SUMS.txt" && a.browser_download_url.starts_with(&download)
                 })
-                .map(|a| {
-                    if use_api_asset && a.url.starts_with(&api_assets) {
-                        a.url.clone()
-                    } else {
-                        a.browser_download_url.clone()
-                    }
-                });
+                .map(|a| a.browser_download_url.clone());
             let release = Release {
                 version: v.to_string(),
                 prerelease: pre,

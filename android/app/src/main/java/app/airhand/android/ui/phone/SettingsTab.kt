@@ -2223,6 +2223,7 @@ fun touchModeName(m: TouchMode): String = stringResource(
         TouchMode.AUTO -> R.string.mode_auto
         TouchMode.TRACKPAD -> R.string.mode_trackpad
         TouchMode.TOUCH -> R.string.mode_touch
+        TouchMode.VIRTUAL_MOUSE -> R.string.mode_virtual_mouse
     },
 )
 
@@ -2232,6 +2233,7 @@ fun touchModeDesc(m: TouchMode): String = stringResource(
         TouchMode.AUTO -> R.string.mode_auto_desc
         TouchMode.TRACKPAD -> R.string.mode_trackpad_desc
         TouchMode.TOUCH -> R.string.mode_touch_desc
+        TouchMode.VIRTUAL_MOUSE -> R.string.mode_virtual_mouse_desc
     },
 )
 

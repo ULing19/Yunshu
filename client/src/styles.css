@@ -3513,7 +3513,8 @@ input[type="range"]::-webkit-slider-thumb {
   background: #ffffff;
   border-radius: 10px;
 }
-.sp-qr-box svg {
+.sp-qr-box svg,
+.sp-qr-image {
   width: 180px;
   height: 180px;
 }
@@ -4950,6 +4951,7 @@ input[type="range"]::-webkit-slider-thumb {
   background: rgba(53, 212, 154, 0.14);
   color: var(--good, #35d49a);
 }
+.auth-qr-panel > [hidden] { display: none; }
 .auth-qr-panel {
   display: flex;
   flex-direction: column;

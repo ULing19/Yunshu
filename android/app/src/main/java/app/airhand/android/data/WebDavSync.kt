@@ -210,7 +210,7 @@ object WebDavSync {
         conn.requestMethod = method
         conn.connectTimeout = TIMEOUT_MS
         conn.readTimeout = TIMEOUT_MS
-        conn.instanceFollowRedirects = true
+        conn.instanceFollowRedirects = !accountSyncMode()
         auth?.let { conn.setRequestProperty("Authorization", it) }
         return conn
     }
@@ -232,11 +232,14 @@ object WebDavSync {
             }
         }
 
-    private fun failHttp(code: Int, body: String): Nothing {
+    private fun failHttp(code: Int, body: String, auth: String?): Nothing {
         if (accountSyncMode() && (code == 401 || code == 403)) {
-            AirhandApp.instance.account.revokeFromApiError(code, body)
             val o = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
-            error(AccountManager.mapApiError(code, o))
+            val notice = AccountManager.mapApiError(code, o)
+            if (auth != null && auth.startsWith("Bearer ")) {
+                AirhandApp.instance.account.revokeIfCurrent(auth.removePrefix("Bearer "), notice)
+            }
+            error(notice)
         }
         error("Cloud sync failed (HTTP $code)")
     }
@@ -269,8 +272,8 @@ object WebDavSync {
                         }
                         TestResult()
                     }
-                    401, 403 -> failHttp(code, readBody(conn))
-                    else -> failHttp(code, readBody(conn))
+                    401, 403 -> failHttp(code, readBody(conn), auth)
+                    else -> failHttp(code, readBody(conn), auth)
                 }
             } finally {
                 conn.disconnect()
@@ -286,8 +289,8 @@ object WebDavSync {
                 when (val code = conn.responseCode) {
                     200 -> JSONObject(readBody(conn))
                     404 -> null
-                    401, 403 -> failHttp(code, readBody(conn))
-                    else -> failHttp(code, readBody(conn))
+                    401, 403 -> failHttp(code, readBody(conn), auth)
+                    else -> failHttp(code, readBody(conn), auth)
                 }
             } finally {
                 conn.disconnect()
@@ -331,7 +334,7 @@ object WebDavSync {
             }
         }
         if (status !in 200..299) {
-            failHttp(status, respBody)
+            failHttp(status, respBody, auth)
         }
     }
 

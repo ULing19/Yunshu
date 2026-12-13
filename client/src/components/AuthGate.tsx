@@ -67,13 +67,17 @@ export function formatAuthError(raw: unknown, t: ReturnType<typeof useT>): strin
       return t("auth.err.captchaExpired");
     case "rate_limited":
       return t("auth.err.rateLimited");
+    case "storage_error":
+      return t("auth.err.storage");
+    case "invalid_response":
+      return t("auth.err.invalidResponse");
     case "network_error":
       return t("auth.err.network");
     default:
       if (detail.toLowerCase().includes("network") || detail.toLowerCase().includes("timed out")) {
         return t("auth.err.network");
       }
-      return detail || t("auth.err.generic");
+      return t("auth.err.generic");
   }
 }
 
@@ -133,8 +137,10 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
   const [qrStatus, setQrStatus] = useState<"loading" | "pending" | "scanned" | "rejected" | "expired" | "error">("loading");
   const [qrMaskedPhone, setQrMaskedPhone] = useState<string | null>(null);
   const [qrRemaining, setQrRemaining] = useState(0);
-  const qrSessionRef = useRef<{ qrId: string; pollSecret: string } | null>(null);
-  const pollBusyRef = useRef(false);
+  const qrSessionRef = useRef<{ qrId: string; deadline: number; polling: boolean } | null>(null);
+  const qrGeneration = useRef(0);
+  const authenticated = useRef(onAuthenticated);
+  useEffect(() => { authenticated.current = onAuthenticated; }, [onAuthenticated]);
 
   useEffect(() => {
     if (account?.notice) {
@@ -150,76 +156,98 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
     return () => window.clearInterval(id);
   }, [cooldown]);
 
+  const cancelQr = useCallback(() => {
+    qrGeneration.current++;
+    const session = qrSessionRef.current;
+    qrSessionRef.current = null;
+    if (session) void api.account?.qrCancel(session.qrId).catch(() => {});
+  }, []);
+
   const startQr = useCallback(async () => {
     const authApi = api.account;
     if (!authApi) return;
+    cancelQr();
+    const generation = qrGeneration.current;
     setQrStatus("loading");
+    setQrPayload("");
     setQrMaskedPhone(null);
     setError(null);
-    qrSessionRef.current = null;
     try {
       const res = await authApi.qrCreate(app?.hostname || null);
-      qrSessionRef.current = { qrId: res.qrId, pollSecret: res.pollSecret };
+      if (generation !== qrGeneration.current) {
+        void authApi.qrCancel(res.qrId).catch(() => {});
+        return;
+      }
+      qrSessionRef.current = { qrId: res.qrId, deadline: Date.now() + res.expiresIn * 1000, polling: false };
       setQrPayload(res.qrPayload);
-      setQrRemaining(res.expiresIn || 180);
+      setQrRemaining(res.expiresIn);
       setQrStatus("pending");
     } catch (e) {
+      if (generation !== qrGeneration.current) return;
       setQrStatus("error");
       setError(formatAuthError(e, t));
     }
-  }, [app?.hostname, t]);
+  }, [app?.hostname, t, cancelQr]);
 
   useEffect(() => {
     if (mode !== "qr") return;
     void startQr();
-  }, [mode, startQr]);
+    return cancelQr;
+  }, [mode, startQr, cancelQr]);
 
+  const qrActive = qrStatus === "pending" || qrStatus === "scanned";
   useEffect(() => {
-    if (mode !== "qr" || (qrStatus !== "pending" && qrStatus !== "scanned")) return;
+    if (mode !== "qr" || !qrActive) return;
     const authApi = api.account;
     if (!authApi) return;
-    let alive = true;
+    const countdown = window.setInterval(() => {
+      const session = qrSessionRef.current;
+      if (!session) return;
+      const remaining = Math.max(0, Math.ceil((session.deadline - Date.now()) / 1000));
+      setQrRemaining(remaining);
+      if (!remaining) {
+        cancelQr();
+        setQrStatus("expired");
+      }
+    }, 500);
     const timer = window.setInterval(async () => {
       const sess = qrSessionRef.current;
-      if (!alive || !sess || pollBusyRef.current) return;
-      pollBusyRef.current = true;
+      if (!sess || sess.polling || Date.now() >= sess.deadline) return;
+      sess.polling = true;
       try {
-        const res = await authApi.qrPoll(sess.qrId, sess.pollSecret);
-        if (!alive) return;
-        if (typeof res.expiresIn === "number") setQrRemaining(res.expiresIn);
-        if (res.status === "pending") {
-          setQrStatus("pending");
-        } else if (res.status === "scanned") {
-          setQrStatus("scanned");
-          setQrMaskedPhone(res.phoneMasked ?? null);
-        } else if (res.status === "rejected") {
-          qrSessionRef.current = null;
-          setQrStatus("rejected");
-        } else if (res.status === "expired") {
-          qrSessionRef.current = null;
-          setQrStatus("expired");
-        } else if (res.status === "approved" && res.account) {
+        const res = await authApi.qrPoll(sess.qrId);
+        if (qrSessionRef.current !== sess) return;
+        if (res.status === "approved" && res.account?.loggedIn) {
           qrSessionRef.current = null;
           store.setAccount(res.account);
-          onAuthenticated(res.account);
+          authenticated.current(res.account);
+        } else if (res.status === "rejected" || res.status === "expired") {
+          cancelQr();
+          setQrStatus(res.status);
+        } else {
+          if (typeof res.expiresIn === "number") sess.deadline = Math.min(sess.deadline, Date.now() + res.expiresIn * 1000);
+          if (res.status === "scanned") {
+            setQrStatus("scanned");
+            setQrMaskedPhone(res.phoneMasked ?? null);
+          }
         }
       } catch (e) {
-        if (!alive) return;
+        if (qrSessionRef.current !== sess) return;
         const msg = formatAuthError(e, t);
-        if (msg.includes(t("auth.err.notAllowed")) || msg.includes(t("auth.err.userDisabled"))) {
-          qrSessionRef.current = null;
-          setQrStatus("error");
+        if (msg !== t("auth.err.network")) {
+          cancelQr();
+          setQrStatus(msg === t("auth.err.qrExpired") ? "expired" : "error");
           setError(msg);
         }
       } finally {
-        pollBusyRef.current = false;
+        sess.polling = false;
       }
     }, 1500);
     return () => {
-      alive = false;
       window.clearInterval(timer);
+      window.clearInterval(countdown);
     };
-  }, [mode, qrStatus, onAuthenticated, t]);
+  }, [mode, qrActive, cancelQr, t]);
 
   const sendCode = () => {
     const authApi = api.account;
@@ -342,6 +370,12 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
   };
 
   const switchMode = (next: AuthMode) => {
+    if (submitting || mode === next) return;
+    if (mode === "qr") cancelQr();
+    setPassword("");
+    setConfirmPassword("");
+    setSmsCode("");
+    setAlsoSetPassword(false);
     setMode(next);
     setError(null);
     setInfoMsg(null);
@@ -456,7 +490,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
             </div>
 
             {qrStatus === "scanned" ? (
-              <div className="auth-qr-status ok">
+              <div className="auth-qr-status ok" role="status">
                 <IconCheck size={15} />
                 <span>
                   {qrMaskedPhone
@@ -474,7 +508,8 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
             <button
               type="button"
               className="btn btn-sm"
-              disabled={qrStatus === "loading"}
+              hidden={!qrActive}
+              disabled={!qrActive}
               onClick={() => void startQr()}
             >
               <IconRefresh size={13} />

@@ -23,6 +23,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use sha2::Digest;
 use tokio::sync::watch;
 
 use super::limits::{FAIL_LIMIT, limiter_key, registration_key};
@@ -148,7 +149,7 @@ fn limiter_key_groups_addresses() {
 
 #[test]
 fn resume_token_binds_code_and_secret() {
-    let broker = Broker::new(test_config(None)).unwrap();
+    let broker = Broker::new_for_test(test_config(None)).unwrap();
     let t = broker.resume_token(123_456, &[1; 16]);
     assert!(ct_eq(&t, &broker.resume_token(123_456, &[1; 16])));
     assert!(!ct_eq(&t, &broker.resume_token(123_457, &[1; 16])));
@@ -156,7 +157,7 @@ fn resume_token_binds_code_and_secret() {
     // 前一半只和控制码、服务器有关：换了密钥也认得是自己发的，别的控制码、别的服务器不认
     assert!(broker.vouches(123_456, &broker.resume_token(123_456, &[2; 16])));
     assert!(!broker.vouches(123_457, &t));
-    assert!(!Broker::new(test_config(None)).unwrap().vouches(123_456, &t));
+    assert!(!Broker::new_for_test(test_config(None)).unwrap().vouches(123_456, &t));
     assert!(!broker.vouches(123_456, &[0; 16]));
     assert!(!ct_eq(&t, &t[..15]));
 }
@@ -176,7 +177,7 @@ fn hmac_matches_rfc4231() {
 
 #[test]
 fn secrets_are_signed_for_one_code() {
-    let broker = Broker::new(test_config(None)).unwrap();
+    let broker = Broker::new_for_test(test_config(None)).unwrap();
     let s = broker.issue_secret(123_456);
     assert!(broker.issued_here(123_456, &s));
     assert!(!broker.issued_here(123_457, &s));
@@ -185,7 +186,7 @@ fn secrets_are_signed_for_one_code() {
     assert!(!broker.issued_here(123_456, &forged));
     // 别的服务器（不同的密钥）签发的不认
     assert!(
-        !Broker::new(test_config(None))
+        !Broker::new_for_test(test_config(None))
             .unwrap()
             .issued_here(123_456, &s)
     );
@@ -200,6 +201,33 @@ fn test_config(db: Option<std::path::PathBuf>) -> Config {
         connects_per_minute: 1000,
         file_limit: Some(Config::DEFAULT_FILE_LIMIT),
     }
+}
+
+#[test]
+fn production_auth_endpoint_is_required_and_rejects_unsafe_urls() {
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(None, None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("http://account.example"), None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://user@account.example"), None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example?next=/"), None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example/#fragment"), None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account..example"), None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://-account.example"), None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example:65536"), None).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example"), Some("8901")).is_err());
+    assert_eq!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example/auth/"), None).unwrap(),
+        "https://account.example/auth/v1/me"
+    );
+    assert_eq!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://[2001:db8::1]:8443/auth"), None).unwrap(),
+        "https://[2001:db8::1]:8443/auth/v1/me"
+    );
+    assert_eq!(
+        super::HttpRelayAuthorizer::resolve_me_url(None, Some("8901")).unwrap(),
+        "http://127.0.0.1:8901/v1/me"
+    );
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(None, Some("0")).is_err());
+    assert!(super::HttpRelayAuthorizer::resolve_me_url(None, Some("not-a-port")).is_err());
 }
 
 /// 进程内的服务器（只监听 127.0.0.1），固定控制码只记在内存里
@@ -231,7 +259,7 @@ async fn start_cfg_with_authorizer(
     cfg: Config,
     authorizer: Arc<dyn super::RelayAuthorizer>,
 ) -> (Arc<Broker>, LinkConfig) {
-    let (endpoint, _) = test_endpoint();
+    let (endpoint, cert) = test_endpoint();
     let server = endpoint.local_addr().unwrap().to_string();
     let broker = Broker::new_with_authorizer(cfg, authorizer).unwrap();
     let b = broker.clone();
@@ -240,7 +268,10 @@ async fn start_cfg_with_authorizer(
             tokio::spawn(b.clone().handle_incoming(incoming));
         }
     });
-    let cfg = LinkConfig::new(server, "", "test", "test").unwrap();
+    let fingerprint: [u8; 32] = sha2::Sha256::digest(cert.as_ref()).into();
+    let fingerprint = airhand_link::net::format_fingerprint(&fingerprint);
+    let mut cfg = LinkConfig::new(server, &fingerprint, "test", "test").unwrap();
+    cfg.relay_token = Some(Arc::new(|| Some(super::TEST_ACCOUNT_TOKEN.to_owned())));
     (broker, cfg)
 }
 
@@ -279,6 +310,48 @@ async fn account_authorization_outage_rejects_a_token_bearing_connect() {
 }
 
 #[tokio::test]
+async fn private_lookup_requires_current_login_but_not_a_relay_grant() {
+    let (url, http) = mock_auth_service(vec![
+        (401, "Unauthorized", "{}"),
+        (200, "OK", r#"{"id":"member","relay_allowed":false}"#),
+        (403, "Forbidden", "{}"),
+        (200, "OK", r#"{"id":"member","relay_allowed":false}"#),
+    ]);
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::HttpRelayAuthorizer::for_test(url)),
+    ).await;
+    let (_host, id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    assert!(ctrl.direct_auth);
+    let denied = Some(ConnectError::AccountRequired);
+    for (req_id, token, expected) in [
+        (1, None, denied),
+        (2, Some("invalid"), denied),
+        (3, Some("member"), None),
+        (4, Some("revoked"), denied),
+    ] {
+        let start = ClientMsg::DirectRendezvousStart {
+            req_id,
+            code: id.code,
+            resume: None,
+            init: vec![1],
+            account_token: token.map(|s| s.to_owned().into()),
+        };
+        write_msg(&mut ctrl.send, &start).await.unwrap();
+        assert!(matches!(next(&mut ctrl).await,
+            ServerMsg::DirectRendezvousStarted { req_id: reply, error }
+                if reply == req_id && error == expected
+        ));
+        assert_eq!(broker.direct_rendezvous.lock().unwrap().by_id.len(), usize::from(req_id >= 3));
+    }
+    assert_eq!(ask_with_token(&mut ctrl, 5, id.code, None, vec![], Some("member")).await.unwrap_err(),
+        ConnectError::DirectRequired);
+    assert_eq!(broker.stats().sessions, 0);
+    assert_eq!(http.join().unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn http_account_authorizer_checks_status_and_explicit_relay_permission() {
     let responses = vec![
         (200, "OK", r#"{"id":"allowed-user","relay_allowed":true}"#),
@@ -288,21 +361,25 @@ async fn http_account_authorizer_checks_status_and_explicit_relay_permission() {
         (302, "Found", ""),
         (401, "Unauthorized", "{}"),
         (200, "OK", "not-json"),
+        (200, "OK", r#"{"id":"blocked","disabled":true,"relay_allowed":true}"#),
+        (200, "OK", r#"{"id":" ","relay_allowed":true}"#),
+        (200, "OK", r#"{"id":"x","ok":false,"relay_allowed":true}"#),
     ];
     let (url, server) = mock_auth_service(responses);
     let authorizer = super::HttpRelayAuthorizer::for_test(url);
 
     let mut results = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..10 {
         results.push(
             authorizer
                 .allowed(Some("mock-bearer-token".to_owned()))
                 .await,
         );
     }
-    assert_eq!(results, [true, false, false, false, false, false, false]);
+    assert!(results[0]);
+    assert!(results[1..].iter().all(|allowed| !allowed));
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 10);
     assert!(
         requests.iter().all(|request| {
             request.starts_with("GET /v1/me HTTP/1.1")
@@ -327,20 +404,7 @@ async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
         Arc::new(super::HttpRelayAuthorizer::for_test(url)),
     )
     .await;
-    let fp = match &cfg.trust {
-        airhand_link::net::Trust::FirstUse(store) => {
-            let _signal = connect_signal(&cfg, Role::Controller, None).await.unwrap();
-            store.load(&cfg.server).unwrap()
-        }
-        _ => unreachable!(),
-    };
-    let mut pinned = LinkConfig::new(
-        &cfg.server,
-        &airhand_link::net::format_fingerprint(&fp),
-        "",
-        "test",
-    )
-    .unwrap();
+    let mut pinned = cfg.clone();
     pinned.relay_token = Some(Arc::new(|| Some("mock-room-token".into())));
     let first = airhand_link::net::account_room(&pinned).await.unwrap();
     let second = airhand_link::net::account_room(&pinned).await.unwrap();
@@ -452,7 +516,7 @@ fn mock_auth_service(
 async fn a_signal_version_mismatch_cannot_register() {
     let (server, cert) = test_endpoint();
     let addr = server.local_addr().unwrap();
-    let broker = Broker::new(test_config(None)).unwrap();
+    let broker = Broker::new_for_test(test_config(None)).unwrap();
     let b = broker.clone();
     let task = tokio::spawn(async move {
         while let Some(c) = server.accept().await {
@@ -538,6 +602,7 @@ async fn the_client_reports_the_servers_signal_version() {
         write_msg(
             &mut send,
             &ServerHello {
+                direct_auth: None,
                 direct_lookup: None,
                 version,
                 file_limit: None,
@@ -638,7 +703,15 @@ async fn ask_with(
     resume: Option<ResumeToken>,
     init: Vec<u8>,
 ) -> Result<SessionGrant, ConnectError> {
-    ask_with_token(ctrl, req_id, code, resume, init, None).await
+    ask_with_token(
+        ctrl,
+        req_id,
+        code,
+        resume,
+        init,
+        Some(super::TEST_ACCOUNT_TOKEN),
+    )
+    .await
 }
 
 async fn ask_with_token(

@@ -128,7 +128,8 @@ class AccountService(QuietHandler):
             return
         if path == "/v1/me":
             FixtureState.profile_gets += 1
-            self.json_reply(200, {"id": "ios-simulator-test-user", "phone": "13800000000", "password_set": True})
+            self.json_reply(200, {"id": "ios-simulator-test-user", "phone": "13800000000",
+                                  "password_set": True, "relay_allowed": False})
             return
         if path.startswith("/v1/repo/"):
             FixtureState.repo_gets += 1
@@ -153,15 +154,19 @@ class AccountService(QuietHandler):
         self.reply(201)
 
 
-if len(sys.argv) != 4:
-    raise SystemExit("usage: test-webdav.py DAV_PORT_FILE BIND_ADDRESS AUTH_PORT_FILE")
+if len(sys.argv) != 5:
+    raise SystemExit("usage: test-webdav.py DAV_PORT_FILE BIND_ADDRESS AUTH_PORT_FILE LOCAL_AUTH_PORT_FILE")
 
-dav_path, bind_address, auth_path = sys.argv[1:]
+dav_path, bind_address, auth_path, local_auth_path = sys.argv[1:]
 dav_server = ThreadingHTTPServer((bind_address, 0), Collection)
 auth_server = ThreadingHTTPServer((bind_address, 0), AccountService)
+local_auth_server = ThreadingHTTPServer(("127.0.0.1", 0), AccountService)
 dav_server.daemon_threads = True
 auth_server.daemon_threads = True
+local_auth_server.daemon_threads = True
 Path(dav_path).write_text(str(dav_server.server_port))
 Path(auth_path).write_text(str(auth_server.server_port))
+Path(local_auth_path).write_text(str(local_auth_server.server_port))
 Thread(target=dav_server.serve_forever, daemon=True).start()
+Thread(target=local_auth_server.serve_forever, daemon=True).start()
 auth_server.serve_forever()

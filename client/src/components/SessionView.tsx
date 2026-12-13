@@ -1,3 +1,4 @@
+import { VirtualInput, type InputPanel } from "./VirtualInput";
 import { IOS } from "../lib/ios";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
@@ -12,6 +13,7 @@ import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
   IconChevron,
   IconClipboard,
+  IconBolt,
   IconCpu,
   IconExpand,
   IconEye,
@@ -67,6 +69,9 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
 type Combo = { label: MsgKey; keys: string[] };
 
 const WINDOWS_COMBOS: Combo[] = [
+  { label: "combo.snip", keys: ["MetaLeft", "ShiftLeft", "KeyS"] },
+  { label: "combo.captureWindow", keys: ["AltLeft", "PrintScreen"] },
+  { label: "combo.saveScreenshot", keys: ["MetaLeft", "PrintScreen"] },
   { label: "combo.winStart", keys: ["MetaLeft"] },
   { label: "combo.altTab", keys: ["AltLeft", "Tab"] },
   { label: "combo.winD", keys: ["MetaLeft", "KeyD"] },
@@ -79,6 +84,7 @@ const WINDOWS_COMBOS: Combo[] = [
 
 // Linux 桌面（GNOME / KDE 等）的常用快捷键
 const LINUX_COMBOS: Combo[] = [
+  { label: "combo.printScreen", keys: ["PrintScreen"] },
   { label: "combo.super", keys: ["MetaLeft"] },
   { label: "combo.altTab", keys: ["AltLeft", "Tab"] },
   { label: "combo.superD", keys: ["MetaLeft", "KeyD"] },
@@ -86,11 +92,12 @@ const LINUX_COMBOS: Combo[] = [
   { label: "combo.altF2", keys: ["AltLeft", "F2"] },
   { label: "combo.superL", keys: ["MetaLeft", "KeyL"] },
   { label: "combo.altF4", keys: ["AltLeft", "F4"] },
-  { label: "combo.printScreen", keys: ["PrintScreen"] },
 ];
 
 // macOS 的常用快捷键（Command 键在对方那边就是 MetaLeft）
 const MAC_COMBOS: Combo[] = [
+  { label: "combo.macRegion", keys: ["MetaLeft", "ShiftLeft", "Digit4"] },
+  { label: "combo.macFull", keys: ["MetaLeft", "ShiftLeft", "Digit3"] },
   { label: "combo.cmdTab", keys: ["MetaLeft", "Tab"] },
   { label: "combo.spotlight", keys: ["MetaLeft", "Space"] },
   { label: "combo.missionControl", keys: ["ControlLeft", "ArrowUp"] },
@@ -181,6 +188,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [unlockSid, setUnlockSid] = useState<number | null>(null);
   const [powerOpen, setPowerOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
+  const [panel, setPanel] = useState<InputPanel | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState<{ open: boolean; cwd?: string }>({ open: false });
@@ -205,13 +213,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
     s.focus();
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+  const allowInput = live && s.sid !== null && !s.viewOnly && s.hostPlatform !== "ios";
+  const changePanel = (next: InputPanel | null) => {
+    setMenu(null);
+    setRailOpen(false);
+    setPanel(next);
+    if (!next) s.focus();
+  };
+  useLayoutEffect(() => {
+    setPanel(null);
+    setInputText("");
+    setExplorerOpen(false);
+    setTerminalOpen({ open: false });
+    setMenu(null);
+    setRailOpen(false);
+  }, [s, s.sid, allowInput]);
 
   useEffect(() => {
     if (api.kind !== "desktop" || !api.onNativeFileDrop) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void api.onNativeFileDrop((event) => {
-      if (!s.sid || !live || s.viewOnly) {
+      if (s.sid === null || !live || s.viewOnly) {
         setNativeDropPaths([]);
         setDropping(false);
         return;
@@ -462,6 +485,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
         </div>
 
+        {allowInput && <div className="vi-launch">
+          {(["keyboard", "mouse"] as const).map(mode => {
+            const label = t(mode === "keyboard" ? "virtual.keyboard" : "virtual.mouse");
+            return <button key={mode} type="button" title={label} aria-label={label}
+              aria-pressed={panel === mode} className={"tb-btn" + (panel === mode ? " on" : "")}
+              onClick={() => changePanel(panel === mode ? null : mode)}>
+              {mode === "keyboard" ? <IconKeyboard size={18} /> : <IconMouse size={18} />}
+              <span>{label}</span>
+            </button>;
+          })}
+        </div>}
         <button className="tb-btn icon tb-rail-toggle" type="button" title={t("session.moreControls")}
           aria-label={t("session.moreControls")} aria-expanded={railOpen}
           onClick={() => { setRailOpen(!railOpen); setMenu(null); }}><IconMore size={18} /></button>
@@ -583,8 +617,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
           <span className="tb-sep" />
           <div className="menu-anchor">
-            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
-              <IconKeyboard size={17} />
+            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} disabled={!allowInput} onClick={() => toggleMenu("keys")}>
+              <IconBolt size={17} />
             </button>
             {menu === "keys" && (
               <Dropdown onClose={closeMenu}>
@@ -651,12 +685,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <button
               className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
               title={t("session.clipboard")}
+              disabled={!live || s.viewOnly}
               onClick={() => toggleMenu("clipboard")}
             >
               <IconClipboard size={17} />
               {s.clipboardSync && <span className="tb-dot" />}
             </button>
-            {menu === "clipboard" && (
+            {menu === "clipboard" && !s.viewOnly && (
               <Dropdown onClose={closeMenu}>
                 {IOS && <label className="dd-item">{t("session.offerFiles")}
                   <input hidden type="file" multiple onChange={(e) => {
@@ -842,7 +877,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
-          {live && isDesktopHost && (
+          {live && !s.viewOnly && isDesktopHost && (
             <>
               <button
                 className="tb-btn icon"
@@ -1026,7 +1061,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
         )}
         {toast && <div className="toast">{toast}</div>}
-        {explorerOpen && live && (
+        {explorerOpen && live && !s.viewOnly && (
           <RemoteExplorerModal
             target={targetFromSession(s)}
             onClose={() => {
@@ -1039,7 +1074,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             }}
           />
         )}
-        {terminalOpen.open && live && (
+        {terminalOpen.open && live && !s.viewOnly && (
           <RemoteTerminalModal
             target={targetFromSession(s)}
             initialCwd={terminalOpen.cwd}
@@ -1058,7 +1093,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <DevicePowerDialog device={title} action={confirmPower} choose={triggerPower} send={action => void runPower(action)}
             close={() => { setPowerOpen(false); setConfirmPower(null); s.focus(); }} />
         )}
+        {allowInput && panel === "mouse" && s.sid !== null && <VirtualInput key={s.id + "-" + s.sid}
+          session={s} sid={s.sid} panel="mouse" floating change={changePanel}
+          combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />}
       </div>
+      {allowInput && panel === "keyboard" && s.sid !== null && <VirtualInput key={s.id + "-" + s.sid}
+        session={s} sid={s.sid} panel="keyboard" change={changePanel}
+        combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />}
     </div>
   );
 }

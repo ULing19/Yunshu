@@ -75,6 +75,49 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+      - name: Validate locked release configuration
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          AIRHAND_SERVER: ${{ secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER || '' }}
+          AIRHAND_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP || '' }}
+          AIRHAND_AUTH_URL: ${{ secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL || '' }}
+          AIRHAND_LOCK_SERVERS: ${{ secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS || '' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from urllib.parse import urlsplit
+
+          missing = []
+          server = os.environ.get("AIRHAND_SERVER", "")
+          if not server or any(ch.isspace() or ord(ch) < 32 for ch in server):
+              missing.append("AIRHAND_SERVER")
+
+          fingerprint = re.sub(r"[\s:]", "", os.environ.get("AIRHAND_SERVER_FP", ""))
+          if not re.fullmatch(r"[0-9a-fA-F]{64}", fingerprint):
+              missing.append("AIRHAND_SERVER_FP")
+
+          auth_url = os.environ.get("AIRHAND_AUTH_URL", "")
+          try:
+              auth = urlsplit(auth_url)
+              auth_valid = (auth.scheme == "https" and bool(auth.hostname)
+                            and auth.username is None and auth.password is None
+                            and not auth.query and not auth.fragment
+                            and not any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in auth_url))
+          except ValueError:
+              auth_valid = False
+          if not auth_valid:
+              missing.append("AIRHAND_AUTH_URL")
+
+          if os.environ.get("AIRHAND_LOCK_SERVERS", "").strip().lower() not in {"1", "true", "yes", "on"}:
+              missing.append("AIRHAND_LOCK_SERVERS")
+
+          if missing:
+              print("::error::Locked release configuration is missing or invalid: " + ", ".join(missing))
+              sys.exit(1)
+          print("Locked release configuration passed validation.")
+          PY
 
   relay:
     name: Compile the relay service
@@ -93,6 +136,7 @@ jobs:
           sudo apt-get -qq install -y musl-tools
           cargo build --locked --release -p airhand-server --target x86_64-unknown-linux-musl
           test -x target/x86_64-unknown-linux-musl/release/airhand-server
+          strip --strip-all target/x86_64-unknown-linux-musl/release/airhand-server
       - uses: actions/upload-artifact@v7
         with:
           name: relay-service
@@ -500,6 +544,13 @@ jobs:
           pattern: "{windows-x64,android,macos-arm64,ios}"
           merge-multiple: true
 
+      - name: Download the Linux relay binary
+        if: ${{ inputs.reuse_run_id == '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: relay-service
+          path: dist
+
       - name: Download compiled artifacts from existing run
         if: ${{ inputs.reuse_run_id != '' }}
         run: |
@@ -512,17 +563,21 @@ jobs:
             read -r artifact suffix <<< "$entry"
             cp "dist_raw/$artifact/Yunshu_${VERSION}_$suffix" dist/
           done
+          cp dist_raw/relay-service/airhand-server dist/
+
+      - name: Name the Linux relay asset
+        run: mv dist/airhand-server "dist/Yunshu_${VERSION}_relay-linux-x86_64"
 
       - name: Verify all platform assets match the release version
         run: |
-          for suffix in windows-x64-setup.exe android.apk macos-arm64.dmg macos-arm64.app.zip ios-unsigned.ipa; do
+          for suffix in windows-x64-setup.exe android.apk macos-arm64.dmg macos-arm64.app.zip ios-unsigned.ipa relay-linux-x86_64; do
             test -s "dist/Yunshu_${VERSION}_${suffix}"
           done
 
       - name: Checksums
         working-directory: dist
         run: |
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 5
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -539,6 +594,8 @@ jobs:
             echo '优先直连。已配对设备收到匹配的局域网回复后即可拨号，多个候选地址并发探测。公网 P2P 在协商期间同步准备线路，有中继权限的连接为回退预留时间。' >> notes.md
             echo '纯直连会话减少重复的音频和输入数据包。网络恢复时同步检查直连稳定性，远控工具栏优先显示实际线路和往返延迟。' >> notes.md
             echo '更新桌面、iOS 与 Android 连接页。首页可发现附近设备、重连最近设备、切换仅观看和调整画质。已配对直连地址可在本机保存并重用。设备搜索支持地址、分组和系统名。' >> notes.md
+            echo '虚拟键盘加入 F1–F12、组合快捷键和截图入口。独立虚拟鼠标悬浮模式提供左右键、滚轮与移动触控区，可拖动并调整速度。' >> notes.md
+            echo '账号验证扩展到直连协商和每次中继请求。中继服务启动时必须配置 HTTPS 账号服务或本机回环鉴权端口，鉴权失败时拒绝连接。' >> notes.md
           fi
           if [ "$v" = 0.9.13 ]; then
             echo '四端可配置 Windows 和 Mac 的锁屏解锁。Windows 支持自动识别、PIN、密码和回车提交选项，Mac 使用系统登录密码。' >> notes.md
@@ -579,6 +636,7 @@ jobs:
           | Android | [云枢 Android APK]($url/Yunshu_${v}_android.apk) |
           | macOS 13+ · Apple silicon | [云枢 DMG]($url/Yunshu_${v}_macos-arm64.dmg) · [云枢应用包]($url/Yunshu_${v}_macos-arm64.app.zip) |
           | iOS / iPadOS 17.4+ | [云枢 iOS 真机 IPA（需自签）]($url/Yunshu_${v}_ios-unsigned.ipa) |
+          | Linux x86_64 | [云枢中继服务（静态 musl 二进制）]($url/Yunshu_${v}_relay-linux-x86_64) |
 
           macOS 版采用 ad-hoc 签名，作为被控端使用时请在系统设置中授予屏幕录制和辅助功能权限。iOS 版支持远控、SSH/SFTP 和 WebDAV，请自签后安装。
 
@@ -599,6 +657,7 @@ jobs:
             "dist/Yunshu_${v}_macos-arm64.dmg#云枢 macOS Apple silicon DMG" \
             "dist/Yunshu_${v}_macos-arm64.app.zip#云枢 macOS Apple silicon 应用包" \
             "dist/Yunshu_${v}_ios-unsigned.ipa#云枢 iOS 真机未签名 IPA" \
+            "dist/Yunshu_${v}_relay-linux-x86_64#云枢 Linux x86_64 中继服务" \
             "dist/SHA256SUMS.txt#云枢 SHA-256 校验清单"
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
           gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"

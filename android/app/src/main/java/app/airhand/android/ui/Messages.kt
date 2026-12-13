@@ -36,6 +36,7 @@ object Messages {
         "invalidCode" -> R.string.problem_invalid_code
         "codeNotFound" -> R.string.problem_code_not_found
         "rateLimited" -> R.string.problem_rate_limited
+        "accountRequired" -> R.string.problem_account_required
         "directRequired" -> R.string.problem_direct_required
         "hostBusy" -> R.string.problem_host_busy
         "serverTimeout" -> R.string.problem_server_timeout

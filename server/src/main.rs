@@ -302,6 +302,16 @@ async fn main() -> Result<()> {
         _ => Some(broker::Config::DEFAULT_FILE_LIMIT),
     };
 
+    // Require account authorization before creating the public UDP listener.
+    let broker = broker::Broker::new(broker::Config {
+        max_sessions_per_host: max_sessions,
+        db: Some(db_path),
+        max_conns_per_ip,
+        new_codes_per_ip,
+        connects_per_minute,
+        file_limit,
+    })?;
+
     let cert = tls::load_or_generate(&cert_path, &key_path, &names)?;
     info!("Certificate SHA-256 fingerprint: {}", cert.fingerprint);
     log_share_invite(&cert.fingerprint);
@@ -334,14 +344,6 @@ async fn main() -> Result<()> {
         ),
     }
 
-    let broker = broker::Broker::new(broker::Config {
-        max_sessions_per_host: max_sessions,
-        db: Some(db_path),
-        max_conns_per_ip,
-        new_codes_per_ip,
-        connects_per_minute,
-        file_limit,
-    })?;
     tokio::spawn(broker.clone().janitor());
     {
         let broker = broker.clone();
@@ -564,7 +566,7 @@ mod size_tests {
         .unwrap();
         let server_addr = endpoint.local_addr().unwrap();
 
-        let broker = broker::Broker::new(broker::Config {
+        let broker = broker::Broker::new_for_test(broker::Config {
             max_sessions_per_host: 4,
             db: None,
             max_conns_per_ip: broker::Config::DEFAULT_MAX_CONNS_PER_IP,

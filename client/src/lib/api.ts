@@ -87,6 +87,7 @@ export type Problem =
   | { kind: "codeNotFound" }
   | { kind: "rateLimited" }
   | { kind: "directRequired" }
+  | { kind: "accountRequired" }
   | { kind: "hostBusy" }
   | { kind: "serverTimeout" }
   /** 重连时对方不在线（服务器确认过是之前连上的那台）：对方重新上线时会收到 onHostOnline */
@@ -674,7 +675,6 @@ export interface SmsSendResult {
 
 export interface QrCreateResult {
   qrId: string;
-  pollSecret: string;
   qrPayload: string;
   expiresIn: number;
 }
@@ -736,7 +736,8 @@ export interface AccountApi {
   resetPassword(phone: string, code: string, password: string, captchaToken: string): Promise<AccountState>;
   setPassword(password: string, currentPassword?: string | null): Promise<AccountState>;
   qrCreate(deviceName?: string | null): Promise<QrCreateResult>;
-  qrPoll(qrId: string, pollSecret: string): Promise<QrPollResult>;
+  qrPoll(qrId: string): Promise<QrPollResult>;
+  qrCancel(qrId: string): Promise<void>;
   sessions(): Promise<SessionListResult>;
   revokeSession(sessionId: string): Promise<SessionListResult>;
   revokeOtherSessions(): Promise<SessionListResult>;

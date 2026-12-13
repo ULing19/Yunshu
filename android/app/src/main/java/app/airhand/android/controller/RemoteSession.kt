@@ -133,7 +133,8 @@ class RemoteSession(
         if (monitorMode) return
         if (_viewOnly.value == on) return
         _viewOnly.value = on
-        if (on) sender.release()
+        if (on) sender.resetHeldInput()
+        syncClipboardPolicy()
     }
 
     private val _connectStage = MutableStateFlow(ConnectStage.CONNECTING)
@@ -345,7 +346,11 @@ class RemoteSession(
     private var audioToken = 0L
     private val sender = InputSender(
         deliver = { events ->
-            if (!viewOnly) command { Commands.input(it, events) }
+            if (!viewOnly) {
+                command { Commands.input(it, events) }
+            } else if (events.length() == 1 && events.optJSONObject(0)?.optString("type") == "releaseAll") {
+                command { Commands.input(it, events) }
+            }
         },
         deliverKey = { code, down ->
             if (!viewOnly) {
@@ -1098,7 +1103,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
-                if (monitorMode || (!transferOnly && !app.settings.value.enableClipboardSync)) return
+                if (viewOnly || monitorMode || (!transferOnly && !app.settings.value.enableClipboardSync)) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     lastSyncedClipText = text
@@ -1112,6 +1117,7 @@ class RemoteSession(
                         fullText = text,
                     )
                     scope.launch {
+                        if (viewOnly) return@launch
                         app.clipboard.write(text)
                         _clipboard.tryEmit(text)
                     }
@@ -1753,12 +1759,13 @@ class RemoteSession(
     ) {
         if (monitorMode || transferOnly) return
         scope.launch(Dispatchers.IO) {
-            command { Commands.clipboardPolicy(it, text = text, files = files) }
+            val allow = !viewOnly
+            command { Commands.clipboardPolicy(it, text = allow && text, files = allow && files) }
         }
     }
 
     fun sendClipboard(text: String) {
-        if (text.isNotEmpty()) {
+        if (!viewOnly && text.isNotEmpty()) {
             lastSyncedClipText = text
             command { Commands.clipboard(it, text) }
         }
@@ -1775,7 +1782,7 @@ class RemoteSession(
         if (text.isNullOrEmpty() || text == lastSyncedClipText) return
         lastSyncedClipText = text
         scope.launch(Dispatchers.IO) {
-            command { Commands.clipboard(it, text) }
+            if (!viewOnly) command { Commands.clipboard(it, text) }
         }
     }
 

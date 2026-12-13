@@ -386,6 +386,7 @@ pub struct ConnectOptions {
 #[derive(Clone)]
 struct Live {
     direct_lookup: bool,
+    direct_auth: bool,
     lookups: Arc<Mutex<HashMap<u32, mpsc::Sender<ServerMsg>>>>,
     conn: Connection,
     /// 连服务器的 endpoint：直连也从它发起（同一个 socket，见 [`crate::direct`]）
@@ -679,6 +680,7 @@ impl ControllerService {
             }
             let _lookup_guard = LookupGuard(live.clone(), req_id);
             let start = ClientMsg::DirectRendezvousStart {
+                account_token: if live.direct_auth { self.inner.cfg.account_token() } else { None },
                 req_id,
                 code: parsed_code,
                 resume: opts.resume,
@@ -848,13 +850,7 @@ impl ControllerService {
         let _request = RequestGuard(live.pending.clone(), req_id);
         live.tx
             .try_send(ClientMsg::Connect {
-                relay_token: self
-                    .inner
-                    .cfg
-                    .relay_token
-                    .as_ref()
-                    .and_then(|read| read())
-                    .map(Into::into),
+                relay_token: self.inner.cfg.account_token(),
                 req_id,
                 code,
                 resume,
@@ -1626,6 +1622,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         pending: pending.clone(),
         file_limit: sig.file_limit,
         direct_lookup: sig.direct_lookup,
+        direct_auth: sig.direct_auth,
         lookups: lookups.clone(),
         nic: sig.nic.clone(),
         tun_proxy: sig.tun_proxy.clone(),

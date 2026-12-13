@@ -140,7 +140,7 @@ const NO_SERVER_RETRY_MS = 5_000;
  * 端到端握手的问题要用户决定：对方的身份变了（信任新的身份？）、要配对码、版本不兼容
  */
 const GIVE_UP = new Set<Problem["kind"]>([
-  "directRequired", "codeNotFound", "rateLimited", "invalidCode", "kicked",
+  "accountRequired", "directRequired", "codeNotFound", "rateLimited", "invalidCode", "kicked",
   "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
@@ -358,6 +358,7 @@ export class RemoteSession {
 
   // 输入
   private interactive = false;
+  private virtualCursorSid: number | null = null;
   private visible = true;
   private readonly input: RemoteInput;
   /** 原始大小显示时画面跟着指针移动（只在主窗口：弹出窗口总是按窗口大小显示） */
@@ -452,7 +453,12 @@ export class RemoteSession {
       screen,
       () => this.sid !== null && !this.disposed,
       (events) => {
-        if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
+        if (this.sid === null || this.disposed) return;
+        // A queued move or paste may predate a switch to view-only mode.
+        const allowed = this.viewOnly || !input.interactive
+          ? events.filter(event => event.type === "releaseAll")
+          : events;
+        if (allowed.length) this.command({ cmd: "input", sid: this.sid, events: allowed });
       },
       locate,
     );
@@ -494,7 +500,7 @@ export class RemoteSession {
 
   private emit() {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
-    const live = this.state === "live" && !this.disposed;
+    const live = this.state === "live" && !this.disposed && !this.viewOnly;
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
@@ -892,6 +898,7 @@ export class RemoteSession {
         if (this.disposed) return;
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
+        this.virtualCursorSid = null;
         for (const input of this.inputs) input.reset();
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
@@ -1597,7 +1604,10 @@ export class RemoteSession {
     const allow = this.interactive && !this.viewOnly;
     this.input.interactive = allow;
     for (const d of this.popouts.values()) d.input.interactive = allow;
-    if (on) this.releaseAll();
+    if (on) {
+      this.releaseAll();
+      if (this.virtualCursorSid !== null) this.setVirtualCursor(this.virtualCursorSid, false);
+    }
     this.applyAutoClipboardSync(store.get().autoClipboardSync);
     this.emit();
   }
@@ -1637,7 +1647,7 @@ export class RemoteSession {
     // 游戏模式：让对方把光标画进画面里（本机指针锁定着、不显示，看到的就是对方真实的光标）。它跟着鼠标模式走，
     // 不算画质：保存的画质里就算带着也不用
     delete s.drawCursor;
-    if (this.input.mode === "game") s.drawCursor = true;
+    if (this.input.mode === "game" || (this.sid !== null && this.virtualCursorSid === this.sid)) s.drawCursor = true;
     if (!this.visible && !this.popouts.size) s.fps = Math.min(s.fps, BACKGROUND_FPS);
     return s;
   }
@@ -1865,6 +1875,25 @@ export class RemoteSession {
 
   // ───────────────────────── 输入 ─────────────────────────
 
+  private acceptsVirtualInput(sid: number) {
+    return sid === this.sid && this.state === "live" && this.interactive && !this.disposed &&
+      !this.viewOnly && this.hostPlatform !== "ios";
+  }
+
+  /** Keep the remote pointer visible only while this session's trackpad is open. */
+  setVirtualCursor(sid: number, enabled: boolean) {
+    if (enabled ? !this.acceptsVirtualInput(sid) : this.virtualCursorSid !== sid) return;
+    const next = enabled ? sid : null;
+    if (this.virtualCursorSid === next) return;
+    this.virtualCursorSid = next;
+    if (sid === this.sid && this.state === "live" && !this.disposed && this.input.mode !== "game") this.pushSettings();
+  }
+
+  sendVirtualPointer(sid: number, events: Extract<InputEvent, { type: "mouseDelta" | "mouseButton" | "wheel" }>[]) {
+    if (!this.acceptsVirtualInput(sid)) return;
+    this.enqueue(events, events.some(event => event.type !== "mouseDelta"));
+  }
+
   /** 发送一组按键（例如 Win、Alt+Tab 等无法在本地直接按下的组合键） */
   sendCombo(codes: string[]) {
     if (this.viewOnly) return;
@@ -1924,7 +1953,7 @@ export class RemoteSession {
   }
 
   focus() { this.input.focus(); }
-  private releaseAll() { this.input.releaseAll(); }
+  private releaseAll() { for (const input of this.inputs) input.releaseAll(); }
   private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
 }
 

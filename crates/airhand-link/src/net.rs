@@ -159,6 +159,14 @@ impl LinkConfig {
         matches!(self.trust, Trust::Pinned(_))
     }
 
+    /// Read the current login at request time, never for first-use trust.
+    pub(crate) fn account_token(&self) -> Option<airhand_proto::signal::RelayToken> {
+        if !self.pinned() {
+            return None;
+        }
+        (self.relay_token.as_ref()?)().map(Into::into)
+    }
+
     /// 这次连接认哪个指纹：配置的，或者之前记下的；`None` 表示第一次连接，记下对方的
     fn expected(&self) -> Option<[u8; 32]> {
         match &self.trust {
@@ -217,6 +225,7 @@ pub type Report = Arc<dyn Fn(ServerState) + Send + Sync>;
 
 pub struct Signal {
     pub direct_lookup: bool,
+    pub direct_auth: bool,
     pub conn: Connection,
     pub send: SendStream,
     pub recv: RecvStream,
@@ -401,8 +410,12 @@ async fn attempt(
     mismatch: Arc<AtomicBool>,
 ) -> Result<Attempt> {
     let seen = Arc::new(Seen::default());
-    let (socket, punch, runtime) =
-        crate::direct::bind_relay(addr, masked, routes).with_context(|| match routes.and_then(|r| r.for_peer(addr)) {
+    let (socket, punch, runtime) = if crate::direct::is_tailscale_ip(addr.ip()) {
+        crate::direct::bind_system_route(addr)
+    } else {
+        crate::direct::bind_relay(addr, masked, routes)
+    }
+    .with_context(|| match routes.and_then(|r| r.for_peer(addr)) {
             Some(route) => format!("can't bind a UDP socket to {}", route.ip),
             None => "can't create a UDP socket".into(),
         })?;
@@ -441,7 +454,7 @@ async fn connect_any(
     let candidates: Vec<(RelayAddress, bool)> = addrs
         .iter()
         .map(|&a| (a, false))
-        .chain(addrs.iter().map(|&a| (a, true)))
+        .chain(addrs.iter().filter(|(addr, _)| !crate::direct::is_tailscale_ip(addr.ip())).map(|&a| (a, true)))
         .collect();
     let mut next = candidates.into_iter().peekable();
     let mut tasks: Attempts = JoinSet::new();
@@ -524,9 +537,7 @@ pub async fn connect_signal(
 /// broker may ignore the extension. Time out without creating a control session.
 pub async fn account_room(cfg: &LinkConfig) -> Option<airhand_proto::signal::AccountRoom> {
     use airhand_proto::signal::ServerMsg;
-    if !cfg.pinned() { return None }
-    let token = (cfg.relay_token.as_ref()?)()?;
-    let request = ClientMsg::AccountRoom { token: token.into() };
+    let request = ClientMsg::AccountRoom { token: cfg.account_token()? };
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut signal = connect_signal(cfg, Role::Controller, Some(&request)).await.ok()?;
         let mut buf = Vec::new();
@@ -570,7 +581,13 @@ async fn handshake(
     let mut auto_nic: Option<String> = None;
     let mut tun_proxy: Option<crate::nic::TunProxyInfo> = None;
 
-    let addrs: Vec<RelayAddress> = if let Some(name) = explicit_iface {
+    // Mesh destinations need the OS tunnel, including when Android has a bound
+    // physical network. Avoid a doomed physical attempt and external DNS lookup.
+    let mesh_only = !resolved_addrs.is_empty()
+        && resolved_addrs.iter().all(|a| crate::direct::is_tailscale_ip(a.ip()));
+    let addrs: Vec<RelayAddress> = if mesh_only {
+        default_route(resolved_addrs)
+    } else if let Some(name) = explicit_iface {
         #[cfg(windows)]
         {
             interface_addresses(name, resolved_addrs).await?
@@ -658,7 +675,7 @@ async fn handshake(
             };
             let mut candidates: Vec<RelayAddress> = Vec::new();
             for &addr in &resolved_addrs {
-                if crate::nic::is_fake_ip(addr.ip()) {
+                if crate::nic::is_fake_ip(addr.ip()) || crate::direct::is_tailscale_ip(addr.ip()) {
                     continue;
                 }
                 let has_family = if addr.is_ipv6() {
@@ -733,6 +750,7 @@ async fn handshake(
         recv,
         file_limit: resp.file_limit,
         direct_lookup: resp.direct_lookup.unwrap_or(false),
+        direct_auth: resp.direct_auth.unwrap_or(false),
         endpoint,
         punch,
         nic,
@@ -954,6 +972,13 @@ mod tests {
         );
         assert_eq!(interleave(vec![v4a, v6a, v4b]), [v4a, v6a, v4b]);
         assert_eq!(interleave(vec![v4a]), [v4a]);
+    }
+
+    #[test]
+    fn first_use_trust_never_reads_login_credentials() {
+        let mut cfg = LinkConfig::new("relay.example.com:4433", "", "test", "test").unwrap();
+        cfg.relay_token = Some(Arc::new(|| panic!("read token without pin")));
+        assert!(cfg.account_token().is_none());
     }
 
     #[test]

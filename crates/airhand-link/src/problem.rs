@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 pub enum Problem {
     /// This account can use a direct connection only.
     DirectRequired,
+    AccountRequired,
     // ── 与中转服务器的连接 ──
     /// 连不上服务器（解析地址失败、网络不通、超时……）
     ServerUnreachable { detail: String },
@@ -114,6 +115,7 @@ impl Problem {
         matches!(
             self,
             Problem::DirectRequired
+                | Problem::AccountRequired
                 | Problem::Kicked
                 | Problem::CodeChanged
                 | Problem::RateLimited
@@ -130,6 +132,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Problem::DirectRequired => f.write_str("relay access requires an approved account; use a direct connection"),
+            Problem::AccountRequired => f.write_str("direct lookup requires a verified account"),
             Problem::ServerUnreachable { detail } => {
                 write!(f, "can't connect to the server: {detail}")
             }
@@ -185,6 +188,7 @@ impl From<ConnectError> for Problem {
             ConnectError::Offline => Problem::HostOffline,
             ConnectError::Revoked => Problem::Kicked,
             ConnectError::DirectRequired => Problem::DirectRequired,
+            ConnectError::AccountRequired => Problem::AccountRequired,
             // 服务器的版本更新，拒绝的原因这边不认识
             ConnectError::Unknown(n) => {
                 Problem::failed(format!("the server refused the connection (reason {n})"))

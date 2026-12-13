@@ -169,21 +169,22 @@ if ! ssh -F /dev/null -i "$fixture/client-key" -o IdentitiesOnly=yes -o BatchMod
   exit 1
 fi
 test "$(cat "$fixture/ssh-cli.out")" = apple-controller
-python3 .github/scripts/test-webdav.py "$fixture/dav.port" "$fixture_host" "$fixture/auth.port" > "$fixture/mock-services.log" 2>&1 &
+python3 .github/scripts/test-webdav.py "$fixture/dav.port" "$fixture_host" "$fixture/auth.port" "$fixture/auth-local.port" > "$fixture/mock-services.log" 2>&1 &
 dav_pid=$!
 for _ in {1..40}; do
-  if test -s "$fixture/dav.port" && test -s "$fixture/auth.port"; then break; fi
+  if test -s "$fixture/dav.port" && test -s "$fixture/auth.port" && test -s "$fixture/auth-local.port"; then break; fi
   if ! kill -0 "$dav_pid" 2>/dev/null; then cat "$fixture/mock-services.log" >&2; exit 1; fi
   sleep 0.25
 done
-test -s "$fixture/dav.port" && test -s "$fixture/auth.port"
+test -s "$fixture/dav.port" && test -s "$fixture/auth.port" && test -s "$fixture/auth-local.port"
 cargo build --locked -p airhand-server
 # The real mobile host includes its direct listener and authenticated discovery.
 # Leave the relay allowlist empty so both simulator modes must reach that host
 # directly after completing the normal pairing handshake.
 cargo build --locked --manifest-path ios/native/Cargo.toml --example fake_host
 relay="$fixture_host:14433"
-AIRHAND_LISTEN="$relay" AIRHAND_CERT="$fixture/relay.pem" AIRHAND_KEY="$fixture/relay.key" target/debug/airhand-server > "$fixture/relay.log" 2>&1 &
+AIRHAND_LISTEN="$relay" AIRHAND_CERT="$fixture/relay.pem" AIRHAND_KEY="$fixture/relay.key" \
+  AIRHAND_AUTH_LOCAL_PORT="$(cat "$fixture/auth-local.port")" target/debug/airhand-server > "$fixture/relay.log" 2>&1 &
 relay_pid=$!
 ios/native/target/debug/examples/fake_host --server "$relay" --state "$fixture/host.json" --secs 2400 > "$fixture/host.log" 2>&1 &
 host_pid=$!

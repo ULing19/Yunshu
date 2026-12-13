@@ -62,13 +62,13 @@ fast_image_resize = "6"
 # 声音：libopus（随包源码静态编译）
 opus = "0.4"
 semver = "1"
+tempfile = "3"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 airhand-ios = { path = "../../ios/native" }
-tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 # 从本机 Steam 的安装目录或自解压 ZIP 读取虚拟麦克风驱动
@@ -76,7 +76,6 @@ winreg = "0.56"
 # 自动更新：Windows 上按系统的代理设置（Internet 选项）连 GitHub
 ureq = { version = "3", default-features = false, features = ["win-system-proxy"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-tempfile = "3"
 # #[implement] 展开的代码直接引用 windows_core（剪贴板里的文件：自己实现的 IDataObject、IStream）
 windows-core = "0.62"
 windows = { version = "0.62", features = [
@@ -198,9 +197,6 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
   "std", "VTBase", "VTCompressionProperties", "VTCompressionSession", "VTErrors", "VTSession",
   "VTVideoEncoderList", "objc2-core-media", "objc2-core-video",
 ] }
-
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 opt-level = 3

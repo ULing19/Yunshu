@@ -99,43 +99,110 @@ trait RelayAuthorizer: Send + Sync {
 }
 
 struct HttpRelayAuthorizer {
-    me_url: Option<String>,
+    me_url: String,
     in_flight: Arc<Semaphore>,
 }
 
 impl HttpRelayAuthorizer {
-    fn from_env() -> Self {
+    fn from_env() -> Result<Self> {
         let base = std::env::var("AIRHAND_AUTH_URL").ok();
-        // A co-located account service may use an explicitly configured loopback
-        // endpoint. Public account endpoints continue to require TLS.
-        let local = std::env::var("AIRHAND_AUTH_LOCAL_PORT")
-            .ok()
-            .and_then(|port| port.parse::<u16>().ok())
-            .filter(|port| *port != 0)
-            .map(|port| format!("http://{}:{port}/v1/me", std::net::Ipv4Addr::LOCALHOST));
-        let me_url = local.or_else(|| {
-            base.and_then(|base| {
-                let base = base.trim_end_matches('/');
-                (base.starts_with("https://")
-                    && !base.contains('?')
-                    && !base.contains('#')
-                    && base.len() > "https://".len())
-                .then(|| format!("{base}/v1/me"))
-            })
-        });
-        if me_url.is_none() {
-            warn!("relay account authorization is unavailable; broker sessions will be denied");
-        }
-        Self {
+        let local_port = std::env::var("AIRHAND_AUTH_LOCAL_PORT").ok();
+        let me_url = Self::resolve_me_url(base.as_deref(), local_port.as_deref())?;
+        Ok(Self {
             me_url,
             in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
+        })
+    }
+
+    fn resolve_me_url(base: Option<&str>, local_port: Option<&str>) -> Result<String> {
+        let base = base.map(str::trim).filter(|value| !value.is_empty());
+        let local_port = local_port.map(str::trim).filter(|value| !value.is_empty());
+        if base.is_some() && local_port.is_some() {
+            bail!("configure only one of AIRHAND_AUTH_URL and AIRHAND_AUTH_LOCAL_PORT");
         }
+        if let Some(port) = local_port {
+            let port: u16 = port
+                .parse()
+                .context("AIRHAND_AUTH_LOCAL_PORT must be a valid non-zero TCP port")?;
+            if port == 0 {
+                bail!("AIRHAND_AUTH_LOCAL_PORT must be a valid non-zero TCP port");
+            }
+            return Ok(format!(
+                "http://{}:{port}/v1/me",
+                std::net::Ipv4Addr::LOCALHOST
+            ));
+        }
+
+        let Some(base) = base.map(str::trim).filter(|value| !value.is_empty()) else {
+            bail!("set AIRHAND_AUTH_URL or AIRHAND_AUTH_LOCAL_PORT before starting the broker");
+        };
+        let Some(authority_and_path) = base.strip_prefix("https://") else {
+            bail!("AIRHAND_AUTH_URL must use HTTPS");
+        };
+        if authority_and_path.is_empty()
+            || authority_and_path
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '?' | '#' | '\\'))
+        {
+            bail!("AIRHAND_AUTH_URL is not a valid HTTPS base URL");
+        }
+        let authority = authority_and_path.split('/').next().unwrap_or_default();
+        if authority.is_empty()
+            || authority.contains('@')
+            || !Self::valid_auth_authority(authority)
+        {
+            bail!("AIRHAND_AUTH_URL must contain a valid HTTPS host without credentials");
+        }
+
+        let base = base.trim_end_matches('/');
+        if base.len() <= "https://".len() {
+            bail!("AIRHAND_AUTH_URL must contain a host");
+        }
+        Ok(format!("{base}/v1/me"))
+    }
+
+    fn valid_auth_authority(authority: &str) -> bool {
+        if let Some(address) = authority.strip_prefix('[') {
+            let Some((address, suffix)) = address.split_once(']') else {
+                return false;
+            };
+            return address.parse::<std::net::Ipv6Addr>().is_ok()
+                && (suffix.is_empty()
+                    || suffix
+                        .strip_prefix(':')
+                        .is_some_and(Self::valid_auth_port));
+        }
+
+        let (host, port) = authority
+            .rsplit_once(':')
+            .map_or((authority, None), |(host, port)| (host, Some(port)));
+        Self::valid_auth_host(host)
+            && port.is_none_or(Self::valid_auth_port)
+    }
+
+    fn valid_auth_host(host: &str) -> bool {
+        let host = host.strip_suffix('.').unwrap_or(host);
+        !host.is_empty()
+            && host.len() <= 253
+            && host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label.as_bytes()[0].is_ascii_alphanumeric()
+                    && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+    }
+
+    fn valid_auth_port(port: &str) -> bool {
+        port.parse::<u16>().is_ok_and(|port| port != 0)
     }
 
     #[cfg(test)]
     fn for_test(me_url: String) -> Self {
         Self {
-            me_url: Some(me_url),
+            me_url,
             in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
         }
     }
@@ -168,7 +235,10 @@ impl HttpRelayAuthorizer {
         };
         let value: serde_json::Value = serde_json::from_str(&body).ok()?;
         let id = value.get("id")?.as_str()?.to_owned();
-        if id.is_empty() || id.len() > 256 {
+        if id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control)
+            || value.get("disabled").is_some_and(|v| v.as_bool() != Some(false))
+            || value.get("ok").is_some_and(|v| v.as_bool() != Some(true))
+        {
             return None;
         }
         Some(VerifiedAccount {
@@ -206,9 +276,7 @@ impl HttpRelayAuthorizer {
         &self,
         token: String,
     ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
-        let Some(me_url) = self.me_url.clone() else {
-            return Box::pin(async { None });
-        };
+        let me_url = self.me_url.clone();
         let Some(token) = Some(token).filter(|token| {
             !token.is_empty()
                 && token.len() <= MAX_AUTH_TOKEN_BYTES
@@ -236,11 +304,28 @@ struct TestRelayAuthorizer(bool);
 
 #[cfg(test)]
 impl RelayAuthorizer for TestRelayAuthorizer {
-    fn allowed(&self, _token: Option<String>) -> AuthFuture {
-        let allowed = self.0;
+    fn allowed(&self, token: Option<String>) -> AuthFuture {
+        let allowed = self.0 && token.as_deref() == Some(TEST_ACCOUNT_TOKEN);
         Box::pin(async move { allowed })
     }
+
+    fn account(
+        &self,
+        token: String,
+    ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
+        let verified = token == TEST_ACCOUNT_TOKEN;
+        let relay_allowed = self.0;
+        Box::pin(async move {
+            verified.then(|| VerifiedAccount {
+                id: "test-account".to_owned(),
+                relay_allowed,
+            })
+        })
+    }
 }
+
+#[cfg(test)]
+const TEST_ACCOUNT_TOKEN: &str = "test-account-token";
 
 /// 握手、等第一条消息、等会话头最多等这么久
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -403,7 +488,8 @@ async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
 
 impl Broker {
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
-        Self::new_with_authorizer(cfg, Arc::new(HttpRelayAuthorizer::from_env()))
+        let authorizer = HttpRelayAuthorizer::from_env()?;
+        Self::new_with_authorizer(cfg, Arc::new(authorizer))
     }
 
     fn new_with_authorizer(
@@ -431,10 +517,20 @@ impl Broker {
         }))
     }
 
-    async fn account_room(&self, token: String) -> Option<airhand_proto::signal::AccountRoom> {
-        let account = timeout(AUTH_TIMEOUT, self.relay_authorizer.account(token))
+    #[cfg(test)]
+    pub(super) fn new_for_test(cfg: Config) -> Result<Arc<Self>> {
+        Self::new_with_authorizer(cfg, Arc::new(TestRelayAuthorizer(true)))
+    }
+
+    async fn verify_account(&self, token: String) -> Option<VerifiedAccount> {
+        timeout(AUTH_TIMEOUT, self.relay_authorizer.account(token))
             .await
-            .ok()??;
+            .ok()
+            .flatten()
+    }
+
+    async fn account_room(&self, token: String) -> Option<airhand_proto::signal::AccountRoom> {
+        let account = self.verify_account(token).await?;
         let room_id = tokens::hmac_sha256(
             &self.key,
             &[b"yunshu account room id v1\0", account.id.as_bytes()],
@@ -608,6 +704,7 @@ impl Broker {
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
         let mut hello = ServerHello::new(self.cfg.file_limit);
         hello.direct_lookup = Some(true);
+        hello.direct_auth = Some(true);
         write_msg(&mut send, &hello).await?;
         if version != SIGNAL_VERSION {
             info!(%peer, version, "rejected client: signal version mismatch");

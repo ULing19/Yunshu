@@ -169,17 +169,7 @@ pub fn run() {
             config::ensure_file()?;
             scandrop::register_app(app.handle());
             activate_authenticated_services(app.handle());
-            if config::auth_required() {
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    loop {
-                        if account::is_authenticated_local() {
-                            auth_verify(handle.clone()).await;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    }
-                });
-            }
+            start_account_verification(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -220,6 +210,7 @@ pub fn run() {
             auth_set_password,
             auth_qr_create,
             auth_qr_poll,
+            auth_qr_cancel,
             auth_sessions,
             auth_revoke_session,
             auth_revoke_other_sessions,

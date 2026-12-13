@@ -1692,24 +1692,58 @@ async fn auth_state() -> account::AccountState {
         .unwrap_or_else(|_| account::AccountState::logged_out(None))
 }
 
+fn account_services_active(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let services = state.services.lock().unwrap();
+    #[cfg(not(target_os = "ios"))]
+    { services.host.is_some() }
+    #[cfg(target_os = "ios")]
+    { services.controller.is_some() }
+}
+
+fn start_account_verification(app: &AppHandle) {
+    if !config::auth_required() {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            // A login can happen after launch. An expired token must also stop running services.
+            if account_services_active(&handle) || account::load_session().is_some() {
+                auth_verify(handle.clone()).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+}
+
 #[tauri::command]
 async fn auth_verify(app: AppHandle) -> account::AccountState {
-    let st = tauri::async_runtime::spawn_blocking(account::verify_session)
-        .await
-        .unwrap_or_else(|_| account::AccountState::logged_out(None));
-    if st.enabled {
-        let app_c = app.clone();
-        let st_c = st.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            if st_c.logged_in {
-                activate_authenticated_services(&app_c);
-            } else {
-                deactivate_authenticated_services(&app_c, &st_c);
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = account::verify_session();
+        if !st.enabled {
+            return st;
+        }
+        let current = account::load_state();
+        if st.logged_in != current.logged_in || st.user_id != current.user_id {
+            return current;
+        }
+        let active = account_services_active(&app);
+        if st.logged_in && !active {
+            activate_authenticated_services(&app);
+        } else if !st.logged_in && active {
+            deactivate_authenticated_services(&app, &st);
+        } else if st.logged_in {
+            // Do not bump server_gen or interrupt a healthy connection on routine refresh.
+            if !st.offline_grace {
+                scandrop::refresh_account_room();
             }
-        })
-        .await;
-    }
-    st
+            let _ = app.emit_to(CONSOLE, "auth-changed", &st);
+        }
+        st
+    })
+    .await
+    .unwrap_or_else(|_| account::AccountState::logged_out(None))
 }
 
 #[tauri::command]
@@ -1841,12 +1875,16 @@ async fn auth_qr_create(device_name: Option<String>) -> Result<account::QrCreate
 }
 
 #[tauri::command]
+fn auth_qr_cancel(qr_id: String) {
+    account::qr_cancel(&qr_id);
+}
+
+#[tauri::command]
 async fn auth_qr_poll(
     app: AppHandle,
     qr_id: String,
-    poll_secret: String,
 ) -> Result<account::QrPollResult, Problem> {
-    let res = tauri::async_runtime::spawn_blocking(move || account::qr_poll(&qr_id, &poll_secret))
+    let res = tauri::async_runtime::spawn_blocking(move || account::qr_poll(&qr_id))
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
@@ -1917,6 +1955,9 @@ async fn auth_logout(app: AppHandle) -> account::AccountState {
 }
 
 fn check_sync_auth_revoke(app: &AppHandle, err_msg: &str) {
+    if account::is_authenticated_local() {
+        return;
+    }
     if err_msg.contains("AUTH:not_allowed")
         || err_msg.contains("AUTH:user_disabled")
         || err_msg.contains("AUTH:session_revoked")
@@ -2308,6 +2349,7 @@ pub fn run() {
             auth_set_password,
             auth_qr_create,
             auth_qr_poll,
+            auth_qr_cancel,
             auth_sessions,
             auth_revoke_session,
             auth_revoke_other_sessions,
@@ -2384,38 +2426,10 @@ pub fn run() {
                     Hosting::InProcess(HostService::start(hub.clone(), code))
                 };
                 app.state::<AppState>().services.lock().unwrap().host = Some(hosting);
-                if config::auth_required() {
-                    let verify_handle = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let mut first = true;
-                        loop {
-                            if !first {
-                                tokio::time::sleep(Duration::from_secs(60)).await;
-                            }
-                            first = false;
-                            if !account::is_authenticated_local() {
-                                continue;
-                            }
-                            let verified = tauri::async_runtime::spawn_blocking(account::verify_session)
-                                .await
-                                .unwrap_or_else(|_| account::AccountState::logged_out(None));
-                            if verified.logged_in { scandrop::refresh_account_room(); }
-                            if verified.enabled && !verified.logged_in {
-                                let vh = verify_handle.clone();
-                                let v_c = verified.clone();
-                                let _ = tauri::async_runtime::spawn_blocking(move || {
-                                    deactivate_authenticated_services(&vh, &v_c);
-                                })
-                                .await;
-                            } else {
-                                let _ = verify_handle.emit_to(CONSOLE, "auth-changed", &verified);
-                            }
-                        }
-                    });
-                }
             } else {
                 open_console(&handle);
             }
+            start_account_verification(&handle);
             register_drop_hooks(&handle);
             drop_sink::spawn_temp_cleanup();
             let drop_cfg = config::drop_settings();

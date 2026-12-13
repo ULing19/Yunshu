@@ -676,6 +676,7 @@ fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(HTTP_TIMEOUT))
         .http_status_as_error(false)
+        .max_redirects(if account_sync_mode() { 0 } else { 10 })
         .proxy(None)
         .build()
         .into()
@@ -685,6 +686,7 @@ fn proxy_fallback_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(HTTP_TIMEOUT))
         .http_status_as_error(false)
+        .max_redirects(if account_sync_mode() { 0 } else { 10 })
         .build()
         .into()
 }
@@ -736,9 +738,11 @@ where
     }
 }
 
-fn handle_account_http_failure(code: u16, body: &str) -> anyhow::Error {
+fn handle_account_http_failure(code: u16, body: &str, auth: Option<&str>) -> anyhow::Error {
     if account_sync_mode() && (code == 401 || code == 403) {
-        crate::account::clear_session();
+        if let Some(token) = auth.and_then(|s| s.strip_prefix("Bearer ")) {
+            crate::account::clear_if_current(token);
+        }
         let val: Value = serde_json::from_str(body).unwrap_or(Value::Null);
         return anyhow!("{}", crate::account::map_api_error(code, &val));
     }
@@ -793,8 +797,7 @@ pub fn test_connection(cfg: &WebDavConfig) -> Result<WebDavTestResult> {
             }
             Ok(WebDavTestResult::default())
         }
-        401 | 403 => Err(handle_account_http_failure(code, &body)),
-        other => Err(handle_account_http_failure(other, &body)),
+        other => Err(handle_account_http_failure(other, &body, auth.as_deref())),
     }
 }
 
@@ -817,8 +820,7 @@ pub fn download_doc_at(cfg: &WebDavConfig, file_url: &str) -> Result<Option<Sync
             Ok(Some(doc))
         }
         404 => Ok(None),
-        401 | 403 => Err(handle_account_http_failure(code, &body)),
-        other => Err(handle_account_http_failure(other, &body)),
+        other => Err(handle_account_http_failure(other, &body, auth.as_deref())),
     }
 }
 
@@ -865,7 +867,7 @@ pub fn upload_doc_at(cfg: &WebDavConfig, file_url: &str, doc: &SyncDocument) -> 
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        Err(handle_account_http_failure(status, &resp_body))
+        Err(handle_account_http_failure(status, &resp_body, auth.as_deref()))
     }
 }
 
