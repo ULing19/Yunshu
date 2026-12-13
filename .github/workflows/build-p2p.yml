@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.13"
+        default: "0.9.14"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.13' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.14' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -535,6 +535,11 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.14 ]; then
+            echo '优先直连。已配对设备收到匹配的局域网回复后即可拨号，多个候选地址并发探测。公网 P2P 在协商期间同步准备线路，有中继权限的连接为回退预留时间。' >> notes.md
+            echo '纯直连会话减少重复的音频和输入数据包。网络恢复时同步检查直连稳定性，远控工具栏优先显示实际线路和往返延迟。' >> notes.md
+            echo '更新桌面、iOS 与 Android 连接页。首页可发现附近设备、重连最近设备、切换仅观看和调整画质。已配对直连地址可在本机保存并重用。设备搜索支持地址、分组和系统名。' >> notes.md
+          fi
           if [ "$v" = 0.9.13 ]; then
             echo '四端可配置 Windows 和 Mac 的锁屏解锁。Windows 支持自动识别、PIN、密码和回车提交选项，Mac 使用系统登录密码。' >> notes.md
             echo 'Mac 被控端回报文本输入焦点，Android 控制端可自动调出软键盘。Android 被控端直接处理媒体音量加减。快传房间排除本机连接。' >> notes.md

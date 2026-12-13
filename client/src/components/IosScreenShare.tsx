@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { IconMonitor } from "./Icons";
 import { useT } from "../lib/i18n";
 
 type ShareState = {
@@ -62,11 +63,11 @@ export function IosScreenShare() {
     <section className="st-card uu-panel ios-share-panel">
       <div className="uu-panel-head">
         <div className="uu-panel-title-wrap">
-          <span className="uu-panel-badge"><span aria-hidden="true">▣</span></span>
+          <span className="uu-panel-badge"><IconMonitor size={18} /></span>
           <h2 className="uu-panel-title">{t("iosShare.title")}</h2>
         </div>
-        <span className={`nt-status-pill ${running ? "connected" : "offline"}`}>
-          <span className={`dot ${running ? "live" : "closed"}`} />
+        <span className={`nt-status-pill ${running ? "connected" : "idle"}`}>
+          <span className={`dot ${running ? "live" : "idle"}`} />
           {running ? t("iosShare.active") : t("iosShare.inactive")}
         </span>
       </div>

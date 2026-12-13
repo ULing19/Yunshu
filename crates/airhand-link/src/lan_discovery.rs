@@ -594,6 +594,30 @@ pub(crate) async fn discover_lan_on_with_hints(
     hints: Vec<String>,
     timeout: Duration,
 ) -> Vec<DiscoveredHost> {
+    scan(port, extra_targets, hints, timeout, None).await
+}
+
+/// A saved peer can answer on the LAN while the mesh resolver is still busy.
+/// Discovery supplies addresses only. The Noise handshake verifies the saved key.
+pub(crate) async fn discover_known_host(
+    timeout: Duration,
+    key: &str,
+    hint: Option<IpAddr>,
+) -> Vec<DiscoveredHost> {
+    let targets = hint
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, DISCOVERY_PORT))
+        .collect();
+    scan(DISCOVERY_PORT, targets, Vec::new(), timeout, Some(key)).await
+}
+
+async fn scan(
+    port: u16,
+    extra_targets: Vec<SocketAddr>,
+    hints: Vec<String>,
+    timeout: Duration,
+    wanted_key: Option<&str>,
+) -> Vec<DiscoveredHost> {
     let Some(lan_udp) = open_scan_udp(true) else {
         warn!("couldn't open LAN scan UDP socket");
         return Vec::new();
@@ -613,10 +637,12 @@ pub(crate) async fn discover_lan_on_with_hints(
     let mut lan_targets = BTreeSet::new();
     let mut ts_targets = BTreeSet::new();
     for a in extra_targets {
-        if is_tailscale_ip(a.ip()) || a.ip().is_loopback() {
+        if a.is_ipv6() || is_tailscale_ip(a.ip()) || a.ip().is_loopback() {
             ts_targets.insert(a);
         }
-        lan_targets.insert(a);
+        if a.is_ipv4() && !is_tailscale_ip(a.ip()) {
+            lan_targets.insert(a);
+        }
     }
     lan_targets.insert(SocketAddr::from((Ipv4Addr::BROADCAST, port)));
     lan_targets.insert(SocketAddr::from((MULTICAST_V4, port)));
@@ -643,62 +669,63 @@ pub(crate) async fn discover_lan_on_with_hints(
         }
     }
 
-    if port == DISCOVERY_PORT {
-        let (ts_ips, hint_lan_ips) = discover_tailscale_peer_ips(&hints).await;
-        for ts_ip in ts_ips {
-            ts_targets.insert(SocketAddr::new(ts_ip, port));
-        }
-        for lan_ip in hint_lan_ips {
-            let target = SocketAddr::new(lan_ip, port);
-            if lan_targets.insert(target) {
-                let _ = lan_udp.send_to(&query, target).await;
-                if let Some(ref sys) = ts_udp {
-                    let _ = sys.send_to(&query, target).await;
-                }
-            }
-        }
-    }
+    let peers = discover_tailscale_peer_ips(&hints);
+    tokio::pin!(peers);
+    let mut resolving = port == DISCOVERY_PORT;
     let route_sock = ts_udp.as_ref().unwrap_or(&lan_udp);
-    for &t in &ts_targets {
-        if t.is_ipv6() {
-            if let Some(sock) = &ts_udp_v6 {
-                let _ = sock.send_to(&query, t).await;
-            }
+    let probe_v6 = ts_udp_v6.as_ref();
+    let probe_query = &query;
+    let send_probe = |target: SocketAddr| async move {
+        let socket = if target.is_ipv6() {
+            probe_v6
         } else {
-            let _ = route_sock.send_to(&query, t).await;
+            Some(route_sock)
+        };
+        if let Some(socket) = socket {
+            let _ = socket.send_to(probe_query, target).await;
         }
+    };
+    for &target in &ts_targets {
+        send_probe(target).await;
     }
 
     let total = timeout.clamp(Duration::from_millis(80), Duration::from_secs(5));
-    let deadline = Instant::now() + total;
-    let second_burst = Instant::now() + total.min(Duration::from_millis(250));
+    let mut deadline = Instant::now() + total;
+    let mut second_burst = Instant::now() + total.min(Duration::from_millis(250));
     let mut second_sent = false;
     let mut found: BTreeMap<String, DiscoveredHost> = BTreeMap::new();
     let mut lan_buf = [0u8; MAX_PACKET];
     let mut ts_buf = [0u8; MAX_PACKET];
     let mut ts_v6_buf = [0u8; MAX_PACKET];
 
-    let mut record_packet = |pkt: &[u8], src: SocketAddr| {
+    let record_packet = |pkt: &[u8], src: SocketAddr| {
         if let Some((reply_nonce, host_name, os, host_key, direct_port, addrs)) = decode_reply(pkt)
         {
-            if reply_nonce != nonce || direct_port == 0 {
-                return;
+            if reply_nonce != nonce
+                || direct_port == 0
+                || wanted_key.is_some_and(|key| !host_key.eq_ignore_ascii_case(key))
+            {
+                return None;
             }
             // 真实扫描自动剔除本机自身应答（保留单元测试在非默认端口上的回环自测）
             if port == DISCOVERY_PORT && is_self_reply(src.ip(), &addrs, &self_ips) {
-                return;
+                return None;
             }
-            let host = normalize_discovered(host_name, os, host_key, direct_port, addrs, src.ip());
-            found
-                .entry(host.host_key.clone())
-                .and_modify(|prev| merge_discovered(prev, &host))
-                .or_insert(host);
+            return Some(normalize_discovered(
+                host_name,
+                os,
+                host_key,
+                direct_port,
+                addrs,
+                src.ip(),
+            ));
         }
+        None
     };
 
     loop {
         let now = Instant::now();
-        if now >= deadline {
+        if !resolving && now >= deadline {
             break;
         }
         let step = if !second_sent {
@@ -708,7 +735,30 @@ pub(crate) async fn discover_lan_on_with_hints(
         };
         let sleep_step = tokio::time::sleep(step);
         tokio::pin!(sleep_step);
-        tokio::select! {
+        let reply = tokio::select! {
+            (ts_ips, hint_lan_ips) = &mut peers, if resolving => {
+                resolving = false;
+                for ip in ts_ips {
+                    let target = SocketAddr::new(ip, port);
+                    if ts_targets.insert(target) {
+                        send_probe(target).await;
+                    }
+                }
+                for ip in hint_lan_ips {
+                    let target = SocketAddr::new(ip, port);
+                    if lan_targets.insert(target) {
+                        let _ = lan_udp.send_to(&query, target).await;
+                        send_probe(target).await;
+                    }
+                }
+                // Preserve the full reply window for late DNS/mesh candidates.
+                deadline = Instant::now() + total;
+                if !ts_targets.is_empty() || !second_sent {
+                    second_burst = Instant::now() + total.min(Duration::from_millis(250));
+                    second_sent = false;
+                }
+                continue;
+            }
             res = lan_udp.recv_from(&mut lan_buf) => {
                 match res {
                     Ok((n, src)) => record_packet(&lan_buf[..n], src),
@@ -721,9 +771,7 @@ pub(crate) async fn discover_lan_on_with_hints(
                     None => None,
                 }
             } => {
-                if let Ok((n, src)) = res {
-                    record_packet(&ts_buf[..n], src);
-                }
+                res.ok().and_then(|(n, src)| record_packet(&ts_buf[..n], src))
             }
             Some(res) = async {
                 match &ts_udp_v6 {
@@ -731,11 +779,9 @@ pub(crate) async fn discover_lan_on_with_hints(
                     None => None,
                 }
             } => {
-                if let Ok((n, src)) = res {
-                    record_packet(&ts_v6_buf[..n], src);
-                }
+                res.ok().and_then(|(n, src)| record_packet(&ts_v6_buf[..n], src))
             }
-            () = &mut sleep_step => {
+            () = &mut sleep_step, if !resolving || !second_sent => {
                 if !second_sent {
                     second_sent = true;
                     for &t in &lan_targets {
@@ -744,18 +790,21 @@ pub(crate) async fn discover_lan_on_with_hints(
                             let _ = sys.send_to(&query, t).await;
                         }
                     }
-                    let route_sock = ts_udp.as_ref().unwrap_or(&lan_udp);
                     for &t in &ts_targets {
-                        if t.is_ipv6() {
-                            if let Some(sock) = &ts_udp_v6 {
-                                let _ = sock.send_to(&query, t).await;
-                            }
-                        } else {
-                            let _ = route_sock.send_to(&query, t).await;
-                        }
+                        send_probe(t).await;
                     }
                 }
+                continue;
             }
+        };
+        if let Some(host) = reply {
+            if wanted_key.is_some() && !host.addrs.is_empty() {
+                return vec![host];
+            }
+            found
+                .entry(host.host_key.clone())
+                .and_modify(|prev| merge_discovered(prev, &host))
+                .or_insert(host);
         }
     }
 
@@ -925,6 +974,37 @@ fn decode_reply(buf: &[u8]) -> Option<(u32, String, String, String, u16, Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn known_peer_discovery_finishes_on_the_matching_reply() {
+        let (_resp, port) =
+            LanResponder::start_on(0, "TestHost".into(), "linux".into(), "ab".repeat(32), 4434)
+                .expect("loopback responder binds");
+        let target = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let found = tokio::time::timeout(
+            Duration::from_secs(1),
+            scan(
+                port,
+                vec![target],
+                vec![],
+                Duration::from_secs(4),
+                Some(&"AB".repeat(32)),
+            ),
+        )
+        .await
+        .expect("known peer should not wait for the scan deadline");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].host_key, "ab".repeat(32));
+        let unrelated = scan(
+            port,
+            vec![target],
+            vec![],
+            Duration::from_millis(100),
+            Some(&"cd".repeat(32)),
+        )
+        .await;
+        assert!(unrelated.is_empty());
+    }
 
     #[tokio::test]
     async fn responder_and_scan_roundtrip_on_loopback() {

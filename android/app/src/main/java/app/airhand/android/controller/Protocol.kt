@@ -345,7 +345,7 @@ object Commands {
 /** 重连凭证：Rust 那边是 16 个字节（JSON 数组），这里存成十六进制字符串（"我的设备"里） */
 object Resume {
     fun toJson(hex: String?): Any {
-        if (hex == null || hex.length != 32) return JSONObject.NULL
+        if (hex == null || hex.length != 32 || hex.all { it == '0' }) return JSONObject.NULL
         val a = JSONArray()
         for (i in 0 until 16) a.put(hex.substring(i * 2, i * 2 + 2).toIntOrNull(16) ?: return JSONObject.NULL)
         return a
@@ -354,5 +354,6 @@ object Resume {
     fun fromJson(a: JSONArray?): String? {
         if (a == null || a.length() != 16) return null
         return (0 until 16).joinToString("") { "%02x".format(a.optInt(it) and 0xff) }
+            .takeUnless { token -> token.all { it == '0' } }
     }
 }

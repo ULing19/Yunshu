@@ -395,6 +395,10 @@ export class RemoteSession {
     this.code = code;
     this.directAddr = directAddr;
     this.viewOnly = viewOnly;
+    if (viewOnly) {
+      this.clipboardSync = false;
+      this.muteHostAudio = false;
+    }
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
     if (saved) {
@@ -719,6 +723,7 @@ export class RemoteSession {
   }
 
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
@@ -1593,6 +1598,7 @@ export class RemoteSession {
     this.input.interactive = allow;
     for (const d of this.popouts.values()) d.input.interactive = allow;
     if (on) this.releaseAll();
+    this.applyAutoClipboardSync(store.get().autoClipboardSync);
     this.emit();
   }
 
@@ -1790,6 +1796,7 @@ export class RemoteSession {
   }
 
   applyAutoClipboardSync(v: boolean) {
+    v = v && !this.viewOnly;
     if (this.clipboardSync === v && this.sid === null) return;
     this.clipboardSync = v;
     if (this.sid !== null) {

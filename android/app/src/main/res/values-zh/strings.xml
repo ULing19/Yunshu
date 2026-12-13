@@ -44,8 +44,18 @@
     <string name="server_connected">已连接到服务器</string>
 
     <!-- 远程页 -->
-    <string name="connect_title">连接到设备</string>
-    <string name="connect_hint">输入对方云枢上显示的 6 位控制码</string>
+    <string name="tab_devices">设备</string>
+    <string name="recent_connections">最近连接</string>
+    <string name="connect_nearby">发现附近设备</string>
+    <string name="connect_ssh_hint">使用 SSH 登录远程主机</string>
+    <string name="device_search">搜索名称、分组、系统或地址</string>
+    <string name="device_no_match">没有匹配的设备</string>
+    <string name="device_filter_all">全部</string>
+    <string name="device_filter_mobile">手机/平板</string>
+    <string name="device_ungrouped">未分类</string>
+    <string name="device_edit_group">编辑分组</string>
+    <string name="connect_title">连接设备</string>
+    <string name="connect_hint">输入对方 6 位控制码，优先直连</string>
     <string name="connect_paste">粘贴控制码</string>
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
@@ -343,10 +353,10 @@
     <string name="hud_path_tailscale">Tailscale UDP</string>
     <string name="hud_path_p2p">P2P UDP</string>
     <string name="hud_path_relayed">中转 UDP</string>
-    <string name="connect_mode_relay">控制码连接</string>
-    <string name="connect_mode_direct">局域网 / TS</string>
-    <string name="connect_direct_addr">目标地址（ip[:port] 或 *.ts.net）</string>
-    <string name="connect_direct_hint">无需中转服务器，直接走局域网或 Tailscale Mesh 加密通道</string>
+    <string name="connect_mode_relay">控制码</string>
+    <string name="connect_mode_direct">地址直连</string>
+    <string name="connect_direct_addr">目标地址</string>
+    <string name="connect_direct_hint">输入局域网或 Tailscale 地址</string>
     <string name="connect_direct_go">发起直连</string>
     <string name="connect_scan_lan">扫描设备</string>
     <string name="connect_scanning_lan">正在扫描…</string>

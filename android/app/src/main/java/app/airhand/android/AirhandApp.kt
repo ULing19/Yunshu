@@ -33,6 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -288,6 +289,10 @@ class AirhandApp : Application() {
         monitorMode: Boolean = false,
         initialExtend: app.airhand.android.core.VirtualDisplaySpec? = null,
     ): RemoteSession {
+        val saved = devices.get(code)
+        if (saved != null && ':' in code) {
+            return startDirectSession(code, viewOnly, saved.hostKey, pairing, monitorMode, initialExtend)
+        }
         android.util.Log.i(
             "airhand",
             "connecting to $code${if (monitorMode) " (second monitor)" else if (viewOnly) " (view only)" else ""}",
@@ -296,16 +301,15 @@ class AirhandApp : Application() {
         // 若已有指向同一台设备的活跃会话，直接切换焦点恢复而不重连；
         // 若是另一台新设备，将当前活跃会话转入后台低功耗保活，支持同时控制多台电脑！
         val existing = _sessions.value.firstOrNull {
-            it.directAddr == null && it.code == code && it.monitorMode == monitorMode &&
-                it.phase.value !is RemoteSession.Phase.Failed && it.phase.value !is RemoteSession.Phase.Closed
+            it.directAddr == null && it.code == code && it.monitorMode == monitorMode && it.canResume
         }
         if (existing != null) {
+            existing.setViewOnly(viewOnly || monitorMode)
             focusSession(existing)
             return existing
         }
         _session.value?.setBackground(true)
         _sessionSuspended.value = false
-        val saved = devices.get(code)
         val s = RemoteSession(
             this,
             code,
@@ -316,15 +320,7 @@ class AirhandApp : Application() {
             monitorMode = monitorMode,
             initialExtend = initialExtend,
         )
-        _sessions.value = (_sessions.value.filterNot { it.phase.value is RemoteSession.Phase.Closed } + s).takeLast(6)
-        _session.value = s
-        appScope.launch {
-            s.phase.collect {
-                app.airhand.android.core.TransferNotification.refresh(this@AirhandApp)
-            }
-        }
-        s.start()
-        return s
+        return launchSession(s)
     }
 
     /**
@@ -344,10 +340,10 @@ class AirhandApp : Application() {
         )
         backgroundTransfer.onRemoteSessionStarted()
         val existing = _sessions.value.firstOrNull {
-            it.directAddr == addr && it.monitorMode == monitorMode &&
-                it.phase.value !is RemoteSession.Phase.Failed && it.phase.value !is RemoteSession.Phase.Closed
+            it.directAddr == addr && it.monitorMode == monitorMode && it.canResume
         }
         if (existing != null) {
+            existing.setViewOnly(viewOnly || monitorMode)
             focusSession(existing)
             return existing
         }
@@ -358,17 +354,25 @@ class AirhandApp : Application() {
             code = addr,
             resume = null,
             initialViewOnly = viewOnly || monitorMode,
-            hostKey = hostKey,
+            hostKey = devices.get(addr)?.hostKey ?: devices.findByHostKey(hostKey)?.hostKey,
             pairing = pairing,
             monitorMode = monitorMode,
             initialExtend = initialExtend,
             directAddr = addr,
         )
-        _sessions.value = (_sessions.value.filterNot { it.phase.value is RemoteSession.Phase.Closed } + s).takeLast(6)
+        return launchSession(s)
+    }
+
+    private fun launchSession(s: RemoteSession): RemoteSession {
+        val previous = _sessions.value
+        val retained = previous.filter { it.canResume }.takeLast(5)
+        _sessions.value = retained + s
         _session.value = s
+        previous.filterNot { it in retained }.forEach { it.close() }
         appScope.launch {
-            s.phase.collect {
+            s.phase.first { phase ->
                 app.airhand.android.core.TransferNotification.refresh(this@AirhandApp)
+                phase is RemoteSession.Phase.Failed || phase is RemoteSession.Phase.Ended || phase == RemoteSession.Phase.Closed
             }
         }
         s.start()

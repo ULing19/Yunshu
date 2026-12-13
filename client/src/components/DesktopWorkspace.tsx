@@ -1,8 +1,3 @@
-// 桌面端左侧边栏多页工作台（全页面统一采用「设置中心」规整架构）：
-// - 所有主页面统一共享 PageShell 头部与容器规范；
-// - 远程控制：左右双卡片铺满整页，无底部最近连接，最小化留白；
-// - 设备列表：设置中心风格的一行一行分组列表（st-card + st-row）；
-// - 文件快传：主界面专注拖拽/选文件/发文字/发剪贴板与一行行记录，扫码配对与快传设置均通过顶部独立入口按需呼出。
 import { useState, type ReactNode } from "react";
 import { openSession } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
@@ -29,6 +24,7 @@ import {
   IconDrop,
   IconGrid,
   IconQr,
+  IconSearch,
   IconServer,
   IconSettings,
   IconShield,
@@ -100,7 +96,7 @@ export function DesktopWorkspace() {
 
   return (
     <div className="ws-shell">
-      <aside className="ws-sidebar" aria-label="Workspace navigation">
+      <aside className="ws-sidebar" aria-label={t("nav.sectionMain")}>
         <div
           className="ws-brand"
           data-tauri-drag-region
@@ -124,11 +120,13 @@ export function DesktopWorkspace() {
               type="button"
               className={`ws-nav-item ${activePage === item.id ? "active" : ""}`}
               aria-label={item.label}
+              title={item.label}
               aria-current={activePage === item.id ? "page" : undefined}
               onClick={() => store.setNavPage(item.id)}
             >
               <span className="ws-nav-icon">{item.icon}</span>
               <span className="ws-nav-label">{item.label}</span>
+              <span className="ws-nav-short" aria-hidden="true">{t(`nav.short.${item.id}`)}</span>
               {item.badge != null && <span className="ws-nav-count">{item.badge}</span>}
               {item.dot && <span className="st-nav-dot" />}
             </button>
@@ -189,26 +187,21 @@ export function DesktopWorkspace() {
 
 function PageShell({
   title,
-  subtitle,
   actions,
   subnav,
-  fillViewport = false,
   children,
 }: {
   title: string;
-  subtitle?: string;
   actions?: ReactNode;
   subnav?: ReactNode;
-  fillViewport?: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className={`ws-page ${fillViewport ? "ws-page-fill" : ""}`}>
-      <div className={`ws-page-inner ${fillViewport ? "ws-page-inner-fill" : ""}`}>
+    <div className="ws-page">
+      <div className="ws-page-inner">
         <header className="ws-page-head">
           <div className="ws-page-head-text">
             <h1>{title}</h1>
-            {subtitle && <p className="muted small">{subtitle}</p>}
           </div>
           {actions && <div className="ws-page-actions">{actions}</div>}
         </header>
@@ -221,22 +214,19 @@ function PageShell({
 
 function RemotePage() {
   const t = useT();
-  const devicesCount = useStore((s) => s.devices.length);
+  const [scanRequest, setScanRequest] = useState(0);
+  const busy = useStore((s) => !!s.draft?.busy);
   return (
     <PageShell
       title={t("nav.remote")}
-      subtitle={t("nav.remoteSub")}
-      fillViewport
       actions={
-        devicesCount > 0 ? (
-          <button type="button" className="btn btn-sm" onClick={() => store.setNavPage("devices")}>
-            <IconGrid size={14} />
-            <span>{t("nav.viewAllDevices", { count: devicesCount })}</span>
-          </button>
-        ) : undefined
+        <button type="button" className="btn btn-sm discover-action" disabled={busy}
+          onClick={() => setScanRequest((n) => n + 1)}>
+          <IconSearch size={15} />{t("connect.discover")}
+        </button>
       }
     >
-      <ConnectView />
+      <ConnectView scanRequest={scanRequest} />
     </PageShell>
   );
 }
@@ -245,10 +235,8 @@ function DevicesPage() {
   const t = useT();
   const app = useStore((s) => s.app);
   const draft = useStore((s) => s.draft);
-  const server = useStore((s) => s.server);
   const decoders = useStore((s) => s.decoders);
 
-  const online = server.state === "connected";
   const busy = draft?.busy ?? false;
   const preset = draft?.preset ?? "balanced";
   const codec = bestCodec(decoders);
@@ -279,7 +267,6 @@ function DevicesPage() {
   return (
     <PageShell
       title={t("nav.devices")}
-      subtitle={t("nav.devicesSub")}
       actions={
         <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
           <IconBolt size={14} />
@@ -287,7 +274,7 @@ function DevicesPage() {
         </button>
       }
     >
-      <MyDevices onOpen={openDevice} onViewOnly={openDeviceViewOnly} onShare={shareDevice} disabled={busy || !online} />
+      <MyDevices onOpen={openDevice} onViewOnly={openDeviceViewOnly} onShare={shareDevice} disabled={busy} />
     </PageShell>
   );
 }
@@ -301,7 +288,6 @@ function DropPage() {
   return (
     <PageShell
       title={t("nav.drop")}
-      subtitle={t("nav.dropSub")}
       subnav={
         <div className="ws-subtabs" role="tablist" aria-label={t("nav.drop")}>
           <button
@@ -398,7 +384,6 @@ function SettingsPage() {
   return (
     <PageShell
       title={t("settings.title")}
-      subtitle={accountMode ? t("nav.settingsSubPrivate") : t("nav.settingsSub")}
       subnav={
         tabs.length > 1 ? (
           <div className="ws-subtabs" role="tablist" aria-label={t("settings.title")}>

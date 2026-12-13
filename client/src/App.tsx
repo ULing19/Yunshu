@@ -14,6 +14,7 @@ import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
   allowClose,
   applyFullscreen,
+  cancelConnection,
   closeTab,
   loadDevices,
   openHostQrModal,
@@ -120,6 +121,7 @@ function Console() {
       store.setAccount(next);
       setAccountStatusUnavailable(false);
       if (next.enabled && !next.loggedIn) {
+        cancelConnection();
         for (const s of [...store.get().sessions]) store.remove(s.id);
       } else if (!prevLogged && next.loggedIn) {
         hydrateAuthorized();

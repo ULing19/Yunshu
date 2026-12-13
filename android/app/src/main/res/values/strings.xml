@@ -44,8 +44,18 @@
     <string name="server_connected">Connected to the server</string>
 
     <!-- Remote tab -->
+    <string name="tab_devices">Devices</string>
+    <string name="recent_connections">Recent connections</string>
+    <string name="connect_nearby">Find nearby</string>
+    <string name="connect_ssh_hint">Open a remote SSH terminal</string>
+    <string name="device_search">Search name, group, system or address</string>
+    <string name="device_no_match">No matching devices</string>
+    <string name="device_filter_all">All</string>
+    <string name="device_filter_mobile">Mobile</string>
+    <string name="device_ungrouped">Ungrouped</string>
+    <string name="device_edit_group">Edit group</string>
     <string name="connect_title">Connect to a device</string>
-    <string name="connect_hint">Enter the 6-digit control code shown in 云枢 on the other device</string>
+    <string name="connect_hint">6-digit code · Direct preferred</string>
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
@@ -350,9 +360,9 @@
     <string name="hud_path_p2p">P2P UDP</string>
     <string name="hud_path_relayed">Relayed UDP</string>
     <string name="connect_mode_relay">Code</string>
-    <string name="connect_mode_direct">LAN / Tailscale</string>
-    <string name="connect_direct_addr">Host address (ip[:port] or *.ts.net)</string>
-    <string name="connect_direct_hint">Skip relay server and connect directly over LAN or Tailscale mesh</string>
+    <string name="connect_mode_direct">Direct</string>
+    <string name="connect_direct_addr">Host address</string>
+    <string name="connect_direct_hint">LAN or Tailscale address</string>
     <string name="connect_direct_go">Direct connect</string>
     <string name="connect_scan_lan">Scan</string>
     <string name="connect_scanning_lan">Scanning…</string>

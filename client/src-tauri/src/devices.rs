@@ -96,13 +96,22 @@ pub fn valid_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0')
 }
 
+/// Direct endpoints must come from a paired session. A six-digit relay code
+/// remains valid for older entries that predate saved host keys.
+fn valid_target(device: &Device) -> bool {
+    valid_code(&device.code)
+        || (device.code.len() <= 260
+            && device.host_key.as_deref().and_then(host_key).is_some()
+            && airhand_link::invite::normalize_addr(&device.code).is_ok())
+}
+
 fn clip(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
 }
 
 /// 整理控制台发来的列表：去掉无效的、重复的（按 code 与 host_key 去重合并），按最后连接时间排序，最多 [`MAX`] 台
 pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
-    list.retain(|d| valid_code(&d.code));
+    list.retain(valid_target);
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
     for d in &mut list {
         d.server = d
@@ -114,6 +123,9 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
         d.group = d.group.as_deref().map(clip).filter(|g| !g.is_empty());
         d.host_key = d.host_key.as_deref().and_then(host_key);
+        if !valid_code(&d.code) || d.resume == Some([0; 16]) {
+            d.resume = None;
+        }
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
     }
     let mut out: Vec<Device> = Vec::with_capacity(list.len().min(MAX));
@@ -126,6 +138,10 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         });
         if let Some(idx) = dup_idx {
             let prev = &mut out[idx];
+            if !valid_code(&prev.code) && valid_code(&d.code) {
+                prev.code = d.code;
+                prev.resume = d.resume;
+            }
             if prev.alias.is_none() {
                 prev.alias = d.alias;
             }
@@ -255,12 +271,12 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
     })
 }
 
-/// 解开 `code`：6 位数字原样使用（macOS / Linux，或者手动添加的）；Windows 上其余的按 DPAPI 解密。
+/// 控制码和已配对的直连地址可以是明文，Windows 保存时统一用 DPAPI 加密。
 /// 解不开（别的账户保存的、坏了的）返回 `None`
 fn open(mut d: Device) -> Option<Device> {
-    if !valid_code(&d.code) {
+    if !valid_target(&d) {
         d.code = crate::config::secret::open_device_code(&d.code).ok()?;
-        if !valid_code(&d.code) {
+        if !valid_target(&d) {
             return None;
         }
     }
@@ -550,6 +566,37 @@ name = "no code"
         assert_eq!(out[0].last_used, 1_000);
         assert_eq!(out[0].alias.as_deref(), Some("工作站"));
         assert!(out.iter().all(|d| valid_code(&d.code)));
+    }
+
+    #[test]
+    fn paired_direct_targets_roundtrip_and_keep_the_relay_token() {
+        for addr in [
+            "office.ts.net:4434",
+            "192.168.1.5:4455",
+            "[fd7a:115c:a1e0::2]:4434",
+        ] {
+            let d = device(addr, 2_000);
+            let sealed = seal(d.clone()).unwrap();
+            assert_eq!(
+                open(from_table(&to_table(&sealed).unwrap()).unwrap()),
+                Some(d.clone())
+            );
+            let mut coded = device("482913", 1_000);
+            coded.resume = Some([3; 16]);
+            let list = normalize(vec![d.clone(), coded]);
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].code, "482913");
+            assert_eq!(list[0].resume, Some([3; 16]));
+            assert_eq!(list[0].last_used, 2_000);
+            assert!(
+                normalize(vec![Device {
+                    host_key: None,
+                    ..d
+                }])
+                .is_empty()
+            );
+        }
+        assert!(normalize(vec![device("invalid:99999", 1)]).is_empty());
     }
 
     /// 加密过的 code 写进文件、再读回来能解开（Windows：DPAPI；其它平台：原样）。时间只保存到秒

@@ -508,7 +508,7 @@ object WebDavSync {
 
         val devArr = JSONArray()
         for (d in localDevices) {
-            if (!hostCode.isNullOrBlank() && d.code == hostCode) continue
+            if (!isValidCode(d.code) || d.code == hostCode) continue
             devArr.put(
                 JSONObject()
                     .put("code", d.code)
@@ -526,7 +526,7 @@ object WebDavSync {
         }
 
         val delObj = JSONObject()
-        deletedDevices.forEach { (k, v) -> delObj.put(k, v) }
+        deletedDevices.forEach { (k, v) -> if (isValidCode(k)) delObj.put(k, v) }
 
         val sshArr = JSONArray()
         for (h in sshHosts) sshArr.put(h.toJson())

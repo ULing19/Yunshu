@@ -34,6 +34,9 @@ export type View = "new" | "grid" | string;
 /** 新建连接标签里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
   digits: string[];
+  mode?: "relay" | "direct" | "ssh";
+  directAddr: string;
+  viewOnly: boolean;
   preset: PresetId;
   /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
   pairing: string;
@@ -195,6 +198,9 @@ function saveLocal(key: string, value: string) {
 
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
+  mode: undefined,
+  directAddr: "",
+  viewOnly: false,
   preset: DEFAULT_PRESET,
   pairing: "",
   busy: false,

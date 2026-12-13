@@ -317,6 +317,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const showingAll = s.allDisplays && s.shown.length > 1;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
+  const pathLabel = st.pathKind === "lan" ? t("session.pathLan")
+    : st.pathKind === "tailscale" ? t("session.pathTailscale")
+      : st.pathKind === "p2p" || st.direct ? t("session.pathP2p") : t("session.relayed");
+
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
@@ -351,33 +355,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {fmtCode(s.code)}
           </span>
 
-          <div className="menu-anchor">
-            <div
+          <div className="menu-anchor link-metrics">
+            <button
+              type="button"
               className="addr-stats"
-              role={live ? "button" : undefined}
-              tabIndex={live ? 0 : undefined}
+              disabled={!live}
+              aria-expanded={menu === "hud"}
               title={live ? t("hud.toggle") : undefined}
-              style={live ? { cursor: "pointer" } : undefined}
-              onClick={() => {
-                if (live) toggleMenu("hud");
-              }}
+              onClick={() => toggleMenu("hud")}
             >
               {live ? (
                 <>
-                  <span>{Math.round(st.fps)} fps</span>
-                  <span>{fmtKbps(st.kbps)}</span>
+                  {st.width > 0 && <span className="link-path" data-direct={st.direct} title={t("session.pathTitle")}>
+                    {pathLabel}
+                  </span>}
                   <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
-                  {st.width > 0 && (
-                    <span className="muted" title={t("session.pathTitle")}>
-                      {st.pathKind === "lan"
-                        ? t("session.pathLan")
-                        : st.pathKind === "tailscale"
-                          ? t("session.pathTailscale")
-                          : st.pathKind === "p2p" || st.direct
-                            ? t("session.pathP2p")
-                            : t("session.relayed")}
-                    </span>
-                  )}
+                  <span className="stat-fps">{Math.round(st.fps)} fps</span>
+                  <span className="stat-rate">{fmtKbps(st.kbps)}</span>
                   {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
                     <span className="muted" title={t("session.syncTitle")}>
                       {t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}
@@ -392,20 +386,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
               ) : (
                 <span className="muted">{sessionStateText(s)}</span>
               )}
-            </div>
+            </button>
             {menu === "hud" && live && (
               <Dropdown onClose={closeMenu} className="audio-menu">
                 <div className="dd-foot" style={{ fontFamily: "monospace", fontSize: 12, lineHeight: 1.6 }}>
                   <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("hud.title")}</div>
                   <div>
                     {t("hud.link")}:{" "}
-                    {st.pathKind === "lan"
-                      ? t("session.pathLan")
-                      : st.pathKind === "tailscale"
-                        ? t("session.pathTailscale")
-                        : st.pathKind === "p2p" || st.direct
-                          ? t("session.pathP2p")
-                          : t("session.relayed")}
+                    {pathLabel} · {rtt != null ? `${rtt} ms` : "— ms"}
                     {st.nic ? ` · ${st.nic}` : ""}
                     {st.hostNic ? ` → ${st.hostNic}` : ""}
                   </div>

@@ -2,7 +2,7 @@
 //!
 //! 被控端每 [`PROBE_EVERY`] 在中转、直连上各发一个探测（控制数据报 `HostDatagram::Probe`），控制端从同一条路回答（`Echo`），
 //! 被控端就知道每条路的往返时延（和画面一样要经过中转的两段、中转本身）。每条路取最近 [`SAMPLES`] 次
-//! （约 10 秒）里**最小**的：这是路本身的时延。画面走的那条路上难免排一点队（码率控制允许几十毫秒），
+//! （约 6 秒）里**最小**的：这是路本身的时延。画面走的那条路上难免排一点队（码率控制允许几十毫秒），
 //! 拿排着队的时延去和闲着的那条比，就会换过去、那边又排上队、再换回来；排队归码率控制管（`crate::flow`），
 //! 选路只看路本身。
 //!
@@ -25,7 +25,7 @@ pub const SAMPLES: usize = 24;
 const MIN_SAMPLES: usize = 3;
 /// 局域网 / 超低延迟 P2P 首轮探针直接秒切的安全 RTT 上限（毫秒）
 const LAN_FAST_SWITCH_MS: f64 = 12.0;
-/// 直连一直不比中转慢这么久才换过去（第一次除外）
+/// 直连恢复后需持续收到回声的时间，与退避窗口并行计时
 pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
 /// 直连首次出问题之后这么久不换回去；若短时间内连续掉直连，则按 [`HOLD_BACKOFF`] 指数退避防抖
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
@@ -94,8 +94,8 @@ pub struct Selector {
     direct: Path,
     media: Via,
     direct_kind: PathKind,
-    /// 另一条路从这时起一直比现在走的好
-    better_since: Option<Instant>,
+    /// 掉线后从何时开始重新持续收到直连回声
+    recovered_since: Option<Instant>,
     /// 这之前不换到直连（它刚出过问题）
     hold_until: Option<Instant>,
     /// 走过直连了（第一次换过去不用等）
@@ -119,7 +119,7 @@ impl Selector {
             direct: Path::default(),
             media: Via::Relay,
             direct_kind,
-            better_since: None,
+            recovered_since: None,
             hold_until: None,
             used_direct: false,
             direct_since: None,
@@ -129,7 +129,7 @@ impl Selector {
 
     /// 局域网或超低延迟 P2P 首轮探测 <= 12ms 时，第 1 个 Echo 即可触发快速切换
     pub fn can_fast_switch_lan(&self) -> bool {
-        (self.direct_kind == PathKind::Lan || self.direct_kind == PathKind::P2p)
+        self.direct_kind != PathKind::Relay
             && !self.used_direct
             && self.hold_until.is_none()
             && self
@@ -161,6 +161,8 @@ impl Selector {
     }
 
     fn note_loss(&mut self, now: Instant) {
+        self.direct = Path::default();
+        self.recovered_since = None;
         if self
             .direct_since
             .is_some_and(|since| now.saturating_duration_since(since) >= STABLE_DIRECT_RESET)
@@ -184,9 +186,7 @@ impl Selector {
     /// 往直连上写画面失败了，画面的写任务放弃了直连上的流（还没送到的帧随之丢了）：当它断了。
     /// 不管现在走的是哪条路都是一次"断了"：丢了的帧要靠关键帧补上，码率控制也不能再等它们的确认
     pub fn broken(&mut self, now: Instant) -> Switch {
-        self.direct.last = None;
         self.media = Via::Relay;
-        self.better_since = None;
         self.note_loss(now);
         Switch {
             to: Via::Relay,
@@ -206,31 +206,21 @@ impl Selector {
                     self.loss_streak = 0;
                 }
                 // A live direct path stays preferred. Relay is a recovery path for loss.
-                self.better_since = None;
                 return None;
             }
             Via::Relay => {
-                let held = self.hold_until.is_some_and(|t| now < t);
-                let direct_rtt = if held || !direct_alive {
-                    None
-                } else {
-                    self.direct.rtt().or_else(|| {
-                        ((self.direct_kind == PathKind::Lan || self.direct_kind == PathKind::P2p)
-                            && !self.used_direct)
-                            .then(|| {
-                                self.direct
-                                    .latest_rtt()
-                                    .filter(|&r| r <= LAN_FAST_SWITCH_MS)
-                            })
-                            .flatten()
-                    })
-                };
-                let Some(_) = direct_rtt else {
-                    self.better_since = None;
+                let fresh = self
+                    .direct
+                    .last
+                    .is_some_and(|last| now.saturating_duration_since(last) <= PROBE_EVERY * 3);
+                if !fresh || (self.direct.rtt().is_none() && !self.can_fast_switch_lan()) {
+                    self.recovered_since = None;
                     return None;
-                };
-                let since = *self.better_since.get_or_insert(now);
-                if self.used_direct && now.saturating_duration_since(since) < SWITCH_AFTER {
+                }
+                let since = *self.recovered_since.get_or_insert(now);
+                if self.hold_until.is_some_and(|t| now < t)
+                    || (self.used_direct && now.saturating_duration_since(since) < SWITCH_AFTER)
+                {
                     return None;
                 }
                 self.used_direct = true;
@@ -238,7 +228,7 @@ impl Selector {
             }
         };
         self.media = to;
-        self.better_since = None;
+        self.recovered_since = None;
         if to == Via::Direct {
             self.direct_since = Some(now);
         } else if lost {
@@ -416,6 +406,28 @@ mod tests {
         slow_lan.sample(Via::Direct, 15.0, now);
         assert!(!slow_lan.can_fast_switch_lan());
         assert_eq!(slow_lan.decide(now), None);
+    }
+
+    #[test]
+    fn healthy_recovery_counts_during_hold_but_stale_echoes_do_not() {
+        let mut selector = Selector::with_direct_kind(PathKind::Tailscale);
+        let mut now = Instant::now();
+        let switched = [to(Via::Direct, false)];
+        assert_eq!(
+            run(&mut selector, &mut now, 1, Some(42.), Some(8.)),
+            switched
+        );
+        selector.broken(now);
+        let ticks = (HOLD_AFTER_LOSS.as_millis() / PROBE_EVERY.as_millis()) as usize;
+        assert!(run(&mut selector, &mut now, ticks - 1, Some(42.), Some(8.)).is_empty());
+        assert_eq!(
+            run(&mut selector, &mut now, 1, Some(42.), Some(8.)),
+            switched
+        );
+        selector.broken(now);
+        assert!(run(&mut selector, &mut now, 44, Some(42.), Some(8.)).is_empty());
+        assert!(run(&mut selector, &mut now, 5, Some(42.), None).is_empty());
+        assert!(run(&mut selector, &mut now, 1, Some(42.), Some(8.)).is_empty());
     }
 
     #[test]

@@ -59,6 +59,8 @@ export function TitleBar() {
     }
   };
 
+  if (minimalChrome && api.kind === "web") return null;
+
   return (
     <header
       className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""} ${minimalChrome ? "is-workbench" : ""}`}

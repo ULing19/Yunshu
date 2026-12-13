@@ -254,6 +254,25 @@ impl Paths {
         st.direct.as_ref().map(|d| d.conn.clone())
     }
 
+    /// A direct-only session stores the same connection in both slots.
+    /// Mirror traffic only when there really are two independent routes.
+    pub(crate) fn additional_direct(&self) -> Option<Connection> {
+        if self.0.direct_only {
+            None
+        } else {
+            self.direct()
+        }
+    }
+
+    pub(crate) fn send_datagram(&self, packet: Bytes) {
+        if let Some(direct) = self.additional_direct() {
+            let _ = direct.send_datagram(packet.clone());
+        }
+        if let Err(error) = self.0.relay.send_datagram(packet) {
+            debug!("dropped a session datagram: {error}");
+        }
+    }
+
     /// 画面、声音现在走的直连；`None`：走中转
     pub fn media(&self) -> Option<Connection> {
         self.media_plan().0
@@ -449,20 +468,8 @@ impl DatagramSender {
 
     /// 两条路都发**同一份**（同一个计数，对方的重放窗口挡掉后到的那份）：总是走更快的那条。Ping、Pong、画面确认用它
     pub fn send<T: Encode<()>>(&self, msg: &T) {
-        let Some(d) = self.seal(msg) else { return };
-        if self.0.paths.is_direct_only() {
-            if let Some(direct) = self.0.paths.direct()
-                && let Err(e) = direct.send_datagram(d)
-            {
-                debug!("dropped a control datagram: {e}");
-            }
-            return;
-        }
-        if let Some(direct) = self.0.paths.direct() {
-            let _ = direct.send_datagram(d.clone());
-        }
-        if let Err(e) = self.0.paths.relay().send_datagram(d) {
-            debug!("dropped a control datagram: {e}");
+        if let Some(packet) = self.seal(msg) {
+            self.0.paths.send_datagram(packet);
         }
     }
 
@@ -500,6 +507,23 @@ impl DatagramSender {
 mod tests {
     use super::*;
     use crate::tests::quic_pair;
+
+    #[tokio::test]
+    async fn direct_only_datagrams_arrive_once() {
+        let (direct, peer) = quic_pair().await;
+        let paths = Paths::new_direct_only(direct);
+        assert!(paths.additional_direct().is_none());
+        for packet in [b"one", b"two"] {
+            paths.send_datagram(Bytes::from_static(packet));
+        }
+        for packet in [b"one", b"two"] {
+            let got = tokio::time::timeout(Duration::from_secs(1), peer.read_datagram())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(got.as_ref(), packet);
+        }
+    }
 
     #[tokio::test]
     async fn overlap_mirrors_then_converges_to_target() {

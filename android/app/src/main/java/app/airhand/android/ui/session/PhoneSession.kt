@@ -1599,17 +1599,17 @@ private fun MainMenu(
             Column(Modifier.weight(1f)) {
                 Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val parts = listOfNotNull(
-                    encoder?.codec?.label,
-                    (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
-                    stats?.let { "${it.fps.roundToInt()} fps" },
-                    stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
                     stats?.takeIf { it.width > 0 }?.let { stringResource(pathLabelRes(it)) },
+                    stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
+                    stats?.let { "${it.fps.roundToInt()} fps" },
+                    (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
+                    encoder?.codec?.label,
                 )
                 Text(
                     parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

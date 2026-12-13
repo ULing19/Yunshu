@@ -107,16 +107,22 @@ pub(crate) async fn lookup(
     let (mut noise_out, mut drain) = tokio::io::duplex(MAX_MSG * 2);
     let (mut noise_in, _) = tokio::io::split(noise_in);
     let exchange = async {
-        let mut result = initiator.finish(&mut noise_in, &mut noise_out).await?;
-        let mut frame = Vec::new();
-        ensure!(
-            read_frame(&mut noise_in, MAX_MSG, &mut frame).await?,
-            "missing direct offer"
-        );
-        result.opener.open(&mut frame)?;
-        let addrs: Vec<SocketAddr> = minicbor::decode(&frame)?;
-        ensure!(addrs.len() <= 32, "too many candidates");
-        let candidates = candidates.await;
+        // Gather local routes while the peer gathers theirs. Only share the
+        // result after Noise has authenticated the peer and decrypted its offer.
+        let offer = async {
+            let mut result = initiator.finish(&mut noise_in, &mut noise_out).await?;
+            let mut frame = Vec::new();
+            ensure!(
+                read_frame(&mut noise_in, MAX_MSG, &mut frame).await?,
+                "missing direct offer"
+            );
+            result.opener.open(&mut frame)?;
+            let addrs: Vec<SocketAddr> = minicbor::decode(&frame)?;
+            ensure!(addrs.len() <= 32, "too many candidates");
+            anyhow::Ok((result, addrs, frame))
+        };
+        let ((mut result, addrs, mut frame), candidates) =
+            tokio::try_join!(offer, async { anyhow::Ok(candidates.await) })?;
         write_frame(
             &mut noise_out,
             &result.sealer.seal(&minicbor::to_vec(candidates)?)?,
@@ -162,7 +168,7 @@ pub(crate) async fn lookup(
     tokio::select! { result = exchange => result, r = send => r, r = receive => r }
 }
 
-fn valid_candidate(addr: SocketAddr) -> bool {
+pub(crate) fn valid_candidate(addr: SocketAddr) -> bool {
     addr.port() != 0
         && !addr.ip().is_unspecified()
         && !addr.ip().is_loopback()

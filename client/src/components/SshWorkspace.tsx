@@ -4,11 +4,8 @@ import { sameSshTarget } from "../lib/sshPower";
 // 1. SshQuickConnectPanel：与「连接码」「直连」并列的第三分段，内置快捷连接 + Tailscale SSH 扫描一键直连；
 // 2. SshDevicesSection：原生融入「设备列表」(.st-section / .st-card / .st-row) 的 SSH/Linux 主机管理区；
 // 3. GlobalSshDock：挂载于 App 根节点的全局多标签 @xterm/xterm 终端模态窗 + 挂起后台悬浮恢复胶囊。
-import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
-import { WebLinksAddon } from "@xterm/addon-web-links";
-import { Terminal, type ITheme } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
+import type { ITheme } from "@xterm/xterm";
+import type { FitAddon, SearchAddon, Terminal } from "../lib/xterm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../lib/i18n";
 import { b64ToBytes, bytesToB64, fmtBytes } from "../lib/remoteTools";
@@ -1273,6 +1270,9 @@ export function GlobalSshDock() {
 
 /** 单个 LumeTerm xterm.js 终端标签页（实时响应全局深浅色切换） */
 function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }) {
+  const t = useT();
+  const [engine, setEngine] = useState<typeof import("../lib/xterm") | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -1290,8 +1290,19 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (loadError || engine) return;
+    let active = true;
+    void import("../lib/xterm").then(
+      (module) => { if (active) setEngine(module); },
+      () => { if (active) setLoadError(true); },
+    );
+    return () => { active = false; };
+  }, [engine, loadError]);
+
+  useEffect(() => {
     const container = hostRef.current;
-    if (!container) return;
+    if (!container || !engine) return;
+    const { Terminal, FitAddon, WebLinksAddon, SearchAddon } = engine;
 
     const term = new Terminal({
       fontFamily: "var(--mono), ui-monospace, 'Cascadia Mono', Consolas, monospace",
@@ -1340,7 +1351,7 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
       fitRef.current = null;
       searchRef.current = null;
     };
-  }, [tab.id]);
+  }, [tab.id, engine]);
 
   // 动态同步全局深浅色到 xterm.js 画布
   useEffect(() => {
@@ -1568,6 +1579,9 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
 
       {/* 中间区域：xterm.js 终端（跟随全局深浅色） + 可选 SFTP 侧边抽屉 */}
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        {!engine && (loadError
+          ? <button type="button" className="btn" onClick={() => setLoadError(false)}>{t("update.retry")}</button>
+          : <span className="spinner" role="status" aria-label={t("terminal.title")} />)}
         <div
           ref={hostRef}
           style={{

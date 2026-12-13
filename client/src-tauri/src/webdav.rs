@@ -552,7 +552,7 @@ pub fn note_devices_diff(prev: &[Device], next: &[Device]) {
     let mut changed = false;
     let now = now_ms();
     for p in prev {
-        if !next_codes.contains(p.code.as_str()) {
+        if devices::valid_code(&p.code) && !next_codes.contains(p.code.as_str()) {
             cfg.deleted_devices.insert(p.code.clone(), now);
             changed = true;
         }
@@ -1369,7 +1369,7 @@ pub fn build_local_profile(
 
     let self_devices: Vec<SyncDevice> = local_devices
         .iter()
-        .filter(|d| host_code.as_deref() != Some(d.code.as_str()))
+        .filter(|d| devices::valid_code(&d.code) && host_code.as_deref() != Some(d.code.as_str()))
         .map(SyncDevice::from_desktop)
         .collect();
 
