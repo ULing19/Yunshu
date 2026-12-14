@@ -2,12 +2,20 @@
 """Local WebDAV collection and mock account service for the iOS simulator."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 import json
 import base64
 import hmac
 import sys
+
+
+class FixtureServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # The simulator connects by IP. Reverse DNS can stall all three listeners on CI.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class FixtureState:
@@ -175,12 +183,9 @@ if len(sys.argv) != 5:
     raise SystemExit("usage: test-webdav.py DAV_PORT_FILE BIND_ADDRESS AUTH_PORT_FILE LOCAL_AUTH_PORT_FILE")
 
 dav_path, bind_address, auth_path, local_auth_path = sys.argv[1:]
-dav_server = ThreadingHTTPServer((bind_address, 0), Collection)
-auth_server = ThreadingHTTPServer((bind_address, 0), AccountService)
-local_auth_server = ThreadingHTTPServer(("127.0.0.1", 0), AccountService)
-dav_server.daemon_threads = True
-auth_server.daemon_threads = True
-local_auth_server.daemon_threads = True
+dav_server = FixtureServer((bind_address, 0), Collection)
+auth_server = FixtureServer((bind_address, 0), AccountService)
+local_auth_server = FixtureServer(("127.0.0.1", 0), AccountService)
 Path(dav_path).write_text(str(dav_server.server_port))
 Path(auth_path).write_text(str(auth_server.server_port))
 Path(local_auth_path).write_text(str(local_auth_server.server_port))

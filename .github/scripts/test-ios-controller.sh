@@ -193,7 +193,14 @@ for _ in {1..40}; do
   if ! kill -0 "$dav_pid" 2>/dev/null; then cat "$fixture/mock-services.log" >&2; exit 1; fi
   sleep 0.25
 done
-test -s "$fixture/dav.port" && test -s "$fixture/auth.port" && test -s "$fixture/auth-local.port"
+for port_file in dav.port auth.port auth-local.port; do
+  if ! test -s "$fixture/$port_file"; then
+    echo "Timed out waiting for the simulator service to write $port_file" >&2
+    cat "$fixture/mock-services.log" >&2
+    exit 1
+  fi
+done
+auth_local_port=$(cat "$fixture/auth-local.port")
 cargo build --locked -p airhand-server
 # The real mobile host includes its direct listener and authenticated discovery.
 # The fixture account has P2P-only permission. The public build must be denied
@@ -201,7 +208,7 @@ cargo build --locked -p airhand-server
 cargo build --locked --manifest-path ios/native/Cargo.toml --example fake_host
 relay="$fixture_host:14433"
 AIRHAND_LISTEN="$relay" AIRHAND_CERT="$fixture/relay.pem" AIRHAND_KEY="$fixture/relay.key" \
-  AIRHAND_AUTH_LOCAL_PORT="$(cat "$fixture/auth-local.port")" target/debug/airhand-server > "$fixture/relay.log" 2>&1 &
+  AIRHAND_AUTH_LOCAL_PORT="$auth_local_port" target/debug/airhand-server > "$fixture/relay.log" 2>&1 &
 relay_pid=$!
 for _ in {1..40}; do
   if [[ -s "$fixture/relay.key" && -s "$fixture/relay.pem" ]]; then break; fi
