@@ -232,13 +232,17 @@ function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid
   const [pad] = useState(() => new VirtualPad(events => session.sendVirtualPointer(sid, events)));
   const [drag, setDrag] = useState(false);
   const [speed, setSpeed] = useState(pad.speed);
+  const deviceRef = useRef<HTMLDivElement | null>(null);
   const contactRef = useRef<HTMLSpanElement | null>(null);
+  const contactTimerRef = useRef<ReturnType<typeof window.setTimeout> | null>(null);
   const contactsRef = useRef(new Set<number>());
   const buttonPointersRef = useRef(new Map<number, "left" | "right">());
   function cancel() {
     pad.cancel();
     contactsRef.current.clear();
     buttonPointersRef.current.clear();
+    if (contactTimerRef.current !== null) window.clearTimeout(contactTimerRef.current);
+    contactTimerRef.current = null;
     if (contactRef.current) contactRef.current.style.opacity = "0";
     setDrag(false);
   }
@@ -255,6 +259,24 @@ function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid
   }, [session, sid, pad]);
 
   const wheel = (dy: number) => pad.send([{ type: "wheel", dx: 0, dy }]);
+  function showContact(event: PointerEvent<HTMLElement>) {
+    const device = deviceRef.current;
+    const marker = contactRef.current;
+    if (!device || !marker) return;
+    const rect = device.getBoundingClientRect();
+    marker.style.left = `${event.clientX - rect.left}px`;
+    marker.style.top = `${event.clientY - rect.top}px`;
+    marker.style.opacity = "1";
+    if (contactTimerRef.current !== null) window.clearTimeout(contactTimerRef.current);
+    contactTimerRef.current = null;
+  }
+  function hideContactLater() {
+    if (contactTimerRef.current !== null) window.clearTimeout(contactTimerRef.current);
+    contactTimerRef.current = window.setTimeout(() => {
+      contactTimerRef.current = null;
+      if (contactRef.current) contactRef.current.style.opacity = "0";
+    }, 160);
+  }
   const buttonZone = (button: "left" | "right") => ({
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
       if (event.button !== 0 || button === "left" && drag) return;
@@ -291,7 +313,7 @@ function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid
     onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
       pad.end(event.pointerId, event.timeStamp);
       contactsRef.current.delete(event.pointerId);
-      if (contactsRef.current.size === 0 && contactRef.current) contactRef.current.style.opacity = "0";
+      if (contactsRef.current.size === 0 && buttonPointersRef.current.size === 0) hideContactLater();
     },
     onPointerCancel: cancel,
     onClick: (event: React.MouseEvent<HTMLButtonElement>) => { if (event.detail === 0) pad.click("left"); },
@@ -299,17 +321,15 @@ function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid
       if (pad.active(event.pointerId)) cancel();
     },
   };
-  function showContact(event: PointerEvent<HTMLButtonElement>) {
-    const marker = contactRef.current;
-    if (!marker) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    marker.style.left = `${event.clientX - rect.left}px`;
-    marker.style.top = `${event.clientY - rect.top}px`;
-    marker.style.opacity = "1";
-  }
-
   return <div className="vi-mouse-widget">
-    <div className="vi-mouse-device" role="group" aria-label={t("virtual.mouse")}
+    <div ref={deviceRef} className="vi-mouse-device" role="group" aria-label={t("virtual.mouse")}
+      onPointerDown={showContact}
+      onPointerMove={event => {
+        if (buttonPointersRef.current.has(event.pointerId)) showContact(event);
+      }}
+      onPointerUp={() => {
+        if (contactsRef.current.size === 0 && buttonPointersRef.current.size === 0) hideContactLater();
+      }}
       onContextMenu={event => event.preventDefault()}>
       <div className="vi-mouse-buttons">
       <button type="button" className="vi-mouse-button vi-mouse-left" aria-label={t("virtual.left")}
@@ -331,6 +351,7 @@ function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid
         title={t("virtual.middle")} onClick={() => pad.click("middle")}>
         <span aria-hidden="true">＝</span>
       </button>
+      <span ref={contactRef} className="vi-contact" aria-hidden="true" />
     </div>
     {optionsOpen && <div className="vi-mouse-extra">
       <div className="vi-mouse-shortcuts">

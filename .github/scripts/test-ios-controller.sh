@@ -31,7 +31,7 @@ account_failure_diagnostics() {
   done
   if [[ -f "$container/Documents/controller-result.txt" ]]; then
     case "$(cat "$container/Documents/controller-result.txt")" in
-      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED|failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_SERVER_CONFIG|failed:CONTROLLER_SESSION|failed:CONTROLLER_FRAME_DECODE|failed:CONTROLLER_INPUT)
+      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED|failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_SERVER_CONFIG|failed:CONTROLLER_SESSION|failed:CONTROLLER_FRAME_DECODE|failed:CONTROLLER_INPUT)
         printf '  controller-result=%s\n' "$(cat "$container/Documents/controller-result.txt")" ;;
       *) echo '  controller-result=unrecognized' ;;
     esac
@@ -268,12 +268,14 @@ PY
       echo 'The mock account service did not complete the login-form checkpoint' >&2; exit 1
     fi
     xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/login-form.png"
+    # Approve before the first Swift launch compiles the OCR check. The app
+    # returns to QR mode after a short delay and must not time out meanwhile.
+    curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
     if ! swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png" > /dev/null 2>&1; then
       account_failure_diagnostics "$container"
       echo 'The native OCR login-form assertion failed' >&2
       exit 1
     fi
-    curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
   fi
   for _ in {1..90}; do test -f "$result" && break; sleep 2; done
   if [[ ! -f "$result" ]]; then

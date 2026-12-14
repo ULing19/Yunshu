@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -347,7 +348,11 @@ internal fun clampMousePosition(position: IntOffset, container: IntSize, widget:
 
 @Composable
 private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, speed: Int) {
-    val colors = MaterialTheme.colorScheme
+    val bodyColor = Color(0xFFE7EFFC)
+    val buttonColor = Color(0xFFF8FAFF)
+    val pressedColor = Color(0xFF90B8F6)
+    val outlineColor = Color(0xFF8797AB)
+    val labelColor = Color(0xFF40536D)
     val shape = RoundedCornerShape(topStart = 70.dp, topEnd = 70.dp, bottomStart = 25.dp, bottomEnd = 25.dp)
     val trackpadDescription = stringResource(R.string.vi_trackpad)
     val localDensity = LocalDensity.current
@@ -367,15 +372,23 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
     var contactPosition by remember(trackpad) { mutableStateOf<IntOffset?>(null) }
     Box(
         Modifier.fillMaxWidth().height(height).clip(shape)
-            .background(colors.primaryContainer)
-            .border(1.dp, colors.outlineVariant, shape),
+            .background(bodyColor)
+            .border(1.dp, outlineColor, shape),
     ) {
         Row(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(height * .51f),
         ) {
-            MousePressArea(session, "left", R.string.vi_left, locked = dragging, modifier = Modifier.weight(1f))
-            Box(Modifier.fillMaxHeight().width(1.dp).background(colors.outlineVariant))
-            MousePressArea(session, "right", R.string.vi_right, modifier = Modifier.weight(1f))
+            MousePressArea(
+                session, "left", R.string.vi_left, locked = dragging,
+                normalColor = bodyColor, pressedColor = pressedColor,
+                modifier = Modifier.weight(1f),
+            )
+            Box(Modifier.fillMaxHeight().width(1.dp).background(outlineColor))
+            MousePressArea(
+                session, "right", R.string.vi_right,
+                normalColor = bodyColor, pressedColor = pressedColor,
+                modifier = Modifier.weight(1f),
+            )
         }
         Box(
             Modifier
@@ -436,25 +449,25 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
                     Modifier.offset { IntOffset(point.x - contactRadius, point.y - contactRadius) }
                         .size(20.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(colors.primary.copy(alpha = .28f))
-                        .border(1.5.dp, colors.primary.copy(alpha = .8f), RoundedCornerShape(50)),
+                        .background(Color(0xFF5792E8).copy(alpha = .28f))
+                        .border(1.5.dp, Color.White, RoundedCornerShape(50)),
                 )
             }
         }
         Box(
             Modifier.align(Alignment.TopCenter).offset(y = height * .51f)
-                .fillMaxWidth().height(1.dp).background(colors.outlineVariant),
+                .fillMaxWidth().height(1.dp).background(outlineColor),
         )
         Column(
             Modifier.align(Alignment.TopCenter).padding(top = 7.dp)
                 .width(36.dp).height(height * .39f).clip(RoundedCornerShape(12.dp))
-                .background(colors.surface).border(1.dp, colors.outlineVariant, RoundedCornerShape(12.dp)),
+                .background(buttonColor).border(1.dp, outlineColor, RoundedCornerShape(12.dp)),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            MouseAction("⌃", R.string.vi_scroll_up_short, Modifier.fillMaxWidth().weight(1f)) {
+            MouseAction("⌃", R.string.vi_scroll_up_short, Modifier.fillMaxWidth().weight(1f), labelColor) {
                 session.wheel(0, 120)
             }
-            MouseAction("⌄", R.string.vi_scroll_down_short, Modifier.fillMaxWidth().weight(1f)) {
+            MouseAction("⌄", R.string.vi_scroll_down_short, Modifier.fillMaxWidth().weight(1f), labelColor) {
                 session.wheel(0, -120)
             }
         }
@@ -462,7 +475,8 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
             "＝", R.string.vi_middle,
             Modifier.align(Alignment.TopCenter).offset(y = height * .43f)
                 .width(38.dp).height(34.dp).clip(RoundedCornerShape(9.dp))
-                .background(colors.surface).border(1.dp, colors.outlineVariant, RoundedCornerShape(9.dp)),
+                .background(buttonColor).border(1.dp, outlineColor, RoundedCornerShape(9.dp)),
+            labelColor,
         ) {
             session.input(listOf(Input.button("middle", true), Input.button("middle", false)))
         }
@@ -475,18 +489,19 @@ private fun MousePressArea(
     button: String,
     label: Int,
     locked: Boolean = false,
+    normalColor: Color,
+    pressedColor: Color,
     modifier: Modifier = Modifier,
 ) {
     var pressed by remember(session, button) { mutableStateOf(false) }
     val pressedOnDispose by rememberUpdatedState(pressed)
     val accessibleLabel = stringResource(label)
-    val colors = MaterialTheme.colorScheme
     DisposableEffect(session, button) {
         onDispose { if (pressedOnDispose) session.mouseButton(button, false) }
     }
     Box(
         modifier.fillMaxHeight()
-            .background(if (locked || pressed) colors.primary else colors.primaryContainer)
+            .background(if (locked || pressed) pressedColor else normalColor)
             .semantics {
                 role = Role.Button
                 contentDescription = accessibleLabel
@@ -517,14 +532,20 @@ private fun MousePressArea(
 }
 
 @Composable
-private fun MouseAction(label: String, description: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun MouseAction(
+    label: String,
+    description: Int,
+    modifier: Modifier = Modifier,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit,
+) {
     val accessibleLabel = stringResource(description)
     Box(
         modifier.clip(RoundedCornerShape(7.dp)).clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = accessibleLabel },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+        Text(label, color = textColor, fontSize = 14.sp)
     }
 }
 

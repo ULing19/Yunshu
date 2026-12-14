@@ -301,6 +301,30 @@
   gap: 0;
 }
 .vi-floating-mouse .vi-mouse-device { min-width: 0; aspect-ratio: .82; max-height: none; }
+.vi-floating-mouse .vi-mouse-device {
+  color: #334155;
+  border: 2px solid #708197;
+  background: linear-gradient(145deg, #f1f6ff, #dce8fb);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 92%), 0 4px 11px rgb(0 0 0 / 28%);
+}
+.vi-floating-mouse .vi-mouse-device::after { background: #8392a5; }
+.vi-floating-mouse .vi-mouse-button { color: #40536d; }
+.vi-floating-mouse .vi-mouse-button:hover,
+.vi-floating-mouse .vi-mouse-button:active,
+.vi-floating-mouse .vi-mouse-left[aria-pressed="true"] {
+  color: #263c59;
+  background: rgb(84 145 235 / 32%);
+}
+.vi-floating-mouse .vi-trackpad { background: rgb(125 165 220 / 7%); }
+.vi-floating-mouse .vi-wheel,
+.vi-floating-mouse .vi-middle {
+  color: #40536d;
+  border-color: #8292a8;
+  background: #f6f9ff;
+}
+.vi-floating-mouse .vi-wheel button { color: #52657f; }
+.vi-floating-mouse .vi-wheel button + button { border-color: #d0d9e6; }
+.vi-floating-mouse .vi-contact { z-index: 4; border-color: #fff; }
 .vi-floating-mouse .vi-mouse-extra {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);

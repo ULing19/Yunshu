@@ -21,6 +21,7 @@ let controllerStage = "CONTROLLER_INITIALIZE";
 async function testController() {
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
   let authStage = "auth-runtime-enabled";
+  if (fixture.authMode) controllerStage = "CONTROLLER_AUTH_LOGIN";
   if (fixture.authMode) {
     // auth_state is a native pre-login command. appInfo is an authenticated
     // console RPC and cannot be used to probe the logged-out gate.
