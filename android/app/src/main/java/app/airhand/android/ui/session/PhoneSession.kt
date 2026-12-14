@@ -491,6 +491,7 @@ private fun PhoneSessionControls(
 
     LaunchedEffect(inPip) {
         if (inPip) {
+            hideKeyboard()
             menu = false
             confirmExit = false
             unlockDialog = false
