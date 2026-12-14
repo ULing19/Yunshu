@@ -143,6 +143,37 @@ struct Sent {
     before: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct WarmStart {
+    at: Instant,
+    duration: Duration,
+    start_kbps: u32,
+}
+
+impl WarmStart {
+    fn new(start_kbps: u32, duration: Duration) -> Self {
+        Self {
+            at: Instant::now(),
+            duration,
+            start_kbps,
+        }
+    }
+
+    fn cap_kbps(self, target_kbps: u32, warm_acks: u8, now: Instant) -> Option<u32> {
+        if warm_acks < 2 {
+            return Some(self.start_kbps);
+        }
+        let progress = (now.saturating_duration_since(self.at).as_secs_f64()
+            / self.duration.as_secs_f64())
+        .clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            return None;
+        }
+        let start = self.start_kbps as f64;
+        Some((start * (target_kbps as f64 / start).powf(progress)).round() as u32)
+    }
+}
+
 /// 一次带着到达时刻的确认
 #[derive(Debug, Clone, Copy)]
 struct Sample {
@@ -189,7 +220,7 @@ pub struct FlowState {
     /// 连续未收到真实 ACK 的起始时刻（独立于单帧租约驱逐，保证 20s 会话级 ack_stalled 兜底有效）
     stalled_since: Option<Instant>,
     /// 建连 / 换路冷启动缓启动窗口 `(起始时刻, 爬升总时长)` 与已收到确认数
-    warm_start: Option<(Instant, Duration)>,
+    warm_start: Option<WarmStart>,
     warm_acks: u8,
     /// 上一次到达样本的原始单向时延与平滑抖动（毫秒），用于连续自适应排队阈值
     last_owd_ms: Option<f64>,
@@ -295,10 +326,9 @@ impl FlowState {
         }
         let rtt = now.saturating_duration_since(f.at).as_secs_f64() * 1000.0;
         self.warm_acks = self.warm_acks.saturating_add(1);
-        if self
-            .warm_start
-            .is_some_and(|(at, dur)| now.saturating_duration_since(at) >= dur)
-        {
+        if self.warm_start.is_some_and(|warm| {
+            self.warm_acks >= 2 && now.saturating_duration_since(warm.at) >= warm.duration
+        }) {
             self.warm_start = None;
         }
         self.srtt_ms = if self.srtt_ms == 0.0 {
@@ -408,17 +438,30 @@ impl FlowState {
 
     /// 画质设置里的码率（上限）、要不要自适应。码率变了就从这个码率重新开始估计
     pub fn set_target(&mut self, kbps: u32, adaptive: bool) {
+        let now = Instant::now();
         if kbps != self.rate.target {
+            let previous_warm_cap = self.warm_cap_kbps(now);
             self.rate = Rate::new(kbps);
-            if adaptive && kbps > WARM_START_CAP_KBPS && self.total == 0 {
-                self.warm_start = Some((Instant::now(), WARM_START_INIT));
+            if !adaptive || kbps <= WARM_START_CAP_KBPS {
+                self.warm_start = None;
+                self.warm_acks = 0;
+            } else if self.total == 0 {
+                self.warm_start = Some(WarmStart::new(WARM_START_CAP_KBPS, WARM_START_INIT));
+                self.warm_acks = 0;
+            } else if let Some(cap) = previous_warm_cap.filter(|cap| kbps > *cap) {
+                // Keep the current cap when Hello negotiates a new quality limit after frame 1.
+                self.warm_start = Some(WarmStart::new(cap, WARM_START_INIT));
             } else {
                 self.warm_start = None;
+                self.warm_acks = 0;
             }
-            self.warm_acks = 0;
         }
         if !adaptive {
             self.warm_start = None;
+            self.warm_acks = 0;
+        } else if self.total == 0 && self.warm_start.is_none() && kbps > WARM_START_CAP_KBPS {
+            self.warm_start = Some(WarmStart::new(WARM_START_CAP_KBPS, WARM_START_INIT));
+            self.warm_acks = 0;
         }
         self.adaptive = adaptive;
     }
@@ -427,18 +470,8 @@ impl FlowState {
         if !self.adaptive || self.rate.target <= WARM_START_CAP_KBPS {
             return None;
         }
-        let (at, dur) = self.warm_start?;
-        if self.warm_acks < 2 {
-            return Some(WARM_START_CAP_KBPS);
-        }
-        let p = (now.saturating_duration_since(at).as_secs_f64() / dur.as_secs_f64())
-            .clamp(0.0, 1.0);
-        if p >= 1.0 {
-            return None;
-        }
-        let cap = WARM_START_CAP_KBPS as f64
-            * (self.rate.target as f64 / WARM_START_CAP_KBPS as f64).powf(p);
-        Some(cap.round() as u32)
+        self.warm_start?
+            .cap_kbps(self.rate.target, self.warm_acks, now)
     }
 
     /// 编码器当前使用的码率。
@@ -547,7 +580,8 @@ impl FlowState {
         let rtt = self.min_rtt.get().unwrap_or(DEFAULT_RTT_MS);
         let (_, _, allowance) = self.queue_thresholds();
         let budget_kbps = if self.adaptive {
-            self.rate.estimate
+            self.warm_cap_kbps(Instant::now())
+                .map_or(self.rate.estimate, |cap| self.rate.estimate.min(cap as f64))
         } else {
             self.rate.target as f64
         };
@@ -730,7 +764,7 @@ impl FlowState {
         self.last_report = None;
         self.packets_per_frame = 1.0;
         if self.adaptive && self.rate.target > WARM_START_CAP_KBPS {
-            self.warm_start = Some((Instant::now(), WARM_START_SWITCH));
+            self.warm_start = Some(WarmStart::new(WARM_START_CAP_KBPS, WARM_START_SWITCH));
             self.warm_acks = 0;
         }
         if lost {
@@ -1848,6 +1882,21 @@ mod tests {
         f.owd_jitter_ms = 12.0;
         let (_, high_wan, allow_wan) = f.queue_thresholds();
         assert!(high_wan >= 36.0 && allow_wan >= 50.0);
+    }
+
+    #[test]
+    fn warm_start_survives_post_hello_settings_update_and_bounds_window() {
+        let mut flow = FlowState::default();
+        flow.set_target(40_000, true);
+        assert_eq!(flow.bitrate_kbps(), WARM_START_CAP_KBPS);
+        assert_eq!(flow.window_bytes(), 150_000);
+
+        // Android negotiates the final quality limit after the first frame was sent.
+        flow.on_sent(1, 30_000);
+        flow.set_target(28_000, true);
+
+        assert_eq!(flow.bitrate_kbps(), WARM_START_CAP_KBPS);
+        assert_eq!(flow.window_bytes(), 150_000);
     }
 
     #[test]

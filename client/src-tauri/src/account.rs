@@ -300,7 +300,17 @@ fn current_device_name() -> String {
 }
 
 fn session_path() -> Option<PathBuf> {
+    #[cfg(target_os = "ios")]
+    let dir = std::env::var_os("HOME")
+        .map(PathBuf::from)?
+        .join("Library")
+        .join("Application Support")
+        .join("app.airhand.client");
+    #[cfg(not(target_os = "ios"))]
     let dir = dirs::config_dir()?;
+    #[cfg(target_os = "ios")]
+    return Some(dir.join("account.json"));
+    #[cfg(not(target_os = "ios"))]
     Some(dir.join("airhand").join("account.json"))
 }
 
