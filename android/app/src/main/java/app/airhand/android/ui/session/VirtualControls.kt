@@ -513,7 +513,7 @@ private fun MousePressArea(
                 })
             },
         contentAlignment = Alignment.Center,
-    )
+    ) { }
 }
 
 @Composable
