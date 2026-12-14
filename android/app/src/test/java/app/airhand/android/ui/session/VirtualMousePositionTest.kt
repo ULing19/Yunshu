@@ -40,6 +40,16 @@ class VirtualMousePositionTest {
     }
 
     @Test
+    fun keepsCollapsedMouseReachableAfterRotationAndResize() {
+        val dock = IntSize(44, 44)
+        val corner = clampMousePosition(IntOffset(900, 700), IntSize(844, 390), dock, 6)
+        assertEquals(IntOffset(794, 340), corner)
+        assertEquals(IntOffset(340, 340), clampMousePosition(corner, IntSize(390, 844), dock, 6))
+        assertEquals(IntOffset(6, 6), clampMousePosition(IntOffset(-100, -10), IntSize(320, 568), dock, 6))
+        assertEquals(IntOffset(1, 0), clampMousePosition(corner, IntSize(46, 42), dock, 6))
+    }
+
+    @Test
     fun clampsToOriginWhenWidgetExceedsRemoteView() {
         assertEquals(
             IntOffset.Zero,

@@ -9,7 +9,7 @@ import { errorText, noticeText, problemText, sessionStateText } from "../lib/mes
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
-import { store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { store, useSession, useSessionTitle, useStore, type AutoKeyboard } from "../lib/store";
 import {
   IconChevron,
   IconClipboard,
@@ -188,8 +188,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [unlockSid, setUnlockSid] = useState<number | null>(null);
   const [powerOpen, setPowerOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const autoKeyboard = useStore(st => st.autoKeyboard);
+  const [keyboard, setKeyboard] = useState<"manual" | Exclude<AutoKeyboard, "off"> | null>(null);
+  const keyboardOpen = keyboard !== null;
   const [pointerMode, setPointerMode] = useState<PointerMode>("touch");
+  const previousMode = useRef<Exclude<PointerMode, "mouse">>("touch");
   const [mouseCollapsed, setMouseCollapsed] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
@@ -217,22 +220,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
   const allowInput = live && s.sid !== null && !s.viewOnly && s.hostPlatform !== "ios";
   const chooseMode = (next: PointerMode) => {
+    if (pointerMode !== "mouse") previousMode.current = pointerMode;
     setMenu(null);
     setRailOpen(false);
-    setKeyboardOpen(false);
+    setKeyboard(null);
     setMouseCollapsed(false);
-    setPointerMode(next);
+    setPointerMode(next === "mouse" && pointerMode === "mouse" ? previousMode.current : next);
     s.focus();
   };
   const toggleKeyboard = () => {
     setMenu(null);
     setRailOpen(false);
-    setKeyboardOpen(open => !open);
+    setKeyboard(current => current ? null : "manual");
     if (keyboardOpen) s.focus();
   };
   useLayoutEffect(() => {
-    setKeyboardOpen(false);
+    setKeyboard(null);
     setPointerMode("touch");
+    previousMode.current = "touch";
     setMouseCollapsed(false);
     setInputText("");
     setExplorerOpen(false);
@@ -240,6 +245,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
     setMenu(null);
     setRailOpen(false);
   }, [s, s.sid, allowInput]);
+
+  const supportsTextFocus = s.hostPlatform === "windows" || s.hostPlatform === "mac";
+  const inputCovered = explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null || menu !== null;
+  useEffect(() => {
+    const closeAutomatic = () => setKeyboard(current => current === "manual" ? current : null);
+    if (!allowInput || !supportsTextFocus || autoKeyboard === "off") {
+      closeAutomatic();
+      return;
+    }
+    const sid = s.sid;
+    return s.addEventListener(event => {
+      if (event.type !== "textInputFocus" || s.sid !== sid) return;
+      if (!event.active) {
+        closeAutomatic();
+        return;
+      }
+      const app = store.get();
+      if (s.state !== "live" || s.viewOnly || s.pointerLocked || inputCovered || railOpen ||
+          app.settingsTab || app.confirm || app.qrModal || document.hidden || !document.hasFocus()) return;
+      setKeyboard(current => current ?? autoKeyboard);
+    });
+  }, [s, s.sid, allowInput, supportsTextFocus, autoKeyboard, inputCovered, railOpen]);
 
   useEffect(() => {
     if (api.kind !== "desktop" || !api.onNativeFileDrop) return;
@@ -507,7 +534,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {(["trackpad", "touch", "mouse"] as const).map(mode => {
               const label = t(`virtual.${mode}`);
               const selected = pointerMode === mode;
-              return <button type="button" key={mode} title={label} aria-label={label}
+              const title = mode === "mouse" && selected ? t("virtual.exitMouse") : label;
+              return <button type="button" key={mode} title={title} aria-label={label}
                 aria-pressed={selected} className={"tb-btn" + (selected ? " on" : "")}
                 onClick={() => chooseMode(mode)}>
                 {label}
@@ -641,6 +669,16 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "keys" && (
               <Dropdown onClose={closeMenu}>
+                {supportsTextFocus && <div className="vi-auto">
+                  <span>{t("virtual.autoKeyboard")}</span>
+                  <div role="group" aria-label={t("virtual.autoKeyboard")}>
+                    {(["off", "system", "virtual"] as const).map(mode =>
+                      <button type="button" key={mode} aria-pressed={autoKeyboard === mode}
+                        onClick={() => store.setAutoKeyboard(mode)}>
+                        {t(mode === "off" ? "virtual.autoOff" : mode === "system" ? "virtual.ime" : "virtual.keyboard")}
+                      </button>)}
+                  </div>
+                </div>}
                 {IOS && <form className="dd-item ios-text-entry" onSubmit={(e) => {
                   e.preventDefault();
                   if (inputText) { s.sendText(inputText); setInputText(""); closeMenu(); }
@@ -1115,11 +1153,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {allowInput && pointerMode !== "touch" && s.sid !== null && <VirtualPointer
           key={s.id + "-" + s.sid + "-" + pointerMode}
           session={s} sid={s.sid} mode={pointerMode}
-          paused={keyboardOpen || explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null || menu !== null}
+          paused={keyboardOpen || inputCovered}
           collapsed={mouseCollapsed} onCollapse={setMouseCollapsed} />}
       </div>
       {allowInput && keyboardOpen && s.sid !== null && <VirtualKeyboard key={s.id + "-" + s.sid}
-        session={s} sid={s.sid} onClose={toggleKeyboard} onMouse={() => chooseMode("mouse")}
+        session={s} sid={s.sid} startWithIme={keyboard === "system"} onClose={toggleKeyboard}
         combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />}
     </div>
   );

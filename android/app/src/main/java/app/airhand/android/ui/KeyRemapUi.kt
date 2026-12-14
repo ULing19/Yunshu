@@ -59,6 +59,24 @@ import app.airhand.android.ui.theme.Mono
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AutoKeyboardChoice(settings: Settings, onUpdate: ((Settings) -> Settings) -> Unit) {
+    if (!settings.autoShowKeyboard) return
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !settings.autoUseVirtualKeyboard,
+            onClick = { onUpdate { it.copy(autoUseVirtualKeyboard = false) } },
+            label = { Text(stringResource(R.string.vi_ime)) },
+        )
+        FilterChip(
+            selected = settings.autoUseVirtualKeyboard,
+            onClick = { onUpdate { it.copy(autoUseVirtualKeyboard = true) } },
+            label = { Text(stringResource(R.string.vi_keyboard)) },
+        )
+    }
+}
+
 /**
  * 外接物理键盘的底层按键映射管理区块，复用于首页「设置 → 键盘与输入」和会话菜单「键盘与输入」。
  */

@@ -93,7 +93,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val app get() = AirhandApp.instance
     private var session: RemoteSession? = null
     private lateinit var view: RemoteView
-    private val keyboardOpen = mutableStateOf(false)
     private val orientation = ScreenOrientation()
     private val landscape = mutableStateOf(true)
     private val inPip = mutableStateOf(false)
@@ -206,7 +205,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                         monitor -> MonitorSession(s, view, landscape.value, onRotate = ::rotate, onExit = ::exit)
                         tv -> TvSession(s, view, onExit = ::exit)
                         else -> PhoneSession(
-                            s, view, keyboard, keyboardOpen, landscape.value,
+                            s, view, keyboard, landscape.value,
                             inPip = inPip.value,
                             displayHz = displayHz.floatValue,
                             onRotate = ::rotate,
@@ -294,7 +293,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPip.value = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
-            keyboardOpen.value = false
             if (::view.isInitialized) {
                 view.hideKeyboard()
                 view.gestures.cancel()

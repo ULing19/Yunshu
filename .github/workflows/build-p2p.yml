@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.15"
+        default: "0.9.16"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.15' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.16' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -590,6 +590,17 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.16 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - Android 系统输入法上方新增固定的「虚拟键盘」按钮，滑动快捷键时也能直接切换。在虚拟键盘顶部点「系统输入法」即可切回。
+          - 在「键盘与输入」中可以选择点击远端输入框时自动弹出系统输入法或虚拟键盘。外接键盘控制远端时自动避让。
+          - 悬浮快捷栏的鼠标图标和会话菜单的「虚拟鼠标」共用开关。无论展开还是收起，再点任一入口就能关闭，回到原来的触屏或触控板操作。
+          - 点鼠标右上角的「×」可收起为单个圆形图标。拖动图标可调整位置，轻点恢复。收起、关闭或切换会话时会释放按住的鼠标键。
+          - 桌面、网页和 iOS 控制端支持在系统输入法与虚拟键盘间切换，横屏也可操作。连接 Windows 或 Mac 后，可在快捷键菜单选择自动弹出的键盘。
+          - 修复按 Esc 关闭本地菜单时向远端多发一次松键的问题。
+          CHANGES
+          fi
           if [ "$v" = 0.9.15 ]; then
             cat >> notes.md <<'CHANGES'
 

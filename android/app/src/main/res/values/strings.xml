@@ -194,9 +194,6 @@
     <string name="mode_touch_desc">Tap exactly where you want, like on your own phone</string>
     <string name="mode_touch_short">Tap where you want</string>
     <string name="mode_touch_phone_short">Just like your phone</string>
-    <string name="mode_virtual_mouse">Virtual mouse</string>
-    <string name="mode_virtual_mouse_desc">Move with the lower pad. Hold any mouse button to drag, or hold the wheel to scroll in four directions.</string>
-    <string name="mode_virtual_mouse_short">Drag and scroll</string>
     <string name="play_audio">Play the remote sound</string>
     <string name="play_audio_desc">Turn on sound when connected</string>
     <string name="av_sync">A/V sync</string>
@@ -391,7 +388,7 @@
     <string name="hud_total">G2G</string>
     <string name="clipboard_received">Copied the remote clipboard</string>
     <string name="audio_playback_failed">Can\'t play the sound: %1$s</string>
-    <string name="vi_keyboard">Keyboard</string>
+    <string name="vi_keyboard">Virtual keyboard</string>
     <string name="vi_mouse">Mouse</string>
     <string name="vi_trackpad">Touchpad</string>
     <string name="vi_ime">System IME</string>
@@ -420,7 +417,8 @@
     <string name="vi_mouse_drag_handle">Move the pointer or tap to left-click</string>
     <string name="vi_mouse_move_hint">＝ is middle click. Hold a button to drag or hold the wheel to scroll.</string>
     <string name="vi_mouse_close">Collapse virtual mouse</string>
-    <string name="vi_mouse_expand">Expand virtual mouse</string>
+    <string name="vi_mouse_expand">Tap to restore the virtual mouse or drag to move the floating controls</string>
+    <string name="vi_mouse_exit">Close virtual mouse</string>
     <string name="vi_wheel">Wheel</string>
     <string name="vi_scroll_up_short">Scroll up</string>
     <string name="vi_scroll_down_short">Scroll down</string>
@@ -795,7 +793,7 @@
     <string name="mute_host_audio">Mute host speakers</string>
     <string name="mute_host_audio_desc">Play audio only on this device and silence the remote Windows PC speakers (auto-restores on disconnect)</string>
     <string name="auto_show_keyboard">Auto-show keyboard on text fields</string>
-    <string name="auto_show_keyboard_desc">Automatically pop up the on-screen keyboard when clicking a text input on PC (skipped when an external keyboard is controlling remote)</string>
+    <string name="auto_show_keyboard_desc">Show the selected keyboard on remote text fields unless an external keyboard controls the remote device.</string>
 
     <string name="cat_cloud_sync">Cloud Sync (WebDAV)</string>
     <string name="webdav_not_configured">Not configured · backup &amp; reuse settings and device list</string>

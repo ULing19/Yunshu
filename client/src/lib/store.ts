@@ -112,6 +112,7 @@ interface State {
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
    */
   localCursor: boolean;
+  autoKeyboard: AutoKeyboard;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
   /** 界面外观主题：跟随系统（auto）/ 浅色（light）/ 深色（dark） */
@@ -125,12 +126,23 @@ interface State {
 }
 
 const MAX_RECENT = 8;
+export type AutoKeyboard = "off" | "system" | "virtual";
+const AUTO_KEYBOARD_KEY = "airhand.autoKeyboard";
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const MUTE_HOST_AUDIO_KEY = "airhand.muteHostAudio";
 const AUTO_CLIPBOARD_SYNC_KEY = "airhand.autoClipboardSync";
 const SKIP_RELAY_ONBOARDING_KEY = "airhand.skipRelayOnboarding";
+
+function loadAutoKeyboard(): AutoKeyboard {
+  try {
+    const saved = globalThis.localStorage?.getItem(AUTO_KEYBOARD_KEY);
+    return saved === "system" || saved === "virtual" ? saved : "off";
+  } catch {
+    return "off";
+  }
+}
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -229,6 +241,7 @@ let state: State = {
   immersive: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
+  autoKeyboard: loadAutoKeyboard(),
   scrollStyle: loadScrollStyle(),
   themeMode: loadThemeMode(),
   muteHostAudio: loadMuteHostAudio(),
@@ -334,6 +347,11 @@ export const store = {
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
     for (const s of state.sessions) s.refreshCursor();
+  },
+  setAutoKeyboard: (autoKeyboard: AutoKeyboard) => {
+    if (autoKeyboard === state.autoKeyboard) return;
+    saveLocal(AUTO_KEYBOARD_KEY, autoKeyboard);
+    set({ autoKeyboard });
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
@@ -449,6 +467,7 @@ export function exportFrontendPrefs(): FrontendPrefs {
       autoClipboardSync: state.autoClipboardSync,
     },
     desktop: {
+      autoKeyboard: state.autoKeyboard,
       enhance: state.enhance,
       scrollStyle: state.scrollStyle,
       themeMode: state.themeMode,
@@ -467,6 +486,8 @@ export function applyFrontendPrefs(
     if (typeof shared.autoClipboardSync === "boolean") store.setAutoClipboardSync(shared.autoClipboardSync);
   }
   if (desktop) {
+    const keyboard = desktop.autoKeyboard;
+    if (keyboard === "off" || keyboard === "system" || keyboard === "virtual") store.setAutoKeyboard(keyboard);
     if (typeof desktop.enhance === "string" && ENHANCE_LEVELS.includes(desktop.enhance as EnhanceLevel)) {
       store.setEnhance(desktop.enhance as EnhanceLevel);
     }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,8 +39,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -84,13 +86,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class VirtualPanel { KEYBOARD, MOUSE }
-
 @Composable
 internal fun VirtualControls(
     session: RemoteSession,
     os: OsKind,
-    change: (VirtualPanel?) -> Unit,
+    page: Int,
+    onPage: (Int) -> Unit,
+    onClose: () -> Unit,
     onIme: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -107,12 +109,16 @@ internal fun VirtualControls(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             KeyRow {
-                PadKey(stringResource(R.string.vi_keyboard), bar, active = true, ratio = 1.4f) { change(VirtualPanel.KEYBOARD) }
-                PadKey(stringResource(R.string.vi_mouse), bar, ratio = 1.4f) { change(VirtualPanel.MOUSE) }
-                PadKey(stringResource(R.string.vi_ime), bar, ratio = 1.3f, onTap = onIme)
-                PadKey("×", bar, ratio = .65f, description = stringResource(R.string.close)) { change(null) }
+                Text(
+                    stringResource(R.string.vi_keyboard),
+                    modifier = Modifier.weight(1.5f).padding(start = 8.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
+                PadKey(stringResource(R.string.vi_ime), bar, ratio = 1.4f, onTap = onIme)
+                PadKey("×", bar, ratio = .55f, description = stringResource(R.string.hide_keyboard), onTap = onClose)
             }
-            KeyboardKeys(session, os, keyHeight, bar)
+            KeyboardKeys(session, os, keyHeight, bar, page, onPage)
         }
     }
 }
@@ -157,8 +163,7 @@ private fun RowScope.PadKey(
 }
 
 @Composable
-private fun KeyboardKeys(session: RemoteSession, os: OsKind, height: Dp, bar: Dp) {
-    var page by remember(session) { mutableIntStateOf(0) }
+private fun KeyboardKeys(session: RemoteSession, os: OsKind, height: Dp, bar: Dp, page: Int, onPage: (Int) -> Unit) {
     var mods by remember(session) { mutableStateOf(VirtualModifiers()) }
     val mobile = os == OsKind.ANDROID || os == OsKind.IOS
     val actions = session.hello.value?.actions.orEmpty()
@@ -168,7 +173,7 @@ private fun KeyboardKeys(session: RemoteSession, os: OsKind, height: Dp, bar: Dp
         tabs.forEachIndexed { i, label ->
             PadKey(stringResource(label), bar, active = page == i, ratio = if (i == 4 || i == 2) 1.55f else 1f) {
                 if (i == 4) mods = VirtualModifiers()
-                page = i
+                onPage(i)
             }
         }
         if (!mobile || nativeShot) {
@@ -258,6 +263,8 @@ internal fun FloatingVirtualMouse(
     onSpeed: (Int) -> Unit,
     collapsed: Boolean,
     onCollapse: (Boolean) -> Unit,
+    collapsedPosition: IntOffset?,
+    onMoveCollapsed: (IntOffset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -267,17 +274,12 @@ internal fun FloatingVirtualMouse(
     BoxWithConstraints(modifier) {
         val bounds = IntSize(constraints.maxWidth, constraints.maxHeight)
         if (collapsed) {
-            val icon = with(density) { 44.dp.roundToPx() }
-            Surface(
-                modifier = Modifier.offset { clampMousePosition(position, bounds, IntSize(icon, icon)) }.size(44.dp),
-                onClick = { onCollapse(false) },
-                shape = CircleShape,
-                color = Color(0xE6E1EDFF),
-                shadowElevation = 4.dp,
-            ) {
-                Icon(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse_expand),
-                    Modifier.padding(9.dp), tint = Color(0xFF385887))
-            }
+            val diameter = with(density) { 44.dp.roundToPx() }
+            val widget = IntSize(diameter, diameter)
+            val margin = with(density) { 6.dp.roundToPx() }
+            val anchor = clampMousePosition(collapsedPosition ?: position, bounds, widget, margin)
+            LaunchedEffect(bounds, widget) { if (collapsedPosition == null) onMoveCollapsed(anchor) }
+            CollapsedMouse(anchor, bounds, widget, margin, onMoveCollapsed) { onCollapse(false) }
             return@BoxWithConstraints
         }
         val margin = 6.dp
@@ -330,17 +332,17 @@ internal fun FloatingVirtualMouse(
         }
         if (optionsOpen) {
             val optionsWidth = minOf(maxWidth, 226.dp)
-            val optionSize = with(density) { IntSize(optionsWidth.roundToPx(), 118.dp.roundToPx()) }
+            var optionSize by remember { mutableStateOf(IntSize.Zero) }
             Surface(
                 modifier = Modifier.offset {
                     val below = position.y + with(density) { bodyHeight.roundToPx() }
                     val y = if (below + optionSize.height <= bounds.height) below else position.y - optionSize.height
                     clampMousePosition(IntOffset(position.x, y), bounds, optionSize)
-                }.width(optionsWidth),
+                }.width(optionsWidth).onSizeChanged { optionSize = it },
                 shape = RoundedCornerShape(14.dp),
                 shadowElevation = 4.dp,
             ) {
-                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     KeyRow {
                         PadKey(stringResource(if (dragLocked) R.string.vi_release else R.string.vi_drag),
                             32.dp, active = dragLocked, ratio = 1.3f) {
@@ -381,6 +383,48 @@ private val mouseShell = Color(0xFFE3EEFF)
 private val mouseOutline = Color(0xFF617999)
 private val mousePressed = Color(0xFF8BB6FC)
 private val mouseInk = Color(0xFF314968)
+
+@Composable
+private fun CollapsedMouse(
+    anchor: IntOffset,
+    bounds: IntSize,
+    size: IntSize,
+    margin: Int,
+    onMove: (IntOffset) -> Unit,
+    onExpand: () -> Unit,
+) {
+    val currentAnchor by rememberUpdatedState(anchor)
+    val move by rememberUpdatedState(onMove)
+    Surface(
+        modifier = Modifier.offset { anchor }.size(44.dp)
+            .pointerInput(bounds, size, margin) {
+                // 超过系统拖动阈值才接管轻点。只移动本地悬浮图标。
+                var origin = IntOffset.Zero
+                var travel = Offset.Zero
+                detectDragGestures(
+                    onDragStart = {
+                        origin = currentAnchor
+                        travel = Offset.Zero
+                    },
+                ) { change, delta ->
+                    change.consume()
+                    travel += delta
+                    val next = origin + IntOffset(travel.x.roundToInt(), travel.y.roundToInt())
+                    move(clampMousePosition(next, bounds, size, margin))
+                }
+            },
+        shape = CircleShape,
+        color = Color(0xDCE3EEFF),
+        border = BorderStroke(1.dp, mouseOutline.copy(alpha = .35f)),
+        shadowElevation = 3.dp,
+    ) {
+        Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClick = onExpand),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse_expand),
+                tint = mouseInk, modifier = Modifier.size(23.dp))
+        }
+    }
+}
 
 @Composable
 private fun MouseBody(
@@ -433,11 +477,14 @@ private fun MouseBody(
     }
 }
 
-internal fun clampMousePosition(position: IntOffset, container: IntSize, widget: IntSize): IntOffset =
-    IntOffset(
-        position.x.coerceIn(0, (container.width - widget.width).coerceAtLeast(0)),
-        position.y.coerceIn(0, (container.height - widget.height).coerceAtLeast(0)),
-    )
+internal fun clampMousePosition(position: IntOffset, container: IntSize, widget: IntSize, margin: Int = 0): IntOffset {
+    fun clamp(value: Int, room: Int): Int {
+        val available = room.coerceAtLeast(0)
+        val inset = minOf(margin, available / 2)
+        return value.coerceIn(inset, available - inset)
+    }
+    return IntOffset(clamp(position.x, container.width - widget.width), clamp(position.y, container.height - widget.height))
+}
 
 @Composable
 private fun MousePressArea(

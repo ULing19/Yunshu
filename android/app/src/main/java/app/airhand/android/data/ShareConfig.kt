@@ -35,6 +35,7 @@ object ShareConfig {
         val avSync: Boolean? = null,
         val autoRotate: Boolean? = null,
         val autoShowKeyboard: Boolean? = null,
+        val autoUseVirtualKeyboard: Boolean? = null,
         val floatingHandleAutoHide: Boolean? = null,
         val tabletAutoPip: Boolean? = null,
         val threeFingerDrag: Boolean? = null,
@@ -46,7 +47,7 @@ object ShareConfig {
     ) {
         fun isEmpty(): Boolean =
             preset == null && touchMode == null && audio == null && muteHostAudio == null &&
-                avSync == null && autoRotate == null && autoShowKeyboard == null &&
+                avSync == null && autoRotate == null && autoShowKeyboard == null && autoUseVirtualKeyboard == null &&
                 floatingHandleAutoHide == null && tabletAutoPip == null &&
                 threeFingerDrag == null && twoFingerSwipeNav == null &&
                 trackpadSensitivity == null && touchScrollSpeed == null &&
@@ -89,6 +90,7 @@ object ShareConfig {
             .put("avSync", s.avSync)
             .put("autoRotate", s.autoRotate)
             .put("autoShowKeyboard", s.autoShowKeyboard)
+            .put("autoUseVirtualKeyboard", s.autoUseVirtualKeyboard)
             .put("floatingHandleAutoHide", s.floatingHandleAutoHide)
             .put("tabletAutoPip", s.tabletAutoPip)
             .put("threeFingerDrag", s.threeFingerDrag)
@@ -160,6 +162,7 @@ object ShareConfig {
                 avSync = optBool("avSync"),
                 autoRotate = optBool("autoRotate"),
                 autoShowKeyboard = optBool("autoShowKeyboard"),
+                autoUseVirtualKeyboard = optBool("autoUseVirtualKeyboard"),
                 floatingHandleAutoHide = optBool("floatingHandleAutoHide"),
                 tabletAutoPip = optBool("tabletAutoPip"),
                 threeFingerDrag = optBool("threeFingerDrag"),
@@ -206,6 +209,7 @@ object ShareConfig {
                 avSync = p.avSync ?: next.avSync,
                 autoRotate = p.autoRotate ?: next.autoRotate,
                 autoShowKeyboard = p.autoShowKeyboard ?: next.autoShowKeyboard,
+                autoUseVirtualKeyboard = p.autoUseVirtualKeyboard ?: next.autoUseVirtualKeyboard,
                 floatingHandleAutoHide = p.floatingHandleAutoHide ?: next.floatingHandleAutoHide,
                 tabletAutoPip = p.tabletAutoPip ?: next.tabletAutoPip,
                 threeFingerDrag = p.threeFingerDrag ?: next.threeFingerDrag,
