@@ -1889,9 +1889,16 @@ export class RemoteSession {
     if (sid === this.sid && this.state === "live" && !this.disposed && this.input.mode !== "game") this.pushSettings();
   }
 
-  sendVirtualPointer(sid: number, events: Extract<InputEvent, { type: "mouseDelta" | "mouseButton" | "wheel" }>[]) {
+  /** Map a point in the combined screen to the same stream as a physical pointer. */
+  virtualTarget(x: number, y: number) {
+    const frame = this.screen.getBoundingClientRect();
+    if (!frame.width || !frame.height || !this.mainStreams.length) return null;
+    return this.locate(frame.left + x * frame.width, frame.top + y * frame.height);
+  }
+
+  sendVirtualPointer(sid: number, events: Extract<InputEvent, { type: "mouseMove" | "mouseDelta" | "mouseButton" | "wheel" }>[]) {
     if (!this.acceptsVirtualInput(sid)) return;
-    this.enqueue(events, events.some(event => event.type !== "mouseDelta"));
+    this.enqueue(events, events.some(event => event.type === "mouseButton" || event.type === "wheel"));
   }
 
   /** 发送一组按键（例如 Win、Alt+Tab 等无法在本地直接按下的组合键） */

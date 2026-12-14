@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -278,7 +279,10 @@ internal fun FloatingVirtualMouse(
         }
         val margin = 6.dp
         val side = 34.dp
-        val maxBodyWidth = ((maxWidth - margin * 2f - side) / 1.23f).coerceAtLeast(1.dp)
+        val maxBodyWidth = minOf(
+            (maxWidth * .32f).coerceAtLeast(110.dp),
+            ((maxWidth - margin * 2f - side) / 1.23f).coerceAtLeast(1.dp),
+        )
         val bodyHeight = minOf((maxHeight * .33f).coerceIn(120.dp, 180.dp), maxBodyWidth / .91f,
             (maxHeight - margin * 2f).coerceAtLeast(1.dp))
         val bodyWidth = bodyHeight * .91f
@@ -403,7 +407,8 @@ private fun MouseBody(
     val centerWidth = (width * .26f).coerceIn(30.dp, 40.dp)
     val centerShape = RoundedCornerShape(9.dp)
     Box(Modifier.width(width).height(height)) {
-        Box(Modifier.fillMaxSize().clip(shape).background(mouseShell).border(1.dp, mouseOutline, shape)) {
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (wheel == null) 1f else 0f }
+            .clip(shape).background(mouseShell).border(1.dp, mouseOutline, shape)) {
             Row(Modifier.fillMaxWidth().height(split)) {
                 MousePressArea("left", R.string.vi_left, locked, button, click, view, speed,
                     Modifier.weight(1f).fillMaxHeight())
@@ -454,7 +459,10 @@ private fun MousePressArea(
                 role = Role.Button
                 contentDescription = description
                 selected = locked || pressed
-                onClick { if (!locked) click(name); !locked }
+                onClick {
+                    if (!locked) click(name)
+                    !locked
+                }
             }
             .pointerInput(view, name, locked, speed) {
                 awaitEachGesture {
@@ -622,7 +630,7 @@ private fun WheelCross(delta: Offset, session: RemoteSession, modifier: Modifier
     }
     val color = Color(0xE6465367)
     val shape = RoundedCornerShape(9.dp)
-    BoxWithConstraints(modifier.background(Color.Black.copy(alpha = .08f), RoundedCornerShape(30)),
+    BoxWithConstraints(modifier,
         contentAlignment = Alignment.Center) {
         val arm = maxWidth * .32f
         Box(Modifier.fillMaxWidth().height(arm).background(color, shape))

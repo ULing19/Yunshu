@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clampFloatingPosition, keyLabel, keyboardRows, keyStroke, modifiers, toggleModifier, VirtualPad } from "../src/lib/virtualInput.ts";
+import { clampFloatingPosition, keyLabel, keyboardRows, keyStroke, modifiers, mouseAxis, toggleModifier, VirtualPad, wheelStep } from "../src/lib/virtualInput.ts";
 
 test("the virtual keyboard includes the full 104-key layout and right-side modifiers", () => {
   const codes = new Set([...Object.values(keyboardRows).flat(2), ...modifiers]);
@@ -27,19 +27,53 @@ test("floating mouse controls stay inside the remote view and clamp after it res
   assert.deepEqual(clampFloatingPosition({ left: 260, top: 180 }, 220, 160, 240, 190), { left: 8, top: 8 });
 });
 
-test("the floating shell follows raw finger travel only during one-finger motion", () => {
+test("the mouse and hotspot follow a single movement at any sensitivity", () => {
   const { pad, events, down, up } = fixture();
+  const travel: number[][] = [];
   pad.speed = 2;
+  pad.travel = (x, y) => travel.push([x, y]);
   down(1);
-  assert.equal(pad.move(1, 11, 10), undefined);
-  assert.deepEqual(pad.move(1, 22, 4), { dx: 12, dy: -6 });
-  assert.deepEqual(events[0], { type: "mouseDelta", dx: 24, dy: -12 });
+  pad.move(1, 11, 10);
+  pad.move(1, 22, 4);
   down(2);
-  assert.equal(pad.move(2, 10, 22), undefined);
+  pad.move(2, 10, 22);
   up(2);
-  assert.equal(pad.move(1, 34, 30), undefined);
+  pad.move(1, 34, 30);
   up(1);
-  assert.deepEqual(events.map(e => e.type), ["mouseDelta", "wheel"]);
+  assert.deepEqual(travel, [[24, -12]]);
+  assert.deepEqual(events.map(e => e.type), ["wheel"]);
+});
+
+test("all four corners remain reachable when the mouse needs space outside the picture", () => {
+  for (const [start, size, viewport] of [[0, 320, 320], [105, 602, 812], [-250, 1080, 568], [160, 180, 500]]) {
+    for (const n of [0, .1, .5, .99, 1]) {
+      const { hotspot, pan } = mouseAxis(start, size, n, viewport, 160);
+      assert.ok(hotspot >= 6 && hotspot + 160 <= viewport - 6);
+      assert.ok(Math.abs((hotspot - start - pan) / size - n) < 1e-8);
+    }
+  }
+});
+
+test("middle button stays down through movement and releases exactly once", () => {
+  const { pad, events } = fixture();
+  pad.press("middle", true);
+  pad.press("middle", true);
+  pad.send([{ type: "mouseMove", x: 0.48, y: 0.61, stream: 0 }]);
+  pad.press("middle", false);
+  pad.cancel();
+  assert.deepEqual(events, [
+    { type: "mouseButton", button: "middle", down: true },
+    { type: "mouseMove", x: 0.48, y: 0.61, stream: 0 },
+    { type: "mouseButton", button: "middle", down: false },
+  ]);
+});
+
+test("wheel centers within the dead zone and selects the dominant direction", () => {
+  assert.deepEqual(wheelStep(3, -6), { dx: 0, dy: 0 });
+  assert.deepEqual(wheelStep(10, 9), { dx: 120, dy: 0 });
+  assert.deepEqual(wheelStep(-10, 8), { dx: -120, dy: 0 });
+  assert.deepEqual(wheelStep(4, -10), { dx: 0, dy: 120 });
+  assert.deepEqual(wheelStep(4, 10), { dx: 0, dy: -120 });
 });
 
 function fixture() {
