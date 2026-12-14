@@ -113,7 +113,8 @@ export class ConsoleLink {
   private nextCh = 1;
   private nextView = 1;
   private pending = new Map<number, Pending>();
-  private openWaiters: (() => void)[] = [];
+  private openWaiters = new Set<() => void>();
+  private waitingViews = new Map<number, () => void>();
   private chans = new Map<number, Chan>();
   private views = new Map<number, ViewOutput>();
   private status: ServerState = { state: "connecting" };
@@ -174,9 +175,27 @@ export class ConsoleLink {
     this.reopen();
   }
 
-  private whenOpen(): Promise<void> {
+  private whenOpen(viewId?: number): Promise<void> {
     if (this.connected) return Promise.resolve();
-    return new Promise((resolve) => this.openWaiters.push(resolve));
+    if (viewId === undefined) return new Promise(resolve => this.openWaiters.add(resolve));
+    if (!this.views.has(viewId)) return Promise.reject(LOST);
+    // The UI can accept a direct address before the local console has started.
+    // Wait for the local socket only, even if the remote relay stays offline.
+    this.waitingViews.get(viewId)?.();
+    return new Promise((resolve, reject) => {
+      const finish = (ready: boolean) => {
+        clearTimeout(timer);
+        this.openWaiters.delete(open);
+        this.waitingViews.delete(viewId);
+        if (ready) resolve();
+        else reject(LOST);
+      };
+      const open = () => finish(true);
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, RECONNECT_MAX_MS);
+      this.waitingViews.set(viewId, cancel);
+      this.openWaiters.add(open);
+    });
   }
 
   private post(m: ToWorker, transfer: Transferable[] = []) {
@@ -237,9 +256,8 @@ export class ConsoleLink {
       case "open": {
         this.connected = true;
         this.retries = 0;
-        const waiters = this.openWaiters;
-        this.openWaiters = [];
-        for (const w of waiters) w();
+        for (const wake of this.openWaiters) wake();
+        this.openWaiters.clear();
         return;
       }
       case "closed":
@@ -408,6 +426,7 @@ export class ConsoleLink {
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
       dispose: () => {
+        this.waitingViews.get(id)?.();
         this.views.delete(id);
         this.post({ t: "drop", id });
       },
@@ -421,21 +440,7 @@ export class ConsoleLink {
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo> {
-    const ch = this.nextCh++;
-    const chan: Chan = { sid: null, onEvent };
-    this.chans.set(ch, chan);
-    // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到
-    this.post({ t: "bind", ch, id: view.id });
-    try {
-      // connect 命令是控制码、ch、剪贴板开关加上 ConnectOptions 的字段（和 Android 一样）
-      const info = await this.call<SessionInfo>("connect", { ...opts, code, ch, clipboard });
-      chan.sid = info.sid;
-      if (this.chans.get(ch) === chan) this.post({ t: "sid", ch, sid: info.sid });
-      return info;
-    } catch (e) {
-      this.unbind(ch);
-      throw e;
-    }
+    return this.connectView({ code }, opts, view, onEvent, clipboard);
   }
 
   async connectDirect(
@@ -445,12 +450,26 @@ export class ConsoleLink {
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo> {
+    return this.connectView({ addr }, opts, view, onEvent, clipboard);
+  }
+
+  private async connectView(
+    target: { addr: string } | { code: string },
+    opts: ConnectOptions,
+    view: MediaView,
+    onEvent: (ev: SessionEvent) => void,
+    clipboard: boolean,
+  ): Promise<SessionInfo> {
+    if (!this.connected) await this.whenOpen(view.id);
+    if (!this.views.has(view.id)) throw LOST;
     const ch = this.nextCh++;
     const chan: Chan = { sid: null, onEvent };
     this.chans.set(ch, chan);
+    // 先绑定画面，第一批媒体数据可能比连接回复更早到达。
     this.post({ t: "bind", ch, id: view.id });
     try {
-      const info = await this.call<SessionInfo>("connectDirect", { ...opts, addr, ch, clipboard });
+      const cmd = "addr" in target ? "connectDirect" : "connect";
+      const info = await this.call<SessionInfo>(cmd, { ...opts, ...target, ch, clipboard });
       chan.sid = info.sid;
       if (this.chans.get(ch) === chan) this.post({ t: "sid", ch, sid: info.sid });
       return info;
