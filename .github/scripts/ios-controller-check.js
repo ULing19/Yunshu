@@ -61,6 +61,19 @@ async function testController() {
     await new Promise(resolve => setTimeout(resolve, 20000));
     authStage = "auth-qr-polling";
     await progress(authStage);
+    const accountApi = api.account;
+    if (!accountApi) throw new Error("AUTH_RUNTIME_DISABLED");
+    const qrPoll = accountApi.qrPoll.bind(accountApi);
+    accountApi.qrPoll = async qrId => {
+      try {
+        return await qrPoll(qrId);
+      } catch (error) {
+        const message = String(error?.message ?? error);
+        const match = message.match(/AUTH:storage_error:(path|encode|keychain_write|session_file|keychain_cleanup)\b/);
+        if (match) await progress("auth-storage-" + match[1]);
+        throw error;
+      }
+    };
     loginCard.querySelectorAll('[role="tab"]')[0].click();
     await until(() => store.get().account?.enabled && store.get().account.loggedIn,
       "mock QR account login");

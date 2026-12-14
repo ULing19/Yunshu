@@ -27,6 +27,8 @@ account_failure_diagnostics() {
       case "$(basename "$marker")" in
       step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt|step-auth-qr-polling.txt|step-auth-login-observed.txt|step-auth-native-session-present.txt|step-auth-native-session-missing.txt|step-auth-appinfo-started.txt|step-auth-appinfo-complete.txt)
         printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
+      step-auth-storage-path.txt|step-auth-storage-encode.txt|step-auth-storage-keychain_write.txt|step-auth-storage-session_file.txt|step-auth-storage-keychain_cleanup.txt)
+        printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
     esac
   done
   if [[ -f "$container/Documents/controller-result.txt" ]]; then

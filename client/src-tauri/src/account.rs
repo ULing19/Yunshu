@@ -350,8 +350,9 @@ fn read_session() -> Option<AccountSession> {
 }
 
 fn write_session(session: &AccountSession) -> Result<()> {
-    let path = session_path().ok_or_else(|| anyhow!("cannot resolve user config directory"))?;
-    let stored = StoredAccountSession::encode(session)?;
+    let path = session_path().ok_or_else(|| anyhow!("AUTH:storage_error:path"))?;
+    let stored =
+        StoredAccountSession::encode(session).map_err(|_| anyhow!("AUTH:storage_error:encode"))?;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let (new_key, previous_key) = {
         let new_key = token_key(&session.access_token);
@@ -359,15 +360,18 @@ fn write_session(session: &AccountSession) -> Result<()> {
             .ok()
             .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())
             .and_then(|stored| stored.token_key);
-        write_keychain_token_for(&new_key, &session.access_token)?;
+        write_keychain_token_for(&new_key, &session.access_token)
+            .map_err(|_| anyhow!("AUTH:storage_error:keychain_write"))?;
         (new_key, previous_key)
     };
-    let result = write_stored_session(&path, &stored);
+    let result = write_stored_session(&path, &stored)
+        .map_err(|_| anyhow!("AUTH:storage_error:session_file"));
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         if result.is_ok() {
             if let Some(previous_key) = previous_key.filter(|key| key != &new_key) {
-                delete_keychain_token_for(&previous_key)?;
+                delete_keychain_token_for(&previous_key)
+                    .map_err(|_| anyhow!("AUTH:storage_error:keychain_cleanup"))?;
             }
         } else if previous_key.as_deref() != Some(new_key.as_str()) {
             let _ = delete_keychain_token_for(&new_key);
@@ -932,7 +936,7 @@ pub fn qr_poll(qr_id: &str) -> Result<QrPollResult> {
         "approved" => {
             login.reset();
             let session = parse_session(&val, now_ms())?;
-            write_session(&session).map_err(|_| anyhow!("AUTH:storage_error"))?;
+            write_session(&session)?;
             Some(AccountState::from_session(&session, false))
         }
         "rejected" | "expired" => {

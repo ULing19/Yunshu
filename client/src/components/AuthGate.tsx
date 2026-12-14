@@ -30,6 +30,9 @@ export function formatAuthError(raw: unknown, t: ReturnType<typeof useT>): strin
   if (tag.startsWith("password_complexity")) {
     return t("auth.err.passwordRule");
   }
+  if (tag.startsWith("storage_error:")) {
+    return t("auth.err.storage");
+  }
   switch (tag) {
     case "not_allowed":
       return t("auth.err.notAllowed");
