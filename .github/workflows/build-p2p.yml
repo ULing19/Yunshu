@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.14"
+        default: "0.9.15"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.14' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.15' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -590,6 +590,20 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.15 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - 触控板、触屏和虚拟鼠标可独立选择。虚拟鼠标的光标固定在左上侧，靠近边缘时画面自动平移，方便点击角落和任务栏。
+          - 轻点「＝」单击中键，按住保持中键按下，按住移动可中键拖动。左右键同样支持按住拖动。
+          - 按住滚轮时鼠标外壳隐去，显示半透明十字方向盘。向上下左右轻划滚动一次，保持方向连续滚动，松手恢复鼠标。
+          - 点「×」收起鼠标，点小鼠标图标即可恢复。鼠标选项里可调整速度、锁定拖动、前进或后退。
+          - 各端连接页恢复七档渐变画质滑块，拖动预览画质参数，松手保存。
+          - SSH 工作台左右卡片等宽等高，修正连接按钮异常拉伸，较长的 Tailscale 节点列表可单独滚动。
+          - 修复控制台刚启动就发起直连时偶发的断开提示，等待期间关闭会话会取消连接。
+
+          使用控制码连接时，请先登录账号。已配对的设备可以通过局域网或 Tailscale 地址直连。
+          CHANGES
+          fi
           if [ "$v" = 0.9.14 ]; then
             cat >> notes.md <<'CHANGES'
 

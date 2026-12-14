@@ -1889,9 +1889,27 @@ export class RemoteSession {
     if (sid === this.sid && this.state === "live" && !this.disposed && this.input.mode !== "game") this.pushSettings();
   }
 
-  sendVirtualPointer(sid: number, events: Extract<InputEvent, { type: "mouseDelta" | "mouseButton" | "wheel" }>[]) {
+  /** A gap between displays maps to the nearest real pixel, both locally and remotely. */
+  virtualTarget(x: number, y: number, frame = this.screen.getBoundingClientRect()) {
+    const main = this.mainStreams;
+    if (!frame.width || !frame.height || !main.length) return null;
+    if (main.length === 1) return { point: { x, y, stream: main[0] }, hotspot: { x, y } };
+    const rects = main.map(i => this.canvases[i].getBoundingClientRect());
+    const hit = hitTest(rects, frame.left + x * frame.width, frame.top + y * frame.height);
+    if (!hit) return null;
+    const rect = rects[hit.index];
+    return {
+      point: { x: hit.x, y: hit.y, stream: main[hit.index] },
+      hotspot: {
+        x: (rect.left - frame.left + hit.x * rect.width) / frame.width,
+        y: (rect.top - frame.top + hit.y * rect.height) / frame.height,
+      },
+    };
+  }
+
+  sendVirtualPointer(sid: number, events: Extract<InputEvent, { type: "mouseMove" | "mouseDelta" | "mouseButton" | "wheel" }>[]) {
     if (!this.acceptsVirtualInput(sid)) return;
-    this.enqueue(events, events.some(event => event.type !== "mouseDelta"));
+    this.enqueue(events, events.some(event => event.type === "mouseButton" || event.type === "wheel"));
   }
 
   /** 发送一组按键（例如 Win、Alt+Tab 等无法在本地直接按下的组合键） */

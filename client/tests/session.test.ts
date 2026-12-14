@@ -107,6 +107,23 @@ test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8"
   }
 });
 
+test("the virtual mouse tip follows the selected monitor across gaps and vertical offsets", () => {
+  const { session: s } = sessionHarness();
+  s.setShown([{ name: "A" }, { name: "B" }], 0, [0, 1]);
+  const frame = { left: -130, top: 25, width: 400, height: 200 };
+  Object.assign(s.canvases[0].style, { left: "-130px", top: "25px", width: "180px", height: "200px" });
+  Object.assign(s.canvases[1].style, { left: "90px", top: "125px", width: "180px", height: "100px" });
+  assert.deepEqual(plain(s.virtualTarget(.48, .75, frame)), {
+    point: { x: 1, y: .75, stream: 0 }, hotspot: { x: .45, y: .75 },
+  });
+  assert.deepEqual(plain(s.virtualTarget(.52, .75, frame)), {
+    point: { x: 0, y: .5, stream: 1 }, hotspot: { x: .55, y: .75 },
+  });
+  assert.deepEqual(plain(s.virtualTarget(.775, .25, frame)), {
+    point: { x: .5, y: 0, stream: 1 }, hotspot: { x: .775, y: .5 },
+  });
+});
+
 test("view-only stays enforced in popouts and blocks stale virtual input even for sid zero", () => {
   const { session: s, calls } = sessionHarness();
   const sent: any[] = [];

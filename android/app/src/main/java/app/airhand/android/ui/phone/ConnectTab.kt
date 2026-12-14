@@ -9,13 +9,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -56,8 +63,6 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,25 +88,45 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import app.airhand.android.core.Codec
+import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -804,7 +829,7 @@ fun ConnectTab(
                         val ready = if (direct) directAddr.isNotBlank() else Code.parse(code) != null
                         val pending = busyCode ?: waitingCode
                         Spacer(Modifier.height(12.dp))
-                        PreConnectQualityDeck(activePreset, pending == null) { chosen ->
+                        PreConnectQualityDeck(activePreset, settings.codec, pending == null) { chosen ->
                             app.updateSettings { it.copy(preset = chosen.id) }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2052,52 +2077,339 @@ private fun presetShortTick(p: Preset, zh: Boolean): String = if (zh) {
     }
 }
 
-@Composable
-private fun PreConnectQualityDeck(selected: Preset, enabled: Boolean, onSelect: (Preset) -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val presets = Preset.entries
-    val zh = LocalContext.current.resources.configuration.locales[0].language == "zh"
-    val resolution = if (selected.maxShort > 0) "${selected.maxShort}p" else "1:1"
-    val haptic = LocalHapticFeedback.current
-    fun select(preset: Preset) {
-        if (preset == selected) return
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        onSelect(preset)
+private fun presetAccentColor(p: Preset, dark: Boolean): Color = when (p) {
+    Preset.SAVER -> if (dark) Color(0xFF10B981) else Color(0xFF059669)
+    Preset.BALANCED -> if (dark) Color(0xFF3B82F6) else Color(0xFF2563EB)
+    Preset.SMOOTH -> if (dark) Color(0xFF4F7CFF) else Color(0xFF3D52DE)
+    Preset.HD -> if (dark) Color(0xFF6366F1) else Color(0xFF4F46E5)
+    Preset.NATIVE -> if (dark) Color(0xFF8B5CF6) else Color(0xFF7C3AED)
+    Preset.ULTRA -> if (dark) Color(0xFFC026D3) else Color(0xFFA21CAF)
+    Preset.EXTREME -> if (dark) Color(0xFFF43F5E) else Color(0xFFE11D48)
+}
+
+/** 从连续弹簧进度 pos ∈ [0, Preset.entries.lastIndex] 实时插值规格读数，确保轨道、液态滑钮、顶部数值同弹簧同步变化 */
+private fun presetInterpolatedSpecText(pos: Float): String {
+    val entries = Preset.entries
+    val maxIdx = (entries.size - 1).coerceAtLeast(1)
+    val clamped = pos.coerceIn(0f, maxIdx.toFloat())
+    val lo = floor(clamped.toDouble()).toInt().coerceIn(0, maxIdx)
+    val hi = (lo + 1).coerceAtMost(maxIdx)
+    val frac = clamped - lo
+    val a = entries[lo]
+    val b = entries[hi]
+    val nearest = entries[clamped.roundToInt().coerceIn(0, maxIdx)]
+    val res = if (nearest.maxShort > 0) "${nearest.maxShort}p" else "1:1"
+    val fps = (a.fps + (b.fps - a.fps) * frac).roundToInt()
+    val kbps = a.kbps + (b.kbps - a.kbps) * frac
+    val mbpsVal = kbps / 1000f
+    val mbps = when {
+        mbpsVal >= 10f -> "${mbpsVal.roundToInt()}M"
+        abs(mbpsVal - mbpsVal.roundToInt()) < 0.05f -> "${mbpsVal.roundToInt()}M"
+        else -> "${"%.1f".format(mbpsVal)}M"
     }
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier.fillMaxWidth().clickable(enabled = enabled) { expanded = !expanded }.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Outlined.Tune, null, Modifier.size(17.dp))
-                Text(stringResource(R.string.menu_quality), style = MaterialTheme.typography.labelLarge)
-                Text(stringResource(presetLabelRes(selected)), modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                Text("$resolution · ${selected.fps} fps", style = MaterialTheme.typography.bodySmall)
-                Icon(if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowRight,
-                    null, Modifier.size(16.dp))
-            }
-            if (expanded) {
-                Slider(
-                    value = selected.ordinal.toFloat(),
-                    onValueChange = { select(presets[it.roundToInt()]) },
-                    valueRange = 0f..presets.lastIndex.toFloat(),
-                    enabled = enabled,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                    presets.forEach { preset ->
+    return "$res · ${fps}fps · $mbps"
+}
+
+private val SLIDER_GRADIENT_COLORS = listOf(
+    Color(0xFF10B981),
+    Color(0xFF3B82F6),
+    Color(0xFF6366F1),
+    Color(0xFFA855F7),
+    Color(0xFFF43F5E),
+)
+
+@Composable
+private fun PreConnectQualityDeck(
+    selected: Preset,
+    codec: String,
+    enabled: Boolean,
+    onSelect: (Preset) -> Unit,
+) {
+    val isDark = LocalAirhandDark.current
+    val haptic = LocalHapticFeedback.current
+    val isZh = LocalContext.current.resources.configuration.locales[0].language == "zh"
+    val presets = Preset.entries
+    val count = presets.size
+    val maxIdx = presets.lastIndex
+    val activeIdx = selected.ordinal
+    val title = stringResource(R.string.menu_quality)
+    val codecLabel = Codec.fromWire(codec)?.label?.substringBefore(" /") ?: if (isZh) "自动" else "Auto"
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentSelected by rememberUpdatedState(selected)
+    fun commit(pos: Float): Boolean {
+        val next = presets[pos.roundToInt().coerceIn(0, maxIdx)]
+        if (!enabled || next == currentSelected) return false
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        currentOnSelect(next)
+        return true
+    }
+
+    // 拖动直接更新预览。松手或取消时只启动一次吸附动画。
+    var dragging by remember { mutableStateOf(false) }
+    var preview by remember { mutableFloatStateOf(activeIdx.toFloat()) }
+    val springPos = remember { Animatable(activeIdx.toFloat()) }
+    var returning by remember { mutableStateOf(false) }
+    LaunchedEffect(activeIdx, dragging) {
+        if (dragging) return@LaunchedEffect
+        if (returning) {
+            springPos.snapTo(preview)
+            returning = false
+        }
+        springPos.animateTo(activeIdx.toFloat(), spring(dampingRatio = 0.7f, stiffness = 360f))
+    }
+    val pos = (if (dragging || returning) preview else springPos.value).coerceIn(0f, maxIdx.toFloat())
+    val press by animateFloatAsState(if (dragging) 1f else 0f, label = "qualityPress")
+    val stretch = if (dragging) 0f else (springPos.velocity * 0.015f).coerceIn(-0.16f, 0.16f)
+    val displayIdx = pos.roundToInt()
+    val displayPreset = presets[displayIdx]
+    val accent by animateColorAsState(presetAccentColor(displayPreset, isDark), label = "qualityAccent")
+    val wellBg = if (isDark) Color(0xFF0B111E).copy(alpha = 0.64f) else Color(0xFFE0E8F8).copy(alpha = 0.78f)
+    val wellBorder = if (dragging) {
+        accent.copy(alpha = 0.52f)
+    } else if (isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        Color(0xFF0F172A).copy(alpha = 0.10f)
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val fontScale = LocalDensity.current.fontScale
+        val compact = maxWidth.value < 370f * fontScale
+        val tickSize = ((maxWidth.value - 6f) / count / 3.5f / fontScale).coerceIn(8f, 11.5f).sp
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            @Composable
+            fun Tier() {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.26f)),
+                        modifier = Modifier.graphicsLayer {
+                            val s = 1f + press * 0.045f
+                            scaleX = s
+                            scaleY = s
+                        },
+                    ) {
                         Text(
-                            presetShortTick(preset, zh),
-                            modifier = Modifier.weight(1f).clickable(enabled = enabled) { select(preset) }.padding(vertical = 10.dp),
-                            textAlign = TextAlign.Center,
-                            color = if (selected == preset) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            stringResource(presetLabelRes(displayPreset)),
                             fontSize = 11.sp,
-                            maxLines = 1,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
                         )
+                    }
+                }
+            }
+            @Composable
+            fun Spec() {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = if (isDark) 0.14f else 0.09f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.28f else 0.20f)),
+                    modifier = Modifier.graphicsLayer {
+                        val s = 1f + press * 0.035f
+                        scaleX = s
+                        scaleY = s
+                    },
+                ) {
+                    Text(
+                        "${presetInterpolatedSpecText(pos)} · $codecLabel",
+                        fontFamily = Mono,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (compact) {
+                Tier()
+                Spec()
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Tier()
+                    Spec()
+                }
+            }
+            val description = stringResource(presetLabelRes(selected))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(wellBg)
+                    .border(1.dp, wellBorder, RoundedCornerShape(999.dp))
+                    .clearAndSetSemantics {
+                        contentDescription = title
+                        stateDescription = description
+                        progressBarRangeInfo = ProgressBarRangeInfo(activeIdx.toFloat(), 0f..maxIdx.toFloat(), maxIdx - 1)
+                        if (enabled) setProgress { commit(it) } else disabled()
+                    }
+                    .pointerInput(enabled) {
+                        if (!enabled) return@pointerInput
+                        val pad = 3.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val slot = (size.width - 2f * pad).coerceAtLeast(1f) / count
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val point = event.changes.singleOrNull() ?: break
+                                    if (point.id != down.id || point.isConsumed) break
+                                    val travel = point.position - down.position
+                                    val next = ((point.position.x - pad) / slot - 0.5f).coerceIn(0f, maxIdx.toFloat())
+                                    if (!dragging && abs(travel.y) > viewConfiguration.touchSlop && abs(travel.y) > abs(travel.x)) break
+                                    if (!point.pressed) {
+                                        point.consume()
+                                        commit(next)
+                                        break
+                                    }
+                                    if (!dragging && abs(travel.x) < viewConfiguration.touchSlop) continue
+                                    point.consume()
+                                    preview = next
+                                    dragging = true
+                                }
+                            } finally {
+                                returning = dragging
+                                dragging = false
+                            }
+                        }
+                    },
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val pad = 3.dp.toPx()
+                    val innerW = (size.width - pad * 2f).coerceAtLeast(1f)
+                    val innerH = (size.height - pad * 2f).coerceAtLeast(1f)
+                    val slotW = innerW / count
+                    val radius = innerH / 2f
+
+                    // 1) 光谱液态能量填充
+                    val fillW = (slotW * (pos + 0.88f)).coerceIn(minOf(innerH, innerW), innerW)
+                    val fillAlpha = if (isDark) 0.34f else 0.24f
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = SLIDER_GRADIENT_COLORS.map { it.copy(alpha = fillAlpha) },
+                            startX = pad,
+                            endX = pad + innerW,
+                        ),
+                        topLeft = Offset(pad, pad),
+                        size = Size(fillW, innerH),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+
+                    // 2) 液态玻璃水滴本体（按压膨起 + 拖动速度体积守恒拉伸）
+                    val absStretch = abs(stretch)
+                    val scaleX = 1f + press * 0.06f + absStretch
+                    val scaleY = (1f + press * 0.10f - absStretch * 0.35f).coerceIn(0.84f, 1.12f)
+                    val dropW = (slotW * scaleX).coerceAtMost(innerW)
+                    val dropH = (innerH * scaleY).coerceAtMost(size.height - 2f)
+                    val centerX = (pad + slotW * (pos + 0.5f)).coerceIn(pad + dropW / 2f, size.width - pad - dropW / 2f)
+                    val centerY = size.height / 2f
+                    val left = centerX - dropW / 2f
+                    val top = centerY - dropH / 2f
+                    val dropR = dropH / 2f
+
+                    // 水滴底色 + 焦散光晕
+                    val bodyBrush = if (isDark) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.52f),
+                                Color(0xFF141C2E).copy(alpha = 0.72f),
+                                accent.copy(alpha = 0.58f),
+                            ),
+                            startY = top,
+                            endY = top + dropH,
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (dragging) 0.88f else 0.96f),
+                                Color(0xFFF6F9FF).copy(alpha = if (dragging) 0.76f else 0.92f),
+                                accent.copy(alpha = if (dragging) 0.24f else 0.16f),
+                            ),
+                            startY = top,
+                            endY = top + dropH,
+                        )
+                    }
+                    drawRoundRect(
+                        brush = bodyBrush,
+                        topLeft = Offset(left, top),
+                        size = Size(dropW, dropH),
+                        cornerRadius = CornerRadius(dropR, dropR),
+                    )
+                    // 顶部随速度微偏移的液态镜面高光
+                    val specCenterX = centerX - stretch * dropW * 0.45f
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isDark) 0.34f else 0.58f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(specCenterX, top + dropH * 0.12f),
+                            radius = dropW * 0.68f,
+                        ),
+                        topLeft = Offset(left, top),
+                        size = Size(dropW, dropH),
+                        cornerRadius = CornerRadius(dropR, dropR),
+                    )
+
+                    // 玻璃边缘折射描边（上白下色）
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isDark) 0.52f else 0.92f),
+                                accent.copy(alpha = if (isDark) 0.45f else 0.38f),
+                            ),
+                            startY = top,
+                            endY = top + dropH,
+                        ),
+                        topLeft = Offset(left, top),
+                        size = Size(dropW, dropH),
+                        cornerRadius = CornerRadius(dropR, dropR),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                }
+                // 中层单行 7 档刻度文字（始终锐利无模糊）
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    presets.forEachIndexed { idx, p ->
+                        val active = idx == displayIdx
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = presetShortTick(p, isZh),
+                                fontSize = tickSize,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = when {
+                                    active && isDark -> Color.White
+                                    active -> accent
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.graphicsLayer {
+                                    val s = if (active) 1.06f else 1f
+                                    scaleX = s
+                                    scaleY = s
+                                },
+                            )
+                        }
                     }
                 }
             }

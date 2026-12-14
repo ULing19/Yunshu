@@ -1,4 +1,4 @@
-import { VirtualInput, type InputPanel } from "./VirtualInput";
+import { VirtualKeyboard, VirtualPointer, type PointerMode } from "./VirtualInput";
 import { IOS } from "../lib/ios";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
@@ -188,7 +188,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [unlockSid, setUnlockSid] = useState<number | null>(null);
   const [powerOpen, setPowerOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [panel, setPanel] = useState<InputPanel | null>(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [pointerMode, setPointerMode] = useState<PointerMode>("touch");
+  const [mouseCollapsed, setMouseCollapsed] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState<{ open: boolean; cwd?: string }>({ open: false });
@@ -214,14 +216,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
   const allowInput = live && s.sid !== null && !s.viewOnly && s.hostPlatform !== "ios";
-  const changePanel = (next: InputPanel | null) => {
+  const chooseMode = (next: PointerMode) => {
     setMenu(null);
     setRailOpen(false);
-    setPanel(next);
-    if (!next) s.focus();
+    setKeyboardOpen(false);
+    setMouseCollapsed(false);
+    setPointerMode(next);
+    s.focus();
+  };
+  const toggleKeyboard = () => {
+    setMenu(null);
+    setRailOpen(false);
+    setKeyboardOpen(open => !open);
+    if (keyboardOpen) s.focus();
   };
   useLayoutEffect(() => {
-    setPanel(null);
+    setKeyboardOpen(false);
+    setPointerMode("touch");
+    setMouseCollapsed(false);
     setInputText("");
     setExplorerOpen(false);
     setTerminalOpen({ open: false });
@@ -486,15 +498,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         {allowInput && <div className="vi-launch">
-          {(["keyboard", "mouse"] as const).map(mode => {
-            const label = t(mode === "keyboard" ? "virtual.keyboard" : "virtual.mouse");
-            return <button key={mode} type="button" title={label} aria-label={label}
-              aria-pressed={panel === mode} className={"tb-btn" + (panel === mode ? " on" : "")}
-              onClick={() => changePanel(panel === mode ? null : mode)}>
-              {mode === "keyboard" ? <IconKeyboard size={18} /> : <IconMouse size={18} />}
-              <span>{label}</span>
-            </button>;
-          })}
+          <button type="button" title={t("virtual.keyboard")} aria-label={t("virtual.keyboard")}
+            aria-pressed={keyboardOpen} className={"tb-btn" + (keyboardOpen ? " on" : "")}
+            onClick={toggleKeyboard}>
+            <IconKeyboard size={18} /><span>{t("virtual.keyboard")}</span>
+          </button>
+          <div className="vi-modes" role="group" aria-label={t("virtual.mode")}>
+            {(["trackpad", "touch", "mouse"] as const).map(mode => {
+              const label = t(`virtual.${mode}`);
+              const selected = pointerMode === mode;
+              return <button type="button" key={mode} title={label} aria-label={label}
+                aria-pressed={selected} className={"tb-btn" + (selected ? " on" : "")}
+                onClick={() => chooseMode(mode)}>
+                {label}
+              </button>;
+            })}
+          </div>
         </div>}
         <button className="tb-btn icon tb-rail-toggle" type="button" title={t("session.moreControls")}
           aria-label={t("session.moreControls")} aria-expanded={railOpen}
@@ -1093,12 +1112,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <DevicePowerDialog device={title} action={confirmPower} choose={triggerPower} send={action => void runPower(action)}
             close={() => { setPowerOpen(false); setConfirmPower(null); s.focus(); }} />
         )}
-        {allowInput && panel === "mouse" && s.sid !== null && <VirtualInput key={s.id + "-" + s.sid}
-          session={s} sid={s.sid} panel="mouse" floating change={changePanel}
-          combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />}
+        {allowInput && pointerMode !== "touch" && s.sid !== null && <VirtualPointer
+          key={s.id + "-" + s.sid + "-" + pointerMode}
+          session={s} sid={s.sid} mode={pointerMode}
+          paused={keyboardOpen || explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null || menu !== null}
+          collapsed={mouseCollapsed} onCollapse={setMouseCollapsed} />}
       </div>
-      {allowInput && panel === "keyboard" && s.sid !== null && <VirtualInput key={s.id + "-" + s.sid}
-        session={s} sid={s.sid} panel="keyboard" change={changePanel}
+      {allowInput && keyboardOpen && s.sid !== null && <VirtualKeyboard key={s.id + "-" + s.sid}
+        session={s} sid={s.sid} onClose={toggleKeyboard} onMouse={() => chooseMode("mouse")}
         combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />}
     </div>
   );

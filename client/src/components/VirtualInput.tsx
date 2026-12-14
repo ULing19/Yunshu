@@ -1,159 +1,48 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { type MsgKey, useT } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
-import { clampFloatingPosition, keyboardRows, keyLabel, keyStroke, modifiers, toggleModifier, VirtualPad, type FloatingPosition, type Modifiers } from "../lib/virtualInput";
+import { clampFloatingPosition, keyboardRows, keyLabel, keyStroke, modifiers, mouseAxis, toggleModifier,
+  VirtualPad, wheelStep, type Modifiers } from "../lib/virtualInput";
 import { IconChevron, IconClose, IconKeyboard, IconLock, IconMouse, IconPointer, IconSliders } from "./Icons";
 import "./VirtualInput.css";
 
-export type InputPanel = "keyboard" | "mouse";
+export type PointerMode = "touch" | "trackpad" | "mouse";
 type Props = {
   session: RemoteSession;
   sid: number;
-  panel: InputPanel;
   combos: { label: MsgKey; keys: string[] }[];
-  change: (panel: InputPanel | null) => void;
-  floating?: boolean;
 };
 type Page = keyof typeof keyboardRows | "shortcuts" | "text";
 const pages: Page[] = ["letters", "symbols", "functions", "numpad", "shortcuts", "text"];
 
-export function VirtualInput({ session, sid, panel, change, combos, floating = false }: Props) {
+export function VirtualKeyboard({ session, sid, combos, onClose, onMouse }: Props & {
+  onClose: () => void;
+  onMouse: () => void;
+}) {
   const t = useT();
-  const title = t(panel === "keyboard" ? "virtual.keyboard" : "virtual.mouse");
-  const rootRef = useRef<HTMLElement | null>(null);
-  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; left: number; top: number } | null>(null);
-  const [position, setPosition] = useState<FloatingPosition | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
-  const [mouseOptionsOpen, setMouseOptionsOpen] = useState(false);
-
-  useEffect(() => {
-    if (!floating) return;
-    const root = rootRef.current;
-    const container = root?.parentElement;
-    if (!root || !container) return;
-    const clampPosition = () => {
-      setPosition(current => current && clampFloatingPosition(
-        current, container.clientWidth, container.clientHeight, root.offsetWidth, root.offsetHeight,
-      ));
-    };
-    const observer = new ResizeObserver(clampPosition);
-    observer.observe(container);
-    observer.observe(root);
-    window.addEventListener("resize", clampPosition);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", clampPosition);
-    };
-  }, [floating]);
-
-  function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
-    const root = rootRef.current;
-    const container = root?.parentElement;
-    if (!root || !container) return;
-    const rootRect = root.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    const left = rootRect.left - containerRect.left;
-    const top = rootRect.top - containerRect.top;
-    setPosition({ left, top });
-    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, left, top };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  }
-
-  function moveDrag(event: PointerEvent<HTMLDivElement>) {
-    const drag = dragRef.current;
-    const root = rootRef.current;
-    const container = root?.parentElement;
-    if (!drag || drag.pointerId !== event.pointerId || !root || !container) return;
-    setPosition(clampFloatingPosition(
-      { left: drag.left + event.clientX - drag.startX, top: drag.top + event.clientY - drag.startY },
-      container.clientWidth, container.clientHeight, root.offsetWidth, root.offsetHeight,
-    ));
-  }
-
-  function endDrag(event: PointerEvent<HTMLDivElement>) {
-    if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
-  }
-
-  function movePanel(dx: number, dy: number) {
-    const root = rootRef.current;
-    const container = root?.parentElement;
-    if (!root || !container || dragRef.current) return;
-    const width = container.clientWidth, height = container.clientHeight;
-    const panelWidth = root.offsetWidth, panelHeight = root.offsetHeight;
-    let start = position;
-    if (!start) {
-      const rect = root.getBoundingClientRect();
-      const parent = container.getBoundingClientRect();
-      start = { left: rect.left - parent.left, top: rect.top - parent.top };
-    }
-    setPosition(previous => {
-      const current = previous ?? start;
-      return clampFloatingPosition(
-        { left: current.left + dx, top: current.top + dy }, width, height, panelWidth, panelHeight,
-      );
-    });
-  }
-
-  function nudge(event: KeyboardEvent<HTMLDivElement>) {
-    const step = event.shiftKey ? 24 : 8;
-    const delta = ({
-      ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
-    } as const)[event.key as "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"];
-    if (!delta) return;
-    event.preventDefault();
-    movePanel(delta[0], delta[1]);
-  }
-
   return (
-    <section ref={rootRef} className={`vi${floating ? " vi-floating" : ""}${floating && panel === "mouse" ? " vi-floating-mouse" : ""}${floating && position ? " vi-positioned" : ""}`} aria-label={title}
-      style={floating && position ? { left: position.left, top: position.top } : undefined}
+    <section className="vi" aria-label={t("virtual.keyboard")}
       onKeyDown={e => {
-      if (e.key === "Escape" && !e.nativeEvent.isComposing) { e.preventDefault(); change(null); }
-    }} onContextMenu={e => { if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault(); }}>
+        if (e.key === "Escape" && !e.nativeEvent.isComposing) { e.preventDefault(); onClose(); }
+      }} onContextMenu={e => { if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault(); }}>
       <div className="vi-inner">
         <div className="vi-header">
-          {floating ? (
-            <>
-              <div className="vi-drag-handle" role="button" tabIndex={0} aria-label={t("virtual.dragPanel")}
-                title={t("virtual.dragPanel")} onPointerDown={startDrag} onPointerMove={moveDrag}
-                onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag} onKeyDown={nudge}>
-                <span className="vi-grip" aria-hidden="true">⠿</span>
-                {panel === "mouse" ? <IconMouse size={17} /> : <IconKeyboard size={17} />}<strong>{title}</strong>
-              </div>
-              {panel !== "mouse" && <button type="button" className="vi-switch" aria-label={t("virtual.keyboard")}
-                title={t("virtual.keyboard")} onClick={() => change("keyboard")}><IconKeyboard size={16} /></button>}
-              {panel === "mouse" && <button type="button" className="vi-options" aria-label={t("virtual.options")}
-                aria-expanded={mouseOptionsOpen} title={t("virtual.options")}
-                onClick={() => setMouseOptionsOpen(value => !value)}><IconSliders size={15} /></button>}
-              {panel !== "mouse" && <button type="button" className="vi-collapse" aria-label={t(collapsed ? "virtual.expand" : "virtual.collapse")}
-                title={t(collapsed ? "virtual.expand" : "virtual.collapse")}
-                onClick={() => setCollapsed(value => !value)}>
-                <span className={collapsed ? "vi-chevron-up" : "vi-chevron-down"}><IconChevron size={16} /></span>
-              </button>}
-            </>
-          ) : (
-            <>
-              <IconKeyboard size={18} />
-              <strong>{title}</strong>
-              <button type="button" className="vi-switch" onClick={() => change("mouse")}>
-                <IconMouse size={15} />{t("virtual.mouse")}
-              </button>
-            </>
-          )}
-          <button type="button" className="vi-close" aria-label={t("common.close")} onClick={() => change(null)}>
+          <IconKeyboard size={18} />
+          <strong>{t("virtual.keyboard")}</strong>
+          <button type="button" className="vi-switch" onClick={onMouse}>
+            <IconMouse size={15} />{t("virtual.mouse")}
+          </button>
+          <button type="button" className="vi-close" aria-label={t("common.close")} onClick={onClose}>
             <IconClose size={17} />
           </button>
         </div>
-        {panel === "keyboard" ? <Keyboard session={session} sid={sid} combos={combos} /> :
-          !collapsed && <MouseWidget session={session} sid={sid} optionsOpen={mouseOptionsOpen} movePanel={movePanel} />}
+        <Keyboard session={session} sid={sid} combos={combos} />
       </div>
     </section>
   );
 }
 
-function Keyboard({ session, sid, combos }: Pick<Props, "session" | "sid" | "combos">) {
+function Keyboard({ session, sid, combos }: Props) {
   const t = useT();
   const [page, setPage] = useState<Page>("letters");
   const [mods, setMods] = useState<Modifiers>({});
@@ -239,112 +128,333 @@ function Keyboard({ session, sid, combos }: Pick<Props, "session" | "sid" | "com
   </>;
 }
 
-function MouseWidget({ session, sid, optionsOpen, movePanel }: Pick<Props, "session" | "sid"> & {
-  optionsOpen: boolean;
-  movePanel: (dx: number, dy: number) => void;
+type HeldButton = "left" | "middle" | "right";
+type ButtonContact = { button: HeldButton; x: number; y: number; moved: boolean; locked: boolean };
+
+export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollapse }: Pick<Props, "session" | "sid"> & {
+  mode: Exclude<PointerMode, "touch">;
+  paused: boolean;
+  collapsed: boolean;
+  onCollapse: (next: boolean) => void;
 }) {
   const t = useT();
-  const [pad] = useState(() => new VirtualPad(events => session.sendVirtualPointer(sid, events)));
-  const [drag, setDrag] = useState(false);
-  const [speed, setSpeed] = useState(pad.speed);
-  const buttonPointersRef = useRef(new Map<number, "left" | "right">());
+  const mouse = mode === "mouse";
+  const surface = useRef<HTMLDivElement>(null);
+  const device = useRef<HTMLDivElement>(null);
+  const options = useRef<HTMLDivElement>(null);
+  const cursor = useRef({ x: 0.5, y: 0.5 });
+  const pan = useRef({ x: 0, y: 0 });
+  const shell = useRef({ left: 0, top: 0 });
+  const held = useRef(new Map<number, ButtonContact>());
+  const [dragLocked, setDragLocked] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [pad] = useState(() => new VirtualPad(events => {
+    // Synchronize the hotspot on press even when this is the first action after connecting.
+    const needsPoint = mouse && events.some(e => e.type === "wheel" || (e.type === "mouseButton" && e.down));
+    const point = needsPoint ? position() : null;
+    if (needsPoint && !point) return;
+    session.sendVirtualPointer(sid, point ? [{ type: "mouseMove", ...point }, ...events] : events);
+  }));
+
+  function position(frame = session.screen.getBoundingClientRect()) {
+    const stage = surface.current;
+    const body = device.current;
+    if (!stage || !body) return;
+    // Keep unprojected travel so small moves can still cross a display gap.
+    const target = session.virtualTarget(cursor.current.x, cursor.current.y, frame);
+    if (!target) return;
+    const bounds = stage.getBoundingClientRect();
+    const width = body.offsetWidth;
+    const height = body.offsetHeight;
+    const gap = Math.round(width * .23);
+    const x = mouseAxis(frame.left - bounds.left - pan.current.x, frame.width, target.hotspot.x, bounds.width, gap + width + 36);
+    const y = mouseAxis(frame.top - bounds.top - pan.current.y, frame.height, target.hotspot.y, bounds.height, height);
+    if (pan.current.x !== x.pan || pan.current.y !== y.pan) {
+      pan.current = { x: x.pan, y: y.pan };
+      session.screen.style.translate = `${x.pan}px ${y.pan}px`;
+    }
+    shell.current = { left: x.hotspot + gap, top: y.hotspot };
+    body.style.setProperty("--vi-gap-x", `${gap}px`);
+    body.style.transform = `translate3d(${shell.current.left}px, ${shell.current.top}px, 0)`;
+    const extra = options.current;
+    if (extra) {
+      const below = y.hotspot + height + 4;
+      const top = below + extra.offsetHeight < bounds.height ? below : y.hotspot - extra.offsetHeight - 4;
+      const next = clampFloatingPosition({ left: shell.current.left, top },
+        bounds.width, bounds.height, extra.offsetWidth, extra.offsetHeight);
+      extra.style.transform = `translate(${next.left}px, ${next.top}px)`;
+    }
+    return target.point;
+  }
+
+  function move(dx: number, dy: number) {
+    const frame = session.screen.getBoundingClientRect();
+    if (!frame.width || !frame.height || !device.current) return;
+    const x = Math.min(1, Math.max(0, cursor.current.x + dx / frame.width));
+    const y = Math.min(1, Math.max(0, cursor.current.y + dy / frame.height));
+    if (x === cursor.current.x && y === cursor.current.y) return;
+    cursor.current = { x, y };
+    const point = position(frame);
+    if (point) session.sendVirtualPointer(sid, [{ type: "mouseMove", ...point }]);
+  }
+
   function cancel() {
     pad.cancel();
-    buttonPointersRef.current.clear();
-    setDrag(false);
+    held.current.clear();
+    setDragLocked(false);
+  }
+
+  useLayoutEffect(() => {
+    if (paused) {
+      setOptionsOpen(false);
+      return;
+    }
+    const stage = surface.current;
+    if (!stage) return;
+    const body = device.current;
+    const host = session.screen.parentElement;
+    const syncPosition = () => position();
+    const observer = new ResizeObserver(syncPosition);
+    if (body) {
+      pad.speed = speed;
+      pad.travel = move;
+      position();
+      observer.observe(stage);
+      observer.observe(session.screen);
+      observer.observe(body);
+      host?.addEventListener("scroll", syncPosition);
+    } else if (!mouse) {
+      session.setVirtualCursor(sid, true);
+    }
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", cancel);
+    return () => {
+      observer.disconnect();
+      host?.removeEventListener("scroll", syncPosition);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", cancel);
+      cancel();
+      pad.travel = undefined;
+      if (!mouse) session.setVirtualCursor(sid, false);
+      if (body) {
+        session.screen.style.translate = "";
+        pan.current = { x: 0, y: 0 };
+      }
+    };
+  }, [session, sid, pad, mouse, paused, collapsed]);
+
+  useLayoutEffect(() => {
+    if (optionsOpen) position();
+  }, [optionsOpen]);
+
+  const padHandlers = {
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      session.focus();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      pad.start(event.pointerId, event.clientX, event.clientY, event.timeStamp);
+    },
+    onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      pad.move(event.pointerId, event.clientX, event.clientY);
+    },
+    onPointerUp: (event: PointerEvent<HTMLElement>) => pad.end(event.pointerId, event.timeStamp),
+    onPointerCancel: cancel,
+    onLostPointerCapture: (event: PointerEvent<HTMLElement>) => {
+      if (pad.active(event.pointerId)) cancel();
+    },
+  };
+
+  function buttonMove(event: PointerEvent<HTMLButtonElement>) {
+    const contact = held.current.get(event.pointerId);
+    if (!contact) return;
+    const dx = event.clientX - contact.x;
+    const dy = event.clientY - contact.y;
+    if (!contact.moved && Math.hypot(dx, dy) < 2) return;
+    contact.moved = true;
+    contact.x = event.clientX;
+    contact.y = event.clientY;
+    move(dx * pad.speed, dy * pad.speed);
+  }
+
+  function release(event: PointerEvent<HTMLButtonElement>) {
+    const contact = held.current.get(event.pointerId);
+    if (!contact) return;
+    if (event.type === "pointerup") buttonMove(event);
+    held.current.delete(event.pointerId);
+    if (!contact.locked) pad.press(contact.button, false);
+  }
+
+  const buttonZone = (button: HeldButton) => ({
+    title: t(`virtual.${button}`),
+    "aria-label": t(`virtual.${button}`),
+    onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
+      if (event.button !== 0 || [...held.current.values()].some(c => c.button === button)) return;
+      event.preventDefault();
+      session.focus();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const locked = button === "left" && dragLocked;
+      held.current.set(event.pointerId, { button, x: event.clientX, y: event.clientY, moved: false, locked });
+      if (!locked) pad.press(button, true);
+    },
+    onPointerMove: buttonMove,
+    onPointerUp: release,
+    onPointerCancel: release,
+    onLostPointerCapture: release,
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (event.detail === 0) pad.click(button);
+    },
+  });
+
+  function nudge(event: KeyboardEvent<HTMLButtonElement>) {
+    const d = event.shiftKey ? 16 : 1;
+    const arrow = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] };
+    if (!Object.hasOwn(arrow, event.key)) return;
+    event.preventDefault();
+    const [dx, dy] = arrow[event.key as keyof typeof arrow];
+    move(dx, dy);
+  }
+
+  if (paused) return null;
+  if (mouse && collapsed) {
+    return <button className="vi-restore" type="button" title={t("virtual.expand")} aria-label={t("virtual.expand")}
+      style={{ "--vi-left": `${shell.current.left}px`, "--vi-top": `${shell.current.top}px` } as React.CSSProperties}
+      onClick={() => onCollapse(false)}><IconMouse size={24} /></button>;
+  }
+  return (
+    <div className="vi-surface" ref={surface}
+      onContextMenu={event => event.preventDefault()}
+      onKeyDown={e => {
+        if (e.key === "Escape" && mouse) {
+          if (optionsOpen) setOptionsOpen(false);
+          else onCollapse(true);
+        }
+      }}>
+      <div className="vi-pad-surface" {...padHandlers} aria-label={t("virtual.trackpad")} />
+      {mouse && <>
+        <div className="vi-floating-mouse" ref={device} role="group" aria-label={t("virtual.mouse")}>
+          <span className="vi-hotspot" aria-hidden="true" />
+          <div className="vi-mouse-device">
+            <button type="button" className="vi-mouse-button vi-mouse-left" aria-pressed={dragLocked}
+              {...buttonZone("left")} />
+            <button type="button" className="vi-mouse-button vi-mouse-right" {...buttonZone("right")} />
+            <button type="button" className="vi-trackpad" aria-label={t("virtual.dragPanel")}
+              title={t("virtual.dragPanel")} {...padHandlers} onKeyDown={nudge}
+              onClick={e => { if (e.detail === 0) pad.click("left"); }} />
+            <button type="button" className="vi-middle" {...buttonZone("middle")}>＝</button>
+            <Wheel pad={pad} />
+          </div>
+          <div className="vi-tools">
+            <button type="button" title={t("virtual.collapse")} aria-label={t("virtual.collapse")}
+              onClick={() => { setOptionsOpen(false); onCollapse(true); }}><IconClose size={17} /></button>
+            <button type="button" title={t("virtual.options")} aria-label={t("virtual.options")}
+              aria-expanded={optionsOpen} onClick={() => setOptionsOpen(open => !open)}><IconSliders size={16} /></button>
+            {dragLocked && <button type="button" title={t("virtual.drop")} aria-label={t("virtual.drop")}
+              onClick={() => { pad.press("left", false); setDragLocked(false); }}><IconLock size={16} /></button>}
+          </div>
+        </div>
+        {optionsOpen && <div ref={options} className="vi-mouse-extra">
+          <div className="vi-mouse-shortcuts">
+            <button type="button" aria-pressed={dragLocked}
+              onClick={() => {
+                pad.press("left", !dragLocked);
+                setDragLocked(!dragLocked);
+                setOptionsOpen(false);
+              }}>
+              <IconPointer size={14} />{t(dragLocked ? "virtual.drop" : "virtual.drag")}
+            </button>
+            <button type="button" onClick={() => pad.click("back")}>{t("virtual.back")}</button>
+            <button type="button" onClick={() => pad.click("forward")}>{t("virtual.forward")}</button>
+          </div>
+          <label>{t("virtual.speed")}
+            <input type="range" min={0.5} max={4} step={0.25} value={speed}
+              onChange={event => { pad.speed = event.target.valueAsNumber; setSpeed(pad.speed); }} />
+            <output>{speed}×</output>
+          </label>
+          <small>{t("virtual.padHint")}</small>
+        </div>}
+      </>}
+    </div>
+  );
+}
+
+function Wheel({ pad }: { pad: VirtualPad }) {
+  const t = useT();
+  const active = useRef<{ id: number; x: number; y: number; time: number; up: boolean; moved: boolean } | null>(null);
+  const [stick, setStick] = useState<{ x: number; y: number } | null>(null);
+  const repeating = useRef<{ dx: number; dy: number; timer: number } | null>(null);
+  const send = (dx: number, dy: number) => pad.send([{ type: "wheel", dx, dy }]);
+
+  function stop() {
+    if (repeating.current) window.clearInterval(repeating.current.timer);
+    repeating.current = null;
+  }
+  function cancel() {
+    active.current = null;
+    stop();
+    setStick(null);
   }
   useLayoutEffect(() => {
-    session.setVirtualCursor(sid, true);
     window.addEventListener("blur", cancel);
     document.addEventListener("visibilitychange", cancel);
     return () => {
       window.removeEventListener("blur", cancel);
       document.removeEventListener("visibilitychange", cancel);
-      pad.cancel();
-      session.setVirtualCursor(sid, false);
+      stop();
     };
-  }, [session, sid, pad]);
+  }, []);
 
-  const wheel = (dy: number) => pad.send([{ type: "wheel", dx: 0, dy }]);
-  const buttonZone = (button: "left" | "right") => ({
-    onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
-      if (event.button !== 0 || button === "left" && drag) return;
-      event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      buttonPointersRef.current.set(event.pointerId, button);
-      pad.press(button, true);
-    },
-    onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
-      const pressed = buttonPointersRef.current.get(event.pointerId);
-      if (!pressed) return;
-      buttonPointersRef.current.delete(event.pointerId);
-      pad.press(pressed, false);
-    },
-    onPointerCancel: cancel,
-    onClick: (event: React.MouseEvent<HTMLButtonElement>) => { if (event.detail === 0) pad.click(button); },
-    onLostPointerCapture: (event: PointerEvent<HTMLButtonElement>) => {
-      if (buttonPointersRef.current.has(event.pointerId)) cancel();
-    },
-  });
-  const trackpadHandlers = {
-    onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      pad.start(event.pointerId, event.clientX, event.clientY, event.timeStamp);
-    },
-    onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
-      const travel = pad.move(event.pointerId, event.clientX, event.clientY);
-      if (travel) movePanel(travel.dx, travel.dy);
-    },
-    onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
-      pad.end(event.pointerId, event.timeStamp);
-    },
-    onPointerCancel: cancel,
-    onClick: (event: React.MouseEvent<HTMLButtonElement>) => { if (event.detail === 0) pad.click("left"); },
-    onLostPointerCapture: (event: PointerEvent<HTMLButtonElement>) => {
-      if (pad.active(event.pointerId)) cancel();
-    },
-  };
-  return <div className="vi-mouse-widget">
-    <div className="vi-mouse-device" role="group" aria-label={t("virtual.mouse")}
-      onContextMenu={event => event.preventDefault()}>
-      <div className="vi-mouse-buttons">
-      <button type="button" className="vi-mouse-button vi-mouse-left" aria-label={t("virtual.left")}
-          aria-pressed={drag} disabled={drag} {...buttonZone("left")}>
-        </button>
-        <button type="button" className="vi-mouse-button vi-mouse-right" aria-label={t("virtual.right")}
-          {...buttonZone("right")}>
-        </button>
-      </div>
-      <button type="button" className="vi-trackpad" aria-label={t("virtual.trackpad")}
-        {...trackpadHandlers}>
-      </button>
-      <div className="vi-wheel" role="group" aria-label={t("virtual.wheel")}>
-        <button type="button" aria-label={t("virtual.scrollUp")} onClick={() => wheel(120)}>⌃</button>
-        <button type="button" aria-label={t("virtual.scrollDown")} onClick={() => wheel(-120)}>⌄</button>
-      </div>
-      <button type="button" className="vi-middle" aria-label={t("virtual.middle")}
-        title={t("virtual.middle")} onClick={() => pad.click("middle")}>
-        <span aria-hidden="true">＝</span>
-      </button>
-    </div>
-    {optionsOpen && <div className="vi-mouse-extra">
-      <div className="vi-mouse-shortcuts">
-        <button type="button" className={drag ? "active" : ""} aria-pressed={drag}
-          onClick={() => { pad.press("left", !drag); setDrag(value => !value); }}>
-          <IconPointer size={14} />{t(drag ? "virtual.drop" : "virtual.drag")}
-        </button>
-        <button type="button" onClick={() => pad.click("back")}>{t("virtual.back")}</button>
-        <button type="button" onClick={() => pad.click("forward")}>{t("virtual.forward")}</button>
-      </div>
-      <div className="vi-mouse-shortcuts">
-        <label>{t("virtual.speed")}
-          <input type="range" min={0.5} max={4} step={0.25} value={speed}
-            onChange={event => { pad.speed = event.target.valueAsNumber; setSpeed(pad.speed); }} />
-          <output>{speed}×</output>
-        </label>
-      </div>
+  return <>
+    <button type="button" className="vi-wheel" aria-label={t("virtual.wheel")} title={t("virtual.wheel")}
+      onPointerDown={event => {
+        if (event.button !== 0 || active.current) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        const box = event.currentTarget.getBoundingClientRect();
+        active.current = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
+          up: event.clientY < box.top + box.height / 2, moved: false };
+        setStick({ x: 0, y: 0 });
+      }}
+      onPointerMove={event => {
+        const start = active.current;
+        if (!start || start.id !== event.pointerId) return;
+        const x = event.clientX - start.x;
+        const y = event.clientY - start.y;
+        const { dx, dy } = wheelStep(x, y);
+        setStick({ x: dx ? x : 0, y: dy ? y : 0 });
+        if (dx === repeating.current?.dx && dy === repeating.current.dy) return;
+        stop();
+        if (!dx && !dy) return;
+        start.moved = true;
+        send(dx, dy);
+        repeating.current = { dx, dy, timer: window.setInterval(() => send(dx, dy), 110) };
+      }}
+      onPointerUp={event => {
+        const start = active.current;
+        if (!start || start.id !== event.pointerId) return;
+        if (!start.moved) {
+          const { dx, dy } = wheelStep(event.clientX - start.x, event.clientY - start.y);
+          if (dx || dy) send(dx, dy);
+          else if (event.timeStamp - start.time <= 300) send(0, start.up ? 120 : -120);
+        }
+        cancel();
+      }}
+      onLostPointerCapture={cancel}
+      onPointerCancel={cancel}
+      onKeyDown={event => {
+        if (!event.key.startsWith("Arrow")) return;
+        event.preventDefault();
+        send(event.key === "ArrowLeft" ? -120 : event.key === "ArrowRight" ? 120 : 0,
+          event.key === "ArrowDown" ? -120 : event.key === "ArrowUp" ? 120 : 0);
+      }}
+      onClick={event => { if (event.detail === 0) send(0, -120); }}>
+      <IconChevron /><IconChevron />
+    </button>
+    {stick && <div className="vi-cross" aria-hidden="true">
+      <div className="vi-cross-track" />
+      <IconChevron /><IconChevron /><IconChevron /><IconChevron />
+      <i style={{ transform: `translate(clamp(-85%, ${stick.x}px, 85%), clamp(-85%, ${stick.y}px, 85%))` }} />
     </div>}
-  </div>;
+  </>;
 }

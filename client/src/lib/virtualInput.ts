@@ -67,7 +67,7 @@ export function keyLabel(code: string, shift: boolean, platform: string | null) 
   return labels[code] ?? code.replace(/^(Key|Digit|Numpad)/, "");
 }
 
-type PointerInput = Extract<InputEvent, { type: "mouseDelta" | "mouseButton" | "wheel" }>;
+type PointerInput = Extract<InputEvent, { type: "mouseMove" | "mouseDelta" | "mouseButton" | "wheel" }>;
 type Contact = { x: number; y: number; startX: number; startY: number };
 
 export type FloatingPosition = { left: number; top: number };
@@ -88,6 +88,21 @@ export function clampFloatingPosition(
   };
 }
 
+/** Keep the pointer hotspot visible and leave space for the mouse to its right and below. */
+export function mouseAxis(origin: number, size: number, normalized: number, viewport: number, trailing: number) {
+  const pointer = normalized * size;
+  const natural = origin + pointer;
+  const hotspot = Math.max(6, Math.min(natural, viewport - trailing - 6));
+  return { hotspot, pan: hotspot - natural };
+}
+
+export function wheelStep(x: number, y: number) {
+  if (Math.max(Math.abs(x), Math.abs(y)) < 7) return { dx: 0, dy: 0 };
+  return Math.abs(x) > Math.abs(y)
+    ? { dx: Math.sign(x) * 120, dy: 0 }
+    : { dx: 0, dy: -Math.sign(y) * 120 };
+}
+
 /** Per-panel state. A cancelled gesture never becomes a tap when the remaining finger lifts. */
 export class VirtualPad {
   private points = new Map<number, Contact>();
@@ -99,6 +114,8 @@ export class VirtualPad {
   private buttons = new Set<MouseButton>();
   speed = 1.5;
   send: (events: PointerInput[]) => void;
+
+  travel?: (dx: number, dy: number) => void;
 
   constructor(send: (events: PointerInput[]) => void) {
     this.send = send;
@@ -115,8 +132,8 @@ export class VirtualPad {
     this.remainderX = this.remainderY = 0;
   }
 
-  /** Raw finger travel moves the shell. Only the remote pointer uses sensitivity. */
-  move(id: number, x: number, y: number): { dx: number; dy: number } | undefined {
+  /** Virtual mouse movement is absolute. The full-screen trackpad uses relative deltas. */
+  move(id: number, x: number, y: number) {
     const point = this.points.get(id);
     if (!point || this.fingers > 2 || this.points.size !== this.fingers) return;
     const scroll = this.fingers === 2;
@@ -129,15 +146,18 @@ export class VirtualPad {
     this.moved = true;
     const travelX = x - point.x;
     const travelY = y - point.y;
-    this.remainderX += travelX * (scroll ? -scale : scale);
-    this.remainderY += travelY * scale;
     point.x = x;
     point.y = y;
+    if (!scroll && this.travel) {
+      this.travel(travelX * scale, travelY * scale);
+      return;
+    }
+    this.remainderX += travelX * (scroll ? -scale : scale);
+    this.remainderY += travelY * scale;
     const dx = Math.trunc(this.remainderX), dy = Math.trunc(this.remainderY);
     this.remainderX -= dx;
     this.remainderY -= dy;
     if (dx || dy) this.send([{ type: scroll ? "wheel" : "mouseDelta", dx, dy }]);
-    if (!scroll && (travelX || travelY)) return { dx: travelX, dy: travelY };
   }
 
   active(id: number) { return this.points.has(id); }

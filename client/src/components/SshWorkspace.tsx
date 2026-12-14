@@ -227,7 +227,7 @@ export function SshQuickConnectPanel() {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div className="ssh-quick-connect">
       <div className="nt-field">
         <div className="nt-label">
           <span>{t("sshQuick.target")}</span>
@@ -368,17 +368,7 @@ export function SshQuickConnectPanel() {
         )}
 
         {tsPeers.length > 0 && (
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              borderRadius: 10,
-              border: "1px solid var(--line)",
-              background: "var(--surface-card)",
-              maxHeight: 224,
-              overflowY: "auto",
-            }}
-          >
+          <div className="ssh-quick-peers">
             {tsPeers.map((peer, idx) => {
               const savedHost = hosts.find(
                 (h) => h.host === peer.host || (peer.dnsName && h.host.toLowerCase() === peer.dnsName.toLowerCase()),
