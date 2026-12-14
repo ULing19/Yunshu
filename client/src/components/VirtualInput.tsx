@@ -341,7 +341,6 @@ function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid
       </div>
       <button type="button" className="vi-trackpad" aria-label={t("virtual.trackpad")}
         {...trackpadHandlers}>
-        <span ref={contactRef} className="vi-contact" aria-hidden="true" />
       </button>
       <div className="vi-wheel" role="group" aria-label={t("virtual.wheel")}>
         <button type="button" aria-label={t("virtual.scrollUp")} onClick={() => wheel(120)}>⌃</button>
