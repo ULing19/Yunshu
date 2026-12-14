@@ -250,16 +250,61 @@
 .vi-floating .vi-mouse-button { font-size: 11px; }
 .vi-floating .vi-middle { font-size: 15px; }
 .vi-floating-mouse {
-  width: min(196px, max(144px, 15vw), 32vh, calc(100% - 16px));
-  padding: 5px;
+  width: min(164px, max(132px, 15vw), 27vh, calc(100% - 16px));
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.vi-floating-mouse .vi-inner {
+  position: relative;
+  max-width: none;
+  padding-top: 27px;
 }
 .vi-floating-mouse .vi-drag-handle > svg,
 .vi-floating-mouse .vi-drag-handle strong { display: none; }
-.vi-floating-mouse .vi-header { gap: 2px; min-height: 28px; margin-bottom: 3px; }
-.vi-floating-mouse .vi-drag-handle { height: 27px; justify-content: center; }
+.vi-floating-mouse .vi-header {
+  position: absolute;
+  z-index: 3;
+  inset: 0 0 auto;
+  gap: 4px;
+  min-height: 24px;
+  margin: 0;
+}
+.vi-floating-mouse .vi-header button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--edge-2);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  box-shadow: 0 3px 9px rgb(0 0 0 / 22%);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.vi-floating-mouse .vi-drag-handle {
+  height: 26px;
+  justify-content: flex-start;
+  padding-inline: 4px;
+}
+.vi-floating-mouse .vi-grip { color: var(--text-2); }
 .vi-floating-mouse .vi-mouse-widget { gap: 0; }
-.vi-floating-mouse .vi-mouse-device { max-height: none; }
-.vi-floating-mouse .vi-mouse-extra { padding-top: 5px; }
+.vi-floating-mouse .vi-mouse-device { aspect-ratio: .82; max-height: none; }
+.vi-floating-mouse .vi-mouse-extra {
+  margin-top: 5px;
+  padding: 6px;
+  border: 1px solid var(--edge-2);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 24%);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
 .vi-floating-mouse .vi-mouse-extra .vi-mouse-shortcuts { align-items: center; }
 .vi-floating-mouse .vi-mouse-extra label { flex: 1; min-width: 0; }
 .vi-floating-mouse .vi-mouse-extra .vi-mouse-shortcuts button { flex: 1; min-width: 0; }
@@ -267,10 +312,8 @@
 @media (max-width: 480px) {
   .vi-floating { width: min(158px, calc(100% - 16px)); padding: 6px; }
   .vi-floating-mouse {
-    width: min(160px, 42vw, 32vh, calc(100% - 16px));
-    padding: 5px;
+    width: min(164px, max(124px, 34vw), 27vh, calc(100% - 16px));
   }
-  .vi-floating .vi-mouse-device { max-height: min(172px, 29vh); }
   .vi-tabs button:nth-child(3) { flex: 1.45; }
   .vi-tabs button:nth-child(5) { flex: 1.65; }
   .vi-tabs .vi-shot { flex: 1.15; }

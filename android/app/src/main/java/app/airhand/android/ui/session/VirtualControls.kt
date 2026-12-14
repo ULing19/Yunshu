@@ -247,7 +247,7 @@ internal fun FloatingVirtualMouse(
         val margin = with(density) { 8.dp.roundToPx() }
         val estimatedWidth = with(density) { widgetWidth.roundToPx() }
         val expandedControlsHeight = if (optionsOpen) 116.dp else 0.dp
-        val estimatedHeight = with(density) { (bodyHeight + 54.dp + expandedControlsHeight).roundToPx() }
+        val estimatedHeight = with(density) { (bodyHeight + 30.dp + expandedControlsHeight).roundToPx() }
         val defaultPosition = IntOffset(
             x = (bounds.width - estimatedWidth - margin).coerceAtLeast(margin),
             y = with(density) { 84.dp.roundToPx() }
@@ -262,18 +262,16 @@ internal fun FloatingVirtualMouse(
                 .width(widgetWidth)
                 .onSizeChanged { widgetSize = it },
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            tonalElevation = 6.dp,
-            shadowElevation = 10.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
             Column(
-                Modifier.padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 KeyRow {
                     Box(
-                        Modifier.weight(1f).height(30.dp)
+                        Modifier.weight(1f).height(26.dp)
                             .semantics {
                                 role = Role.Button
                                 contentDescription = dragDescription
@@ -292,20 +290,17 @@ internal fun FloatingVirtualMouse(
                                     )
                                 }
                             },
-                        contentAlignment = Alignment.CenterStart,
+                            contentAlignment = Alignment.CenterStart,
                     ) {
-                        Text("⠿  ${stringResource(R.string.vi_mouse)}", maxLines = 1,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text("⠿", maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
                     }
-                    PadKey("⌨", 30.dp, ratio = .72f, description = stringResource(R.string.vi_keyboard)) {
-                        change(VirtualPanel.KEYBOARD)
-                    }
-                    PadKey("⚙", 30.dp, ratio = .58f,
+                    PadKey("⚙", 26.dp, ratio = .7f,
                         active = optionsOpen,
                         description = stringResource(R.string.vi_options)) {
                         optionsOpen = !optionsOpen
                     }
-                    PadKey("×", 30.dp, ratio = .58f, description = stringResource(R.string.vi_mouse_close)) {
+                    PadKey("×", 26.dp, ratio = .7f, description = stringResource(R.string.vi_mouse_close)) {
                         change(null)
                     }
                 }
@@ -355,7 +350,9 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(topStart = 70.dp, topEnd = 70.dp, bottomStart = 25.dp, bottomEnd = 25.dp)
     val trackpadDescription = stringResource(R.string.vi_trackpad)
-    val density = LocalDensity.current.density
+    val localDensity = LocalDensity.current
+    val density = localDensity.density
+    val contactRadius = with(localDensity) { 10.dp.roundToPx() }
     val trackpad = remember(session, speed, density) {
         VirtualMouseTrackpad(
             sensitivityPercent = speed,
@@ -367,6 +364,7 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
             },
         )
     }
+    var contactPosition by remember(trackpad) { mutableStateOf<IntOffset?>(null) }
     Box(
         Modifier.fillMaxWidth().height(height).clip(shape)
             .background(colors.primaryContainer)
@@ -395,6 +393,7 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
                 .pointerInput(trackpad) {
                     awaitEachGesture {
                         val first = awaitFirstDown(requireUnconsumed = false)
+                        contactPosition = IntOffset(first.position.x.roundToInt(), first.position.y.roundToInt())
                         trackpad.down(first.id.value, first.position.x, first.position.y, first.uptimeMillis)
                         first.consume()
                         try {
@@ -416,16 +415,32 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
                                 event.changes
                                     .filter { it.previousPressed && !it.pressed }
                                     .forEach { change -> trackpad.up(change.id.value, change.uptimeMillis) }
+                                val activeContacts = event.changes.filter { it.pressed }
+                                contactPosition = if (activeContacts.isEmpty()) null else IntOffset(
+                                    activeContacts.map { it.position.x }.average().roundToInt(),
+                                    activeContacts.map { it.position.y }.average().roundToInt(),
+                                )
                                 event.changes.forEach { change ->
                                     if (change.pressed || change.previousPressed) change.consume()
                                 }
                             }
                         } finally {
+                            contactPosition = null
                             trackpad.cancel()
                         }
                     }
                 },
-        )
+        ) {
+            contactPosition?.let { point ->
+                Box(
+                    Modifier.offset { IntOffset(point.x - contactRadius, point.y - contactRadius) }
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.primary.copy(alpha = .28f))
+                        .border(1.5.dp, colors.primary.copy(alpha = .8f), RoundedCornerShape(50)),
+                )
+            }
+        }
         Box(
             Modifier.align(Alignment.TopCenter).offset(y = height * .51f)
                 .fillMaxWidth().height(1.dp).background(colors.outlineVariant),
@@ -498,13 +513,7 @@ private fun MousePressArea(
                 })
             },
         contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            accessibleLabel,
-            color = if (locked || pressed) colors.onPrimary else colors.onPrimaryContainer,
-            fontSize = 10.sp,
-        )
-    }
+    )
 }
 
 @Composable

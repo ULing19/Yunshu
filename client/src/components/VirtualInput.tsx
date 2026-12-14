@@ -110,8 +110,8 @@ export function VirtualInput({ session, sid, panel, change, combos, floating = f
                 <span className="vi-grip" aria-hidden="true">⠿</span>
                 {panel === "mouse" ? <IconMouse size={17} /> : <IconKeyboard size={17} />}<strong>{title}</strong>
               </div>
-              <button type="button" className="vi-switch" aria-label={t("virtual.keyboard")}
-                title={t("virtual.keyboard")} onClick={() => change("keyboard")}><IconKeyboard size={16} /></button>
+              {panel !== "mouse" && <button type="button" className="vi-switch" aria-label={t("virtual.keyboard")}
+                title={t("virtual.keyboard")} onClick={() => change("keyboard")}><IconKeyboard size={16} /></button>}
               {panel === "mouse" && <button type="button" className="vi-options" aria-label={t("virtual.options")}
                 aria-expanded={mouseOptionsOpen} title={t("virtual.options")}
                 onClick={() => setMouseOptionsOpen(value => !value)}><IconSliders size={15} /></button>}

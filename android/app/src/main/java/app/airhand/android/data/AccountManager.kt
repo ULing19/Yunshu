@@ -208,7 +208,7 @@ class AccountManager(
         o.put("tokenSealed", sealed)
         val atomic = AtomicFile(file)
         val output = runCatching { atomic.startWrite() }.getOrNull() ?: return false
-        try {
+        return try {
             output.write(o.toString().toByteArray(Charsets.UTF_8))
             atomic.finishWrite(output)
             true

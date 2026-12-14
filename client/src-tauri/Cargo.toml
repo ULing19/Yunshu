@@ -48,6 +48,7 @@ bytes = "1"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 sha2 = "0.10"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+tempfile = "3"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
@@ -62,7 +63,6 @@ fast_image_resize = "6"
 # 声音：libopus（随包源码静态编译）
 opus = "0.4"
 semver = "1"
-tempfile = "3"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3"

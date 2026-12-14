@@ -214,6 +214,7 @@ private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
 private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.TRACKPAD -> UiMode.TRACKPAD
     TouchMode.TOUCH -> UiMode.TOUCH
+    TouchMode.VIRTUAL_MOUSE -> UiMode.TRACKPAD
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
@@ -343,7 +344,9 @@ private fun PhoneSessionControls(
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(extend) { if (extend != ExtendState.FAILED) dismissed = dismissed - EXTEND_NOTICE }
     val panelAllowed = live && !covered && !inPip && !viewOnlyOn && !session.monitorMode && os != OsKind.IOS
-    var panel by remember(session, panelAllowed) { mutableStateOf<VirtualPanel?>(null) }
+    var panel by remember(session, panelAllowed, settings.touchMode) {
+        mutableStateOf(if (panelAllowed && settings.touchMode == TouchMode.VIRTUAL_MOUSE) VirtualPanel.MOUSE else null)
+    }
     var panelHeight by remember(panel) { mutableIntStateOf(0) }
     var panelSpeed by remember(session, settings.trackpadSensitivity) { mutableIntStateOf(settings.trackpadSensitivity) }
     val virtualMouse = panel == VirtualPanel.MOUSE
