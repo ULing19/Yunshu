@@ -1889,8 +1889,13 @@ async fn auth_qr_poll(
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
     if res.status == "approved" {
+        // Return the verified account state to the WebView immediately. On iOS,
+        // controller identity and Keychain work can block while the native
+        // login flow is waiting for this IPC call to finish. The session has
+        // already been written by `account::qr_poll`, so service activation is
+        // safe to continue in the blocking pool after the response is sent.
         let app_c = app.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c));
     }
     Ok(res)
 }
