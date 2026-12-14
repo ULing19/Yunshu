@@ -31,7 +31,7 @@ account_failure_diagnostics() {
   done
   if [[ -f "$container/Documents/controller-result.txt" ]]; then
     case "$(cat "$container/Documents/controller-result.txt")" in
-      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED|failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_SERVER_CONFIG|failed:CONTROLLER_SESSION|failed:CONTROLLER_FRAME_DECODE|failed:CONTROLLER_INPUT)
+      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_STORAGE_ERROR|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED|failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_SERVER_CONFIG|failed:CONTROLLER_SESSION|failed:CONTROLLER_FRAME_DECODE|failed:CONTROLLER_INPUT)
         printf '  controller-result=%s\n' "$(cat "$container/Documents/controller-result.txt")" ;;
       *) echo '  controller-result=unrecognized' ;;
     esac

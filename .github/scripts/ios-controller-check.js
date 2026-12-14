@@ -159,7 +159,7 @@ testController().then(() => saveDownload(new Blob(["passed"]), "controller-resul
     const message = String(e?.message ?? "");
     const code = ["AUTH_RUNTIME_DISABLED", "AUTH_PERMISSION_STATE", "AUTH_PERMISSION_START",
       "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS",
-      "AUTH_NATIVE_SESSION_MISSING", "AUTH_APPINFO_TIMEOUT"].includes(message)
+      "AUTH_NATIVE_SESSION_MISSING", "AUTH_STORAGE_ERROR", "AUTH_APPINFO_TIMEOUT"].includes(message)
       ? message : controllerStage;
     return saveDownload(new Blob(["failed:" + code]), "controller-result.txt");
   });

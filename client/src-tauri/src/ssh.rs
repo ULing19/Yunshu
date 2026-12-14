@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 use tokio::sync::mpsc;
+use tracing::warn;
 
 pub const MAX_SSH_HOSTS: usize = 100;
 
@@ -91,6 +92,97 @@ impl StoredSshHost {
             self.port
         )
     }
+
+    pub(crate) fn credentials(&self) -> SshCredentials {
+        SshCredentials {
+            password: self.password.clone(),
+            private_key: self.private_key.clone(),
+            passphrase: self.passphrase.clone(),
+            jump: self.jump.clone(),
+        }
+    }
+
+    pub(crate) fn apply_credentials(&mut self, credentials: SshCredentials) {
+        self.password = credentials.password;
+        self.private_key = credentials.private_key;
+        self.passphrase = credentials.passphrase;
+        if let (Some(metadata), Some(secrets)) = (&mut self.jump, credentials.jump)
+            && same_jump_endpoint(metadata, &secrets)
+        {
+            metadata.password = secrets.password;
+            metadata.private_key = secrets.private_key;
+            metadata.passphrase = secrets.passphrase;
+        }
+    }
+
+    pub(crate) fn clear_credentials(&mut self) {
+        self.password.clear();
+        self.private_key.clear();
+        self.passphrase.clear();
+        if let Some(jump) = &mut self.jump {
+            jump.password.clear();
+            jump.private_key.clear();
+            jump.passphrase.clear();
+        }
+    }
+
+    pub(crate) fn has_credentials(&self) -> bool {
+        !self.password.is_empty()
+            || !self.private_key.is_empty()
+            || !self.passphrase.is_empty()
+            || self.jump.as_ref().is_some_and(|jump| {
+                !jump.password.is_empty()
+                    || !jump.private_key.is_empty()
+                    || !jump.passphrase.is_empty()
+            })
+    }
+
+    fn credential_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let endpoint = self.endpoint_key();
+        let digest = Sha256::digest(endpoint.as_bytes());
+        let endpoint_hash = digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        format!("{}-{endpoint_hash}", self.id)
+    }
+}
+
+fn same_jump_endpoint(left: &StoredSshJump, right: &StoredSshJump) -> bool {
+    left.host.trim().eq_ignore_ascii_case(right.host.trim())
+        && left.port == right.port
+        && left
+            .username
+            .trim()
+            .eq_ignore_ascii_case(right.username.trim())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SshCredentials {
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    private_key: String,
+    #[serde(default)]
+    passphrase: String,
+    #[serde(default)]
+    jump: Option<StoredSshJump>,
+}
+
+impl SshCredentials {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    fn is_empty(&self) -> bool {
+        self.password.is_empty()
+            && self.private_key.is_empty()
+            && self.passphrase.is_empty()
+            && self.jump.as_ref().is_none_or(|jump| {
+                jump.password.is_empty()
+                    && jump.private_key.is_empty()
+                    && jump.passphrase.is_empty()
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -107,6 +199,71 @@ static HOSTS_IO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 fn hosts_path() -> Option<PathBuf> {
     let dir = dirs::config_dir()?;
     Some(dir.join("airhand").join("ssh_hosts.json"))
+}
+
+pub(crate) fn public_hosts(hosts: &[StoredSshHost]) -> Vec<StoredSshHost> {
+    hosts
+        .iter()
+        .cloned()
+        .map(|mut host| {
+            host.clear_credentials();
+            host
+        })
+        .collect()
+}
+
+fn migrate_legacy_credentials<F>(hosts: &[StoredSshHost], mut save: F) -> bool
+where
+    F: FnMut(&StoredSshHost) -> anyhow::Result<()>,
+{
+    let mut legacy_count = 0usize;
+    let mut failed_count = 0usize;
+    for host in hosts.iter().filter(|host| host.has_credentials()) {
+        legacy_count += 1;
+        if save(host).is_err() {
+            failed_count += 1;
+        }
+    }
+    if failed_count > 0 {
+        warn!(
+            legacy_count,
+            failed_count, "SSH credential migration incomplete; keeping legacy host metadata"
+        );
+        return false;
+    }
+    legacy_count > 0
+}
+
+fn save_hosts_store_locked(store: &SshHostsFile) -> anyhow::Result<()> {
+    let Some(path) = hosts_path() else {
+        return Ok(());
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let normalized = normalize_ssh_hosts(store.hosts.clone());
+    for host in normalized.iter().filter(|host| host.has_credentials()) {
+        credential_store::save(&host.credential_key(), &host.credentials())?;
+    }
+
+    let clean = SshHostsFile {
+        hosts: public_hosts(&normalized),
+        deleted: store.deleted.clone(),
+    };
+    let json = serde_json::to_string_pretty(&clean)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::remove_file(&path)?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    Ok(())
 }
 
 pub fn normalize_ssh_hosts(mut hosts: Vec<StoredSshHost>) -> Vec<StoredSshHost> {
@@ -148,34 +305,188 @@ pub fn load_hosts_store() -> SshHostsFile {
         .and_then(|s| serde_json::from_str::<SshHostsFile>(&s).ok())
         .unwrap_or_default();
     store.hosts = normalize_ssh_hosts(store.hosts);
+    let migrated_legacy_credentials = migrate_legacy_credentials(&store.hosts, |host| {
+        credential_store::save(&host.credential_key(), &host.credentials())
+    });
+    for host in &mut store.hosts {
+        let key = host.credential_key();
+        if let Ok(Some(credentials)) = credential_store::read(&key) {
+            host.apply_credentials(credentials);
+        }
+    }
+    if migrated_legacy_credentials {
+        let _ = save_hosts_store_locked(&store);
+    }
     store
 }
 
 pub fn save_hosts_store(store: &SshHostsFile) -> anyhow::Result<()> {
     let _g = HOSTS_IO_LOCK.lock().ok();
-    let Some(path) = hosts_path() else {
-        return Ok(());
-    };
-    if let Some(parent) = path.parent() {
+    save_hosts_store_locked(store)
+}
+
+mod credential_store {
+    use super::SshCredentials;
+    use anyhow::{Context, Result, anyhow};
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    const SERVICE: &str = "app.airhand.client.ssh";
+
+    #[cfg(windows)]
+    fn credential_path(key: &str) -> Result<std::path::PathBuf> {
+        use sha2::{Digest, Sha256};
+        let Some(root) = dirs::config_dir() else {
+            return Err(anyhow!("user credential directory is unavailable"));
+        };
+        let digest = Sha256::digest(key.as_bytes());
+        let file_name = digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Ok(root
+            .join("airhand")
+            .join("ssh_credentials")
+            .join(format!("{file_name}.bin")))
+    }
+
+    #[cfg(windows)]
+    pub fn read(key: &str) -> Result<Option<SshCredentials>> {
+        let path = credential_path(key)?;
+        let Ok(encrypted) = std::fs::read_to_string(path) else {
+            return Ok(None);
+        };
+        let bytes = crate::config::secret::open_bytes(
+            &encrypted,
+            crate::config::secret::Kind::SshCredentials,
+        )?;
+        Ok(Some(serde_json::from_slice(&bytes)?))
+    }
+
+    #[cfg(windows)]
+    pub fn save(key: &str, credentials: &SshCredentials) -> Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        use windows::core::PCWSTR;
+
+        let path = credential_path(key)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow!("credential path has no parent directory"))?;
         std::fs::create_dir_all(parent)?;
+        let plaintext = serde_json::to_vec(credentials)?;
+        let encrypted = crate::config::secret::seal_bytes(
+            &plaintext,
+            crate::config::secret::Kind::SshCredentials,
+        )?;
+        let temporary = path.with_extension("tmp");
+        std::fs::write(&temporary, encrypted)?;
+        let from: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            MoveFileExW(
+                PCWSTR(from.as_ptr()),
+                PCWSTR(to.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .context("secure SSH credential replacement failed")?;
+        Ok(())
     }
-    let clean = SshHostsFile {
-        hosts: normalize_ssh_hosts(store.hosts.clone()),
-        deleted: store.deleted.clone(),
-    };
-    let json = serde_json::to_string_pretty(&clean)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+
+    #[cfg(windows)]
+    pub fn delete(key: &str) -> Result<()> {
+        let path = credential_path(key)?;
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
-    if std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&path);
-        std::fs::rename(&tmp, &path)?;
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn read(key: &str) -> Result<Option<SshCredentials>> {
+        use security_framework::passwords::get_generic_password;
+        const ITEM_NOT_FOUND: i32 = -25300;
+        match get_generic_password(SERVICE, key) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
-    Ok(())
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn save(key: &str, credentials: &SshCredentials) -> Result<()> {
+        use security_framework::passwords::{delete_generic_password, set_generic_password};
+        if credentials.is_empty() {
+            return delete(key);
+        }
+        set_generic_password(SERVICE, key, &serde_json::to_vec(credentials)?)?;
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn delete(key: &str) -> Result<()> {
+        use security_framework::passwords::delete_generic_password;
+        const ITEM_NOT_FOUND: i32 = -25300;
+        match delete_generic_password(SERVICE, key) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn entry(key: &str) -> Result<keyring::Entry> {
+        keyring::Entry::new(SERVICE, key).map_err(Into::into)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn read(key: &str) -> Result<Option<SshCredentials>> {
+        let entry = entry(key)?;
+        match entry.get_password() {
+            Ok(value) => Ok(Some(serde_json::from_str(&value)?)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn save(key: &str, credentials: &SshCredentials) -> Result<()> {
+        if credentials.is_empty() {
+            return delete(key);
+        }
+        entry(key)?.set_password(&serde_json::to_string(credentials)?)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn delete(key: &str) -> Result<()> {
+        match entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn read(_key: &str) -> Result<Option<SshCredentials>> {
+        Err(anyhow!(
+            "Android SSH credentials are managed by the native application"
+        ))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn save(_key: &str, _credentials: &SshCredentials) -> Result<()> {
+        Err(anyhow!(
+            "Android SSH credentials are managed by the native application"
+        ))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn delete(_key: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -186,6 +497,11 @@ pub fn ssh_list_hosts() -> Vec<StoredSshHost> {
 #[tauri::command]
 pub fn ssh_save_host(mut host: StoredSshHost) -> Result<Vec<StoredSshHost>, String> {
     let mut store = load_hosts_store();
+    let previous = store
+        .hosts
+        .iter()
+        .find(|existing| existing.id == host.id)
+        .cloned();
     let now = now_ms();
     if host.id.trim().is_empty() {
         host.id = format!("ssh-{now}");
@@ -193,6 +509,23 @@ pub fn ssh_save_host(mut host: StoredSshHost) -> Result<Vec<StoredSshHost>, Stri
     host.updated_at = now.max(host.updated_at);
     if host.last_used <= 0 {
         host.last_used = now;
+    }
+    let credential_key = host.credential_key();
+    let old_credential_key = previous
+        .as_ref()
+        .map(StoredSshHost::credential_key)
+        .filter(|old_key| old_key != &credential_key);
+    if host.has_credentials() {
+        credential_store::save(&credential_key, &host.credentials())
+            .map_err(|error| format!("secure credential store unavailable: {error:#}"))?;
+    } else if host.auth_type == "none" {
+        credential_store::delete(&credential_key)
+            .map_err(|error| format!("secure credential store unavailable: {error:#}"))?;
+    }
+    if let Some(old_key) = old_credential_key {
+        credential_store::delete(&old_key).map_err(|error| {
+            format!("previous secure credential could not be removed: {error:#}")
+        })?;
     }
     store.deleted.remove(&host.id);
     if let Some(existing) = store.hosts.iter_mut().find(|h| h.id == host.id) {
@@ -209,6 +542,10 @@ pub fn ssh_save_host(mut host: StoredSshHost) -> Result<Vec<StoredSshHost>, Stri
 pub fn ssh_delete_host(id: String) -> Result<Vec<StoredSshHost>, String> {
     let mut store = load_hosts_store();
     let now = now_ms();
+    if let Some(host) = store.hosts.iter().find(|host| host.id == id) {
+        credential_store::delete(&host.credential_key())
+            .map_err(|error| format!("secure credential could not be removed: {error:#}"))?;
+    }
     store.hosts.retain(|h| h.id != id);
     if !id.trim().is_empty() {
         store.deleted.insert(id, now);
@@ -227,6 +564,15 @@ pub fn ssh_import_hosts(hosts: Vec<StoredSshHost>) -> Result<Vec<StoredSshHost>,
         }
         if h.updated_at <= 0 {
             h.updated_at = h.last_used.max(now);
+        }
+        if let Some(existing) = store
+            .hosts
+            .iter()
+            .find(|existing| existing.id == h.id && existing.endpoint_key() == h.endpoint_key())
+        {
+            if !h.has_credentials() {
+                h.apply_credentials(existing.credentials());
+            }
         }
         if let Some(&del_ts) = store.deleted.get(&h.id)
             && del_ts > h.effective_ts()
@@ -292,8 +638,13 @@ pub async fn ssh_sftp(sid: u64, req: SftpReq) -> Result<SftpResp, String> {
 
 #[tauri::command]
 pub async fn ssh_power(sid: u64, action: airhand_ssh::SshPowerAction) -> Result<(), String> {
-    if !crate::account::is_authenticated_local() { return Err("Sign in before sending an SSH power request".into()); }
-    manager().power(sid, action).await.map_err(|e| format!("{e:#}"))
+    if !crate::account::is_authenticated_local() {
+        return Err("Sign in before sending an SSH power request".into());
+    }
+    manager()
+        .power(sid, action)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -326,8 +677,15 @@ pub async fn ssh_discover_tailscale() -> Result<Vec<airhand_ssh::DiscoveredSshHo
         for ip in peers {
             targets.entry((ip.to_string(), 22)).or_default();
         }
-        let targets = targets.into_iter().map(|((host, port), name)| (host, name, String::new(), port)).collect();
-        Ok(airhand_ssh::probe_ssh_targets(targets).await.into_iter().filter(|peer| peer.ssh_open).collect())
+        let targets = targets
+            .into_iter()
+            .map(|((host, port), name)| (host, name, String::new(), port))
+            .collect();
+        Ok(airhand_ssh::probe_ssh_targets(targets)
+            .await
+            .into_iter()
+            .filter(|peer| peer.ssh_open)
+            .collect())
     }
     #[cfg(not(target_os = "ios"))]
     airhand_ssh::discover_tailscale_ssh()
@@ -340,4 +698,91 @@ pub async fn ssh_probe_targets(
     targets: Vec<(String, String, String, u16)>,
 ) -> Result<Vec<airhand_ssh::DiscoveredSshHost>, String> {
     Ok(airhand_ssh::probe_ssh_targets(targets).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_host(id: &str) -> StoredSshHost {
+        StoredSshHost {
+            id: id.into(),
+            name: format!("Host {id}"),
+            host: format!("{id}.example"),
+            port: 22,
+            username: "root".into(),
+            auth_type: "key".into(),
+            password: format!("password-{id}"),
+            private_key: format!("private-key-{id}"),
+            passphrase: format!("passphrase-{id}"),
+            jump: None,
+            group: None,
+            last_used: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn partial_legacy_credential_migration_does_not_allow_cleanup() {
+        let hosts = vec![legacy_host("one"), legacy_host("two")];
+        let mut attempts = 0;
+        let completed = migrate_legacy_credentials(&hosts, |_host| {
+            attempts += 1;
+            if attempts == 2 {
+                Err(anyhow::anyhow!("test credential store failure"))
+            } else {
+                Ok(())
+            }
+        });
+
+        assert_eq!(attempts, 2);
+        assert!(!completed);
+    }
+
+    #[test]
+    fn complete_legacy_credential_migration_allows_cleanup() {
+        let hosts = vec![legacy_host("one"), legacy_host("two")];
+        let completed = migrate_legacy_credentials(&hosts, |_host| Ok(()));
+        assert!(completed);
+    }
+
+    #[test]
+    fn public_host_metadata_drops_primary_and_jump_credentials() {
+        let host = StoredSshHost {
+            id: "host-1".into(),
+            name: "Example".into(),
+            host: "server.example".into(),
+            port: 22,
+            username: "root".into(),
+            auth_type: "key".into(),
+            password: "primary-password-marker".into(),
+            private_key: "primary-private-key-marker".into(),
+            passphrase: "primary-passphrase-marker".into(),
+            jump: Some(StoredSshJump {
+                host: "jump.example".into(),
+                port: 22,
+                username: "jump-user".into(),
+                password: "jump-password-marker".into(),
+                private_key: "jump-private-key-marker".into(),
+                passphrase: "jump-passphrase-marker".into(),
+            }),
+            group: None,
+            last_used: 1,
+            updated_at: 1,
+        };
+
+        let serialized = serde_json::to_string(&public_hosts(&[host])).unwrap();
+        for marker in [
+            "primary-password-marker",
+            "primary-private-key-marker",
+            "primary-passphrase-marker",
+            "jump-password-marker",
+            "jump-private-key-marker",
+            "jump-passphrase-marker",
+        ] {
+            assert!(!serialized.contains(marker));
+        }
+        assert!(serialized.contains("server.example"));
+        assert!(serialized.contains("jump.example"));
+    }
 }

@@ -387,8 +387,40 @@ fn write_stored_session(path: &std::path::Path, stored: &StoredAccountSession) -
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut staged, stored)?;
     staged.flush()?;
-    staged.persist(path)?;
+    let temporary = staged.into_temp_path();
+    replace_session_file(&temporary, path)?;
     Ok(())
+}
+
+fn replace_session_file(temporary: &std::path::Path, destination: &std::path::Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        use windows::core::PCWSTR;
+
+        let from: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        unsafe {
+            MoveFileExW(
+                PCWSTR(from.as_ptr()),
+                PCWSTR(to.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(|error| anyhow!("session file replacement failed: {error}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(windows))]
+    std::fs::rename(temporary, destination)
+        .map_err(|error| anyhow!("session file replacement failed: {error}"))
 }
 
 fn remove_session() {
@@ -900,7 +932,7 @@ pub fn qr_poll(qr_id: &str) -> Result<QrPollResult> {
         "approved" => {
             login.reset();
             let session = parse_session(&val, now_ms())?;
-            write_session(&session)?;
+            write_session(&session).map_err(|_| anyhow!("AUTH:storage_error"))?;
             Some(AccountState::from_session(&session, false))
         }
         "rejected" | "expired" => {
@@ -1187,6 +1219,20 @@ mod tests {
             assert!(encoded.token_sealed.is_none());
             assert_eq!(encoded.session.access_token, "disposable-legacy-token");
         }
+    }
+
+    #[test]
+    fn session_file_replacement_overwrites_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("account.json");
+        let temporary = directory.path().join("account.json.tmp");
+        std::fs::write(&destination, b"old-session").unwrap();
+        std::fs::write(&temporary, b"new-session").unwrap();
+
+        replace_session_file(&temporary, &destination).unwrap();
+
+        assert_eq!(std::fs::read(&destination).unwrap(), b"new-session");
+        assert!(!temporary.exists());
     }
 
     #[test]

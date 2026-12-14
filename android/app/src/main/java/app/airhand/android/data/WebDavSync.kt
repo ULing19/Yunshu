@@ -840,7 +840,15 @@ object WebDavSync {
             }
             val arr = prof.optJSONArray("sshHosts") ?: continue
             for (i in 0 until arr.length()) {
-                val h = arr.optJSONObject(i)?.let { SshHostProfile.parse(it) } ?: continue
+                val incoming = arr.optJSONObject(i)?.let { SshHostProfile.parse(it) } ?: continue
+                val local = localHosts.firstOrNull {
+                    it.id == incoming.id && it.endpointKey() == incoming.endpointKey()
+                } ?: localHosts.firstOrNull { it.endpointKey() == incoming.endpointKey() }
+                val h = if (local != null && SshCredentialVault.hasCredentials(local)) {
+                    SshCredentialVault.copyCredentials(local, incoming)
+                } else {
+                    incoming
+                }
                 val cur = byId[h.id]
                 if (cur == null || h.effectiveTs() > cur.effectiveTs()) {
                     byId[h.id] = h

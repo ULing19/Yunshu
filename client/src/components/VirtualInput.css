@@ -131,12 +131,6 @@
   content: "";
   pointer-events: none;
 }
-.vi-contact {
-  position: absolute; width: 22px; height: 22px; border: 2px solid color-mix(in srgb, var(--brand-1) 75%, white);
-  border-radius: 50%; background: color-mix(in srgb, var(--brand-1) 30%, transparent);
-  box-shadow: 0 1px 5px rgb(0 0 0 / 24%); opacity: 0; pointer-events: none;
-  transform: translate(-50%, -50%); transition: opacity 90ms ease;
-}
 .vi-wheel {
   position: absolute; z-index: 1; top: 7%; left: 50%; transform: translateX(-50%);
   display: flex; flex-direction: column; width: 27%; height: 35%; overflow: hidden;
@@ -324,7 +318,6 @@
 }
 .vi-floating-mouse .vi-wheel button { color: #52657f; }
 .vi-floating-mouse .vi-wheel button + button { border-color: #d0d9e6; }
-.vi-floating-mouse .vi-contact { z-index: 4; border-color: #fff; }
 .vi-floating-mouse .vi-mouse-extra {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);

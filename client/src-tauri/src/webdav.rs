@@ -1232,14 +1232,22 @@ pub fn select_ssh_hosts(
             if h.id.trim().is_empty() || h.host.trim().is_empty() {
                 continue;
             }
+            let mut candidate = h.clone();
+            if !candidate.has_credentials()
+                && let Some(local) = local_hosts
+                    .iter()
+                    .find(|local| local.endpoint_key() == candidate.endpoint_key())
+            {
+                candidate.apply_credentials(local.credentials());
+            }
             by_id
-                .entry(h.id.clone())
+                .entry(candidate.id.clone())
                 .and_modify(|cur| {
-                    if h.effective_ts() > cur.effective_ts() {
-                        *cur = h.clone();
+                    if candidate.effective_ts() > cur.effective_ts() {
+                        *cur = candidate.clone();
                     }
                 })
-                .or_insert_with(|| h.clone());
+                .or_insert(candidate);
         }
     }
 
@@ -1411,7 +1419,7 @@ pub fn build_local_profile(
         direct_addrs: airhand_link::direct::local_direct_addrs(
             airhand_link::direct_listen::DEFAULT_DIRECT_PORT,
         ),
-        ssh_hosts: ssh_store.hosts,
+        ssh_hosts: crate::ssh::public_hosts(&ssh_store.hosts),
         deleted_ssh_hosts: ssh_store.deleted,
         tailscale_peers,
     }
@@ -2106,5 +2114,47 @@ mod tests {
         assert!(names.contains(&"LocalBox"));
         assert!(!names.contains(&"DeletedOnPhone"));
         assert_eq!(del.get("old-del"), Some(&4000));
+    }
+
+    #[test]
+    fn ssh_metadata_sync_preserves_matching_local_credentials() {
+        let make = |name: &str, password: &str, updated_at: i64| crate::ssh::StoredSshHost {
+            id: "shared-host".into(),
+            name: name.into(),
+            host: "100.112.145.42".into(),
+            port: 22,
+            username: "root".into(),
+            auth_type: "password".into(),
+            password: password.into(),
+            private_key: String::new(),
+            passphrase: String::new(),
+            jump: None,
+            group: None,
+            last_used: updated_at,
+            updated_at,
+        };
+        let remote = make("Updated label", "", 20);
+        let mut doc = SyncDocument {
+            schema_version: SCHEMA_VERSION,
+            updated_at: 20,
+            latest_profile_id: "other-device".into(),
+            profiles: BTreeMap::from([(
+                "other-device".into(),
+                DeviceProfile {
+                    profile_id: "other-device".into(),
+                    ssh_hosts: vec![remote],
+                    ..Default::default()
+                },
+            )]),
+            backups: Vec::new(),
+        };
+        doc.updated_at = 20;
+        let local = vec![make("Old label", "local-secret", 10)];
+
+        let (merged, _) = select_ssh_hosts(&doc, SOURCE_ALL, &local, &BTreeMap::new(), true);
+
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "Updated label");
+        assert_eq!(merged[0].password, "local-secret");
     }
 }

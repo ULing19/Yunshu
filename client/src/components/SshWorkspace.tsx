@@ -1973,6 +1973,14 @@ export function SshHostEditorModal({
   const [jumpPort, setJumpPort] = useState(String(initial.jump?.port ?? 22));
   const [jumpUser, setJumpUser] = useState(initial.jump?.username ?? "root");
   const [jumpPassword, setJumpPassword] = useState(initial.jump?.password ?? "");
+  const [jumpPrivateKey, setJumpPrivateKey] = useState(initial.jump?.privateKey ?? "");
+  const [jumpPassphrase, setJumpPassphrase] = useState(initial.jump?.passphrase ?? "");
+  const needsCredentialEntry = Boolean(
+    initial.id &&
+      ((authType === "password" && !password.trim()) ||
+        (authType === "key" && !privateKey.trim()) ||
+        (useJump && !jumpPassword.trim() && !jumpPrivateKey.trim())),
+  );
 
   const save = (connectNow: boolean) => {
     if (!host.trim()) return;
@@ -1994,6 +2002,8 @@ export function SshHostEditorModal({
               port: Number.parseInt(jumpPort, 10) || 22,
               username: jumpUser.trim() || "root",
               password: jumpPassword || undefined,
+              privateKey: jumpPrivateKey || undefined,
+              passphrase: jumpPassphrase || undefined,
             }
           : null,
     });
@@ -2049,7 +2059,7 @@ export function SshHostEditorModal({
                 {initial.id ? "编辑 SSH 主机" : "添加 SSH 主机"}
               </div>
               <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
-                支持 Tailscale / 局域网 / 公网，保存后自动随账号跨端同步
+                地址和分组可跨端同步，SSH 登录凭据只保存在此设备
               </div>
             </div>
           </div>
@@ -2081,6 +2091,12 @@ export function SshHostEditorModal({
             />
           </label>
         </div>
+
+        {needsCredentialEntry && (
+          <div style={{ fontSize: 12, lineHeight: 1.45, color: "var(--accent)" }}>
+            此设备尚未保存该主机的登录凭据，请输入密码或私钥后连接。
+          </div>
+        )}
 
         {existingGroups.length > 0 && (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: -6 }}>
@@ -2227,6 +2243,22 @@ export function SshHostEditorModal({
               <input value={jumpUser} onChange={(e) => setJumpUser(e.target.value)} placeholder="跳板机用户" className="sp-input mono" style={{ height: 34 }} />
               <input type="password" value={jumpPassword} onChange={(e) => setJumpPassword(e.target.value)} placeholder="跳板机密码" className="sp-input" style={{ height: 34 }} />
             </div>
+            <textarea
+              rows={3}
+              value={jumpPrivateKey}
+              onChange={(e) => setJumpPrivateKey(e.target.value)}
+              placeholder="跳板机私钥（可选）"
+              className="sp-input mono"
+              style={{ fontSize: 11.5 }}
+            />
+            <input
+              type="password"
+              value={jumpPassphrase}
+              onChange={(e) => setJumpPassphrase(e.target.value)}
+              placeholder="跳板机私钥口令（可选）"
+              className="sp-input"
+              style={{ height: 34 }}
+            />
           </div>
         )}
 
