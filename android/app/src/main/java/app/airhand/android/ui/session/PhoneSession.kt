@@ -796,7 +796,7 @@ private fun PhoneSessionControls(
                             settings = settings,
                             onMode = {
                                 mode = it
-                                if (virtualMouse) mouse = MouseOverlay.COLLAPSED
+                                if (mouse != MouseOverlay.OFF) mouse = MouseOverlay.OFF
                                 menu = false
                             },
                             onUpdate = { update -> app.updateSettings(update) },
