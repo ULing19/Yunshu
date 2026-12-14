@@ -10,6 +10,7 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.SshHostProfile
+import app.airhand.android.ui.SshCredentialVault
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
