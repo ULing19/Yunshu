@@ -17,6 +17,11 @@ async function until(check, label) {
 }
 
 let controllerStage = "CONTROLLER_INITIALIZE";
+const sessionFailures = new Map([
+  "accountRequired", "directRequired", "codeNotFound", "hostOffline", "hostBusy",
+  "pairingRequired", "pairingFailed", "pairingUnavailable", "serverTimeout",
+  "serverUnreachable", "certMismatch", "hostKeyChanged", "rateLimited", "notConnected",
+].map(kind => [kind, "SESSION_" + kind.replace(/[A-Z]/g, "_$&").toUpperCase()]));
 
 async function testController() {
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
@@ -157,17 +162,42 @@ async function testController() {
 
   await progress("dav");
   controllerStage = "CONTROLLER_SERVER_CONFIG";
-  await api.saveServer(fixture.relay, "");
+  const app = await api.saveServer(fixture.relay, fixture.relayFp);
+  if (!app.pinned || !app.configured) throw new Error("relay not pinned");
+  store.setApp(app);
   await until(async () => (await api.serverStatus()).state === "connected", "relay configuration");
   await progress("relay-connected");
   controllerStage = "CONTROLLER_SESSION";
-  await openSession(fixture.code, {codec: "h264", fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: false}, {pairing: fixture.pairing});
-  const session = await until(() => store.get().sessions.find(s => s.sid !== null), "paired controller session");
+  const quality = {codec: "h264", fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: false};
+  const options = {pairing: fixture.pairing};
+  await openSession(fixture.code, quality, options);
+  if (!fixture.authMode) {
+    // Code lookup needs an account. A manually addressed LAN peer still requires pairing.
+    controllerStage = "CONTROLLER_PUBLIC_DENIAL";
+    const state = store.get();
+    if (state.draft?.error?.kind !== "accountRequired" || state.sessions.length !== 0) {
+      throw new Error("expected unauthenticated lookup to be rejected");
+    }
+    await progress("account-required");
+    controllerStage = "CONTROLLER_SESSION";
+    await openSession(fixture.directAddr, quality, options);
+  }
+  const session = await until(() => {
+    const {draft, sessions} = store.get();
+    if (draft?.error) {
+      controllerStage = sessionFailures.get(draft.error.kind) ?? "CONTROLLER_SESSION";
+      throw new Error("session failed");
+    }
+    return sessions.find(s => s.sid !== null);
+  }, "paired controller session");
   await progress("session-connected");
   controllerStage = "CONTROLLER_FRAME_DECODE";
   // The size callback is emitted only after VideoDecoder outputs a frame in the actual WebKit worker.
   await until(() => session.frames.some(f => f.w > 16 && f.h > 9), "H.264 frame decode");
   await progress("frame-decoded");
+  controllerStage = "CONTROLLER_DIRECT_PATH";
+  await until(() => session.stats.direct && session.state === "live", "direct media path");
+  await progress("direct-path");
   controllerStage = "CONTROLLER_INPUT";
   session.sendText(`Yunshu ${fixture.authMode ? "account" : "public"} input round trip`);
 }

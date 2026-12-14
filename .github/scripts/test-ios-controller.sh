@@ -15,6 +15,24 @@ cleanup() {
   rm -f client/src/ios-controller-check.js client/src/ios-fixture.json
 }
 trap cleanup EXIT
+report_controller_result() {
+  local result
+  result=$(cat "$1")
+  case "$result" in
+    passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|\
+    failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|\
+    failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_STORAGE_ERROR|failed:AUTH_APPINFO_TIMEOUT|\
+    failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_SERVER_CONFIG|\
+    failed:CONTROLLER_SESSION|failed:CONTROLLER_PUBLIC_DENIAL|failed:CONTROLLER_FRAME_DECODE|\
+    failed:CONTROLLER_DIRECT_PATH|failed:CONTROLLER_INPUT|failed:SESSION_ACCOUNT_REQUIRED|\
+    failed:SESSION_DIRECT_REQUIRED|failed:SESSION_CODE_NOT_FOUND|failed:SESSION_HOST_OFFLINE|\
+    failed:SESSION_HOST_BUSY|failed:SESSION_PAIRING_REQUIRED|failed:SESSION_PAIRING_FAILED|\
+    failed:SESSION_PAIRING_UNAVAILABLE|failed:SESSION_SERVER_TIMEOUT|failed:SESSION_SERVER_UNREACHABLE|\
+    failed:SESSION_CERT_MISMATCH|failed:SESSION_HOST_KEY_CHANGED|failed:SESSION_RATE_LIMITED|failed:SESSION_NOT_CONNECTED)
+      printf '  controller-result=%s\n' "$result" ;;
+    *) echo '  controller-result=unrecognized' ;;
+  esac
+}
 # Failure evidence is limited to this disposable simulator's fake-account UI.
 account_failure_diagnostics() {
   local container=$1
@@ -32,11 +50,7 @@ account_failure_diagnostics() {
     esac
   done
   if [[ -f "$container/Documents/controller-result.txt" ]]; then
-    case "$(cat "$container/Documents/controller-result.txt")" in
-      passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_STORAGE_ERROR|failed:AUTH_APPINFO_TIMEOUT|failed:AUTH_POSTAPPROVAL_FAILED|failed:CONTROLLER_CHECK_FAILED|failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_SERVER_CONFIG|failed:CONTROLLER_SESSION|failed:CONTROLLER_FRAME_DECODE|failed:CONTROLLER_INPUT)
-        printf '  controller-result=%s\n' "$(cat "$container/Documents/controller-result.txt")" ;;
-      *) echo '  controller-result=unrecognized' ;;
-    esac
+    report_controller_result "$container/Documents/controller-result.txt"
   fi
   # Service counters contain no account fields or endpoint data.
   if curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$fixture/failure-stats.json" 2>/dev/null; then
@@ -182,16 +196,26 @@ done
 test -s "$fixture/dav.port" && test -s "$fixture/auth.port" && test -s "$fixture/auth-local.port"
 cargo build --locked -p airhand-server
 # The real mobile host includes its direct listener and authenticated discovery.
-# Leave the relay allowlist empty so both simulator modes must reach that host
-# directly after completing the normal pairing handshake.
+# The fixture account has P2P-only permission. The public build must be denied
+# code lookup before testing an explicitly addressed, paired LAN connection.
 cargo build --locked --manifest-path ios/native/Cargo.toml --example fake_host
 relay="$fixture_host:14433"
 AIRHAND_LISTEN="$relay" AIRHAND_CERT="$fixture/relay.pem" AIRHAND_KEY="$fixture/relay.key" \
   AIRHAND_AUTH_LOCAL_PORT="$(cat "$fixture/auth-local.port")" target/debug/airhand-server > "$fixture/relay.log" 2>&1 &
 relay_pid=$!
+for _ in {1..40}; do
+  if [[ -s "$fixture/relay.key" && -s "$fixture/relay.pem" ]]; then break; fi
+  if ! kill -0 "$relay_pid" 2>/dev/null; then echo 'Disposable relay failed to start' >&2; exit 1; fi
+  sleep 0.25
+done
+relay_fp=$(openssl x509 -in "$fixture/relay.pem" -outform DER | shasum -a 256 | awk '{print $1}')
+if [[ ! $relay_fp =~ ^[[:xdigit:]]{64}$ ]]; then
+  echo 'Invalid disposable relay certificate fingerprint' >&2
+  exit 1
+fi
 ios/native/target/debug/examples/fake_host --server "$relay" --state "$fixture/host.json" --secs 2400 > "$fixture/host.log" 2>&1 &
 host_pid=$!
-python3 - "$fixture" "$relay" "$fixture_host" <<'PY'
+python3 - "$fixture" "$relay" "$fixture_host" "$relay_fp" <<'PY'
 from pathlib import Path
 import getpass, json, sys, time
 root = Path(sys.argv[1])
@@ -210,7 +234,8 @@ else:
 config = dict(sshHost=sys.argv[3], sshPort=int((root/'ssh.port').read_text()), user=getpass.getuser(), key=(root/'client-key').read_text(),
               path='transfer', dav='http://'+sys.argv[3]+':'+(root/'dav.port').read_text(),
               auth='http://'+sys.argv[3]+':'+(root/'auth.port').read_text(),
-              relay=sys.argv[2], code=code, pairing=pairing)
+              relay=sys.argv[2], relayFp=sys.argv[4], directAddr=sys.argv[3]+':4434',
+              code=code, pairing=pairing)
 Path('client/src/ios-fixture.json').write_text(json.dumps(config))
 PY
 cp .github/scripts/ios-controller-check.js client/src/
@@ -224,6 +249,10 @@ for runtime, devices in reversed(list(json.load(sys.stdin)["devices"].items())):
 sys.exit("No iPhone simulator available")')
 xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid"
 xcrun simctl bootstatus "$udid" -b
+# Scope these build defaults to the two disposable simulators after the IPA archive.
+export AIRHAND_SERVER="$relay"
+export AIRHAND_SERVER_FP="$relay_fp"
+export AIRHAND_LOCK_SERVERS=0
 for mode in account public; do
   if [[ $mode == account ]]; then
     auth_url="http://$fixture_host:$(cat "$fixture/auth.port")"
@@ -294,7 +323,7 @@ PY
   fi
   if [[ $(cat "$result") != passed ]]; then
     find "$container/Documents" -type f -name 'step-*.txt' -exec basename {} \;
-    if [[ $mode == account ]]; then account_failure_diagnostics "$container"; fi
+    if [[ $mode == account ]]; then account_failure_diagnostics "$container"; else report_controller_result "$result"; fi
     python3 - "$fixture/$mode-app-stderr.log" <<'PY'
 from pathlib import Path
 import sys
@@ -305,9 +334,21 @@ PY
     echo "::error::The $mode simulator did not finish the functional checks"
     exit 1
   fi
-  if [[ $mode == account ]]; then test "$(cat "$login_result")" = auth-login-form-visible; fi
+  if [[ $mode == account ]]; then
+    test "$(cat "$login_result")" = auth-login-form-visible
+  else
+    test -f "$container/Documents/step-account-required.txt"
+    echo 'Public build received accountRequired before device lookup'
+  fi
+  test -f "$container/Documents/step-direct-path.txt"
   cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
+  # Input is delivered asynchronously, independently of the result file.
+  for _ in {1..40}; do
+    if grep -Fq "Yunshu $mode input round trip" "$fixture/host.log"; then break; fi
+    sleep 0.25
+  done
   grep -Fq "Yunshu $mode input round trip" "$fixture/host.log"
+  echo "$mode direct media, H.264 decode and input round trip verified"
   curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$fixture/$mode-stats-after.json"
   python3 - "$stats_before" "$fixture/$mode-stats-after.json" "$mode" <<'PY'
 import json, sys
