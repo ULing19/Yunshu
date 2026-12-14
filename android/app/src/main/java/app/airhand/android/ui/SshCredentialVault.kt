@@ -47,7 +47,7 @@ internal object SshCredentialVault {
 
     fun store(preferences: SharedPreferences, profile: SshHostProfile): Boolean = runCatching {
         val key = storageKey(profile)
-        if (!profile.hasCredentials()) {
+        if (!hasCredentials(profile)) {
             preferences.edit().remove(key).commit()
         } else {
             val jump = profile.jump?.let {
