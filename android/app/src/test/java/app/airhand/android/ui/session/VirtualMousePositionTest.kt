@@ -25,11 +25,13 @@ class VirtualMousePositionTest {
     @Test
     fun trackpadMovesThePointerAndRetainsFractionalSensitivity() {
         val moves = mutableListOf<Pair<Int, Int>>()
+        val travel = mutableListOf<Pair<Float, Float>>()
         val clicks = mutableListOf<String>()
         val trackpad = VirtualMouseTrackpad(
             sensitivityPercent = 50,
             wheelPerPixel = 1.5f,
             onMove = { dx, dy -> moves += dx to dy },
+            onTravel = { dx, dy -> travel += dx to dy },
             onWheel = { _, _ -> error("single-finger movement must not scroll") },
             onClick = clicks::add,
         )
@@ -41,6 +43,7 @@ class VirtualMousePositionTest {
         trackpad.up(1, 100)
 
         assertEquals(listOf(3 to 0, 1 to 0), moves)
+        assertEquals(listOf(6f to 0f, 2f to 0f), travel)
         assertEquals(emptyList<String>(), clicks)
     }
 
@@ -73,6 +76,7 @@ class VirtualMousePositionTest {
             sensitivityPercent = 100,
             wheelPerPixel = 1.5f,
             onMove = { _, _ -> error("two-finger movement must not move the pointer") },
+            onTravel = { _, _ -> error("scrolling must leave the floating mouse in place") },
             onWheel = { dx, dy -> wheels += dx to dy },
             onClick = clicks::add,
         )

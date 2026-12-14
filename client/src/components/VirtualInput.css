@@ -315,6 +315,8 @@
   background: rgb(84 145 235 / 32%);
 }
 .vi-floating-mouse .vi-trackpad { background: rgb(125 165 220 / 7%); }
+.vi-floating-mouse .vi-trackpad:not(:disabled):active { background: rgb(84 145 235 / 48%); }
+.vi-floating-mouse .vi-middle:not(:disabled):active { transform: translateX(-50%); }
 .vi-floating-mouse .vi-wheel,
 .vi-floating-mouse .vi-middle {
   color: #40536d;

@@ -76,22 +76,34 @@ export function VirtualInput({ session, sid, panel, change, combos, floating = f
     if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
   }
 
+  function movePanel(dx: number, dy: number) {
+    const root = rootRef.current;
+    const container = root?.parentElement;
+    if (!root || !container || dragRef.current) return;
+    const width = container.clientWidth, height = container.clientHeight;
+    const panelWidth = root.offsetWidth, panelHeight = root.offsetHeight;
+    let start = position;
+    if (!start) {
+      const rect = root.getBoundingClientRect();
+      const parent = container.getBoundingClientRect();
+      start = { left: rect.left - parent.left, top: rect.top - parent.top };
+    }
+    setPosition(previous => {
+      const current = previous ?? start;
+      return clampFloatingPosition(
+        { left: current.left + dx, top: current.top + dy }, width, height, panelWidth, panelHeight,
+      );
+    });
+  }
+
   function nudge(event: KeyboardEvent<HTMLDivElement>) {
     const step = event.shiftKey ? 24 : 8;
     const delta = ({
       ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
     } as const)[event.key as "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"];
-    const root = rootRef.current;
-    const container = root?.parentElement;
-    if (!delta || !root || !container) return;
+    if (!delta) return;
     event.preventDefault();
-    const rect = root.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    const current = position ?? { left: rect.left - containerRect.left, top: rect.top - containerRect.top };
-    setPosition(clampFloatingPosition(
-      { left: current.left + delta[0], top: current.top + delta[1] },
-      container.clientWidth, container.clientHeight, root.offsetWidth, root.offsetHeight,
-    ));
+    movePanel(delta[0], delta[1]);
   }
 
   return (
@@ -135,7 +147,7 @@ export function VirtualInput({ session, sid, panel, change, combos, floating = f
           </button>
         </div>
         {panel === "keyboard" ? <Keyboard session={session} sid={sid} combos={combos} /> :
-          !collapsed && <MouseWidget session={session} sid={sid} optionsOpen={mouseOptionsOpen} />}
+          !collapsed && <MouseWidget session={session} sid={sid} optionsOpen={mouseOptionsOpen} movePanel={movePanel} />}
       </div>
     </section>
   );
@@ -227,7 +239,10 @@ function Keyboard({ session, sid, combos }: Pick<Props, "session" | "sid" | "com
   </>;
 }
 
-function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid"> & { optionsOpen: boolean }) {
+function MouseWidget({ session, sid, optionsOpen, movePanel }: Pick<Props, "session" | "sid"> & {
+  optionsOpen: boolean;
+  movePanel: (dx: number, dy: number) => void;
+}) {
   const t = useT();
   const [pad] = useState(() => new VirtualPad(events => session.sendVirtualPointer(sid, events)));
   const [drag, setDrag] = useState(false);
@@ -279,7 +294,8 @@ function MouseWidget({ session, sid, optionsOpen }: Pick<Props, "session" | "sid
       pad.start(event.pointerId, event.clientX, event.clientY, event.timeStamp);
     },
     onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
-      pad.move(event.pointerId, event.clientX, event.clientY);
+      const travel = pad.move(event.pointerId, event.clientX, event.clientY);
+      if (travel) movePanel(travel.dx, travel.dy);
     },
     onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
       pad.end(event.pointerId, event.timeStamp);

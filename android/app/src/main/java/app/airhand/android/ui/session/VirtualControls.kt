@@ -43,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -256,6 +258,14 @@ internal fun FloatingVirtualMouse(
         )
         val currentPosition = clampMousePosition(position ?: defaultPosition, bounds, widgetSize)
         val dragDescription = stringResource(R.string.vi_mouse_drag_handle)
+        fun moveWidget(dx: Float, dy: Float) {
+            val current = clampMousePosition(position ?: defaultPosition, bounds, widgetSize)
+            position = clampMousePosition(
+                IntOffset((current.x + dx).roundToInt(), (current.y + dy).roundToInt()),
+                bounds,
+                widgetSize,
+            )
+        }
 
         Surface(
             modifier = Modifier
@@ -280,15 +290,7 @@ internal fun FloatingVirtualMouse(
                             .pointerInput(bounds, widgetSize) {
                                 detectDragGestures { changeEvent, amount ->
                                     changeEvent.consume()
-                                    val current = clampMousePosition(position ?: defaultPosition, bounds, widgetSize)
-                                    position = clampMousePosition(
-                                        IntOffset(
-                                            (current.x + amount.x).roundToInt(),
-                                            (current.y + amount.y).roundToInt(),
-                                        ),
-                                        bounds,
-                                        widgetSize,
-                                    )
+                                    moveWidget(amount.x, amount.y)
                                 }
                             },
                             contentAlignment = Alignment.CenterStart,
@@ -305,7 +307,7 @@ internal fun FloatingVirtualMouse(
                         change(null)
                     }
                 }
-                MouseBody(session, dragging, bodyHeight, speed)
+                MouseBody(session, dragging, bodyHeight, speed, ::moveWidget)
                 if (optionsOpen) {
                     KeyRow {
                         PadKey(
@@ -347,7 +349,13 @@ internal fun clampMousePosition(position: IntOffset, container: IntSize, widget:
     )
 
 @Composable
-private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, speed: Int) {
+private fun MouseBody(
+    session: RemoteSession,
+    dragging: Boolean,
+    height: Dp,
+    speed: Int,
+    moveWidget: (Float, Float) -> Unit,
+) {
     val bodyColor = Color(0xFFE7EFFC)
     val buttonColor = Color(0xFFF8FAFF)
     val pressedColor = Color(0xFF90B8F6)
@@ -358,14 +366,18 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
     val localDensity = LocalDensity.current
     val density = localDensity.density
     val contactRadius = with(localDensity) { 10.dp.roundToPx() }
+    val moveShell by rememberUpdatedState(moveWidget)
+    val dragLocked by rememberUpdatedState(dragging)
+    var padCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val trackpad = remember(session, speed, density) {
         VirtualMouseTrackpad(
             sensitivityPercent = speed,
             wheelPerPixel = Gestures.WHEEL_PER_DP / density.coerceAtLeast(1f),
             onMove = session::mouseDelta,
+            onTravel = { dx, dy -> moveShell(dx, dy) },
             onWheel = session::wheel,
             onClick = { button ->
-                session.input(listOf(Input.button(button, true), Input.button(button, false)))
+                if (!dragLocked) session.input(listOf(Input.button(button, true), Input.button(button, false)))
             },
         )
     }
@@ -395,6 +407,8 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(height * .49f)
+                .background(if (contactPosition != null) pressedColor else Color.Transparent)
+                .onGloballyPositioned { padCoordinates = it }
                 .semantics {
                     role = Role.Button
                     contentDescription = trackpadDescription
@@ -406,24 +420,31 @@ private fun MouseBody(session: RemoteSession, dragging: Boolean, height: Dp, spe
                 .pointerInput(trackpad) {
                     awaitEachGesture {
                         val first = awaitFirstDown(requireUnconsumed = false)
+                        // The widget moves during a gesture. Track the finger in root coordinates
+                        // so its own movement never subtracts from the next pointer delta.
+                        val coordinates = padCoordinates ?: return@awaitEachGesture
+                        val start = coordinates.localToRoot(first.position)
                         contactPosition = IntOffset(first.position.x.roundToInt(), first.position.y.roundToInt())
-                        trackpad.down(first.id.value, first.position.x, first.position.y, first.uptimeMillis)
+                        trackpad.down(first.id.value, start.x, start.y, first.uptimeMillis)
                         first.consume()
                         try {
                             while (trackpad.activePointerCount > 0) {
                                 val event = awaitPointerEvent()
+                                if (!coordinates.isAttached) break
                                 event.changes
                                     .filter { !it.previousPressed && it.pressed }
                                     .forEach { change ->
+                                        val point = coordinates.localToRoot(change.position)
                                         trackpad.down(
                                             change.id.value,
-                                            change.position.x,
-                                            change.position.y,
+                                            point.x,
+                                            point.y,
                                             change.uptimeMillis,
                                         )
                                     }
                                 trackpad.move(event.changes.map { change ->
-                                    TrackpadPointer(change.id.value, change.position.x, change.position.y)
+                                    val point = coordinates.localToRoot(change.position)
+                                    TrackpadPointer(change.id.value, point.x, point.y)
                                 })
                                 event.changes
                                     .filter { it.previousPressed && !it.pressed }
@@ -558,6 +579,7 @@ internal class VirtualMouseTrackpad(
     private val onMove: (Int, Int) -> Unit,
     private val onWheel: (Int, Int) -> Unit,
     private val onClick: (String) -> Unit,
+    private val onTravel: (Float, Float) -> Unit = { _, _ -> },
 ) {
     private data class Contact(val startX: Float, val startY: Float, var x: Float, var y: Float)
     private data class Delta(val x: Float, val y: Float)
@@ -601,7 +623,10 @@ internal class VirtualMouseTrackpad(
         if (!moved || cancelled || contacts.size != maxFingers || deltas.isEmpty()) return
         val delta = deltas.average()
         when (maxFingers) {
-            1 -> sendMouseMove(delta)
+            1 -> {
+                sendMouseMove(delta)
+                onTravel(delta.x, delta.y)
+            }
             2 -> sendWheel(delta)
         }
     }

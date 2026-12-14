@@ -115,7 +115,8 @@ export class VirtualPad {
     this.remainderX = this.remainderY = 0;
   }
 
-  move(id: number, x: number, y: number) {
+  /** Raw finger travel moves the shell. Only the remote pointer uses sensitivity. */
+  move(id: number, x: number, y: number): { dx: number; dy: number } | undefined {
     const point = this.points.get(id);
     if (!point || this.fingers > 2 || this.points.size !== this.fingers) return;
     const scroll = this.fingers === 2;
@@ -126,14 +127,17 @@ export class VirtualPad {
     // Suppress touch jitter until the gesture is distinguishable from a tap.
     if (!this.moved && Math.hypot(x - point.startX, y - point.startY) < 3) return;
     this.moved = true;
-    this.remainderX += (x - point.x) * (scroll ? -scale : scale);
-    this.remainderY += (y - point.y) * scale;
+    const travelX = x - point.x;
+    const travelY = y - point.y;
+    this.remainderX += travelX * (scroll ? -scale : scale);
+    this.remainderY += travelY * scale;
     point.x = x;
     point.y = y;
     const dx = Math.trunc(this.remainderX), dy = Math.trunc(this.remainderY);
     this.remainderX -= dx;
     this.remainderY -= dy;
     if (dx || dy) this.send([{ type: scroll ? "wheel" : "mouseDelta", dx, dy }]);
+    if (!scroll && (travelX || travelY)) return { dx: travelX, dy: travelY };
   }
 
   active(id: number) { return this.points.has(id); }

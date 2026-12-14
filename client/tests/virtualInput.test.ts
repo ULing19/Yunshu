@@ -27,6 +27,21 @@ test("floating mouse controls stay inside the remote view and clamp after it res
   assert.deepEqual(clampFloatingPosition({ left: 260, top: 180 }, 220, 160, 240, 190), { left: 8, top: 8 });
 });
 
+test("the floating shell follows raw finger travel only during one-finger motion", () => {
+  const { pad, events, down, up } = fixture();
+  pad.speed = 2;
+  down(1);
+  assert.equal(pad.move(1, 11, 10), undefined);
+  assert.deepEqual(pad.move(1, 22, 4), { dx: 12, dy: -6 });
+  assert.deepEqual(events[0], { type: "mouseDelta", dx: 24, dy: -12 });
+  down(2);
+  assert.equal(pad.move(2, 10, 22), undefined);
+  up(2);
+  assert.equal(pad.move(1, 34, 30), undefined);
+  up(1);
+  assert.deepEqual(events.map(e => e.type), ["mouseDelta", "wheel"]);
+});
+
 function fixture() {
   const events: any[] = [];
   const pad = new VirtualPad(batch => events.push(...batch));
