@@ -1,11 +1,36 @@
 package app.airhand.android.ui.session
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VirtualMousePositionTest {
+    @Test
+    fun movesThePictureOnlyAtTheEdgesAndLeavesRoomForTheMouse() {
+        for (size in listOf(400f, 800f, 1600f)) {
+            var origin = (800f - size) / 2
+            for (index in (0..100) + (100 downTo 0)) {
+                val pointer = index / 100f * size
+                origin = mouseViewportOrigin(origin, size, pointer, 800f, 6f, 180f)
+                val hotspot = origin + pointer
+                check(hotspot in 5.99f..620.01f)
+                if (size <= 800f && index == 50) assertEquals(400f, hotspot, 0.01f)
+                if (size >= 800f && index == 100) assertEquals(620f, hotspot, 0.01f)
+            }
+        }
+    }
+
+    @Test
+    fun wheelSelectsOneAxisAndReturnsToNeutral() {
+        assertEquals(IntOffset.Zero, wheelStep(Offset(2f, -4f), 7f))
+        assertEquals(IntOffset(120, 0), wheelStep(Offset(20f, -10f), 7f))
+        assertEquals(IntOffset(-120, 0), wheelStep(Offset(-21f, 10f), 7f))
+        assertEquals(IntOffset(0, 120), wheelStep(Offset(1f, -20f), 7f))
+        assertEquals(IntOffset(0, -120), wheelStep(Offset(1f, 20f), 7f))
+    }
+
     @Test
     fun keepsFloatingMouseInsideRemoteView() {
         assertEquals(
@@ -24,14 +49,12 @@ class VirtualMousePositionTest {
 
     @Test
     fun trackpadMovesThePointerAndRetainsFractionalSensitivity() {
-        val moves = mutableListOf<Pair<Int, Int>>()
-        val travel = mutableListOf<Pair<Float, Float>>()
+        val moves = mutableListOf<Pair<Float, Float>>()
         val clicks = mutableListOf<String>()
         val trackpad = VirtualMouseTrackpad(
             sensitivityPercent = 50,
             wheelPerPixel = 1.5f,
             onMove = { dx, dy -> moves += dx to dy },
-            onTravel = { dx, dy -> travel += dx to dy },
             onWheel = { _, _ -> error("single-finger movement must not scroll") },
             onClick = clicks::add,
         )
@@ -42,8 +65,7 @@ class VirtualMousePositionTest {
         trackpad.move(listOf(TrackpadPointer(1, 10f, 0f)))
         trackpad.up(1, 100)
 
-        assertEquals(listOf(3 to 0, 1 to 0), moves)
-        assertEquals(listOf(6f to 0f, 2f to 0f), travel)
+        assertEquals(listOf(3f to 0f, 1f to 0f), moves)
         assertEquals(emptyList<String>(), clicks)
     }
 
@@ -76,7 +98,6 @@ class VirtualMousePositionTest {
             sensitivityPercent = 100,
             wheelPerPixel = 1.5f,
             onMove = { _, _ -> error("two-finger movement must not move the pointer") },
-            onTravel = { _, _ -> error("scrolling must leave the floating mouse in place") },
             onWheel = { dx, dy -> wheels += dx to dy },
             onClick = clicks::add,
         )
@@ -94,7 +115,7 @@ class VirtualMousePositionTest {
 
     @Test
     fun extraContactsAndCancelledGesturesCannotBecomeClicks() {
-        val moves = mutableListOf<Pair<Int, Int>>()
+        val moves = mutableListOf<Pair<Float, Float>>()
         val wheels = mutableListOf<Pair<Int, Int>>()
         val clicks = mutableListOf<String>()
         val trackpad = VirtualMouseTrackpad(
@@ -115,7 +136,7 @@ class VirtualMousePositionTest {
         ))
         trackpad.cancel()
 
-        assertEquals(emptyList<Pair<Int, Int>>(), moves)
+        assertEquals(emptyList<Pair<Float, Float>>(), moves)
         assertEquals(emptyList<Pair<Int, Int>>(), wheels)
         assertEquals(emptyList<String>(), clicks)
     }

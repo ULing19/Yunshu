@@ -1,16 +1,11 @@
 package app.airhand.android.ui.session
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,17 +16,28 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,16 +47,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -69,6 +78,7 @@ import app.airhand.android.core.SystemAction
 import app.airhand.android.data.Settings
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 internal enum class VirtualPanel { KEYBOARD, MOUSE }
 
@@ -220,125 +230,198 @@ private fun KeyboardKeys(session: RemoteSession, os: OsKind, height: Dp, bar: Dp
 }
 
 /** The remote image remains the trackpad while this mouse-shaped controller floats above it. */
+internal class VirtualMouseLayout(
+    val margin: Float,
+    val gap: Float,
+    val trailingWidth: Float,
+    val trailingHeight: Float,
+    val onPosition: (Float, Float) -> Unit,
+)
+
+/** Fit keeps its natural center. Zoom keeps the current pan until the pointer reaches a safe edge. */
+internal fun mouseViewportOrigin(
+    origin: Float, length: Float, pointer: Float, viewport: Float, margin: Float, trailing: Float,
+): Float {
+    val natural = if (length <= viewport) (viewport - length) / 2f else origin.coerceIn(viewport - length, 0f)
+    return (natural + pointer).coerceIn(margin, maxOf(margin, viewport - trailing)) - pointer
+}
+
 @Composable
 internal fun FloatingVirtualMouse(
     session: RemoteSession,
+    view: RemoteView,
     speed: Int,
     onSpeed: (Int) -> Unit,
-    change: (VirtualPanel?) -> Unit,
+    collapsed: Boolean,
+    onCollapse: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var widgetSize by remember { mutableStateOf(IntSize.Zero) }
-    var position by remember(session) { mutableStateOf<IntOffset?>(null) }
-    var dragging by remember(session) { mutableStateOf(false) }
-    var optionsOpen by remember(session) { mutableStateOf(false) }
-    val draggingOnDispose by rememberUpdatedState(dragging)
-    val containerHeight = with(density) { containerSize.height.toDp() }
-    val compact = containerHeight < 430.dp
-    val bodyHeight = (containerHeight * 0.42f - 16.dp).coerceIn(112.dp, 166.dp)
-    val availableWidth = (with(density) { containerSize.width.toDp() } - 16.dp).coerceAtLeast(0.dp)
-    val widgetWidth = minOf(148.dp, bodyHeight * 0.86f, availableWidth)
-
-    DisposableEffect(session) {
-        onDispose { if (draggingOnDispose) session.mouseButton("left", false) }
-    }
-
-    BoxWithConstraints(modifier.fillMaxSize().onSizeChanged { containerSize = it }) {
+    var position by remember(session) { mutableStateOf(IntOffset.Zero) }
+    var dragLocked by remember(session) { mutableStateOf(false) }
+    var optionsOpen by remember(session, collapsed) { mutableStateOf(false) }
+    BoxWithConstraints(modifier) {
         val bounds = IntSize(constraints.maxWidth, constraints.maxHeight)
-        val margin = with(density) { 8.dp.roundToPx() }
-        val estimatedWidth = with(density) { widgetWidth.roundToPx() }
-        val expandedControlsHeight = if (optionsOpen) 116.dp else 0.dp
-        val estimatedHeight = with(density) { (bodyHeight + 30.dp + expandedControlsHeight).roundToPx() }
-        val defaultPosition = IntOffset(
-            x = (bounds.width - estimatedWidth - margin).coerceAtLeast(margin),
-            y = with(density) { 84.dp.roundToPx() }
-                .coerceAtMost((bounds.height - estimatedHeight - margin).coerceAtLeast(margin)),
-        )
-        val currentPosition = clampMousePosition(position ?: defaultPosition, bounds, widgetSize)
-        val dragDescription = stringResource(R.string.vi_mouse_drag_handle)
-        fun moveWidget(dx: Float, dy: Float) {
-            val current = clampMousePosition(position ?: defaultPosition, bounds, widgetSize)
-            position = clampMousePosition(
-                IntOffset((current.x + dx).roundToInt(), (current.y + dy).roundToInt()),
-                bounds,
-                widgetSize,
-            )
-        }
-
-        Surface(
-            modifier = Modifier
-                .offset { currentPosition }
-                .width(widgetWidth)
-                .onSizeChanged { widgetSize = it },
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+        if (collapsed) {
+            val icon = with(density) { 44.dp.roundToPx() }
+            Surface(
+                modifier = Modifier.offset { clampMousePosition(position, bounds, IntSize(icon, icon)) }.size(44.dp),
+                onClick = { onCollapse(false) },
+                shape = CircleShape,
+                color = Color(0xE6E1EDFF),
+                shadowElevation = 4.dp,
             ) {
-                KeyRow {
-                    Box(
-                        Modifier.weight(1f).height(26.dp)
-                            .semantics {
-                                role = Role.Button
-                                contentDescription = dragDescription
-                            }
-                            .pointerInput(bounds, widgetSize) {
-                                detectDragGestures { changeEvent, amount ->
-                                    changeEvent.consume()
-                                    moveWidget(amount.x, amount.y)
-                                }
-                            },
-                            contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text("⠿", maxLines = 1,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
-                    }
-                    PadKey("⚙", 26.dp, ratio = .7f,
-                        active = optionsOpen,
-                        description = stringResource(R.string.vi_options)) {
-                        optionsOpen = !optionsOpen
-                    }
-                    PadKey("×", 26.dp, ratio = .7f, description = stringResource(R.string.vi_mouse_close)) {
-                        change(null)
-                    }
+                Icon(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse_expand),
+                    Modifier.padding(9.dp), tint = Color(0xFF385887))
+            }
+            return@BoxWithConstraints
+        }
+        val margin = 6.dp
+        val side = 34.dp
+        val maxBodyWidth = ((maxWidth - margin * 2f - side) / 1.23f).coerceAtLeast(1.dp)
+        val bodyHeight = minOf((maxHeight * .33f).coerceIn(120.dp, 180.dp), maxBodyWidth / .91f,
+            (maxHeight - margin * 2f).coerceAtLeast(1.dp))
+        val bodyWidth = bodyHeight * .91f
+        val gap = bodyWidth * .23f
+        val widgetWidth = bodyWidth + side
+        fun button(name: String, down: Boolean) {
+            if (down) session.mouseMove(view.gestures.cursorX, view.gestures.cursorY)
+            session.mouseButton(name, down)
+        }
+        fun click(name: String) {
+            if (name == "left" && dragLocked) return
+            session.input(listOf(Input.move(view.gestures.cursorX, view.gestures.cursorY),
+                Input.button(name, true), Input.button(name, false)))
+        }
+        DisposableEffect(view, session, bodyWidth, bodyHeight, density) {
+            with(density) {
+                view.setVirtualMouse(VirtualMouseLayout(
+                    margin.toPx(), gap.toPx(), (gap + widgetWidth + margin).toPx(), (bodyHeight + margin).toPx(),
+                ) { x, y -> position = IntOffset(x.roundToInt(), y.roundToInt()) })
+            }
+            onDispose {
+                if (dragLocked) {
+                    button("left", false)
+                    dragLocked = false
                 }
-                MouseBody(session, dragging, bodyHeight, speed, ::moveWidget)
-                if (optionsOpen) {
-                    KeyRow {
-                        PadKey(
-                            stringResource(if (dragging) R.string.vi_release else R.string.vi_drag),
-                            if (compact) 28.dp else 32.dp,
-                            active = dragging,
-                            ratio = 1.3f,
-                        ) {
-                            dragging = !dragging
-                            session.mouseButton("left", dragging)
-                        }
-                        PadKey(stringResource(R.string.vi_back), if (compact) 28.dp else 32.dp) {
-                            session.input(listOf(Input.button("back", true), Input.button("back", false)))
-                        }
-                        PadKey(stringResource(R.string.vi_forward), if (compact) 28.dp else 32.dp) {
-                            session.input(listOf(Input.button("forward", true), Input.button("forward", false)))
-                        }
-                    }
-                    KeyRow {
-                        PadKey("−", if (compact) 27.dp else 30.dp, description = stringResource(R.string.vi_slower)) {
-                            onSpeed((speed - Settings.TRACKPAD_SENS_STEP).coerceAtLeast(Settings.TRACKPAD_SENS_MIN))
-                        }
-                        PadKey("$speed%", if (compact) 27.dp else 30.dp, ratio = 1.25f,
-                            description = stringResource(R.string.vi_reset_speed)) { onSpeed(100) }
-                        PadKey("+", if (compact) 27.dp else 30.dp, description = stringResource(R.string.vi_faster)) {
-                            onSpeed((speed + Settings.TRACKPAD_SENS_STEP).coerceAtMost(Settings.TRACKPAD_SENS_MAX))
-                        }
+                view.setVirtualMouse(null)
+            }
+        }
+        Row(Modifier.offset { position }.width(widgetWidth)) {
+            MouseBody(session, view, speed, dragLocked, bodyHeight, bodyWidth, ::button, ::click)
+            Column(Modifier.width(side), horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                MouseTool(Icons.Outlined.Close, R.string.vi_mouse_close) { onCollapse(true) }
+                MouseTool(Icons.Outlined.Tune, R.string.vi_options) { optionsOpen = !optionsOpen }
+                if (dragLocked) {
+                    MouseTool(Icons.Outlined.Lock, R.string.vi_release) {
+                        button("left", false)
+                        dragLocked = false
                     }
                 }
             }
         }
+        if (optionsOpen) {
+            val optionsWidth = minOf(maxWidth, 226.dp)
+            val optionSize = with(density) { IntSize(optionsWidth.roundToPx(), 118.dp.roundToPx()) }
+            Surface(
+                modifier = Modifier.offset {
+                    val below = position.y + with(density) { bodyHeight.roundToPx() }
+                    val y = if (below + optionSize.height <= bounds.height) below else position.y - optionSize.height
+                    clampMousePosition(IntOffset(position.x, y), bounds, optionSize)
+                }.width(optionsWidth),
+                shape = RoundedCornerShape(14.dp),
+                shadowElevation = 4.dp,
+            ) {
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    KeyRow {
+                        PadKey(stringResource(if (dragLocked) R.string.vi_release else R.string.vi_drag),
+                            32.dp, active = dragLocked, ratio = 1.3f) {
+                            dragLocked = !dragLocked
+                            button("left", dragLocked)
+                            optionsOpen = false
+                        }
+                        PadKey(stringResource(R.string.vi_back), 32.dp) { click("back") }
+                        PadKey(stringResource(R.string.vi_forward), 32.dp) { click("forward") }
+                    }
+                    KeyRow {
+                        PadKey("−", 30.dp, description = stringResource(R.string.vi_slower)) {
+                            onSpeed((speed - Settings.TRACKPAD_SENS_STEP).coerceAtLeast(Settings.TRACKPAD_SENS_MIN))
+                        }
+                        PadKey("$speed%", 30.dp, ratio = 1.25f, description = stringResource(R.string.vi_reset_speed)) {
+                            onSpeed(100)
+                        }
+                        PadKey("+", 30.dp, description = stringResource(R.string.vi_faster)) {
+                            onSpeed((speed + Settings.TRACKPAD_SENS_STEP).coerceAtMost(Settings.TRACKPAD_SENS_MAX))
+                        }
+                    }
+                    Text(stringResource(R.string.vi_mouse_move_hint), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MouseTool(icon: ImageVector, description: Int, action: () -> Unit) {
+    Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xAA293750))
+        .clickable(role = Role.Button, onClick = action), contentAlignment = Alignment.Center) {
+        Icon(icon, stringResource(description), tint = Color.White, modifier = Modifier.size(18.dp))
+    }
+}
+
+private val mouseShell = Color(0xF2E3EEFF)
+private val mouseOutline = Color(0xFF788CA6)
+private val mousePressed = Color(0xFF8BB6FC)
+private val mouseInk = Color(0xFF314968)
+
+@Composable
+private fun MouseBody(
+    session: RemoteSession,
+    view: RemoteView,
+    speed: Int,
+    locked: Boolean,
+    height: Dp,
+    width: Dp,
+    button: (String, Boolean) -> Unit,
+    click: (String) -> Unit,
+) {
+    val shape = RoundedCornerShape(33, 33, 24, 24)
+    val density = LocalDensity.current.density
+    val currentClick by rememberUpdatedState(click)
+    val trackpad = remember(session, view, speed, density) {
+        VirtualMouseTrackpad(
+            sensitivityPercent = speed,
+            wheelPerPixel = Gestures.WHEEL_PER_DP / density.coerceAtLeast(1f),
+            onMove = view::moveVirtualMouse,
+            onWheel = session::wheel,
+            onClick = { currentClick(it) },
+        )
+    }
+    var wheel by remember { mutableStateOf<Offset?>(null) }
+    val split = height * .58f
+    val centerWidth = (width * .26f).coerceIn(30.dp, 40.dp)
+    val centerShape = RoundedCornerShape(9.dp)
+    Box(Modifier.width(width).height(height)) {
+        Box(Modifier.fillMaxSize().clip(shape).background(mouseShell).border(1.dp, mouseOutline, shape)) {
+            Row(Modifier.fillMaxWidth().height(split)) {
+                MousePressArea("left", R.string.vi_left, locked, button, click, view, speed,
+                    Modifier.weight(1f).fillMaxHeight())
+                Box(Modifier.fillMaxHeight().width(1.dp).background(mouseOutline))
+                MousePressArea("right", R.string.vi_right, false, button, click, view, speed,
+                    Modifier.weight(1f).fillMaxHeight())
+            }
+            MouseTravelArea(trackpad, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(height - split))
+            Box(Modifier.offset(y = split).fillMaxWidth().height(1.dp).background(mouseOutline))
+            MousePressArea("middle", R.string.vi_middle, false, button, click, view, speed,
+                Modifier.align(Alignment.TopCenter).offset(y = split - centerWidth / 2f)
+                    .size(centerWidth).clip(centerShape).border(1.dp, mouseOutline, centerShape))
+            MouseWheelArea(session, { wheel = it },
+                Modifier.align(Alignment.TopCenter).offset(y = height * .07f)
+                    .width(centerWidth).height(height * .31f)
+                    .clip(centerShape).background(Color(0xFFF4F8FF)).border(1.dp, mouseOutline, centerShape))
+        }
+        wheel?.let { WheelCross(it, session, Modifier.fillMaxSize()) }
     }
 }
 
@@ -349,224 +432,211 @@ internal fun clampMousePosition(position: IntOffset, container: IntSize, widget:
     )
 
 @Composable
-private fun MouseBody(
-    session: RemoteSession,
-    dragging: Boolean,
-    height: Dp,
-    speed: Int,
-    moveWidget: (Float, Float) -> Unit,
-) {
-    val bodyColor = Color(0xFFE7EFFC)
-    val buttonColor = Color(0xFFF8FAFF)
-    val pressedColor = Color(0xFF90B8F6)
-    val outlineColor = Color(0xFF8797AB)
-    val labelColor = Color(0xFF40536D)
-    val shape = RoundedCornerShape(topStart = 70.dp, topEnd = 70.dp, bottomStart = 25.dp, bottomEnd = 25.dp)
-    val trackpadDescription = stringResource(R.string.vi_trackpad)
-    val localDensity = LocalDensity.current
-    val density = localDensity.density
-    val contactRadius = with(localDensity) { 10.dp.roundToPx() }
-    val moveShell by rememberUpdatedState(moveWidget)
-    val dragLocked by rememberUpdatedState(dragging)
-    var padCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val trackpad = remember(session, speed, density) {
-        VirtualMouseTrackpad(
-            sensitivityPercent = speed,
-            wheelPerPixel = Gestures.WHEEL_PER_DP / density.coerceAtLeast(1f),
-            onMove = session::mouseDelta,
-            onTravel = { dx, dy -> moveShell(dx, dy) },
-            onWheel = session::wheel,
-            onClick = { button ->
-                if (!dragLocked) session.input(listOf(Input.button(button, true), Input.button(button, false)))
-            },
-        )
-    }
-    var contactPosition by remember(trackpad) { mutableStateOf<IntOffset?>(null) }
-    Box(
-        Modifier.fillMaxWidth().height(height).clip(shape)
-            .background(bodyColor)
-            .border(1.dp, outlineColor, shape),
-    ) {
-        Row(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(height * .51f),
-        ) {
-            MousePressArea(
-                session, "left", R.string.vi_left, locked = dragging,
-                normalColor = bodyColor, pressedColor = pressedColor,
-                modifier = Modifier.weight(1f),
-            )
-            Box(Modifier.fillMaxHeight().width(1.dp).background(outlineColor))
-            MousePressArea(
-                session, "right", R.string.vi_right,
-                normalColor = bodyColor, pressedColor = pressedColor,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(height * .49f)
-                .background(if (contactPosition != null) pressedColor else Color.Transparent)
-                .onGloballyPositioned { padCoordinates = it }
-                .semantics {
-                    role = Role.Button
-                    contentDescription = trackpadDescription
-                    onClick {
-                        trackpad.click("left")
-                        true
-                    }
-                }
-                .pointerInput(trackpad) {
-                    awaitEachGesture {
-                        val first = awaitFirstDown(requireUnconsumed = false)
-                        // The widget moves during a gesture. Track the finger in root coordinates
-                        // so its own movement never subtracts from the next pointer delta.
-                        val coordinates = padCoordinates ?: return@awaitEachGesture
-                        val start = coordinates.localToRoot(first.position)
-                        contactPosition = IntOffset(first.position.x.roundToInt(), first.position.y.roundToInt())
-                        trackpad.down(first.id.value, start.x, start.y, first.uptimeMillis)
-                        first.consume()
-                        try {
-                            while (trackpad.activePointerCount > 0) {
-                                val event = awaitPointerEvent()
-                                if (!coordinates.isAttached) break
-                                event.changes
-                                    .filter { !it.previousPressed && it.pressed }
-                                    .forEach { change ->
-                                        val point = coordinates.localToRoot(change.position)
-                                        trackpad.down(
-                                            change.id.value,
-                                            point.x,
-                                            point.y,
-                                            change.uptimeMillis,
-                                        )
-                                    }
-                                trackpad.move(event.changes.map { change ->
-                                    val point = coordinates.localToRoot(change.position)
-                                    TrackpadPointer(change.id.value, point.x, point.y)
-                                })
-                                event.changes
-                                    .filter { it.previousPressed && !it.pressed }
-                                    .forEach { change -> trackpad.up(change.id.value, change.uptimeMillis) }
-                                val activeContacts = event.changes.filter { it.pressed }
-                                contactPosition = if (activeContacts.isEmpty()) null else IntOffset(
-                                    activeContacts.map { it.position.x }.average().roundToInt(),
-                                    activeContacts.map { it.position.y }.average().roundToInt(),
-                                )
-                                event.changes.forEach { change ->
-                                    if (change.pressed || change.previousPressed) change.consume()
-                                }
-                            }
-                        } finally {
-                            contactPosition = null
-                            trackpad.cancel()
-                        }
-                    }
-                },
-        ) {
-            contactPosition?.let { point ->
-                Box(
-                    Modifier.offset { IntOffset(point.x - contactRadius, point.y - contactRadius) }
-                        .size(20.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF5792E8).copy(alpha = .28f))
-                        .border(1.5.dp, Color.White, RoundedCornerShape(50)),
-                )
-            }
-        }
-        Box(
-            Modifier.align(Alignment.TopCenter).offset(y = height * .51f)
-                .fillMaxWidth().height(1.dp).background(outlineColor),
-        )
-        Column(
-            Modifier.align(Alignment.TopCenter).padding(top = 7.dp)
-                .width(36.dp).height(height * .39f).clip(RoundedCornerShape(12.dp))
-                .background(buttonColor).border(1.dp, outlineColor, RoundedCornerShape(12.dp)),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            MouseAction("⌃", R.string.vi_scroll_up_short, Modifier.fillMaxWidth().weight(1f), labelColor) {
-                session.wheel(0, 120)
-            }
-            MouseAction("⌄", R.string.vi_scroll_down_short, Modifier.fillMaxWidth().weight(1f), labelColor) {
-                session.wheel(0, -120)
-            }
-        }
-        MouseAction(
-            "＝", R.string.vi_middle,
-            Modifier.align(Alignment.TopCenter).offset(y = height * .43f)
-                .width(38.dp).height(34.dp).clip(RoundedCornerShape(9.dp))
-                .background(buttonColor).border(1.dp, outlineColor, RoundedCornerShape(9.dp)),
-            labelColor,
-        ) {
-            session.input(listOf(Input.button("middle", true), Input.button("middle", false)))
-        }
-    }
-}
-
-@Composable
 private fun MousePressArea(
-    session: RemoteSession,
-    button: String,
+    name: String,
     label: Int,
-    locked: Boolean = false,
-    normalColor: Color,
-    pressedColor: Color,
-    modifier: Modifier = Modifier,
+    locked: Boolean,
+    button: (String, Boolean) -> Unit,
+    click: (String) -> Unit,
+    view: RemoteView,
+    speed: Int,
+    modifier: Modifier,
 ) {
-    var pressed by remember(session, button) { mutableStateOf(false) }
-    val pressedOnDispose by rememberUpdatedState(pressed)
-    val accessibleLabel = stringResource(label)
-    DisposableEffect(session, button) {
-        onDispose { if (pressedOnDispose) session.mouseButton(button, false) }
-    }
+    var pressed by remember { mutableStateOf(false) }
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val description = stringResource(label)
+    val middle = name == "middle"
+    val normal = if (middle) Color(0xFFF4F8FF) else Color.Transparent
     Box(
-        modifier.fillMaxHeight()
-            .background(if (locked || pressed) pressedColor else normalColor)
+        modifier.background(if (locked || pressed) mousePressed else normal)
+            .onGloballyPositioned { coordinates = it }
             .semantics {
                 role = Role.Button
-                contentDescription = accessibleLabel
+                contentDescription = description
                 selected = locked || pressed
-                onClick {
-                    if (!locked) {
-                        session.input(listOf(Input.button(button, true), Input.button(button, false)))
-                        true
-                    } else false
-                }
+                onClick { if (!locked) click(name); !locked }
             }
-            .pointerInput(session, button, locked) {
-                detectTapGestures(onPress = {
-                    if (!locked) {
-                        pressed = true
-                        session.mouseButton(button, true)
-                        try {
-                            tryAwaitRelease()
-                        } finally {
-                            pressed = false
-                            session.mouseButton(button, false)
+            .pointerInput(view, name, locked, speed) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val layout = coordinates ?: return@awaitEachGesture
+                    val start = layout.localToRoot(down.position)
+                    var last = start
+                    down.consume()
+                    pressed = true
+                    if (!locked) button(name, true)
+                    try {
+                        while (true) {
+                            val point = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (!layout.isAttached || point.isConsumed) break
+                            val current = layout.localToRoot(point.position)
+                            // 一旦开始拖动，逐帧保留小于一个像素的移动。
+                            if (last != start || (current - start).getDistance() >= 2.dp.toPx()) {
+                                val delta = (current - last) * (speed / 100f)
+                                if (delta != Offset.Zero) view.moveVirtualMouse(delta.x, delta.y)
+                                last = current
+                            }
+                            point.consume()
+                            if (!point.pressed) break
                         }
+                    } finally {
+                        pressed = false
+                        if (!locked) button(name, false)
                     }
-                })
+                }
             },
         contentAlignment = Alignment.Center,
-    ) { }
+    ) {
+        if (middle) Text("＝", color = mouseInk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
 }
 
 @Composable
-private fun MouseAction(
-    label: String,
-    description: Int,
-    modifier: Modifier = Modifier,
-    textColor: Color = MaterialTheme.colorScheme.onSurface,
-    onClick: () -> Unit,
-) {
-    val accessibleLabel = stringResource(description)
+private fun MouseTravelArea(trackpad: VirtualMouseTrackpad, modifier: Modifier) {
+    val trackpadDescription = stringResource(R.string.vi_mouse_drag_handle)
+    var padCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var touched by remember(trackpad) { mutableStateOf(false) }
     Box(
-        modifier.clip(RoundedCornerShape(7.dp)).clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = accessibleLabel },
+        modifier.background(if (touched) mousePressed else Color.Transparent)
+            .onGloballyPositioned { padCoordinates = it }
+            .semantics {
+                role = Role.Button
+                contentDescription = trackpadDescription
+                onClick {
+                    trackpad.click("left")
+                    true
+                }
+            }
+            .pointerInput(trackpad) {
+                awaitEachGesture {
+                    val first = awaitFirstDown()
+                    // The widget moves during a gesture. Track the finger in root coordinates
+                    // so its own movement never subtracts from the next pointer delta.
+                    val coordinates = padCoordinates ?: return@awaitEachGesture
+                    val start = coordinates.localToRoot(first.position)
+                    touched = true
+                    trackpad.down(first.id.value, start.x, start.y, first.uptimeMillis)
+                    first.consume()
+                    try {
+                        while (trackpad.activePointerCount > 0) {
+                            val event = awaitPointerEvent()
+                            if (!coordinates.isAttached) break
+                            event.changes
+                                .filter { !it.previousPressed && it.pressed }
+                                .forEach { change ->
+                                    val point = coordinates.localToRoot(change.position)
+                                    trackpad.down(
+                                        change.id.value,
+                                        point.x,
+                                        point.y,
+                                        change.uptimeMillis,
+                                    )
+                                }
+                            trackpad.move(event.changes.map { change ->
+                                val point = coordinates.localToRoot(change.position)
+                                TrackpadPointer(change.id.value, point.x, point.y)
+                            })
+                            event.changes
+                                .filter { it.previousPressed && !it.pressed }
+                                .forEach { change -> trackpad.up(change.id.value, change.uptimeMillis) }
+                            event.changes.forEach { change ->
+                                if (change.pressed || change.previousPressed) change.consume()
+                            }
+                        }
+                    } finally {
+                        touched = false
+                        trackpad.cancel()
+                    }
+                }
+            },
+    )
+}
+
+internal fun wheelStep(offset: Offset, deadZone: Float): IntOffset {
+    val x = offset.x
+    val y = offset.y
+    return when {
+        maxOf(kotlin.math.abs(x), kotlin.math.abs(y)) < deadZone -> IntOffset.Zero
+        kotlin.math.abs(x) > kotlin.math.abs(y) -> IntOffset(if (x > 0f) 120 else -120, 0)
+        else -> IntOffset(0, if (y > 0f) -120 else 120)
+    }
+}
+
+@Composable
+private fun MouseWheelArea(session: RemoteSession, setWheel: (Offset?) -> Unit, modifier: Modifier) {
+    val label = stringResource(R.string.vi_wheel)
+    val up = stringResource(R.string.vi_scroll_up)
+    val down = stringResource(R.string.vi_scroll_down)
+    Box(
+        modifier.semantics {
+            contentDescription = label
+            customActions = listOf(
+                CustomAccessibilityAction(up) { session.wheel(0, 120); true },
+                CustomAccessibilityAction(down) { session.wheel(0, -120); true },
+            )
+        }.pointerInput(session) {
+            awaitEachGesture {
+                val first = awaitFirstDown()
+                val deadZone = 7.dp.toPx()
+                first.consume()
+                setWheel(Offset.Zero)
+                var moved = false
+                try {
+                    while (true) {
+                        val point = awaitPointerEvent().changes.firstOrNull { it.id == first.id } ?: break
+                        if (point.isConsumed) break
+                        val delta = point.position - first.position
+                        val step = wheelStep(delta, deadZone)
+                        point.consume()
+                        if (!point.pressed) {
+                            if (!moved && point.uptimeMillis - first.uptimeMillis <= 300L) {
+                                if (step != IntOffset.Zero) session.wheel(step.x, step.y)
+                                else session.wheel(0, if (first.position.y < size.height / 2f) 120 else -120)
+                            }
+                            break
+                        }
+                        if (step != IntOffset.Zero) moved = true
+                        setWheel(delta)
+                    }
+                } finally {
+                    setWheel(null)
+                }
+            }
+        },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = textColor, fontSize = 14.sp)
+        Text("▴\n▾", color = mouseInk, fontSize = 13.sp, lineHeight = 12.sp)
+    }
+}
+
+@Composable
+private fun WheelCross(delta: Offset, session: RemoteSession, modifier: Modifier) {
+    val density = LocalDensity.current
+    val step = wheelStep(delta, with(density) { 7.dp.toPx() })
+    LaunchedEffect(session, step) {
+        if (step == IntOffset.Zero) return@LaunchedEffect
+        while (true) {
+            session.wheel(step.x, step.y)
+            delay(110)
+        }
+    }
+    val color = Color(0xE6465367)
+    val shape = RoundedCornerShape(9.dp)
+    BoxWithConstraints(modifier.background(Color.Black.copy(alpha = .08f), RoundedCornerShape(30)),
+        contentAlignment = Alignment.Center) {
+        val arm = maxWidth * .32f
+        Box(Modifier.fillMaxWidth().height(arm).background(color, shape))
+        Box(Modifier.width(arm).fillMaxHeight().background(color, shape))
+        Text("▲", Modifier.align(Alignment.TopCenter).padding(5.dp), color = Color.White)
+        Text("▼", Modifier.align(Alignment.BottomCenter).padding(5.dp), color = Color.White)
+        Text("◀", Modifier.align(Alignment.CenterStart).padding(5.dp), color = Color.White)
+        Text("▶", Modifier.align(Alignment.CenterEnd).padding(5.dp), color = Color.White)
+        Box(Modifier.offset {
+            val limit = arm.toPx()
+            val x = if (step.x == 0) 0f else delta.x.coerceIn(-limit, limit)
+            val y = if (step.y == 0) 0f else delta.y.coerceIn(-limit, limit)
+            IntOffset(x.roundToInt(), y.roundToInt())
+        }.size(arm).background(mousePressed, CircleShape).border(2.dp, Color.White, CircleShape))
     }
 }
 
@@ -576,10 +646,9 @@ internal data class TrackpadPointer(val id: Long, val x: Float, val y: Float)
 internal class VirtualMouseTrackpad(
     sensitivityPercent: Int,
     private val wheelPerPixel: Float,
-    private val onMove: (Int, Int) -> Unit,
+    private val onMove: (Float, Float) -> Unit,
     private val onWheel: (Int, Int) -> Unit,
     private val onClick: (String) -> Unit,
-    private val onTravel: (Float, Float) -> Unit = { _, _ -> },
 ) {
     private data class Contact(val startX: Float, val startY: Float, var x: Float, var y: Float)
     private data class Delta(val x: Float, val y: Float)
@@ -590,8 +659,6 @@ internal class VirtualMouseTrackpad(
     private var maxFingers = 0
     private var moved = false
     private var cancelled = false
-    private var moveRemainderX = 0f
-    private var moveRemainderY = 0f
     private var wheelRemainderX = 0f
     private var wheelRemainderY = 0f
 
@@ -623,10 +690,7 @@ internal class VirtualMouseTrackpad(
         if (!moved || cancelled || contacts.size != maxFingers || deltas.isEmpty()) return
         val delta = deltas.average()
         when (maxFingers) {
-            1 -> {
-                sendMouseMove(delta)
-                onTravel(delta.x, delta.y)
-            }
+            1 -> onMove(delta.x * sensitivity, delta.y * sensitivity)
             2 -> sendWheel(delta)
         }
     }
@@ -648,16 +712,6 @@ internal class VirtualMouseTrackpad(
         resetGesture(startedAt)
     }
 
-    private fun sendMouseMove(delta: Delta) {
-        moveRemainderX += delta.x * sensitivity
-        moveRemainderY += delta.y * sensitivity
-        val dx = moveRemainderX.toInt()
-        val dy = moveRemainderY.toInt()
-        moveRemainderX -= dx
-        moveRemainderY -= dy
-        if (dx != 0 || dy != 0) onMove(dx, dy)
-    }
-
     private fun sendWheel(delta: Delta) {
         wheelRemainderX -= delta.x * wheelPerPixel
         wheelRemainderY += delta.y * wheelPerPixel
@@ -673,8 +727,6 @@ internal class VirtualMouseTrackpad(
         maxFingers = 0
         moved = false
         cancelled = false
-        moveRemainderX = 0f
-        moveRemainderY = 0f
         wheelRemainderX = 0f
         wheelRemainderY = 0f
     }

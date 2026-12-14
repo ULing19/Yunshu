@@ -154,6 +154,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
             override fun contentSize() = content.width() to content.height()
             override fun move(nx: Float, ny: Float) {
+                followVirtualMouse()
                 overlay.invalidate()
                 host.onMouseMove(nx, ny)
             }
@@ -421,6 +422,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 触控板模式放大时，或弹键盘遮挡画面下半部分时：指针快到可视区边上就挪动画面 */
     private fun followCursor() {
+        if (virtualMouse != null) return
         val vh = visibleHeight()
         if (!zoomed && !(keyboardInset > 0f && content.height() > vh)) return
         val cx = content.left + gestures.cursorX * content.width()
@@ -452,8 +454,47 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
     }
 
+    private var virtualMouse: VirtualMouseLayout? = null
+
+    internal fun setVirtualMouse(layout: VirtualMouseLayout?) {
+        gestures.cancel()
+        virtualMouse = layout
+        updateRelative()
+        if (content.isEmpty) return
+        clamp()
+        apply()
+    }
+
+    /** 手指、按键拖动和画面上的指针都使用同一个归一化坐标。 */
+    internal fun moveVirtualMouse(dx: Float, dy: Float) {
+        if (virtualMouse == null || content.isEmpty || !interactive || !host.isLive || !hasWindowFocus()) return
+        gestures.setCursor(gestures.cursorX + dx / content.width(), gestures.cursorY + dy / content.height())
+        followVirtualMouse()
+        host.onMouseMove(gestures.cursorX, gestures.cursorY)
+    }
+
+    private fun followVirtualMouse() {
+        if (virtualMouse == null) return
+        if (placeVirtualMouse()) positionVideo()
+        overlay.invalidate()
+    }
+
+    private fun placeVirtualMouse(): Boolean {
+        val mouse = virtualMouse ?: return false
+        if (content.isEmpty || width == 0 || height == 0) return false
+        val x = gestures.cursorX * content.width()
+        val y = gestures.cursorY * content.height()
+        val left = mouseViewportOrigin(content.left, content.width(), x, width.toFloat(), mouse.margin, mouse.trailingWidth)
+        val top = mouseViewportOrigin(content.top, content.height(), y, visibleHeight(), mouse.margin, mouse.trailingHeight)
+        mouse.onPosition(left + x + mouse.gap, top + y)
+        if (left == content.left && top == content.top) return false
+        content.offsetTo(left, top)
+        return true
+    }
+
     private fun apply() {
         if (width == 0 || height == 0) return
+        placeVirtualMouse()
         positionVideo()
         surfaceView.invalidate()
         overlay.invalidate()
@@ -520,7 +561,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             hiddenWhilePressed = held
             overlay.invalidate()
         }
-        val r = interactive && (mouseLock || !cursor.visible || hiddenWhilePressed)
+        val r = interactive && virtualMouse == null && (mouseLock || !cursor.visible || hiddenWhilePressed)
         if (gestures.relative != r) {
             gestures.relative = r
             fracX = 0f
@@ -663,7 +704,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             if (ripples.isNotEmpty()) postInvalidateOnAnimation()
 
             // 光标已经画在画面里了（对方拖动、缩放窗口等）：默认照样画（跟手），设置里关掉了就只看画面里的
-            if (!showCursor || !cursor.visible || hiddenWhilePressed || (cursor.inFrame && !localCursor) || content.width() <= 0f) return
+            if (!showCursor || content.isEmpty || (cursor.inFrame && !localCursor)) return
+            if (virtualMouse == null && (!cursor.visible || hiddenWhilePressed)) return
             val x = content.left + gestures.cursorX * content.width()
             val y = content.top + gestures.cursorY * content.height()
             val bmp: Bitmap? = cursor.bitmap
@@ -1054,6 +1096,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         val nx = ((e.x - content.left) / content.width()).coerceIn(0f, 1f)
         val ny = ((e.y - content.top) / content.height()).coerceIn(0f, 1f)
         gestures.setCursor(nx, ny)
+        followVirtualMouse()
         overlay.invalidate()
         host.onMouseMove(nx, ny)
     }

@@ -75,6 +75,7 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
@@ -145,6 +146,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -200,12 +202,11 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** 手机上看到的操作方式：触控板 / 触屏（控制手机时"触屏"就是直通） */
-private enum class UiMode { TRACKPAD, TOUCH }
+private enum class UiMode { TRACKPAD, TOUCH, VIRTUAL_MOUSE }
 
 /** 实际的手势方式："触屏"在对方是手机时是直通，对方能接收多点触摸时每个手指都传过去 */
 private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
-    m == UiMode.TRACKPAD -> Gestures.Mode.TRACKPAD
+    m == UiMode.TRACKPAD || m == UiMode.VIRTUAL_MOUSE -> Gestures.Mode.TRACKPAD
     touch -> Gestures.Mode.MULTITOUCH
     os == OsKind.ANDROID || os == OsKind.IOS -> Gestures.Mode.PASSTHROUGH
     else -> Gestures.Mode.TOUCH
@@ -214,7 +215,7 @@ private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
 private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.TRACKPAD -> UiMode.TRACKPAD
     TouchMode.TOUCH -> UiMode.TOUCH
-    TouchMode.VIRTUAL_MOUSE -> UiMode.TRACKPAD
+    TouchMode.VIRTUAL_MOUSE -> UiMode.VIRTUAL_MOUSE
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
@@ -325,7 +326,8 @@ private fun PhoneSessionControls(
     val touch = hello?.touch == true
     val actions = hello?.actions ?: emptyList()
 
-    var mode by remember(os) { mutableStateOf(initialMode(settings.touchMode, os)) }
+    var mode by remember(session, os, settings.touchMode) { mutableStateOf(initialMode(settings.touchMode, os)) }
+    var mouseCollapsed by remember(session, mode) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
@@ -344,18 +346,19 @@ private fun PhoneSessionControls(
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(extend) { if (extend != ExtendState.FAILED) dismissed = dismissed - EXTEND_NOTICE }
     val panelAllowed = live && !covered && !inPip && !viewOnlyOn && !session.monitorMode && os != OsKind.IOS
-    var panel by remember(session, panelAllowed, settings.touchMode) {
-        mutableStateOf(if (panelAllowed && settings.touchMode == TouchMode.VIRTUAL_MOUSE) VirtualPanel.MOUSE else null)
-    }
+    var panel by remember(session, panelAllowed) { mutableStateOf<VirtualPanel?>(null) }
     var panelHeight by remember(panel) { mutableIntStateOf(0) }
     var panelSpeed by remember(session, settings.trackpadSensitivity) { mutableIntStateOf(settings.trackpadSensitivity) }
-    val virtualMouse = panel == VirtualPanel.MOUSE
-    val gm = if (virtualMouse) Gestures.Mode.TRACKPAD else gestureMode(mode, os, touch)
+    val virtualMouse = mode == UiMode.VIRTUAL_MOUSE
+    val gm = gestureMode(mode, os, touch)
     val inputSpeed = if (virtualMouse) panelSpeed else settings.trackpadSensitivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(lifecycle, session, panelAllowed) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumed = true
             if (event == Lifecycle.Event.ON_PAUSE) {
+                resumed = false
                 panel = null
                 kb.mods.clear()
                 kb.releaseKeys()
@@ -366,7 +369,7 @@ private fun PhoneSessionControls(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val tipKey = gm.name.lowercase()
-    val showTips = live && panel == null && tipKey !in settings.tipsSeen
+    val showTips = live && !virtualMouse && panel == null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
@@ -416,7 +419,7 @@ private fun PhoneSessionControls(
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
     }
-    LaunchedEffect(gm, viewOnlyOn) {
+    LaunchedEffect(gm, mode, viewOnlyOn) {
         view.gestures.cancel()
         view.gestures.mode = gm
         view.showCursor = !viewOnlyOn && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
@@ -431,7 +434,11 @@ private fun PhoneSessionControls(
         keyboardOpen.value = false
         kb.mods.clear()
         menu = false
-        panel = if (panelAllowed) next else null
+        if (panelAllowed && next == VirtualPanel.MOUSE) {
+            mode = UiMode.VIRTUAL_MOUSE
+            mouseCollapsed = false
+        }
+        panel = next.takeIf { panelAllowed && it == VirtualPanel.KEYBOARD }
     }
     fun openIme() {
         panel = null
@@ -494,7 +501,11 @@ private fun PhoneSessionControls(
     }
 
     BackHandler(enabled = !inPip && !menu && editor == null) {
-        if (panel != null) openPanel(null) else confirmExit = true
+        when {
+            panel != null -> openPanel(null)
+            virtualMouse && panelAllowed && !mouseCollapsed -> mouseCollapsed = true
+            else -> confirmExit = true
+        }
     }
 
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
@@ -508,7 +519,7 @@ private fun PhoneSessionControls(
 
     Box(Modifier.fillMaxSize()) {
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val showGame = !inPip && gameOn && live && !covered && !imeVisible && editor == null && panel == null && !viewOnlyOn
+        val showGame = !virtualMouse && !inPip && gameOn && live && !covered && !imeVisible && editor == null && panel == null && !viewOnlyOn
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -635,13 +646,17 @@ private fun PhoneSessionControls(
             )
         }
 
-        if (panel == VirtualPanel.MOUSE && panelAllowed && !menu && editor == null && !inPip) {
+        if (virtualMouse && panelAllowed && resumed && LocalWindowInfo.current.isWindowFocused &&
+            panel == null && !menu && editor == null && !imeVisible && !confirmExit && !unlockDialog
+        ) {
             FloatingVirtualMouse(
                 session = session,
+                view = view,
                 speed = panelSpeed,
                 onSpeed = { panelSpeed = it },
-                change = ::openPanel,
-                modifier = Modifier.fillMaxSize(),
+                collapsed = mouseCollapsed,
+                onCollapse = { mouseCollapsed = it },
+                modifier = Modifier.fillMaxSize().padding(bottom = navBar),
             )
         }
 
@@ -655,7 +670,7 @@ private fun PhoneSessionControls(
                 audioOn = audioOn,
                 showTransferQuick = settings.transferFloatMenu,
                 onKeyboard = { openPanel(if (panel == VirtualPanel.KEYBOARD) null else VirtualPanel.KEYBOARD) },
-                onMouse = { openPanel(if (panel == VirtualPanel.MOUSE) null else VirtualPanel.MOUSE) },
+                onMouse = { openPanel(VirtualPanel.MOUSE) },
                 allowInput = panelAllowed,
                 onToggleAudio = { session.setAudio(!audioOn) },
                 onTransfer = {
@@ -768,7 +783,11 @@ private fun PhoneSessionControls(
                             os = os,
                             mode = mode,
                             settings = settings,
-                            onMode = { mode = it },
+                            onMode = {
+                                mode = it
+                                mouseCollapsed = false
+                                menu = false
+                            },
                             onUpdate = { update -> app.updateSettings(update) },
                             onPinScreen = {
                                 menu = false
@@ -2333,19 +2352,28 @@ private fun MouseTouchCategoryPage(
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
 
     Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, Modifier.weight(1f)) {
+        ModeCard(Icons.Outlined.TouchApp, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, Modifier.weight(1f)) {
             onMode(UiMode.TRACKPAD)
         }
         ModeCard(
-            Icons.Outlined.TouchApp,
+            Icons.Outlined.Smartphone,
             stringResource(R.string.mode_touch),
             stringResource(if (os == OsKind.ANDROID) R.string.mode_touch_phone_short else R.string.mode_touch_short),
             mode == UiMode.TOUCH,
             Modifier.weight(1f),
         ) { onMode(UiMode.TOUCH) }
+        if (os != OsKind.IOS && !session.viewOnly) {
+            ModeCard(
+                Icons.Outlined.Mouse,
+                stringResource(R.string.mode_virtual_mouse),
+                stringResource(R.string.mode_virtual_mouse_short),
+                mode == UiMode.VIRTUAL_MOUSE,
+                Modifier.weight(1f),
+            ) { onMode(UiMode.VIRTUAL_MOUSE) }
+        }
     }
     Spacer(Modifier.height(6.dp))
-    if (lockable) {
+    if (lockable && mode != UiMode.VIRTUAL_MOUSE) {
         ToggleRow(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
             desc = stringResource(R.string.menu_mouse_lock_desc),
