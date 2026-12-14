@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { type MsgKey, useT } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
 import { clampFloatingPosition, keyboardRows, keyLabel, keyStroke, modifiers, mouseAxis, toggleModifier,
-  VirtualPad, wheelStep, type Modifiers } from "../lib/virtualInput";
+  VirtualPad, wheelStep, type FloatingPosition, type Modifiers } from "../lib/virtualInput";
 import { IconChevron, IconClose, IconKeyboard, IconLock, IconMouse, IconPointer, IconSliders } from "./Icons";
 import "./VirtualInput.css";
 
@@ -12,14 +12,16 @@ type Props = {
   sid: number;
   combos: { label: MsgKey; keys: string[] }[];
 };
-type Page = keyof typeof keyboardRows | "shortcuts" | "text";
-const pages: Page[] = ["letters", "symbols", "functions", "numpad", "shortcuts", "text"];
+type Page = keyof typeof keyboardRows | "shortcuts";
+const pages: Page[] = ["letters", "symbols", "functions", "numpad", "shortcuts"];
 
-export function VirtualKeyboard({ session, sid, combos, onClose, onMouse }: Props & {
+export function VirtualKeyboard({ session, sid, combos, startWithIme, onClose }: Props & {
+  startWithIme: boolean;
   onClose: () => void;
-  onMouse: () => void;
 }) {
   const t = useT();
+  const [ime, setIme] = useState(startWithIme);
+  const input = useRef<HTMLTextAreaElement>(null);
   return (
     <section className="vi" aria-label={t("virtual.keyboard")}
       onKeyDown={e => {
@@ -27,22 +29,28 @@ export function VirtualKeyboard({ session, sid, combos, onClose, onMouse }: Prop
       }} onContextMenu={e => { if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault(); }}>
       <div className="vi-inner">
         <div className="vi-header">
-          <IconKeyboard size={18} />
-          <strong>{t("virtual.keyboard")}</strong>
-          <button type="button" className="vi-switch" onClick={onMouse}>
-            <IconMouse size={15} />{t("virtual.mouse")}
-          </button>
+          <div className="vi-input-mode">
+            <button type="button" aria-pressed={!ime} onClick={() => setIme(false)}>
+              <IconKeyboard size={16} />{t("virtual.keyboard")}
+            </button>
+            <button type="button" aria-pressed={ime} onClick={() => { setIme(true); input.current?.focus(); }}>
+              {t("virtual.ime")}
+            </button>
+          </div>
           <button type="button" className="vi-close" aria-label={t("common.close")} onClick={onClose}>
             <IconClose size={17} />
           </button>
         </div>
-        <Keyboard session={session} sid={sid} combos={combos} />
+        <Keyboard session={session} sid={sid} combos={combos} ime={ime} input={input} />
       </div>
     </section>
   );
 }
 
-function Keyboard({ session, sid, combos }: Props) {
+function Keyboard({ session, sid, combos, ime, input }: Props & {
+  ime: boolean;
+  input: React.RefObject<HTMLTextAreaElement | null>;
+}) {
   const t = useT();
   const [page, setPage] = useState<Page>("letters");
   const [mods, setMods] = useState<Modifiers>({});
@@ -58,6 +66,12 @@ function Keyboard({ session, sid, combos }: Props) {
     else if (shot) session.sendCombo(shot.keys);
   }
   const current = () => session.sid === sid && session.state === "live" && !session.viewOnly;
+  useLayoutEffect(() => {
+    if (ime) {
+      setMods({});
+      input.current?.focus({ preventScroll: true });
+    }
+  }, [ime, input]);
   useEffect(() => {
     const reset = () => setMods({});
     window.addEventListener("blur", reset);
@@ -83,27 +97,29 @@ function Keyboard({ session, sid, combos }: Props) {
       {label}{mods[code] === "locked" && <IconLock size={11} />}
     </button>;
   };
+  if (ime) {
+    return <form className="vi-text" onSubmit={e => {
+      e.preventDefault();
+      if (current() && text) { session.sendText(text); setText(""); }
+      input.current?.focus({ preventScroll: true });
+    }}>
+      <textarea ref={input} placeholder={t("session.typeText")} aria-label={t("session.typeText")}
+        autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={4096}
+        value={text} onChange={e => setText(e.target.value)} />
+      <button type="submit" disabled={!text}>{t("session.sendText")}</button>
+    </form>;
+  }
   return <>
     <div className="vi-tabs" role="group" aria-label={t("virtual.keyboard")}>
       {pages.map(p => <button type="button" key={p} aria-pressed={page === p} onClick={() => {
-        if (p === "text" || p === "shortcuts") setMods({});
+        if (p === "shortcuts") setMods({});
         setPage(p);
       }}>{t(("virtual." + p) as MsgKey)}</button>)}
       {(nativeShot || shot) && <button type="button" className="vi-shot"
         title={shot && !nativeShot ? t(shot.label) : t("action.screenshot")}
         onClick={screenshot}>{t("virtual.shot")}</button>}
     </div>
-    {page === "text" ? (
-      <form className="vi-text" onSubmit={e => {
-        e.preventDefault();
-        if (current() && text) { session.sendText(text); setText(""); }
-      }}>
-        <textarea placeholder={t("session.typeText")} aria-label={t("session.typeText")}
-          autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={4096}
-          value={text} onChange={e => setText(e.target.value)} />
-        <button type="submit" disabled={!text}>{t("session.sendText")}</button>
-      </form>
-    ) : page === "shortcuts" ? (
+    {page === "shortcuts" ? (
       <div className="vi-combos">
         {session.hostActions.map(a => <button type="button" key={a}
           onClick={() => { if (current()) session.sendSystem(a); }}>{t(("action." + a) as MsgKey)}</button>)}
@@ -145,6 +161,7 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
   const cursor = useRef({ x: 0.5, y: 0.5 });
   const pan = useRef({ x: 0, y: 0 });
   const shell = useRef({ left: 0, top: 0 });
+  const dockPosition = useRef<FloatingPosition | null>(null);
   const held = useRef(new Map<number, ButtonContact>());
   const [dragLocked, setDragLocked] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -318,9 +335,9 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
 
   if (paused) return null;
   if (mouse && collapsed) {
-    return <button className="vi-restore" type="button" title={t("virtual.expand")} aria-label={t("virtual.expand")}
-      style={{ "--vi-left": `${shell.current.left}px`, "--vi-top": `${shell.current.top}px` } as React.CSSProperties}
-      onClick={() => onCollapse(false)}><IconMouse size={24} /></button>;
+    return <CollapsedMouse position={dockPosition.current ?? shell.current}
+      onMove={next => { dockPosition.current = next; }}
+      onExpand={() => onCollapse(false)} />;
   }
   return (
     <div className="vi-surface" ref={surface}
@@ -377,6 +394,76 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
       </>}
     </div>
   );
+}
+
+function CollapsedMouse({ position, onMove, onExpand }: {
+  position: FloatingPosition;
+  onMove: (position: FloatingPosition) => void;
+  onExpand: () => void;
+}) {
+  const t = useT();
+  const contact = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null);
+  const suppressClick = useRef(false);
+
+  function cancel() {
+    if (contact.current) suppressClick.current = true;
+    contact.current = null;
+  }
+  useLayoutEffect(() => {
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", cancel);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", cancel);
+    };
+  }, []);
+
+  function move(event: PointerEvent<HTMLButtonElement>) {
+    const start = contact.current;
+    const node = event.currentTarget;
+    const stage = node.parentElement;
+    if (!start || start.id !== event.pointerId || !stage) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (!suppressClick.current && Math.hypot(dx, dy) < 6) return;
+    suppressClick.current = true;
+    const next = clampFloatingPosition({ left: start.left + dx, top: start.top + dy },
+      stage.clientWidth, stage.clientHeight, node.offsetWidth, node.offsetHeight, 6);
+    node.style.setProperty("--vi-left", next.left + "px");
+    node.style.setProperty("--vi-top", next.top + "px");
+    onMove(next);
+  }
+
+  return <button className="vi-restore" type="button" title={t("virtual.moveDock")} aria-label={t("virtual.expand")}
+    style={{ "--vi-left": `${position.left}px`, "--vi-top": `${position.top}px` } as React.CSSProperties}
+    onContextMenu={event => event.preventDefault()}
+    onPointerDown={event => {
+      event.preventDefault();
+      if (event.button !== 0 || !event.isPrimary || contact.current) {
+        cancel();
+        suppressClick.current = true;
+        return;
+      }
+      const node = event.currentTarget;
+      node.setPointerCapture(event.pointerId);
+      suppressClick.current = false;
+      contact.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: node.offsetLeft, top: node.offsetTop };
+    }}
+    onPointerMove={move}
+    onPointerUp={event => {
+      if (contact.current?.id !== event.pointerId) return;
+      move(event);
+      contact.current = null;
+    }}
+    onPointerCancel={cancel}
+    onLostPointerCapture={event => {
+      if (contact.current?.id === event.pointerId) cancel();
+    }}
+    onClick={event => {
+      if (event.detail === 0 || !suppressClick.current) onExpand();
+    }}>
+    <IconMouse size={23} />
+  </button>;
 }
 
 function Wheel({ pad }: { pad: VirtualPad }) {

@@ -32,7 +32,7 @@ class WebDavSyncTest {
                         profileId = "android-b",
                         deviceName = "Tab-B",
                         hostCode = "222222",
-                        s = Settings(audio = false, muteHostAudio = true, autoShowKeyboard = false),
+                        s = Settings(audio = false, muteHostAudio = true, autoShowKeyboard = false, autoUseVirtualKeyboard = true),
                         localDevices = listOf(
                             SavedDevice(code = "111111", hostName = "PC-A", lastUsed = 2000L),
                             SavedDevice(code = "333333", hostName = "Phone-C", lastUsed = 1900L),
@@ -68,6 +68,7 @@ class WebDavSyncTest {
         assertFalse(updated.audio)
         assertTrue(updated.muteHostAudio)
         assertFalse(updated.autoShowKeyboard)
+        assertTrue(updated.autoUseVirtualKeyboard)
     }
 
     @Test

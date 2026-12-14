@@ -190,9 +190,6 @@
     <string name="mode_touch_desc">点哪里就点到哪里，像操作自己的手机</string>
     <string name="mode_touch_short">点哪里是哪里</string>
     <string name="mode_touch_phone_short">和用手机一样</string>
-    <string name="mode_virtual_mouse">虚拟鼠标</string>
-    <string name="mode_virtual_mouse_desc">拖动下半区移动光标，按住左键、右键或中键可拖拽。按住滚轮可四向滚动。</string>
-    <string name="mode_virtual_mouse_short">按键拖动 · 四向滚动</string>
     <string name="play_audio">播放对方的声音</string>
     <string name="play_audio_desc">连接后自动打开声音</string>
     <string name="av_sync">音画同步</string>
@@ -414,7 +411,8 @@
     <string name="vi_mouse_drag_handle">移动光标，轻点左键</string>
     <string name="vi_mouse_move_hint">＝ 是中键，按住任意键可拖动。按住滚轮可四向滚动。</string>
     <string name="vi_mouse_close">收起虚拟鼠标</string>
-    <string name="vi_mouse_expand">展开虚拟鼠标</string>
+    <string name="vi_mouse_expand">轻点展开虚拟鼠标，拖动移动悬浮窗</string>
+    <string name="vi_mouse_exit">关闭虚拟鼠标</string>
     <string name="vi_wheel">滚轮</string>
     <string name="vi_scroll_up_short">向上滚动</string>
     <string name="vi_scroll_down_short">向下滚动</string>
@@ -789,7 +787,7 @@
     <string name="mute_host_audio">静音被控端本机声音</string>
     <string name="mute_host_audio_desc">仅在当前控制端播放声音，关闭 Windows 被控端本机扬声器（断开后自动恢复）</string>
     <string name="auto_show_keyboard">点击输入框自动弹出键盘</string>
-    <string name="auto_show_keyboard_desc">在电脑上点击文本输入框时自动弹出输入法软键盘（使用外接物理键盘控制远端时自动避让）</string>
+    <string name="auto_show_keyboard_desc">点击远端输入框时显示所选键盘。使用外接键盘控制远端时自动避让。</string>
 
     <string name="cat_cloud_sync">云同步（WebDAV）</string>
     <string name="webdav_not_configured">未配置 · 跨端备份、恢复与复用配置和连接列表</string>

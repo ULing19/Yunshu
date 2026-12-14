@@ -501,6 +501,7 @@ object WebDavSync {
             .put("externalPointerToRemote", s.externalPointerToRemote)
             .put("externalKeyboardToRemote", s.externalKeyboardToRemote)
             .put("autoShowKeyboard", s.autoShowKeyboard)
+            .put("autoUseVirtualKeyboard", s.autoUseVirtualKeyboard)
             .put("dropOriginalQuality", s.dropOriginalQuality)
             .put("dropAutoPaste", s.dropAutoPaste)
             .put("enableClipboardFileSync", s.enableClipboardFileSync)
@@ -994,6 +995,7 @@ object WebDavSync {
                     externalPointerToRemote = android.optBoolean("externalPointerToRemote", next.externalPointerToRemote),
                     externalKeyboardToRemote = android.optBoolean("externalKeyboardToRemote", next.externalKeyboardToRemote),
                     autoShowKeyboard = android.optBoolean("autoShowKeyboard", next.autoShowKeyboard),
+                    autoUseVirtualKeyboard = android.optBoolean("autoUseVirtualKeyboard", next.autoUseVirtualKeyboard),
                     dropOriginalQuality = android.optBoolean("dropOriginalQuality", next.dropOriginalQuality),
                     dropAutoPaste = android.optBoolean("dropAutoPaste", next.dropAutoPaste),
                     enableClipboardFileSync = android.optBoolean("enableClipboardFileSync", next.enableClipboardFileSync),

@@ -169,6 +169,7 @@ import app.airhand.android.ui.QrShareDialog
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
+import app.airhand.android.ui.AutoKeyboardChoice
 import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PageHeader
@@ -298,6 +299,11 @@ fun SettingsTab(
             PageHeader(title = stringResource(R.string.tab_settings))
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
+            val keyboardLabel = when {
+                !s.autoShowKeyboard -> offText
+                s.autoUseVirtualKeyboard -> stringResource(R.string.vi_keyboard)
+                else -> stringResource(R.string.vi_ime)
+            }
             val addressesLocked = BuildConfig.LOCK_SERVERS
             CategoryRow(
                 Icons.Outlined.Dns,
@@ -316,7 +322,7 @@ fun SettingsTab(
             CategoryRow(
                 Icons.Outlined.Mouse,
                 stringResource(R.string.cat_input_keys),
-                "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} ${if (s.autoShowKeyboard) onText else offText}",
+                "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} $keyboardLabel",
             ) { category = SettingsCategory.INPUT }
             CategoryRow(
                 Icons.Outlined.CloudSync,
@@ -1117,6 +1123,7 @@ fun SettingsTab(
                         ) { v ->
                             app.updateSettings { it.copy(autoShowKeyboard = v) }
                         }
+                        AutoKeyboardChoice(s) { update -> app.updateSettings(update) }
                         Toggle(
                             Icons.Outlined.Keyboard,
                             stringResource(R.string.external_keyboard_to_remote),
@@ -2223,7 +2230,6 @@ fun touchModeName(m: TouchMode): String = stringResource(
         TouchMode.AUTO -> R.string.mode_auto
         TouchMode.TRACKPAD -> R.string.mode_trackpad
         TouchMode.TOUCH -> R.string.mode_touch
-        TouchMode.VIRTUAL_MOUSE -> R.string.mode_virtual_mouse
     },
 )
 
@@ -2233,7 +2239,6 @@ fun touchModeDesc(m: TouchMode): String = stringResource(
         TouchMode.AUTO -> R.string.mode_auto_desc
         TouchMode.TRACKPAD -> R.string.mode_trackpad_desc
         TouchMode.TOUCH -> R.string.mode_touch_desc
-        TouchMode.VIRTUAL_MOUSE -> R.string.mode_virtual_mouse_desc
     },
 )
 

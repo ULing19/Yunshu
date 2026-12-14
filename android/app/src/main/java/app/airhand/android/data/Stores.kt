@@ -40,9 +40,9 @@ internal object JsonFile {
     }
 }
 
-/** 操作方式：自动 / 触控板 / 触屏 / 虚拟鼠标 */
+/** 默认手势方式。虚拟鼠标只在当前会话中打开。 */
 enum class TouchMode(val id: String) {
-    AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch"), VIRTUAL_MOUSE("virtual_mouse");
+    AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch");
 
     companion object {
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
@@ -200,8 +200,10 @@ data class Settings(
     val scandropUrl: String = BuildConfig.DEFAULT_SCANDROP_URL,
     /** 开启声音时静音被控端本机扬声器，仅在控制端播放 */
     val muteHostAudio: Boolean = false,
-    /** 在电脑上点击输入框时，手机/平板自动弹出输入法软键盘（连接物理外接键盘且控制远端时自动避让） */
+    /** 点击远端输入框时自动显示键盘，外接键盘控制远端时避让。 */
     val autoShowKeyboard: Boolean = true,
+    /** 单独保存类型，关闭再开启自动弹出时仍记住选择。旧配置沿用系统输入法。 */
+    val autoUseVirtualKeyboard: Boolean = false,
     /** 会话内右侧/左侧浮动菜单圆钮静止后自动贴边收起为半透明小条，避免遮挡画面和误触 */
     val floatingHandleAutoHide: Boolean = true,
     /** 远控悬浮球/悬浮条不透明度（百分比 25..100，默认 85） */
@@ -293,6 +295,7 @@ data class Settings(
         .put("scandropUrl", scandropUrl)
         .put("muteHostAudio", muteHostAudio)
         .put("autoShowKeyboard", autoShowKeyboard)
+        .put("autoUseVirtualKeyboard", autoUseVirtualKeyboard)
         .put("floatingHandleAutoHide", floatingHandleAutoHide)
         .put("floatingHandleOpacity", floatingHandleOpacity)
         .put("sessionMenuStyle", sessionMenuStyle.id)
@@ -395,6 +398,7 @@ data class Settings(
                 scandropUrl = if (BuildConfig.LOCK_SERVERS) d.scandropUrl else o.optString("scandropUrl", d.scandropUrl).ifBlank { d.scandropUrl },
                 muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
+                autoUseVirtualKeyboard = o.optBoolean("autoUseVirtualKeyboard", d.autoUseVirtualKeyboard),
                 floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
                 floatingHandleOpacity = o.optInt("floatingHandleOpacity", d.floatingHandleOpacity)
                     .coerceIn(FLOAT_OPACITY_MIN, FLOAT_OPACITY_MAX),

@@ -1211,7 +1211,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
         if (hasWindowFocus && showPending && keyboardWanted) {
             showPending = false
-            post { doShowKeyboard() }
+            post { if (keyboardWanted && hasWindowFocus()) doShowKeyboard() }
         }
         // 拿到焦点才能抓住鼠标（失去焦点时系统自己会放开）
         updateCapture()

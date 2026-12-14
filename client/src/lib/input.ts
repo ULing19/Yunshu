@@ -584,7 +584,11 @@ export class RemoteInput {
       const code = physicalCode(e);
       if (!code) return;
       if (this.swallowed.delete(code)) return;
-      if (code === "Escape") this.cancelEscHold();
+      if (code === "Escape") {
+        this.cancelEscHold();
+        // 关闭本地菜单后焦点已回到画面，配对的按下事件由菜单处理。
+        if (!this.pressed.has(code)) return;
+      }
       if (IS_MAC && code === "CapsLock") return this.tapCaps();
       this.pressed.delete(code);
       const events: InputEvent[] = [];

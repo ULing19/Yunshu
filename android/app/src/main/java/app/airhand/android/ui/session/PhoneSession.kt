@@ -123,7 +123,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -182,6 +181,7 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.UnlockMethod
 import app.airhand.android.data.WheelMode
+import app.airhand.android.ui.AutoKeyboardChoice
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
@@ -202,11 +202,14 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private enum class UiMode { TRACKPAD, TOUCH, VIRTUAL_MOUSE }
+private enum class UiMode { TRACKPAD, TOUCH }
+private enum class MouseOverlay { OFF, EXPANDED, COLLAPSED }
+private enum class KeyboardMode { SYSTEM, VIRTUAL }
+private data class SessionKeyboard(val mode: KeyboardMode, val automatic: Boolean)
 
 /** 实际的手势方式："触屏"在对方是手机时是直通，对方能接收多点触摸时每个手指都传过去 */
 private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
-    m == UiMode.TRACKPAD || m == UiMode.VIRTUAL_MOUSE -> Gestures.Mode.TRACKPAD
+    m == UiMode.TRACKPAD -> Gestures.Mode.TRACKPAD
     touch -> Gestures.Mode.MULTITOUCH
     os == OsKind.ANDROID || os == OsKind.IOS -> Gestures.Mode.PASSTHROUGH
     else -> Gestures.Mode.TOUCH
@@ -215,7 +218,6 @@ private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
 private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.TRACKPAD -> UiMode.TRACKPAD
     TouchMode.TOUCH -> UiMode.TOUCH
-    TouchMode.VIRTUAL_MOUSE -> UiMode.VIRTUAL_MOUSE
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
@@ -239,7 +241,6 @@ fun PhoneSession(
     session: RemoteSession,
     view: RemoteView,
     kb: KeyboardController,
-    keyboardOpen: MutableState<Boolean>,
     landscape: Boolean,
     inPip: Boolean = false,
     displayHz: Float = 0f,
@@ -269,7 +270,7 @@ fun PhoneSession(
         val covered = SessionStatus(session, big = false, onExit = onExit)
         if (live || controlsStarted) {
             PhoneSessionControls(
-                session, view, kb, keyboardOpen, landscape, inPip, displayHz, live, covered,
+                session, view, kb, landscape, inPip, displayHz, live, covered,
                 onRotate, onPinScreen, onSuspend, onExit,
             )
         } else if (!inPip) {
@@ -286,7 +287,6 @@ private fun PhoneSessionControls(
     session: RemoteSession,
     view: RemoteView,
     kb: KeyboardController,
-    keyboardOpen: MutableState<Boolean>,
     landscape: Boolean,
     inPip: Boolean,
     displayHz: Float,
@@ -327,7 +327,7 @@ private fun PhoneSessionControls(
     val actions = hello?.actions ?: emptyList()
 
     var mode by remember(session, os, settings.touchMode) { mutableStateOf(initialMode(settings.touchMode, os)) }
-    var mouseCollapsed by remember(session, mode) { mutableStateOf(false) }
+    var collapsedPosition by remember(session) { mutableStateOf<IntOffset?>(null) }
     var menu by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
@@ -346,11 +346,15 @@ private fun PhoneSessionControls(
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(extend) { if (extend != ExtendState.FAILED) dismissed = dismissed - EXTEND_NOTICE }
     val panelAllowed = live && !covered && !inPip && !viewOnlyOn && !session.monitorMode && os != OsKind.IOS
-    var panel by remember(session, panelAllowed) { mutableStateOf<VirtualPanel?>(null) }
-    var panelHeight by remember(panel) { mutableIntStateOf(0) }
+    var keyboard by remember(session) { mutableStateOf<SessionKeyboard?>(null) }
+    val virtualKeyboard = keyboard?.mode == KeyboardMode.VIRTUAL
+    val imeRequested = keyboard?.mode == KeyboardMode.SYSTEM
+    var keyboardPage by remember(session, keyboard != null) { mutableIntStateOf(0) }
+    var panelHeight by remember(virtualKeyboard) { mutableIntStateOf(0) }
     var panelSpeed by remember(session, settings.trackpadSensitivity) { mutableIntStateOf(settings.trackpadSensitivity) }
-    val virtualMouse = mode == UiMode.VIRTUAL_MOUSE
-    val gm = gestureMode(mode, os, touch)
+    var mouse by remember(session, viewOnlyOn) { mutableStateOf(MouseOverlay.OFF) }
+    val virtualMouse = mouse == MouseOverlay.EXPANDED
+    val gm = gestureMode(if (virtualMouse) UiMode.TRACKPAD else mode, os, touch)
     val inputSpeed = if (virtualMouse) panelSpeed else settings.trackpadSensitivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -359,7 +363,7 @@ private fun PhoneSessionControls(
             if (event == Lifecycle.Event.ON_RESUME) resumed = true
             if (event == Lifecycle.Event.ON_PAUSE) {
                 resumed = false
-                panel = null
+                keyboard = null
                 kb.mods.clear()
                 kb.releaseKeys()
                 view.gestures.cancel()
@@ -369,7 +373,7 @@ private fun PhoneSessionControls(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val tipKey = gm.name.lowercase()
-    val showTips = live && !virtualMouse && panel == null && tipKey !in settings.tipsSeen
+    val showTips = live && !virtualMouse && keyboard == null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
@@ -419,72 +423,67 @@ private fun PhoneSessionControls(
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
     }
-    LaunchedEffect(gm, mode, viewOnlyOn) {
+    LaunchedEffect(gm, virtualMouse, viewOnlyOn) {
         view.gestures.cancel()
         view.gestures.mode = gm
         view.showCursor = !viewOnlyOn && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
     }
 
-    // 键盘：由菜单打开，或在电脑点击文本输入框时自动弹出；用系统的返回收起时同步状态
+    // 手动切换键盘只影响本次输入。离开远端输入框时只收起自动打开的键盘。
     val imeVisible = WindowInsets.isImeVisible
-    var imeWasVisible by remember { mutableStateOf(false) }
-    var keyboardAutoOpened by remember { mutableStateOf(false) }
-    fun openPanel(next: VirtualPanel?) {
-        keyboardAutoOpened = false
-        keyboardOpen.value = false
+    var imeWasVisible by remember(session) { mutableStateOf(false) }
+    fun showKeyboard(mode: KeyboardMode, automatic: Boolean = false) {
+        if (!panelAllowed) return
+        menu = false
         kb.mods.clear()
-        menu = false
-        if (panelAllowed && next == VirtualPanel.MOUSE) {
-            mode = UiMode.VIRTUAL_MOUSE
-            mouseCollapsed = false
-        }
-        panel = next.takeIf { panelAllowed && it == VirtualPanel.KEYBOARD }
+        keyboard = SessionKeyboard(mode, automatic)
     }
-    fun openIme() {
-        panel = null
-        menu = false
-        keyboardAutoOpened = false
-        if (panelAllowed) keyboardOpen.value = true
+    fun hideKeyboard() {
+        keyboard = null
+        kb.mods.clear()
     }
-    LaunchedEffect(viewOnlyOn) {
-        if (viewOnlyOn) kb.mods.clear()
-        if (viewOnlyOn && keyboardOpen.value) {
-            keyboardOpen.value = false
-            keyboardAutoOpened = false
+    fun toggleMouse() {
+        if (!panelAllowed) return
+        menu = false
+        if (mouse == MouseOverlay.OFF) {
+            hideKeyboard()
+            mouse = MouseOverlay.EXPANDED
+        } else {
+            mouse = MouseOverlay.OFF
         }
     }
-    LaunchedEffect(keyboardOpen.value) { if (keyboardOpen.value) view.showKeyboard() else view.hideKeyboard() }
+    LaunchedEffect(panelAllowed) {
+        if (!panelAllowed) hideKeyboard()
+    }
+    LaunchedEffect(imeRequested) { if (imeRequested) view.showKeyboard() else view.hideKeyboard() }
     LaunchedEffect(imeVisible) {
-        if (imeWasVisible && !imeVisible) {
-            keyboardOpen.value = false
-            keyboardAutoOpened = false
-        }
+        // 切到虚拟键盘后，系统输入法的收起动画可能才结束。
+        if (imeWasVisible && !imeVisible && keyboard?.mode == KeyboardMode.SYSTEM) hideKeyboard()
         imeWasVisible = imeVisible
     }
-    LaunchedEffect(session, live, menu, panel, editor != null, settings.autoShowKeyboard, settings.externalKeyboardToRemote) {
-        session.textInputFocus.collect { active ->
-            if (active) {
-                if (!live || menu || panel != null || editor != null || session.viewOnly || !settings.autoShowKeyboard) return@collect
-                val cfg = ctx.resources.configuration
-                val hwKbControllingRemote = settings.externalKeyboardToRemote &&
-                    cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
-                    cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-                if (hwKbControllingRemote) return@collect
-                keyboardAutoOpened = true
-                if (keyboardOpen.value) {
-                    view.showKeyboard()
-                } else {
-                    keyboardOpen.value = true
-                }
-            } else if (keyboardAutoOpened && keyboardOpen.value) {
-                keyboardAutoOpened = false
-                keyboardOpen.value = false
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val onTextFocus by rememberUpdatedState<(Boolean) -> Unit> { active ->
+        if (!active) {
+            if (keyboard?.automatic == true) hideKeyboard()
+        } else if (panelAllowed && resumed && windowFocused && !menu && editor == null && !confirmExit &&
+            !unlockDialog && !session.viewOnly && settings.autoShowKeyboard && keyboard == null && !imeVisible
+        ) {
+            val cfg = ctx.resources.configuration
+            val hardwareKeyboardActive = settings.externalKeyboardToRemote &&
+                cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+            if (!hardwareKeyboardActive) {
+                val preferred = if (settings.autoUseVirtualKeyboard) KeyboardMode.VIRTUAL else KeyboardMode.SYSTEM
+                showKeyboard(preferred, automatic = true)
             }
         }
     }
+    LaunchedEffect(session) {
+        session.textInputFocus.collect { onTextFocus(it) }
+    }
 
     // 保持远程画面持有焦点，防止菜单关闭或浮层重组抢走焦点导致外接键盘事件绕行本机输入法 Binder IPC
-    LaunchedEffect(live, menu, keyboardOpen.value, editor) {
+    LaunchedEffect(live, menu, imeRequested, editor) {
         if (live && !menu && editor == null && !view.hasFocus()) {
             view.requestFocus()
         }
@@ -496,14 +495,13 @@ private fun PhoneSessionControls(
             confirmExit = false
             unlockDialog = false
             editor = null
-            keyboardOpen.value = false
         }
     }
 
     BackHandler(enabled = !inPip && !menu && editor == null) {
         when {
-            panel != null -> openPanel(null)
-            virtualMouse && panelAllowed && !mouseCollapsed -> mouseCollapsed = true
+            keyboard != null -> hideKeyboard()
+            virtualMouse && panelAllowed -> mouse = MouseOverlay.COLLAPSED
             else -> confirmExit = true
         }
     }
@@ -511,7 +509,7 @@ private fun PhoneSessionControls(
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keysBar = if (imeVisible) (if (landscape) 36.dp else 44.dp) else 0.dp
     val navActions = androidNavActions.filter { it in actions }
-    val navBar = if (live && panel == null && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
+    val navBar = if (live && !virtualKeyboard && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
     val imeInsetPx = if (imeVisible) with(density) { (imeBottom + keysBar).toPx() } else panelHeight.toFloat()
@@ -519,7 +517,7 @@ private fun PhoneSessionControls(
 
     Box(Modifier.fillMaxSize()) {
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val showGame = !virtualMouse && !inPip && gameOn && live && !covered && !imeVisible && editor == null && panel == null && !viewOnlyOn
+        val showGame = !virtualMouse && !inPip && gameOn && live && !covered && !imeVisible && editor == null && !virtualKeyboard && !viewOnlyOn
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -619,21 +617,25 @@ private fun PhoneSessionControls(
             }
         }
 
-        if (!inPip && imeVisible) {
+        if (panelAllowed && imeVisible && imeRequested) {
             KeysBar(
                 kb,
                 os,
                 compact = landscape,
-                onHide = { keyboardOpen.value = false },
+                onVirtualKeyboard = { showKeyboard(KeyboardMode.VIRTUAL, automatic = keyboard?.automatic == true) },
+                onHide = ::hideKeyboard,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = imeBottom)
                     .height(keysBar),
             )
-        } else if (panel == VirtualPanel.KEYBOARD && panelAllowed && !menu && editor == null) {
+        } else if (virtualKeyboard && panelAllowed && !imeVisible && !menu && editor == null) {
             VirtualControls(
                 session, os,
-                change = ::openPanel, onIme = ::openIme,
+                page = keyboardPage,
+                onPage = { keyboardPage = it },
+                onClose = ::hideKeyboard,
+                onIme = { showKeyboard(KeyboardMode.SYSTEM, automatic = keyboard?.automatic == true) },
                 modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { panelHeight = it.height },
             )
         } else if (!inPip && navBar > 0.dp) {
@@ -646,17 +648,21 @@ private fun PhoneSessionControls(
             )
         }
 
-        if (virtualMouse && panelAllowed && resumed && LocalWindowInfo.current.isWindowFocused &&
-            panel == null && !menu && editor == null && !imeVisible && !confirmExit && !unlockDialog
+        if (mouse != MouseOverlay.OFF && panelAllowed && resumed && windowFocused &&
+            keyboard == null && !menu && editor == null && !imeVisible && !confirmExit && !unlockDialog
         ) {
+            val mouseCollapsed = mouse == MouseOverlay.COLLAPSED
             FloatingVirtualMouse(
                 session = session,
                 view = view,
                 speed = panelSpeed,
                 onSpeed = { panelSpeed = it },
                 collapsed = mouseCollapsed,
-                onCollapse = { mouseCollapsed = it },
-                modifier = Modifier.fillMaxSize().padding(bottom = navBar),
+                onCollapse = { mouse = if (it) MouseOverlay.COLLAPSED else MouseOverlay.EXPANDED },
+                collapsedPosition = collapsedPosition,
+                onMoveCollapsed = { collapsedPosition = it },
+                modifier = Modifier.fillMaxSize().padding(bottom = navBar)
+                    .then(if (mouseCollapsed) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier),
             )
         }
 
@@ -669,17 +675,20 @@ private fun PhoneSessionControls(
                 menuOpen = menu,
                 audioOn = audioOn,
                 showTransferQuick = settings.transferFloatMenu,
-                onKeyboard = { openPanel(if (panel == VirtualPanel.KEYBOARD) null else VirtualPanel.KEYBOARD) },
-                onMouse = { openPanel(VirtualPanel.MOUSE) },
+                onKeyboard = {
+                    if (virtualKeyboard) hideKeyboard() else showKeyboard(KeyboardMode.VIRTUAL)
+                },
+                mouseEnabled = mouse != MouseOverlay.OFF,
+                onMouse = ::toggleMouse,
                 allowInput = panelAllowed,
                 onToggleAudio = { session.setAudio(!audioOn) },
                 onTransfer = {
-                    panel = null
+                    hideKeyboard()
                     page = Page.DROP
                     menu = true
                 },
                 onOpenMenu = {
-                    panel = null
+                    hideKeyboard()
                     page = Page.MAIN
                     menu = true
                 },
@@ -752,8 +761,10 @@ private fun PhoneSessionControls(
                             menu = false
                             onRotate()
                         },
-                        onKeyboard = ::openIme,
-                        onVirtual = ::openPanel,
+                        onKeyboard = { showKeyboard(KeyboardMode.SYSTEM) },
+                        onVirtualKeyboard = { showKeyboard(KeyboardMode.VIRTUAL) },
+                        mouseEnabled = mouse != MouseOverlay.OFF,
+                        onMouse = ::toggleMouse,
                         onPage = { page = it },
                         onClose = { menu = false },
                         onSuspend = {
@@ -785,7 +796,7 @@ private fun PhoneSessionControls(
                             settings = settings,
                             onMode = {
                                 mode = it
-                                mouseCollapsed = false
+                                if (virtualMouse) mouse = MouseOverlay.COLLAPSED
                                 menu = false
                             },
                             onUpdate = { update -> app.updateSettings(update) },
@@ -825,7 +836,7 @@ private fun PhoneSessionControls(
                                 session.code,
                                 onEdit = { l ->
                                     menu = false
-                                    keyboardOpen.value = false
+                                    hideKeyboard()
                                     app.games.setDevice(session.code, on = true, layout = l.id)
                                     editor = view.newEditor(l)
                                 },
@@ -1190,6 +1201,7 @@ private fun MenuHandle(
     audioOn: Boolean,
     showTransferQuick: Boolean,
     onKeyboard: () -> Unit,
+    mouseEnabled: Boolean,
     onMouse: () -> Unit,
     allowInput: Boolean,
     onToggleAudio: () -> Unit,
@@ -1417,7 +1429,11 @@ private fun MenuHandle(
                             wakeTick++
                             onKeyboard()
                         }
-                        QuickPillIcon(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse)) {
+                        QuickPillIcon(
+                            Icons.Outlined.Mouse,
+                            stringResource(if (mouseEnabled) R.string.vi_mouse_exit else R.string.vi_mouse),
+                            active = mouseEnabled,
+                        ) {
                             quickBarOpen = false
                             wakeTick++
                             onMouse()
@@ -1652,7 +1668,9 @@ private fun MainMenu(
     onToggleViewOnly: () -> Unit,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
-    onVirtual: (VirtualPanel) -> Unit,
+    onVirtualKeyboard: () -> Unit,
+    mouseEnabled: Boolean,
+    onMouse: () -> Unit,
     onPage: (Page) -> Unit,
     onClose: () -> Unit,
     onSuspend: () -> Unit,
@@ -1703,8 +1721,14 @@ private fun MainMenu(
 
     if (!viewOnlyOn && os != OsKind.IOS) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            Action(Icons.Outlined.Keyboard, stringResource(R.string.vi_keyboard), Modifier.weight(1f)) { onVirtual(VirtualPanel.KEYBOARD) }
-            Action(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse), Modifier.weight(1f)) { onVirtual(VirtualPanel.MOUSE) }
+            Action(Icons.Outlined.Keyboard, stringResource(R.string.vi_keyboard), Modifier.weight(1f), onClick = onVirtualKeyboard)
+            Action(
+                Icons.Outlined.Mouse,
+                stringResource(if (mouseEnabled) R.string.vi_mouse_exit else R.string.vi_mouse),
+                Modifier.weight(1f),
+                active = mouseEnabled,
+                onClick = onMouse,
+            )
             Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.vi_ime), Modifier.weight(1f), onClick = onKeyboard)
         }
     }
@@ -2362,18 +2386,9 @@ private fun MouseTouchCategoryPage(
             mode == UiMode.TOUCH,
             Modifier.weight(1f),
         ) { onMode(UiMode.TOUCH) }
-        if (os != OsKind.IOS && !session.viewOnly) {
-            ModeCard(
-                Icons.Outlined.Mouse,
-                stringResource(R.string.mode_virtual_mouse),
-                stringResource(R.string.mode_virtual_mouse_short),
-                mode == UiMode.VIRTUAL_MOUSE,
-                Modifier.weight(1f),
-            ) { onMode(UiMode.VIRTUAL_MOUSE) }
-        }
     }
     Spacer(Modifier.height(6.dp))
-    if (lockable && mode != UiMode.VIRTUAL_MOUSE) {
+    if (lockable) {
         ToggleRow(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
             desc = stringResource(R.string.menu_mouse_lock_desc),
@@ -2519,6 +2534,7 @@ private fun KeyboardCategoryPage(
         desc = stringResource(R.string.auto_show_keyboard_desc),
         checked = settings.autoShowKeyboard,
     ) { v -> onUpdate { it.copy(autoShowKeyboard = v) } }
+    AutoKeyboardChoice(settings, onUpdate)
     ToggleRow(
         title = stringResource(R.string.external_keyboard_to_remote),
         desc = stringResource(
@@ -2956,7 +2972,14 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
 // ───────────────────────────── 键盘上方的特殊键 / 手机导航键 ─────────────────────────────
 
 @Composable
-private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false, onHide: () -> Unit, modifier: Modifier) {
+private fun KeysBar(
+    kb: KeyboardController,
+    os: OsKind,
+    compact: Boolean,
+    onVirtualKeyboard: () -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier,
+) {
     val isDark = LocalAirhandDark.current
     val meta = if (os == OsKind.MAC) "⌘" else if (os == OsKind.ANDROID) "◯" else "Win"
     Column(modifier.fillMaxWidth().background(Brand.keyBarBgColor(isDark))) {
@@ -2996,6 +3019,9 @@ private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false
                     .height(20.dp)
                     .background(Brand.keyBarDividerColor(isDark)),
             )
+            // 键盘切换和收起固定在最右侧，滑到 F12 后也能直接切回虚拟键盘。
+            Spacer(Modifier.width(6.dp))
+            Key(stringResource(R.string.vi_keyboard), compact, accent = true, onClick = onVirtualKeyboard)
             IconButton(onClick = onHide, modifier = Modifier.size(if (compact) 36.dp else 44.dp)) {
                 Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Brand.hudIconTint(isDark))
             }
@@ -3004,23 +3030,26 @@ private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false
 }
 
 @Composable
-private fun Key(label: String, compact: Boolean = false, onClick: () -> Unit) {
+private fun Key(label: String, compact: Boolean = false, accent: Boolean = false, onClick: () -> Unit) {
     val isDark = LocalAirhandDark.current
     val shape = RoundedCornerShape(9.dp)
+    val colors = MaterialTheme.colorScheme
     Box(
         Modifier
             .widthIn(min = if (compact) 38.dp else 42.dp)
             .height(if (compact) 28.dp else 34.dp)
             .clip(shape)
-            .background(Brand.keyCapBgColor(isDark))
-            .border(1.dp, Brand.keyCapBorderColor(isDark), shape)
+            .background(if (accent) colors.primaryContainer else Brand.keyCapBgColor(isDark))
+            .border(1.dp, if (accent) colors.primary.copy(alpha = .45f) else Brand.keyCapBorderColor(isDark), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 8.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = Brand.keyCapTextColor(isDark),
+            color = if (accent) colors.onPrimaryContainer else Brand.keyCapTextColor(isDark),
+            maxLines = 1,
+            softWrap = false,
             fontSize = if (compact) 12.5.sp else 13.5.sp,
             fontWeight = FontWeight.Medium,
         )
