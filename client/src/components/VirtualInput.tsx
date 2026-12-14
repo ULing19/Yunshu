@@ -3,7 +3,7 @@ import { type MsgKey, useT } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
 import { clampFloatingPosition, keyboardRows, keyLabel, keyStroke, modifiers, mouseAxis, toggleModifier,
   VirtualPad, wheelStep, type Modifiers } from "../lib/virtualInput";
-import { IconClose, IconKeyboard, IconLock, IconMouse, IconPointer, IconSliders } from "./Icons";
+import { IconChevron, IconClose, IconKeyboard, IconLock, IconMouse, IconPointer, IconSliders } from "./Icons";
 import "./VirtualInput.css";
 
 export type PointerMode = "touch" | "trackpad" | "mouse";
@@ -421,8 +421,7 @@ function Wheel({ pad }: { pad: VirtualPad }) {
         const x = event.clientX - start.x;
         const y = event.clientY - start.y;
         const { dx, dy } = wheelStep(x, y);
-        const clamp = (value: number) => Math.max(-34, Math.min(34, value));
-        setStick({ x: dx ? clamp(x) : 0, y: dy ? clamp(y) : 0 });
+        setStick({ x: dx ? x : 0, y: dy ? y : 0 });
         if (dx === repeating.current?.dx && dy === repeating.current.dy) return;
         stop();
         if (!dx && !dy) return;
@@ -433,7 +432,11 @@ function Wheel({ pad }: { pad: VirtualPad }) {
       onPointerUp={event => {
         const start = active.current;
         if (!start || start.id !== event.pointerId) return;
-        if (!start.moved && event.timeStamp - start.time <= 300) send(0, start.up ? 120 : -120);
+        if (!start.moved) {
+          const { dx, dy } = wheelStep(event.clientX - start.x, event.clientY - start.y);
+          if (dx || dy) send(dx, dy);
+          else if (event.timeStamp - start.time <= 300) send(0, start.up ? 120 : -120);
+        }
         cancel();
       }}
       onLostPointerCapture={cancel}
@@ -445,11 +448,12 @@ function Wheel({ pad }: { pad: VirtualPad }) {
           event.key === "ArrowDown" ? -120 : event.key === "ArrowUp" ? 120 : 0);
       }}
       onClick={event => { if (event.detail === 0) send(0, -120); }}>
-      <span>▴</span><span>▾</span>
+      <IconChevron /><IconChevron />
     </button>
     {stick && <div className="vi-cross" aria-hidden="true">
-      <span>▲</span><span>▶</span><span>▼</span><span>◀</span>
-      <i style={{ transform: `translate(${stick.x}px, ${stick.y}px)` }} />
+      <div className="vi-cross-track" />
+      <IconChevron /><IconChevron /><IconChevron /><IconChevron />
+      <i style={{ transform: `translate(clamp(-85%, ${stick.x}px, 85%), clamp(-85%, ${stick.y}px, 85%))` }} />
     </div>}
   </>;
 }

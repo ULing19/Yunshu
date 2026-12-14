@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Tune
@@ -37,11 +38,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,7 +80,9 @@ import app.airhand.android.core.SystemAction
 import app.airhand.android.data.Settings
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal enum class VirtualPanel { KEYBOARD, MOUSE }
 
@@ -368,14 +371,14 @@ internal fun FloatingVirtualMouse(
 
 @Composable
 private fun MouseTool(icon: ImageVector, description: Int, action: () -> Unit) {
-    Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xAA293750))
+    Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0x94293750))
         .clickable(role = Role.Button, onClick = action), contentAlignment = Alignment.Center) {
         Icon(icon, stringResource(description), tint = Color.White, modifier = Modifier.size(18.dp))
     }
 }
 
-private val mouseShell = Color(0xF2E3EEFF)
-private val mouseOutline = Color(0xFF788CA6)
+private val mouseShell = Color(0xFFE3EEFF)
+private val mouseOutline = Color(0xFF617999)
 private val mousePressed = Color(0xFF8BB6FC)
 private val mouseInk = Color(0xFF314968)
 
@@ -407,7 +410,7 @@ private fun MouseBody(
     val centerWidth = (width * .26f).coerceIn(30.dp, 40.dp)
     val centerShape = RoundedCornerShape(9.dp)
     Box(Modifier.width(width).height(height)) {
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (wheel == null) 1f else 0f }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (wheel == null) .74f else 0f }
             .clip(shape).background(mouseShell).border(1.dp, mouseOutline, shape)) {
             Row(Modifier.fillMaxWidth().height(split)) {
                 MousePressArea("left", R.string.vi_left, locked, button, click, view, speed,
@@ -426,7 +429,7 @@ private fun MouseBody(
                     .width(centerWidth).height(height * .31f)
                     .clip(centerShape).background(Color(0xFFF4F8FF)).border(1.dp, mouseOutline, centerShape))
         }
-        wheel?.let { WheelCross(it, session, Modifier.fillMaxSize()) }
+        wheel?.let { WheelCross(it, Modifier.fillMaxSize()) }
     }
 }
 
@@ -572,6 +575,7 @@ internal fun wheelStep(offset: Offset, deadZone: Float): IntOffset {
 
 @Composable
 private fun MouseWheelArea(session: RemoteSession, setWheel: (Offset?) -> Unit, modifier: Modifier) {
+    val scope = rememberCoroutineScope()
     val label = stringResource(R.string.vi_wheel)
     val up = stringResource(R.string.vi_scroll_up)
     val down = stringResource(R.string.vi_scroll_down)
@@ -589,6 +593,8 @@ private fun MouseWheelArea(session: RemoteSession, setWheel: (Offset?) -> Unit, 
                 first.consume()
                 setWheel(Offset.Zero)
                 var moved = false
+                var direction = IntOffset.Zero
+                var repeating: Job? = null
                 try {
                     while (true) {
                         val point = awaitPointerEvent().changes.firstOrNull { it.id == first.id } ?: break
@@ -597,54 +603,68 @@ private fun MouseWheelArea(session: RemoteSession, setWheel: (Offset?) -> Unit, 
                         val step = wheelStep(delta, deadZone)
                         point.consume()
                         if (!point.pressed) {
-                            if (!moved && point.uptimeMillis - first.uptimeMillis <= 300L) {
-                                if (step != IntOffset.Zero) session.wheel(step.x, step.y)
-                                else session.wheel(0, if (first.position.y < size.height / 2f) 120 else -120)
+                            if (!moved && step != IntOffset.Zero) {
+                                session.wheel(step.x, step.y)
+                            } else if (!moved && point.uptimeMillis - first.uptimeMillis <= 300L) {
+                                session.wheel(0, if (first.position.y < size.height / 2f) 120 else -120)
                             }
                             break
                         }
-                        if (step != IntOffset.Zero) moved = true
                         setWheel(delta)
+                        if (step == direction) continue
+                        direction = step
+                        repeating?.cancel()
+                        if (step == IntOffset.Zero) continue
+                        // A quick flick can start and end between two rendered frames.
+                        moved = true
+                        session.wheel(step.x, step.y)
+                        repeating = scope.launch {
+                            while (true) {
+                                delay(110)
+                                session.wheel(step.x, step.y)
+                            }
+                        }
                     }
                 } finally {
+                    repeating?.cancel()
                     setWheel(null)
                 }
             }
         },
         contentAlignment = Alignment.Center,
     ) {
-        Text("▴\n▾", color = mouseInk, fontSize = 13.sp, lineHeight = 12.sp)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(15.dp).graphicsLayer { rotationZ = 180f }, tint = mouseInk)
+            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(15.dp), tint = mouseInk)
+        }
     }
 }
 
 @Composable
-private fun WheelCross(delta: Offset, session: RemoteSession, modifier: Modifier) {
+private fun WheelCross(delta: Offset, modifier: Modifier) {
     val density = LocalDensity.current
     val step = wheelStep(delta, with(density) { 7.dp.toPx() })
-    LaunchedEffect(session, step) {
-        if (step == IntOffset.Zero) return@LaunchedEffect
-        while (true) {
-            session.wheel(step.x, step.y)
-            delay(110)
-        }
-    }
-    val color = Color(0xE6465367)
-    val shape = RoundedCornerShape(9.dp)
-    BoxWithConstraints(modifier,
-        contentAlignment = Alignment.Center) {
+    val color = Color(0xFF415777)
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val arm = maxWidth * .32f
-        Box(Modifier.fillMaxWidth().height(arm).background(color, shape))
-        Box(Modifier.width(arm).fillMaxHeight().background(color, shape))
-        Text("▲", Modifier.align(Alignment.TopCenter).padding(5.dp), color = Color.White)
-        Text("▼", Modifier.align(Alignment.BottomCenter).padding(5.dp), color = Color.White)
-        Text("◀", Modifier.align(Alignment.CenterStart).padding(5.dp), color = Color.White)
-        Text("▶", Modifier.align(Alignment.CenterEnd).padding(5.dp), color = Color.White)
+        val thumb = maxWidth * .22f
+        val arrow = Modifier.padding(maxWidth * .02f).size(maxWidth * .16f)
+        // Apply opacity to the whole track so its center is as light as the arms.
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = .58f }, contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(arm).background(color, CircleShape))
+            Box(Modifier.width(arm).fillMaxHeight().background(color, CircleShape))
+        }
+        val chevron = Icons.Outlined.KeyboardArrowDown
+        Icon(chevron, null, arrow.align(Alignment.TopCenter).graphicsLayer { rotationZ = 180f }, tint = Color.White)
+        Icon(chevron, null, arrow.align(Alignment.BottomCenter), tint = Color.White)
+        Icon(chevron, null, arrow.align(Alignment.CenterStart).graphicsLayer { rotationZ = 90f }, tint = Color.White)
+        Icon(chevron, null, arrow.align(Alignment.CenterEnd).graphicsLayer { rotationZ = -90f }, tint = Color.White)
         Box(Modifier.offset {
-            val limit = arm.toPx()
+            val limit = thumb.toPx() * .85f
             val x = if (step.x == 0) 0f else delta.x.coerceIn(-limit, limit)
             val y = if (step.y == 0) 0f else delta.y.coerceIn(-limit, limit)
             IntOffset(x.roundToInt(), y.roundToInt())
-        }.size(arm).background(mousePressed, CircleShape).border(2.dp, Color.White, CircleShape))
+        }.size(thumb).background(Color(0xFF70A9FF), CircleShape).border(2.dp, Color.White, CircleShape))
     }
 }
 
