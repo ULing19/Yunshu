@@ -152,23 +152,24 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
   const [pad] = useState(() => new VirtualPad(events => {
     // Synchronize the hotspot on press even when this is the first action after connecting.
     const needsPoint = mouse && events.some(e => e.type === "wheel" || (e.type === "mouseButton" && e.down));
-    const point = needsPoint ? session.virtualTarget(cursor.current.x, cursor.current.y) : null;
+    const point = needsPoint ? position() : null;
     if (needsPoint && !point) return;
     session.sendVirtualPointer(sid, point ? [{ type: "mouseMove", ...point }, ...events] : events);
   }));
 
-  function position() {
+  function position(frame = session.screen.getBoundingClientRect()) {
     const stage = surface.current;
     const body = device.current;
     if (!stage || !body) return;
+    // Keep unprojected travel so small moves can still cross a display gap.
+    const target = session.virtualTarget(cursor.current.x, cursor.current.y, frame);
+    if (!target) return;
     const bounds = stage.getBoundingClientRect();
-    const frame = session.screen.getBoundingClientRect();
-    if (!frame.width || !frame.height) return;
     const width = body.offsetWidth;
     const height = body.offsetHeight;
     const gap = Math.round(width * .23);
-    const x = mouseAxis(frame.left - bounds.left - pan.current.x, frame.width, cursor.current.x, bounds.width, gap + width + 36);
-    const y = mouseAxis(frame.top - bounds.top - pan.current.y, frame.height, cursor.current.y, bounds.height, height);
+    const x = mouseAxis(frame.left - bounds.left - pan.current.x, frame.width, target.hotspot.x, bounds.width, gap + width + 36);
+    const y = mouseAxis(frame.top - bounds.top - pan.current.y, frame.height, target.hotspot.y, bounds.height, height);
     if (pan.current.x !== x.pan || pan.current.y !== y.pan) {
       pan.current = { x: x.pan, y: y.pan };
       session.screen.style.translate = `${x.pan}px ${y.pan}px`;
@@ -184,6 +185,7 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
         bounds.width, bounds.height, extra.offsetWidth, extra.offsetHeight);
       extra.style.transform = `translate(${next.left}px, ${next.top}px)`;
     }
+    return target.point;
   }
 
   function move(dx: number, dy: number) {
@@ -192,11 +194,9 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     const x = Math.min(1, Math.max(0, cursor.current.x + dx / frame.width));
     const y = Math.min(1, Math.max(0, cursor.current.y + dy / frame.height));
     if (x === cursor.current.x && y === cursor.current.y) return;
-    const target = session.virtualTarget(x, y);
-    if (!target) return;
     cursor.current = { x, y };
-    position();
-    session.sendVirtualPointer(sid, [{ type: "mouseMove", ...target }]);
+    const point = position(frame);
+    if (point) session.sendVirtualPointer(sid, [{ type: "mouseMove", ...point }]);
   }
 
   function cancel() {
@@ -214,7 +214,8 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     if (!stage) return;
     const body = device.current;
     const host = session.screen.parentElement;
-    const observer = new ResizeObserver(position);
+    const syncPosition = () => position();
+    const observer = new ResizeObserver(syncPosition);
     if (body) {
       pad.speed = speed;
       pad.travel = move;
@@ -222,7 +223,7 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
       observer.observe(stage);
       observer.observe(session.screen);
       observer.observe(body);
-      host?.addEventListener("scroll", position);
+      host?.addEventListener("scroll", syncPosition);
     } else if (!mouse) {
       session.setVirtualCursor(sid, true);
     }
@@ -230,7 +231,7 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     document.addEventListener("visibilitychange", cancel);
     return () => {
       observer.disconnect();
-      host?.removeEventListener("scroll", position);
+      host?.removeEventListener("scroll", syncPosition);
       window.removeEventListener("blur", cancel);
       document.removeEventListener("visibilitychange", cancel);
       cancel();
