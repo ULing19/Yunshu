@@ -3,9 +3,10 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import json
 import base64
+import hmac
 import sys
 
 
@@ -17,8 +18,11 @@ class FixtureState:
     repo_puts = 0
     qr_creates = 0
     qr_polls = 0
+    qr_pending_responses = 0
+    qr_approved_responses = 0
     profile_gets = 0
     allow_qr_approval = False
+    qr_sessions: dict[str, str] = {}
 
 
 class QuietHandler(BaseHTTPRequestHandler):
@@ -94,12 +98,16 @@ class AccountService(QuietHandler):
             self.json_reply(404, {"error": "not_found"})
             return
         FixtureState.qr_creates += 1
+        challenge_number = FixtureState.qr_creates
+        qr_id = f"ios-simulator-login-{challenge_number}"
+        poll_secret = f"ios-simulator-poll-secret-{challenge_number}"
+        FixtureState.qr_sessions[qr_id] = poll_secret
         self.json_reply(
             200,
             {
                 "ok": True,
-                "qr_id": "ios-simulator-login",
-                "poll_secret": "ios-simulator-poll-secret",
+                "qr_id": qr_id,
+                "poll_secret": poll_secret,
                 "qr_payload": "yunshu://ios-simulator-test-login",
                 "expires_in": 180,
             },
@@ -111,16 +119,25 @@ class AccountService(QuietHandler):
             self.json_reply(200, {"davGets": FixtureState.dav_gets, "davPuts": FixtureState.dav_puts,
                                   "repoGets": FixtureState.repo_gets, "repoPuts": FixtureState.repo_puts,
                                   "qrCreates": FixtureState.qr_creates, "qrPolls": FixtureState.qr_polls,
+                                  "qrPendingResponses": FixtureState.qr_pending_responses,
+                                  "qrApprovedResponses": FixtureState.qr_approved_responses,
                                   "profileGets": FixtureState.profile_gets})
             return
         if path == "/v1/auth/qr/poll":
+            query = parse_qs(urlsplit(self.path).query)
+            qr_id = query.get("id", [""])[0]
+            poll_secret = query.get("secret", [""])[0]
+            expected_secret = FixtureState.qr_sessions.get(qr_id, "")
+            if not expected_secret or not hmac.compare_digest(poll_secret, expected_secret):
+                self.json_reply(401, {"error": "unauthorized"})
+                return
             FixtureState.qr_polls += 1
-            if FixtureState.qr_creates == 0:
-                self.json_reply(400, {"error": "login_not_started"})
-            elif FixtureState.allow_qr_approval:
+            if FixtureState.allow_qr_approval:
+                FixtureState.qr_approved_responses += 1
                 self.json_reply(200, {"status": "approved", "access_token": self.token, "expires_in": 3600,
                                       "user": {"id": "ios-simulator-test-user", "phone": "13800000000", "password_set": True}})
             else:
+                FixtureState.qr_pending_responses += 1
                 self.json_reply(200, {"status": "pending", "expires_in": 180})
             return
         if not self.authorized():

@@ -41,7 +41,8 @@ account_failure_diagnostics() {
     python3 - "$fixture/failure-stats.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-keys = ('repoGets', 'repoPuts', 'davGets', 'davPuts', 'qrCreates', 'qrPolls', 'profileGets')
+keys = ('repoGets', 'repoPuts', 'davGets', 'davPuts', 'qrCreates', 'qrPolls',
+        'qrPendingResponses', 'qrApprovedResponses', 'profileGets')
 print('Account fixture counters: ' + ', '.join(f'{k}={d.get(k, 0)}' for k in keys))
 PY
   else

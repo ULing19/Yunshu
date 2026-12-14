@@ -250,7 +250,7 @@
 .vi-floating .vi-mouse-button { font-size: 11px; }
 .vi-floating .vi-middle { font-size: 15px; }
 .vi-floating-mouse {
-  width: min(164px, max(132px, 15vw), 27vh, calc(100% - 16px));
+  width: min(164px, max(132px, 15vw), calc(100% - 16px));
   max-height: none;
   overflow: visible;
   padding: 0;
@@ -293,9 +293,17 @@
   padding-inline: 4px;
 }
 .vi-floating-mouse .vi-grip { color: var(--text-2); }
-.vi-floating-mouse .vi-mouse-widget { gap: 0; }
-.vi-floating-mouse .vi-mouse-device { aspect-ratio: .82; max-height: none; }
+.vi-floating-mouse .vi-mouse-widget {
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  gap: 0;
+}
+.vi-floating-mouse .vi-mouse-device { min-width: 0; aspect-ratio: .82; max-height: none; }
 .vi-floating-mouse .vi-mouse-extra {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   margin-top: 5px;
   padding: 6px;
   border: 1px solid var(--edge-2);
@@ -305,7 +313,12 @@
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
 }
-.vi-floating-mouse .vi-mouse-extra .vi-mouse-shortcuts { align-items: center; }
+.vi-floating-mouse .vi-mouse-extra .vi-mouse-shortcuts { min-width: 0; align-items: center; }
+.vi-floating-mouse .vi-mouse-extra .vi-mouse-shortcuts:first-child {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.vi-floating-mouse .vi-mouse-extra .vi-mouse-shortcuts:first-child > button:first-child { grid-column: 1 / -1; }
 .vi-floating-mouse .vi-mouse-extra label { flex: 1; min-width: 0; }
 .vi-floating-mouse .vi-mouse-extra .vi-mouse-shortcuts button { flex: 1; min-width: 0; }
 
