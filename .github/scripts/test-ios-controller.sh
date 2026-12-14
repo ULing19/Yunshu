@@ -25,7 +25,7 @@ account_failure_diagnostics() {
   for marker in "$container"/Documents/step-auth-*.txt; do
     [[ -f $marker ]] || continue
       case "$(basename "$marker")" in
-      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt|step-auth-qr-polling.txt|step-auth-login-observed.txt|step-auth-native-session-present.txt|step-auth-native-session-missing.txt|step-auth-appinfo-started.txt|step-auth-appinfo-complete.txt)
+      step-auth-runtime-enabled.txt|step-auth-runtime-disabled.txt|step-auth-permissions-verified.txt|step-auth-gate-visible.txt|step-auth-password-form-visible.txt|step-auth-login-form-visible.txt|step-auth-qr-polling.txt|step-auth-qr-poll-rejected.txt|step-auth-login-observed.txt|step-auth-native-session-present.txt|step-auth-native-session-missing.txt|step-auth-appinfo-started.txt|step-auth-appinfo-complete.txt)
         printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
       step-auth-storage-path.txt|step-auth-storage-encode.txt|step-auth-storage-keychain_write.txt|step-auth-storage-session_file.txt|step-auth-storage-keychain_cleanup.txt)
         printf '  %s=%s\n' "$(basename "$marker" .txt)" "$(cat "$marker")" ;;
@@ -243,8 +243,12 @@ data['authMode'] = sys.argv[1] == 'true'
 p.write_text(json.dumps(data))
 PY
   python3 .github/scripts/ios-build-defaults.py
-  (cd client && npx tauri ios build --ci --target aarch64-sim --no-sign)
+  # The unsigned device IPA intentionally has no signing identity. The local
+  # simulator fixture must retain Xcode's ad-hoc simulator signature so
+  # Security.framework can exercise the same Keychain path as an installed app.
+  (cd client && npx tauri ios build --ci --target aarch64-sim)
   app=client/src-tauri/gen/apple/build/arm64-sim/Airhand.app
+  codesign -dv "$app" 2>&1 | grep -Fq 'Signature=adhoc'
   fixture_exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
   python3 .github/scripts/ios-build-defaults.py "$app/$fixture_exe"
   xcrun simctl terminate "$udid" app.airhand.client 2>/dev/null || true

@@ -134,10 +134,21 @@ fn token_key(token: &str) -> String {
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn read_keychain_token_for(account: &str) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
     use security_framework::passwords::get_generic_password;
+    #[cfg(target_os = "ios")]
+    use security_framework::passwords::{PasswordOptions, generic_password};
     const SERVICE: &str = "app.airhand.client.account";
     const ITEM_NOT_FOUND: i32 = -25300;
-    match get_generic_password(SERVICE, account) {
+    #[cfg(target_os = "ios")]
+    let result = {
+        let mut options = PasswordOptions::new_generic_password(SERVICE, account);
+        options.use_protected_keychain();
+        generic_password(options)
+    };
+    #[cfg(target_os = "macos")]
+    let result = get_generic_password(SERVICE, account);
+    match result {
         Ok(bytes) => Ok(Some(String::from_utf8(bytes)?)),
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
         Err(error) => Err(error.into()),
@@ -146,16 +157,39 @@ fn read_keychain_token_for(account: &str) -> Result<Option<String>> {
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn write_keychain_token_for(account: &str, token: &str) -> Result<()> {
-    use security_framework::passwords::set_generic_password;
-    set_generic_password("app.airhand.client.account", account, token.as_bytes())?;
+    #[cfg(target_os = "ios")]
+    {
+        use security_framework::passwords::{PasswordOptions, set_generic_password_options};
+        let mut options =
+            PasswordOptions::new_generic_password("app.airhand.client.account", account);
+        options.use_protected_keychain();
+        set_generic_password_options(token.as_bytes(), options)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use security_framework::passwords::set_generic_password;
+        set_generic_password("app.airhand.client.account", account, token.as_bytes())?;
+    }
     Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn delete_keychain_token_for(account: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
     use security_framework::passwords::delete_generic_password;
+    #[cfg(target_os = "ios")]
+    use security_framework::passwords::{PasswordOptions, delete_generic_password_options};
     const ITEM_NOT_FOUND: i32 = -25300;
-    match delete_generic_password("app.airhand.client.account", account) {
+    #[cfg(target_os = "ios")]
+    let result = {
+        let mut options =
+            PasswordOptions::new_generic_password("app.airhand.client.account", account);
+        options.use_protected_keychain();
+        delete_generic_password_options(options)
+    };
+    #[cfg(target_os = "macos")]
+    let result = delete_generic_password("app.airhand.client.account", account);
+    match result {
         Ok(_) => Ok(()),
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
         Err(error) => Err(error.into()),

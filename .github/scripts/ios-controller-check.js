@@ -1,7 +1,7 @@
 // Copied into client/src only for the simulator build. The distributable IPA has already been archived.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./lib/api";
+import { api, toProblem } from "./lib/api";
 import { openSession } from "./lib/actions";
 import { store } from "./lib/store";
 import { saveDownload } from "./lib/download";
@@ -68,9 +68,16 @@ async function testController() {
       try {
         return await qrPoll(qrId);
       } catch (error) {
-        const message = String(error?.message ?? error);
+        const problem = toProblem(error);
+        const message = [
+          problem?.detail,
+          error?.message,
+          error?.detail,
+          typeof error === "string" ? error : null,
+          (() => { try { return JSON.stringify(error); } catch { return null; } })(),
+        ].filter(Boolean).join(" ");
         const match = message.match(/AUTH:storage_error:(path|encode|keychain_write|session_file|keychain_cleanup)\b/);
-        if (match) await progress("auth-storage-" + match[1]);
+        await progress(match ? "auth-storage-" + match[1] : "auth-qr-poll-rejected");
         throw error;
       }
     };
