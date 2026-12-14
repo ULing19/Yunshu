@@ -100,6 +100,7 @@ trait RelayAuthorizer: Send + Sync {
 
 struct HttpRelayAuthorizer {
     me_url: String,
+    agent: ureq::Agent,
     in_flight: Arc<Semaphore>,
 }
 
@@ -108,10 +109,23 @@ impl HttpRelayAuthorizer {
         let base = std::env::var("AIRHAND_AUTH_URL").ok();
         let local_port = std::env::var("AIRHAND_AUTH_LOCAL_PORT").ok();
         let me_url = Self::resolve_me_url(base.as_deref(), local_port.as_deref())?;
-        Ok(Self {
+        Ok(Self::new(me_url))
+    }
+
+    fn new(me_url: String) -> Self {
+        // Only the transport is shared. Each admission gets a fresh /v1/me response.
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(AUTH_HTTP_TIMEOUT))
+                .max_redirects(0)
+                .build(),
+        );
+        Self {
             me_url,
+            agent,
             in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
-        })
+        }
     }
 
     fn resolve_me_url(base: Option<&str>, local_port: Option<&str>) -> Result<String> {
@@ -199,22 +213,7 @@ impl HttpRelayAuthorizer {
         port.parse::<u16>().is_ok_and(|port| port != 0)
     }
 
-    #[cfg(test)]
-    fn for_test(me_url: String) -> Self {
-        Self {
-            me_url,
-            in_flight: Arc::new(Semaphore::new(MAX_AUTH_REQUESTS)),
-        }
-    }
-
-    fn check_blocking(me_url: String, token: String) -> Option<VerifiedAccount> {
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .proxy(None)
-                .timeout_global(Some(AUTH_HTTP_TIMEOUT))
-                .max_redirects(0)
-                .build(),
-        );
+    fn check_blocking(agent: ureq::Agent, me_url: String, token: String) -> Option<VerifiedAccount> {
         let response = match agent
             .get(&me_url)
             .header("Authorization", &format!("Bearer {token}"))
@@ -276,7 +275,6 @@ impl HttpRelayAuthorizer {
         &self,
         token: String,
     ) -> Pin<Box<dyn Future<Output = Option<VerifiedAccount>> + Send>> {
-        let me_url = self.me_url.clone();
         let Some(token) = Some(token).filter(|token| {
             !token.is_empty()
                 && token.len() <= MAX_AUTH_TOKEN_BYTES
@@ -287,10 +285,12 @@ impl HttpRelayAuthorizer {
         let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
             return Box::pin(async { None });
         };
+        let me_url = self.me_url.clone();
+        let agent = self.agent.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                Self::check_blocking(me_url, token)
+                Self::check_blocking(agent, me_url, token)
             })
             .await
             .ok()

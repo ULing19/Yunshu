@@ -319,7 +319,7 @@ async fn private_lookup_requires_current_login_but_not_a_relay_grant() {
     ]);
     let (broker, cfg) = start_cfg_with_authorizer(
         test_config(None),
-        Arc::new(super::HttpRelayAuthorizer::for_test(url)),
+        Arc::new(super::HttpRelayAuthorizer::new(url)),
     ).await;
     let (_host, id) = register(&cfg, None).await;
     let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
@@ -366,7 +366,7 @@ async fn http_account_authorizer_checks_status_and_explicit_relay_permission() {
         (200, "OK", r#"{"id":"x","ok":false,"relay_allowed":true}"#),
     ];
     let (url, server) = mock_auth_service(responses);
-    let authorizer = super::HttpRelayAuthorizer::for_test(url);
+    let authorizer = super::HttpRelayAuthorizer::new(url);
 
     let mut results = Vec::new();
     for _ in 0..10 {
@@ -401,7 +401,7 @@ async fn account_room_is_shared_only_by_verified_sessions_of_one_account() {
     ]);
     let (broker, cfg) = start_cfg_with_authorizer(
         test_config(None),
-        Arc::new(super::HttpRelayAuthorizer::for_test(url)),
+        Arc::new(super::HttpRelayAuthorizer::new(url)),
     )
     .await;
     let mut pinned = cfg.clone();
@@ -428,7 +428,7 @@ async fn missing_token_does_not_call_the_account_service() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/v1/me", listener.local_addr().unwrap());
-    let authorizer = super::HttpRelayAuthorizer::for_test(url);
+    let authorizer = super::HttpRelayAuthorizer::new(url);
 
     assert!(!authorizer.allowed(None).await);
     assert!(listener.accept().is_err());
@@ -440,7 +440,7 @@ async fn reconnect_is_reauthorized_before_a_second_broker_session() {
         (200, "OK", r#"{"id":"allowed-user","relay_allowed":true}"#),
         (401, "Unauthorized", "{}"),
     ]);
-    let authorizer = Arc::new(super::HttpRelayAuthorizer::for_test(url));
+    let authorizer = Arc::new(super::HttpRelayAuthorizer::new(url));
     let (broker, cfg) = start_cfg_with_authorizer(test_config(None), authorizer).await;
     let (mut host, host_id) = register(&cfg, None).await;
     let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
@@ -473,6 +473,47 @@ async fn reconnect_is_reauthorized_before_a_second_broker_session() {
     assert_eq!(server.join().unwrap().len(), 2);
 }
 
+#[tokio::test]
+async fn shared_account_connection_rechecks_grants_and_keeps_headers_per_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/me", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        // A second TCP connection cannot satisfy this test.
+        drop(listener);
+        for (token, granted) in [("first", true), ("first", false), ("second", true)] {
+            let request = read_auth_request(&mut stream).to_ascii_lowercase();
+            let mut authorization = request.lines().filter(|line| line.starts_with("authorization:"));
+            assert_eq!(authorization.next().unwrap(), format!("authorization: bearer {token}"));
+            assert!(authorization.next().is_none());
+            let body = format!(r#"{{"id":"{token}","relay_allowed":{granted}}}"#);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let auth = super::HttpRelayAuthorizer::new(url);
+    assert!(auth.allowed(Some("first".into())).await);
+    assert!(!auth.allowed(Some("first".into())).await);
+    assert!(auth.allowed(Some("second".into())).await);
+    server.join().unwrap();
+}
+
+fn read_auth_request(stream: &mut std::net::TcpStream) -> String {
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut request = Vec::new();
+    let mut chunk = [0; 1024];
+    while !request.ends_with(b"\r\n\r\n") {
+        let count = stream.read(&mut chunk).unwrap();
+        assert_ne!(count, 0, "incomplete authorization request");
+        request.extend_from_slice(&chunk[..count]);
+    }
+    String::from_utf8(request).unwrap()
+}
+
 fn mock_auth_service(
     responses: Vec<(u16, &'static str, &'static str)>,
 ) -> (String, JoinHandle<Vec<String>>) {
@@ -482,19 +523,7 @@ fn mock_auth_service(
         let mut requests = Vec::with_capacity(responses.len());
         for (status, reason, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut request = Vec::new();
-            let mut chunk = [0; 1024];
-            loop {
-                let count = stream.read(&mut chunk).unwrap();
-                request.extend_from_slice(&chunk[..count]);
-                if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            requests.push(String::from_utf8(request).unwrap());
+            requests.push(read_auth_request(&mut stream));
             write!(
                 stream,
                 "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
