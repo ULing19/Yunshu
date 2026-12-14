@@ -178,9 +178,24 @@ function loadSavedHosts(): SshHostProfile[] {
   }
 }
 
+function publicHostProfile(profile: SshHostProfile): SshHostProfile {
+  const metadata = { ...profile };
+  delete metadata.password;
+  delete metadata.privateKey;
+  delete metadata.passphrase;
+  if (metadata.jump) {
+    metadata.jump = {
+      host: metadata.jump.host,
+      port: metadata.jump.port,
+      username: metadata.jump.username,
+    };
+  }
+  return metadata;
+}
+
 function persistHosts(hosts: SshHostProfile[]) {
   try {
-    globalThis.localStorage?.setItem(HOSTS_STORAGE_KEY, JSON.stringify(hosts));
+    globalThis.localStorage?.setItem(HOSTS_STORAGE_KEY, JSON.stringify(hosts.map(publicHostProfile)));
   } catch {
     // 忽略隐私模式配额错误
   }
@@ -218,7 +233,7 @@ class SshClientStore {
     return typeof window !== "undefined" && !!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   }
 
-  /** 从 Rust 持久化主机库加载 SSH 主机（首次若后端为空且 localStorage 有旧版记录，自动迁移并触发账号云同步） */
+  /** 从本机安全存储加载 SSH 主机，首次迁移旧版浏览器记录 */
   async syncFromBackend(): Promise<void> {
     if (!this.hasTauri()) return;
     try {

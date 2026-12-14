@@ -104,6 +104,9 @@ impl ClientHello {
 /// 服务器对 [`ClientHello`] 的回答，始终报告自己的版本。
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct ServerHello {
+    /// The broker requires account verification before forwarding a direct lookup.
+    #[n(3)]
+    pub direct_auth: Option<bool>,
     #[n(2)]
     pub direct_lookup: Option<bool>,
     #[n(0)]
@@ -119,6 +122,7 @@ impl ServerHello {
             version: SIGNAL_VERSION,
             file_limit,
             direct_lookup: None,
+            direct_auth: None,
         }
     }
 }
@@ -200,6 +204,8 @@ pub enum ClientMsg {
         resume: Option<ResumeToken>,
         #[cbor(n(3), with = "minicbor::bytes")]
         init: Vec<u8>,
+        #[n(4)]
+        account_token: Option<RelayToken>,
     },
     /// One opaque controller-to-host handshake chunk for an active rendezvous.
     #[n(18)]
@@ -442,6 +448,8 @@ open_enum! {
         Revoked = 4 => "revoked",
         /// Access to this relay requires account authorization. Direct listeners remain available.
         DirectRequired = 5 => "directRequired",
+        /// The broker could not validate the account for a direct lookup.
+        AccountRequired = 6 => "accountRequired",
     }
 }
 
@@ -465,6 +473,35 @@ mod tests {
             panic!("unexpected message type")
         };
         assert_eq!(relay_token.as_deref(), Some(marker));
+    }
+
+    #[test]
+    fn direct_login_is_redacted_and_legacy_lookup_still_decodes() {
+        #[derive(minicbor::Encode, minicbor::Decode)]
+        enum Legacy {
+            #[n(17)]
+            Lookup {
+                #[n(0)]
+                req_id: u32,
+                #[n(1)]
+                code: u32,
+                #[cbor(n(2), with = "minicbor::bytes")]
+                resume: Option<ResumeToken>,
+                #[cbor(n(3), with = "minicbor::bytes")]
+                init: Vec<u8>,
+            },
+        }
+        let legacy = Legacy::Lookup { req_id: 1, code: 234567, resume: None, init: vec![1] };
+        let bytes = minicbor::to_vec(legacy).unwrap();
+        let mut lookup: ClientMsg = minicbor::decode(&bytes).unwrap();
+        let ClientMsg::DirectRendezvousStart { account_token, .. } = &mut lookup else {
+            panic!("expected lookup");
+        };
+        assert!(account_token.is_none());
+        *account_token = Some("private-test-marker".to_owned().into());
+        assert!(!format!("{lookup:?}").contains("private-test-marker"));
+        let bytes = minicbor::to_vec(lookup).unwrap();
+        assert!(matches!(minicbor::decode::<Legacy>(&bytes).unwrap(), Legacy::Lookup { req_id: 1, .. }));
     }
 
     #[test]

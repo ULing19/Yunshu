@@ -555,7 +555,12 @@ export class RemoteInput {
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
-        setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
+        const generation = this.generation;
+        setTimeout(() => {
+          if (generation === this.generation && this._interactive && this.pressed.has(code)) {
+            this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
+          }
+        }, 0);
         return;
       }
       if (isLockShortcut(e)) {

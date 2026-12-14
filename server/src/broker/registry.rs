@@ -510,7 +510,21 @@ impl Broker {
                         code,
                         resume,
                         init,
+                        account_token,
                     } => {
+                        // Check before looking up a code or registering an offline waiter.
+                        // A verified account can rendezvous without a relay grant.
+                        let verified = match account_token {
+                            Some(token) => self.verify_account(token.to_string()).await.is_some(),
+                            None => false,
+                        };
+                        if !verified {
+                            let _ = tx.send(ServerMsg::DirectRendezvousStarted {
+                                req_id: *req_id,
+                                error: Some(ConnectError::AccountRequired),
+                            });
+                            continue;
+                        }
                         let result = self.start_direct_lookup(
                             &ctrl,
                             *req_id,

@@ -34,6 +34,9 @@ export type View = "new" | "grid" | string;
 /** 新建连接标签里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
   digits: string[];
+  mode?: "relay" | "direct" | "ssh";
+  directAddr: string;
+  viewOnly: boolean;
   preset: PresetId;
   /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
   pairing: string;
@@ -195,6 +198,9 @@ function saveLocal(key: string, value: string) {
 
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
+  mode: undefined,
+  directAddr: "",
+  viewOnly: false,
   preset: DEFAULT_PRESET,
   pairing: "",
   busy: false,
@@ -238,10 +244,11 @@ function set(patch: Partial<State>) {
   for (const l of listeners) l();
 }
 
-/** 只有正在显示的会话保持全帧率；只有当前查看的会话（不含多屏总览）播放声音 */
-function syncVisibility() {
+/** 窗口隐藏时也降低主画面的帧率。独立弹窗由会话自身处理。 */
+export function syncVisibility() {
+  const visible = !document.hidden;
   for (const s of state.sessions) {
-    s.setVisible(state.view === "grid" || state.view === s.id);
+    s.setVisible(visible && (state.view === "grid" || state.view === s.id));
     s.setForeground(state.view === s.id);
   }
 }

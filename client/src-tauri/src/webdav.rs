@@ -552,7 +552,7 @@ pub fn note_devices_diff(prev: &[Device], next: &[Device]) {
     let mut changed = false;
     let now = now_ms();
     for p in prev {
-        if !next_codes.contains(p.code.as_str()) {
+        if devices::valid_code(&p.code) && !next_codes.contains(p.code.as_str()) {
             cfg.deleted_devices.insert(p.code.clone(), now);
             changed = true;
         }
@@ -676,6 +676,7 @@ fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(HTTP_TIMEOUT))
         .http_status_as_error(false)
+        .max_redirects(if account_sync_mode() { 0 } else { 10 })
         .proxy(None)
         .build()
         .into()
@@ -685,6 +686,7 @@ fn proxy_fallback_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(HTTP_TIMEOUT))
         .http_status_as_error(false)
+        .max_redirects(if account_sync_mode() { 0 } else { 10 })
         .build()
         .into()
 }
@@ -736,9 +738,11 @@ where
     }
 }
 
-fn handle_account_http_failure(code: u16, body: &str) -> anyhow::Error {
+fn handle_account_http_failure(code: u16, body: &str, auth: Option<&str>) -> anyhow::Error {
     if account_sync_mode() && (code == 401 || code == 403) {
-        crate::account::clear_session();
+        if let Some(token) = auth.and_then(|s| s.strip_prefix("Bearer ")) {
+            crate::account::clear_if_current(token);
+        }
         let val: Value = serde_json::from_str(body).unwrap_or(Value::Null);
         return anyhow!("{}", crate::account::map_api_error(code, &val));
     }
@@ -793,8 +797,7 @@ pub fn test_connection(cfg: &WebDavConfig) -> Result<WebDavTestResult> {
             }
             Ok(WebDavTestResult::default())
         }
-        401 | 403 => Err(handle_account_http_failure(code, &body)),
-        other => Err(handle_account_http_failure(other, &body)),
+        other => Err(handle_account_http_failure(other, &body, auth.as_deref())),
     }
 }
 
@@ -817,8 +820,7 @@ pub fn download_doc_at(cfg: &WebDavConfig, file_url: &str) -> Result<Option<Sync
             Ok(Some(doc))
         }
         404 => Ok(None),
-        401 | 403 => Err(handle_account_http_failure(code, &body)),
-        other => Err(handle_account_http_failure(other, &body)),
+        other => Err(handle_account_http_failure(other, &body, auth.as_deref())),
     }
 }
 
@@ -865,7 +867,7 @@ pub fn upload_doc_at(cfg: &WebDavConfig, file_url: &str, doc: &SyncDocument) -> 
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        Err(handle_account_http_failure(status, &resp_body))
+        Err(handle_account_http_failure(status, &resp_body, auth.as_deref()))
     }
 }
 
@@ -1230,14 +1232,22 @@ pub fn select_ssh_hosts(
             if h.id.trim().is_empty() || h.host.trim().is_empty() {
                 continue;
             }
+            let mut candidate = h.clone();
+            if !candidate.has_credentials()
+                && let Some(local) = local_hosts
+                    .iter()
+                    .find(|local| local.endpoint_key() == candidate.endpoint_key())
+            {
+                candidate.apply_credentials(local.credentials());
+            }
             by_id
-                .entry(h.id.clone())
+                .entry(candidate.id.clone())
                 .and_modify(|cur| {
-                    if h.effective_ts() > cur.effective_ts() {
-                        *cur = h.clone();
+                    if candidate.effective_ts() > cur.effective_ts() {
+                        *cur = candidate.clone();
                     }
                 })
-                .or_insert_with(|| h.clone());
+                .or_insert(candidate);
         }
     }
 
@@ -1369,7 +1379,7 @@ pub fn build_local_profile(
 
     let self_devices: Vec<SyncDevice> = local_devices
         .iter()
-        .filter(|d| host_code.as_deref() != Some(d.code.as_str()))
+        .filter(|d| devices::valid_code(&d.code) && host_code.as_deref() != Some(d.code.as_str()))
         .map(SyncDevice::from_desktop)
         .collect();
 
@@ -1409,7 +1419,7 @@ pub fn build_local_profile(
         direct_addrs: airhand_link::direct::local_direct_addrs(
             airhand_link::direct_listen::DEFAULT_DIRECT_PORT,
         ),
-        ssh_hosts: ssh_store.hosts,
+        ssh_hosts: crate::ssh::public_hosts(&ssh_store.hosts),
         deleted_ssh_hosts: ssh_store.deleted,
         tailscale_peers,
     }
@@ -2104,5 +2114,47 @@ mod tests {
         assert!(names.contains(&"LocalBox"));
         assert!(!names.contains(&"DeletedOnPhone"));
         assert_eq!(del.get("old-del"), Some(&4000));
+    }
+
+    #[test]
+    fn ssh_metadata_sync_preserves_matching_local_credentials() {
+        let make = |name: &str, password: &str, updated_at: i64| crate::ssh::StoredSshHost {
+            id: "shared-host".into(),
+            name: name.into(),
+            host: "100.112.145.42".into(),
+            port: 22,
+            username: "root".into(),
+            auth_type: "password".into(),
+            password: password.into(),
+            private_key: String::new(),
+            passphrase: String::new(),
+            jump: None,
+            group: None,
+            last_used: updated_at,
+            updated_at,
+        };
+        let remote = make("Updated label", "", 20);
+        let mut doc = SyncDocument {
+            schema_version: SCHEMA_VERSION,
+            updated_at: 20,
+            latest_profile_id: "other-device".into(),
+            profiles: BTreeMap::from([(
+                "other-device".into(),
+                DeviceProfile {
+                    profile_id: "other-device".into(),
+                    ssh_hosts: vec![remote],
+                    ..Default::default()
+                },
+            )]),
+            backups: Vec::new(),
+        };
+        doc.updated_at = 20;
+        let local = vec![make("Old label", "local-secret", 10)];
+
+        let (merged, _) = select_ssh_hosts(&doc, SOURCE_ALL, &local, &BTreeMap::new(), true);
+
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "Updated label");
+        assert_eq!(merged[0].password, "local-secret");
     }
 }

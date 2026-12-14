@@ -9,17 +9,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +56,9 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -91,21 +87,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -114,8 +102,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -152,8 +138,8 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.pathLabelRes
 import app.airhand.android.ui.PageHeader
-import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.DiscoveredSshPeer
@@ -168,8 +154,6 @@ import app.airhand.android.ui.theme.Mono
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.session.deviceMaxRefreshHz
 import app.airhand.android.ui.theme.Brand
-import app.airhand.android.ui.theme.LocalAirhandDark
-import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -178,6 +162,7 @@ private data class PairingPrompt(
     val target: String,
     val problem: Problem,
     val monitorMode: Boolean,
+    val viewOnly: Boolean,
     val directAddr: String? = null,
     val hostKey: String? = null,
 )
@@ -240,6 +225,7 @@ fun ConnectTab(
     onOpenSettings: () -> Unit,
     onScannedInvite: (AirhandInvite) -> String?,
     devicesOnly: Boolean = false,
+    onOpenDevices: () -> Unit,
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
@@ -263,6 +249,7 @@ fun ConnectTab(
     var code by rememberSaveable { mutableStateOf("") }
     // 0 = 连接码（中转 / P2P），1 = 局域网 / Tailscale 直连，2 = SSH 终端
     var connectMode by rememberSaveable { mutableStateOf(if (app.settings.value.server.isBlank()) 1 else 0) }
+    var watchOnly by rememberSaveable { mutableStateOf(false) }
     var directAddr by rememberSaveable { mutableStateOf("") }
     var scanningLan by remember { mutableStateOf(false) }
     var lanScanned by remember { mutableStateOf(false) }
@@ -367,7 +354,7 @@ fun ConnectTab(
             error = Messages.problem(ctx, phase.reason)
             errorCode = s.code
             if (phase.reason.needsPairing) {
-                askUser = PairingPrompt(s.code, phase.reason, s.monitorMode, directAddr = s.directAddr, hostKey = s.hostKey)
+                askUser = PairingPrompt(s.code, phase.reason, s.monitorMode, s.viewOnly, s.directAddr, s.hostKey)
             }
             app.endSession(s)
         }
@@ -376,7 +363,7 @@ fun ConnectTab(
     }
 
     fun connect(c: String, monitorMode: Boolean = false, viewOnly: Boolean = false) {
-        val parsed = Code.parse(c)
+        val parsed = if (':' in c && app.devices.get(c) != null) c else Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
             errorCode = c
@@ -385,7 +372,8 @@ fun ConnectTab(
         // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
         val effViewOnly = viewOnly || monitorMode
-        if (cur != null && cur.directAddr == null && cur.code == parsed && cur.monitorMode == monitorMode && cur.viewOnly == effViewOnly && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) {
+        if (cur != null && cur.code == parsed && cur.monitorMode == monitorMode && cur.canResume) {
+            cur.setViewOnly(effViewOnly)
             if (app.sessionSuspended.value) {
                 app.setSessionSuspended(false)
                 ctx.startActivity(Intent(ctx, SessionActivity::class.java))
@@ -407,11 +395,10 @@ fun ConnectTab(
     fun connectDirect(addr: String, hostKey: String? = null, monitorMode: Boolean = false, hostOs: OsKind? = null) {
         val trimmed = formatDirectEndpoint(addr)
         if (trimmed.isEmpty()) return
-        if (directAddr.trim() != trimmed && directAddr.isNotBlank()) {
-            directAddr = trimmed
-        }
+        directAddr = trimmed
         val cur = app.session.value
-        if (cur != null && cur.directAddr == trimmed && cur.monitorMode == monitorMode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) {
+        if (cur != null && cur.directAddr == trimmed && cur.monitorMode == monitorMode && cur.canResume) {
+            cur.setViewOnly(watchOnly || monitorMode)
             if (app.sessionSuspended.value) {
                 app.setSessionSuspended(false)
                 ctx.startActivity(Intent(ctx, SessionActivity::class.java))
@@ -422,7 +409,7 @@ fun ConnectTab(
         errorCode = null
         app.startDirectSession(
             addr = trimmed,
-            viewOnly = monitorMode,
+            viewOnly = watchOnly || monitorMode,
             hostKey = hostKey,
             monitorMode = monitorMode,
             initialExtend = if (monitorMode) nativeMonitorSpec(hostOs) else null,
@@ -434,6 +421,7 @@ fun ConnectTab(
         if (scanningLan) return
         scanningLan = true
         lanScanned = false
+        lanHosts = emptyList()
         scope.launch {
             val hints = buildList {
                 addAll(app.settings.value.cachedPeerDirectAddrs)
@@ -442,10 +430,12 @@ fun ConnectTab(
                 }
                 directAddr.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
             }.distinct()
-            val found = withContext(Dispatchers.IO) { app.controller.discoverLan(1000, hints) }
-            lanHosts = found
-            lanScanned = true
-            scanningLan = false
+            try {
+                lanHosts = withContext(Dispatchers.IO) { app.controller.discoverLan(900, hints) }
+                lanScanned = true
+            } finally {
+                scanningLan = false
+            }
         }
     }
 
@@ -453,13 +443,15 @@ fun ConnectTab(
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
     val filteredDevices = remember(devices, deviceQuery, osFilter) {
         val q = deviceQuery.trim()
-        val digits = q.filter(Char::isDigit)
+        val digits = q.filterNot { it.isWhitespace() || it == '-' }
         devices.filter { d ->
             val matchText = q.isEmpty() ||
                 d.title().contains(q, ignoreCase = true) ||
                 d.hostName.contains(q, ignoreCase = true) ||
                 (d.group?.contains(q, ignoreCase = true) == true) ||
-                (digits.isNotEmpty() && d.code.contains(digits))
+                d.hostOs.contains(q, ignoreCase = true) ||
+                d.code.contains(q, ignoreCase = true) ||
+                (digits.isNotEmpty() && digits.all(Char::isDigit) && d.code.contains(digits))
             if (!matchText) return@filter false
             val k = OsKind.of(d.hostOs)
             when (osFilter) {
@@ -487,7 +479,7 @@ fun ConnectTab(
     ) {
         item {
             PageHeader(
-                title = if (devicesOnly) "设备列表" else stringResource(R.string.app_name),
+                title = stringResource(if (devicesOnly) R.string.my_devices else R.string.app_name),
                 leading = if (devicesOnly) null else ({ Logo(30.dp) }),
                 actions = {
                     if (devicesOnly) {
@@ -535,18 +527,18 @@ fun ConnectTab(
                     .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = cardBorder(),
             ) {
-                Column(Modifier.padding(18.dp).animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+                Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
                             Text(
                                 when (connectMode) {
                                     1 -> stringResource(R.string.connect_direct_hint)
-                                    2 -> "连接 Tailscale / 局域网 / 公网 Linux SSH 终端"
+                                    2 -> stringResource(R.string.connect_ssh_hint)
                                     else -> stringResource(R.string.connect_hint)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -559,7 +551,7 @@ fun ConnectTab(
                                     val found = Code.find(app.clipboard.read())
                                     if (found != null) {
                                         code = found
-                                        connect(found)
+                                        connect(found, viewOnly = watchOnly)
                                     } else {
                                         scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
                                     }
@@ -595,18 +587,18 @@ fun ConnectTab(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             val tabs = listOf(
-                                Triple(0, "连接码", Icons.Outlined.Bolt),
-                                Triple(1, "局域网/TS", Icons.Outlined.Lan),
-                                Triple(2, "SSH 终端", Icons.Outlined.Terminal),
+                                Triple(0, stringResource(R.string.connect_mode_relay), Icons.Outlined.Bolt),
+                                Triple(1, stringResource(R.string.connect_mode_direct), Icons.Outlined.Lan),
+                                Triple(2, "SSH", Icons.Outlined.Terminal),
                             )
                             tabs.forEach { (idx, label, icon) ->
                                 val selected = connectMode == idx
                                 val bg by animateColorAsState(
-                                    targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    targetValue = if (selected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
                                     label = "modeBg",
                                 )
                                 val fg by animateColorAsState(
-                                    targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     label = "modeFg",
                                 )
                                 Surface(
@@ -649,7 +641,7 @@ fun ConnectTab(
                                     errorCode = null
                                 }
                             },
-                            onComplete = { connect(it) },
+                            onComplete = { connect(it, viewOnly = watchOnly) },
                             enabled = busyCode == null,
                             isError = error != null && errorCode == code,
                             modifier = Modifier.fillMaxWidth(),
@@ -661,39 +653,6 @@ fun ConnectTab(
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(top = 10.dp),
                             )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        PreConnectQualityDeck(
-                            selected = activePreset,
-                            enabled = busyCode == null,
-                            onSelect = { chosen -> app.updateSettings { it.copy(preset = chosen.id) } },
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                onClick = { connect(code, monitorMode = true) },
-                                enabled = code.length == 6 && busyCode == null,
-                                shape = RoundedCornerShape(13.dp),
-                                modifier = Modifier.weight(1f).height(46.dp),
-                            ) {
-                                Icon(Icons.Outlined.Monitor, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.connect_second_monitor), maxLines = 1)
-                            }
-                            Button(
-                                onClick = { connect(code, monitorMode = false) },
-                                enabled = code.length == 6 && busyCode == null,
-                                shape = RoundedCornerShape(13.dp),
-                                modifier = Modifier.weight(1f).height(46.dp),
-                            ) {
-                                if (busyCode != null && busyCode == Code.parse(code)) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.connecting), maxLines = 1)
-                                } else {
-                                    Text(stringResource(R.string.connect), maxLines = 1)
-                                }
-                            }
                         }
                     } else {
                         OutlinedTextField(
@@ -708,7 +667,7 @@ fun ConnectTab(
                             singleLine = true,
                             enabled = busyCode == null,
                             isError = error != null && errorCode == directAddr.trim(),
-                            label = { Text("直连地址", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                            label = { Text(stringResource(R.string.connect_direct_addr), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                             placeholder = {
                                 Text(
                                     "192.168.1.10 / pc.ts.net",
@@ -732,11 +691,11 @@ fun ConnectTab(
                                     ) {
                                         if (scanningLan) {
                                             CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
-                                            Text("扫描中", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                            Text(stringResource(R.string.connect_scanning_lan), fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                         } else {
                                             Icon(Icons.Outlined.Refresh, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
                                             Text(
-                                                "扫描",
+                                                stringResource(R.string.connect_scan_lan),
                                                 fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -839,37 +798,74 @@ fun ConnectTab(
                                 modifier = Modifier.padding(top = 10.dp),
                             )
                         }
-                        Spacer(Modifier.height(14.dp))
-                        PreConnectQualityDeck(
-                            selected = activePreset,
-                            enabled = busyCode == null,
-                            onSelect = { chosen -> app.updateSettings { it.copy(preset = chosen.id) } },
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        val canDirect = directAddr.trim().isNotEmpty() && busyCode == null
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                onClick = { connectDirect(directAddr, monitorMode = true) },
-                                enabled = canDirect,
-                                shape = RoundedCornerShape(13.dp),
-                                modifier = Modifier.weight(1f).height(46.dp),
-                            ) {
-                                Icon(Icons.Outlined.Monitor, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.connect_second_monitor), maxLines = 1)
+                    }
+                    if (connectMode != 2) {
+                        val direct = connectMode == 1
+                        val ready = if (direct) directAddr.isNotBlank() else Code.parse(code) != null
+                        val pending = busyCode ?: waitingCode
+                        Spacer(Modifier.height(12.dp))
+                        PreConnectQualityDeck(activePreset, pending == null) { chosen ->
+                            app.updateSettings { it.copy(preset = chosen.id) }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            if (!direct) {
+                                TextButton(
+                                    enabled = pending == null && !scanningLan,
+                                    onClick = { connectMode = 1; scanLanHosts() },
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Search, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(stringResource(R.string.connect_nearby), maxLines = 1)
+                                }
                             }
-                            Button(
-                                onClick = { connectDirect(directAddr, monitorMode = false) },
-                                enabled = canDirect,
-                                shape = RoundedCornerShape(13.dp),
-                                modifier = Modifier.weight(1f).height(46.dp),
-                            ) {
-                                if (busyCode != null && busyCode == directAddr.trim()) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.connecting), maxLines = 1)
-                                } else {
-                                    Text(stringResource(R.string.connect_direct_go), maxLines = 1)
+                            Spacer(Modifier.weight(1f))
+                            Text(stringResource(R.string.view_only_enter), style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(8.dp))
+                            Switch(checked = watchOnly, enabled = pending == null, onCheckedChange = { watchOnly = it })
+                        }
+                        if (pending != null) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    stringResource(if (waitingCode != null) R.string.device_waiting else R.string.connecting),
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                TextButton(onClick = { app.endSession(session) }) { Text(stringResource(R.string.cancel)) }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (direct) connectDirect(directAddr, monitorMode = true)
+                                        else connect(code, monitorMode = true)
+                                    },
+                                    enabled = ready,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Monitor, null, Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(stringResource(R.string.connect_second_monitor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = {
+                                        if (direct) connectDirect(directAddr) else connect(code, viewOnly = watchOnly)
+                                    },
+                                    enabled = ready,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                ) {
+                                    val label = when {
+                                        watchOnly -> R.string.view_only_enter
+                                        direct -> R.string.connect_direct_go
+                                        else -> R.string.connect
+                                    }
+                                    Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -887,13 +883,57 @@ fun ConnectTab(
                     name = s.hostName.collectAsState().value.ifBlank { s.directAddr ?: Code.format(s.code) },
                     os = s.hostOs.collectAsState().value,
                     monitorMode = s.monitorMode,
+                    session = s,
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
                     onDisconnect = { app.endSession(s) },
                 )
             }
         }
 
-        if (!devicesOnly && server is ServerState.Disconnected) {
+        if (!devicesOnly && devices.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 17.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(stringResource(R.string.recent_connections), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = onOpenDevices) {
+                        Text(stringResource(R.string.my_devices))
+                        Icon(Icons.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp))
+                    }
+                }
+                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                    devices.take(3).forEachIndexed { index, device ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(start = 64.dp))
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = busyCode == null && waitingCode == null) {
+                                connect(device.code, viewOnly = watchOnly)
+                            }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            OsAvatar(device.hostOs, 38.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(device.title().ifBlank { Code.format(device.code) },
+                                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val detail = listOf(device.hostOs, Messages.ago(ctx, device.lastUsed))
+                                    .filter { it.isNotBlank() }.joinToString(" · ")
+                                Text(detail, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (errorCode == device.code && error != null && code != device.code) {
+                                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            Icon(if (watchOnly) Icons.Outlined.Visibility else Icons.Outlined.KeyboardArrowRight,
+                                null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!devicesOnly && connectMode == 0 && server is ServerState.Disconnected) {
             item {
                 ServerProblemCard(
                     text = (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
@@ -916,11 +956,11 @@ fun ConnectTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val filters = listOf(
-                            "all" to "全部 ($totalCount)",
+                            "all" to "${stringResource(R.string.device_filter_all)} ($totalCount)",
                             "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
                             "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
                             "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
-                            "mobile" to if (mobileCount > 0) "手机/平板 ($mobileCount)" else "手机/平板",
+                            "mobile" to "${stringResource(R.string.device_filter_mobile)} ($mobileCount)",
                         )
                         filters.forEach { (id, label) ->
                             val selected = osFilter == id
@@ -944,14 +984,14 @@ fun ConnectTab(
                     }
                 }
             }
-            if (totalCount >= 5) {
+            if (totalCount > 0) {
                 item {
                     OutlinedTextField(
                         value = deviceQuery,
                         onValueChange = { deviceQuery = it },
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
-                        placeholder = { Text("搜索设备名、分组、IP 或控制码") },
+                        placeholder = { Text(stringResource(R.string.device_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .widthIn(max = ContentMaxWidth)
@@ -1087,7 +1127,7 @@ fun ConnectTab(
                 item {
                     SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
                         Text(
-                            stringResource(R.string.my_devices_empty),
+                            stringResource(R.string.device_no_match),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
@@ -1112,13 +1152,13 @@ fun ConnectTab(
                     val sList = groupedSsh[gKey].orEmpty()
                     val count = dList.size + sList.size
                     val colKey = gKey.ifEmpty { "__ungrouped__" }
-                    val collapsed = collapsedDeviceGroups[colKey] == true
+                    val collapsed = deviceQuery.isBlank() && collapsedDeviceGroups[colKey] == true
                     item(key = "unified-grp-hdr-$colKey") {
                         Row(
                             modifier = Modifier
                                 .widthIn(max = ContentMaxWidth)
                                 .fillMaxWidth()
-                                .clickable { toggleDeviceGroup(colKey) }
+                                .clickable(enabled = deviceQuery.isBlank()) { toggleDeviceGroup(colKey) }
                                 .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1134,7 +1174,7 @@ fun ConnectTab(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    gKey.ifEmpty { "未分类" },
+                                    gKey.ifEmpty { stringResource(R.string.device_ungrouped) },
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1157,7 +1197,7 @@ fun ConnectTab(
                                 ) {
                                     Icon(
                                         Icons.Outlined.Edit,
-                                        contentDescription = "编辑分组",
+                                        contentDescription = stringResource(R.string.device_edit_group),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(15.dp),
                                     )
@@ -1559,7 +1599,7 @@ fun ConnectTab(
                 if (prompt.directAddr != null) {
                     app.startDirectSession(
                         addr = prompt.directAddr,
-                        viewOnly = prompt.monitorMode,
+                        viewOnly = prompt.viewOnly,
                         hostKey = prompt.hostKey,
                         pairing = pin,
                         monitorMode = prompt.monitorMode,
@@ -1569,7 +1609,7 @@ fun ConnectTab(
                     val knownOs = devices.firstOrNull { d -> d.code == prompt.target }?.hostOs?.let(OsKind::of)
                     app.startSession(
                         prompt.target,
-                        viewOnly = prompt.monitorMode,
+                        viewOnly = prompt.viewOnly,
                         pairing = pin,
                         monitorMode = prompt.monitorMode,
                         initialExtend = if (prompt.monitorMode) nativeMonitorSpec(knownOs) else null,
@@ -1716,7 +1756,7 @@ fun ConnectTab(
 }
 
 @Composable
-private fun ActiveSessionCard(name: String, os: String, monitorMode: Boolean, onOpen: () -> Unit, onDisconnect: () -> Unit) {
+private fun ActiveSessionCard(name: String, os: String, monitorMode: Boolean, session: RemoteSession, onOpen: () -> Unit, onDisconnect: () -> Unit) {
     Card(
         onClick = onOpen,
         modifier = Modifier
@@ -1731,10 +1771,11 @@ private fun ActiveSessionCard(name: String, os: String, monitorMode: Boolean, on
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    stringResource(if (monitorMode) R.string.monitor_active else R.string.session_active),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                val stats by session.stats.collectAsState()
+                val status = stringResource(if (monitorMode) R.string.monitor_active else R.string.session_active)
+                val link = stats?.takeIf { it.width > 0 }?.let { stringResource(pathLabelRes(it)) }
+                val latency = stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) }
+                Text(listOfNotNull(status, link, latency).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
         }
@@ -1855,10 +1896,7 @@ private fun DeviceRow(
             }
         }
         when {
-            connecting -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            }
-            waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+            connecting || waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             else -> Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onMonitor != null) {
                     IconButton(onClick = onMonitor) {
@@ -1933,11 +1971,11 @@ private fun DeviceRow(
                             onClick = { menu = false; onGroup() },
                         )
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.copy_code)) },
+                            text = { Text(stringResource(if (':' in d.code) R.string.copy else R.string.copy_code)) },
                             leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
                             onClick = { menu = false; onCopy() },
                         )
-                        DropdownMenuItem(
+                        if (Code.parse(d.code) != null) DropdownMenuItem(
                             text = { Text(stringResource(R.string.qr_share_device)) },
                             leadingIcon = { Icon(Icons.Outlined.QrCode2, null) },
                             onClick = { menu = false; onShareQr() },
@@ -2014,409 +2052,54 @@ private fun presetShortTick(p: Preset, zh: Boolean): String = if (zh) {
     }
 }
 
-private fun presetAccentColor(p: Preset, dark: Boolean): Color = when (p) {
-    Preset.SAVER -> if (dark) Color(0xFF10B981) else Color(0xFF059669)
-    Preset.BALANCED -> if (dark) Color(0xFF3B82F6) else Color(0xFF2563EB)
-    Preset.SMOOTH -> if (dark) Color(0xFF4F7CFF) else Color(0xFF3D52DE)
-    Preset.HD -> if (dark) Color(0xFF6366F1) else Color(0xFF4F46E5)
-    Preset.NATIVE -> if (dark) Color(0xFF8B5CF6) else Color(0xFF7C3AED)
-    Preset.ULTRA -> if (dark) Color(0xFFC026D3) else Color(0xFFA21CAF)
-    Preset.EXTREME -> if (dark) Color(0xFFF43F5E) else Color(0xFFE11D48)
-}
-
-/** 从连续弹簧进度 pos ∈ [0, Preset.entries.lastIndex] 实时插值规格读数，确保轨道、液态滑钮、顶部数值同弹簧同步变化 */
-private fun presetInterpolatedSpecText(pos: Float): String {
-    val entries = Preset.entries
-    val maxIdx = (entries.size - 1).coerceAtLeast(1)
-    val clamped = pos.coerceIn(0f, maxIdx.toFloat())
-    val lo = floor(clamped.toDouble()).toInt().coerceIn(0, maxIdx)
-    val hi = (lo + 1).coerceAtMost(maxIdx)
-    val frac = clamped - lo
-    val a = entries[lo]
-    val b = entries[hi]
-    val nearest = entries[clamped.roundToInt().coerceIn(0, maxIdx)]
-    val res = if (nearest.maxShort > 0) "${nearest.maxShort}p" else "1:1"
-    val fps = (a.fps + (b.fps - a.fps) * frac).roundToInt()
-    val kbps = a.kbps + (b.kbps - a.kbps) * frac
-    val mbpsVal = kbps / 1000f
-    val mbps = when {
-        mbpsVal >= 10f -> "${mbpsVal.roundToInt()}M"
-        abs(mbpsVal - mbpsVal.roundToInt()) < 0.05f -> "${mbpsVal.roundToInt()}M"
-        else -> "${"%.1f".format(mbpsVal)}M"
-    }
-    return "$res · ${fps}fps · $mbps"
-}
-
-private val SLIDER_GRADIENT_COLORS = listOf(
-    Color(0xFF10B981),
-    Color(0xFF3B82F6),
-    Color(0xFF6366F1),
-    Color(0xFFA855F7),
-    Color(0xFFF43F5E),
-)
-
-/**
- * Liquid 液态画质滑块（与 Windows 端同架构）：
- * - 同一弹簧（springPos）统一驱动光谱液态填充轨道、液态玻璃水滴滑钮与顶部实时插值规格读数；
- * - 按住拖动零延迟跟手（snapTo）+ 速度耦合液态拉伸形变，松手/点选由阻尼弹簧顺滑吸附并伴随触觉刻度反馈；
- * - 单行通透胶囊容纳全部 7 档（省流 ~ 120Hz），深/浅色双主题下文字始终清晰锐利。
- */
 @Composable
-private fun PreConnectQualityDeck(
-    selected: Preset,
-    enabled: Boolean,
-    onSelect: (Preset) -> Unit,
-) {
-    val isDark = LocalAirhandDark.current
-    val haptic = LocalHapticFeedback.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val isZh = remember(context) {
-        val locales = context.resources.configuration.locales
-        locales.size() > 0 && locales[0].language.equals("zh", ignoreCase = true)
-    }
+private fun PreConnectQualityDeck(selected: Preset, enabled: Boolean, onSelect: (Preset) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val presets = Preset.entries
-    val count = presets.size
-    val maxIdx = (count - 1).coerceAtLeast(1)
-    val activeIdx = presets.indexOf(selected).coerceAtLeast(0)
-
-    // 唯一物理弹簧状态：轨道、液态水滴、数值读数全部从此同步派生
-    val springPos = remember { Animatable(activeIdx.toFloat()) }
-    val pressAnim = remember { Animatable(0f) }
-    val stretchAnim = remember { Animatable(0f) }
-    var dragging by remember { mutableStateOf(false) }
-
-    LaunchedEffect(activeIdx) {
-        if (!dragging) {
-            springPos.animateTo(
-                targetValue = activeIdx.toFloat(),
-                animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f),
-            )
-        }
+    val zh = LocalContext.current.resources.configuration.locales[0].language == "zh"
+    val resolution = if (selected.maxShort > 0) "${selected.maxShort}p" else "1:1"
+    val haptic = LocalHapticFeedback.current
+    fun select(preset: Preset) {
+        if (preset == selected) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSelect(preset)
     }
-
-    val pos = springPos.value
-    val press = pressAnim.value
-    val stretch = stretchAnim.value
-    val displayIdx = pos.roundToInt().coerceIn(0, maxIdx)
-    val displayPreset = presets[displayIdx]
-
-    val accent by animateColorAsState(presetAccentColor(displayPreset, isDark), label = "qAccent")
-    val wellBg = if (isDark) Color(0xFF0B111E).copy(alpha = 0.64f) else Color(0xFFE0E8F8).copy(alpha = 0.78f)
-    val wellBorder = if (dragging) {
-        accent.copy(alpha = 0.52f)
-    } else if (isDark) {
-        Color.White.copy(alpha = 0.12f)
-    } else {
-        Color(0xFF0F172A).copy(alpha = 0.10f)
-    }
-
-    val currentSelected by rememberUpdatedState(selected)
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentOnSelect by rememberUpdatedState(onSelect)
-
-    fun rawPosFromX(x: Float, width: Float): Float {
-        if (width <= 0f) return activeIdx.toFloat()
-        val slotW = width / count
-        val startX = slotW / 2f
-        val span = (width - slotW).coerceAtLeast(1f)
-        return (((x - startX) / span) * maxIdx).coerceIn(0f, maxIdx.toFloat())
-    }
-
-    fun commitSnap(nextPos: Float) {
-        val nextIdx = nextPos.roundToInt().coerceIn(0, maxIdx)
-        val next = presets[nextIdx]
-        if (next != currentSelected) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            currentOnSelect(next)
-        }
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        // 顶部标题 + 同一弹簧同步联动的档位胶囊 & 实时插值规格读数
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth()) {
             Row(
+                Modifier.fillMaxWidth().clickable(enabled = enabled) { expanded = !expanded }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    stringResource(R.string.menu_quality),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.26f)),
-                    modifier = Modifier.graphicsLayer {
-                        val s = 1f + press * 0.045f
-                        scaleX = s
-                        scaleY = s
-                    },
-                ) {
-                    Text(
-                        stringResource(presetLabelRes(displayPreset)),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accent,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
-                    )
-                }
+                Icon(Icons.Outlined.Tune, null, Modifier.size(17.dp))
+                Text(stringResource(R.string.menu_quality), style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(presetLabelRes(selected)), modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                Text("$resolution · ${selected.fps} fps", style = MaterialTheme.typography.bodySmall)
+                Icon(if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowRight,
+                    null, Modifier.size(16.dp))
             }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = accent.copy(alpha = if (isDark) 0.14f else 0.09f),
-                border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.28f else 0.20f)),
-                modifier = Modifier.graphicsLayer {
-                    val s = 1f + press * 0.035f
-                    scaleX = s
-                    scaleY = s
-                },
-            ) {
-                Text(
-                    presetInterpolatedSpecText(pos),
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            if (expanded) {
+                Slider(
+                    value = selected.ordinal.toFloat(),
+                    onValueChange = { select(presets[it.roundToInt()]) },
+                    valueRange = 0f..presets.lastIndex.toFloat(),
+                    enabled = enabled,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
-            }
-        }
-
-        // 单行 Liquid 液态玻璃胶囊滑块
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(wellBg)
-                .border(1.dp, wellBorder, RoundedCornerShape(999.dp))
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        if (!currentEnabled) return@detectTapGestures
-                        val nextPos = rawPosFromX(offset.x, size.width.toFloat())
-                        commitSnap(nextPos)
-                        val target = nextPos.roundToInt().coerceIn(0, maxIdx).toFloat()
-                        scope.launch {
-                            springPos.animateTo(
-                                targetValue = target,
-                                animationSpec = spring(dampingRatio = 0.60f, stiffness = 360f),
-                            )
-                        }
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            if (!currentEnabled) return@detectHorizontalDragGestures
-                            dragging = true
-                            val nextPos = rawPosFromX(offset.x, size.width.toFloat())
-                            commitSnap(nextPos)
-                            scope.launch { springPos.snapTo(nextPos) }
-                            scope.launch {
-                                pressAnim.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 500f))
-                            }
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            if (!currentEnabled) return@detectHorizontalDragGestures
-                            change.consume()
-                            val nextPos = rawPosFromX(change.position.x, size.width.toFloat())
-                            commitSnap(nextPos)
-                            val targetStretch = (dragAmount / 32f).coerceIn(-0.18f, 0.18f)
-                            scope.launch {
-                                springPos.snapTo(nextPos)
-                                stretchAnim.snapTo(stretchAnim.value * 0.45f + targetStretch * 0.55f)
-                            }
-                        },
-                        onDragEnd = {
-                            dragging = false
-                            val target = springPos.value.roundToInt().coerceIn(0, maxIdx).toFloat()
-                            commitSnap(target)
-                            scope.launch {
-                                springPos.animateTo(
-                                    targetValue = target,
-                                    animationSpec = spring(dampingRatio = 0.58f, stiffness = 380f),
-                                )
-                            }
-                            scope.launch {
-                                pressAnim.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
-                            }
-                            scope.launch {
-                                stretchAnim.animateTo(0f, spring(dampingRatio = 0.50f, stiffness = 340f))
-                            }
-                        },
-                        onDragCancel = {
-                            dragging = false
-                            val target = springPos.value.roundToInt().coerceIn(0, maxIdx).toFloat()
-                            scope.launch {
-                                springPos.animateTo(
-                                    targetValue = target,
-                                    animationSpec = spring(dampingRatio = 0.58f, stiffness = 380f),
-                                )
-                            }
-                            scope.launch { pressAnim.animateTo(0f) }
-                            scope.launch { stretchAnim.animateTo(0f) }
-                        },
-                    )
-                },
-        ) {
-            // 底层 Canvas：液态光谱填充 + 液态玻璃水滴底座（由同一 springPos 驱动）
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val pad = 3.dp.toPx()
-                val innerW = (size.width - pad * 2f).coerceAtLeast(1f)
-                val innerH = (size.height - pad * 2f).coerceAtLeast(1f)
-                val slotW = innerW / count
-                val radius = innerH / 2f
-
-                // 1) 光谱液态能量填充
-                val fillW = (slotW * (pos + 0.88f)).coerceIn(innerH, innerW)
-                val fillAlpha = if (isDark) 0.34f else 0.24f
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = SLIDER_GRADIENT_COLORS.map { it.copy(alpha = fillAlpha) },
-                        startX = pad,
-                        endX = pad + innerW,
-                    ),
-                    topLeft = Offset(pad, pad),
-                    size = Size(fillW, innerH),
-                    cornerRadius = CornerRadius(radius, radius),
-                )
-
-                // 2) 液态玻璃水滴本体（按压膨起 + 拖动速度体积守恒拉伸）
-                val absStretch = abs(stretch)
-                val scaleX = 1f + press * 0.06f + absStretch
-                val scaleY = (1f + press * 0.10f - absStretch * 0.35f).coerceIn(0.84f, 1.12f)
-                val dropW = (slotW * scaleX).coerceAtMost(innerW)
-                val dropH = (innerH * scaleY).coerceAtMost(size.height - 2f)
-                val centerX = (pad + slotW * (pos + 0.5f)).coerceIn(pad + dropW / 2f, size.width - pad - dropW / 2f)
-                val centerY = size.height / 2f
-                val left = centerX - dropW / 2f
-                val top = centerY - dropH / 2f
-                val dropR = dropH / 2f
-
-                // 水滴底色 + 焦散光晕
-                val bodyBrush = if (isDark) {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            accent.copy(alpha = 0.52f),
-                            Color(0xFF141C2E).copy(alpha = 0.72f),
-                            accent.copy(alpha = 0.58f),
-                        ),
-                        startY = top,
-                        endY = top + dropH,
-                    )
-                } else {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (dragging) 0.88f else 0.96f),
-                            Color(0xFFF6F9FF).copy(alpha = if (dragging) 0.76f else 0.92f),
-                            accent.copy(alpha = if (dragging) 0.24f else 0.16f),
-                        ),
-                        startY = top,
-                        endY = top + dropH,
-                    )
-                }
-                drawRoundRect(
-                    brush = bodyBrush,
-                    topLeft = Offset(left, top),
-                    size = Size(dropW, dropH),
-                    cornerRadius = CornerRadius(dropR, dropR),
-                )
-            }
-
-            // 中层单行 7 档刻度文字（始终锐利无模糊）
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                presets.forEachIndexed { idx, p ->
-                    val active = idx == displayIdx
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                    presets.forEach { preset ->
                         Text(
-                            text = presetShortTick(p, isZh),
-                            fontSize = 11.5.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = when {
-                                active && isDark -> Color.White
-                                active -> accent
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            presetShortTick(preset, zh),
+                            modifier = Modifier.weight(1f).clickable(enabled = enabled) { select(preset) }.padding(vertical = 10.dp),
                             textAlign = TextAlign.Center,
+                            color = if (selected == preset) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.graphicsLayer {
-                                val s = if (active) 1.06f else 1f
-                                scaleX = s
-                                scaleY = s
-                            },
                         )
                     }
                 }
-            }
-
-            // 顶层前表面液态玻璃高光环与镜面反射弧（不拦截触控，强化 Liquid 折射层次）
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val pad = 3.dp.toPx()
-                val innerW = (size.width - pad * 2f).coerceAtLeast(1f)
-                val innerH = (size.height - pad * 2f).coerceAtLeast(1f)
-                val slotW = innerW / count
-                val absStretch = abs(stretch)
-                val scaleX = 1f + press * 0.06f + absStretch
-                val scaleY = (1f + press * 0.10f - absStretch * 0.35f).coerceIn(0.84f, 1.12f)
-                val dropW = (slotW * scaleX).coerceAtMost(innerW)
-                val dropH = (innerH * scaleY).coerceAtMost(size.height - 2f)
-                val centerX = (pad + slotW * (pos + 0.5f)).coerceIn(pad + dropW / 2f, size.width - pad - dropW / 2f)
-                val centerY = size.height / 2f
-                val left = centerX - dropW / 2f
-                val top = centerY - dropH / 2f
-                val dropR = dropH / 2f
-
-                // 顶部随速度微偏移的液态镜面高光
-                val specCenterX = centerX - stretch * dropW * 0.45f
-                drawRoundRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (isDark) 0.34f else 0.58f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(specCenterX, top + dropH * 0.12f),
-                        radius = dropW * 0.68f,
-                    ),
-                    topLeft = Offset(left, top),
-                    size = Size(dropW, dropH),
-                    cornerRadius = CornerRadius(dropR, dropR),
-                )
-
-                // 玻璃边缘折射描边（上白下色）
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (isDark) 0.52f else 0.92f),
-                            accent.copy(alpha = if (isDark) 0.45f else 0.38f),
-                        ),
-                        startY = top,
-                        endY = top + dropH,
-                    ),
-                    topLeft = Offset(left, top),
-                    size = Size(dropW, dropH),
-                    cornerRadius = CornerRadius(dropR, dropR),
-                    style = Stroke(width = 1.dp.toPx()),
-                )
             }
         }
     }

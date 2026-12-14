@@ -34,6 +34,38 @@ class SshTerminalTest {
     }
 
     @Test
+    fun webdavHostMetadataDoesNotContainSshCredentials() {
+        val profile = SshHostProfile(
+            name = "Production",
+            host = "server.example",
+            authType = "key",
+            password = "primary-password-marker",
+            privateKey = "primary-private-key-marker",
+            passphrase = "primary-passphrase-marker",
+            jump = SshJumpHost(
+                host = "jump.example",
+                username = "jump-user",
+                password = "jump-password-marker",
+                privateKey = "jump-private-key-marker",
+                passphrase = "jump-passphrase-marker",
+            ),
+        )
+
+        val metadata = SshCredentialVault.withoutCredentials(profile)
+            .toJson(includeCredentials = false)
+            .toString()
+
+        assertTrue(metadata.contains("server.example"))
+        assertTrue(metadata.contains("jump.example"))
+        assertTrue(!metadata.contains("primary-password-marker"))
+        assertTrue(!metadata.contains("primary-private-key-marker"))
+        assertTrue(!metadata.contains("primary-passphrase-marker"))
+        assertTrue(!metadata.contains("jump-password-marker"))
+        assertTrue(!metadata.contains("jump-private-key-marker"))
+        assertTrue(!metadata.contains("jump-passphrase-marker"))
+    }
+
+    @Test
     fun supportsFigFlagsFuzzySubsequencePipeChainAndFishGhost() {
         val flags = computeTerminalSuggestions("journalctl --", isWindows = false, history = emptyList(), pathQuery = null, remoteEntries = emptyList())
         assertTrue(flags.any { it.kind == TermSuggestKind.FLAG && it.label.contains("--no-pager") })

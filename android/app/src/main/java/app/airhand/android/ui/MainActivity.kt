@@ -350,7 +350,7 @@ private fun PhoneHome(
                         onClick = { onTab(MainActivity.TAB_DEVICES) },
                         colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_DEVICES) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
-                        label = { Text("设备") },
+                        label = { Text(stringResource(R.string.tab_devices)) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_TRANSFER,
@@ -413,6 +413,7 @@ private fun PhoneHome(
                     onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
                     onScannedInvite = handleInvite,
                     devicesOnly = true,
+                    onOpenDevices = { onTab(MainActivity.TAB_DEVICES) },
                 )
                 MainActivity.TAB_TRANSFER -> TransferTab(
                     modifier = m,
@@ -428,6 +429,7 @@ private fun PhoneHome(
                     onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) },
                     onScannedInvite = handleInvite,
                     devicesOnly = false,
+                    onOpenDevices = { onTab(MainActivity.TAB_DEVICES) },
                 )
             }
         }

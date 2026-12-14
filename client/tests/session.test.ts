@@ -107,6 +107,34 @@ test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8"
   }
 });
 
+test("view-only stays enforced in popouts and blocks stale virtual input even for sid zero", () => {
+  const { session: s, calls } = sessionHarness();
+  const sent: any[] = [];
+  const input = { interactive: true, mode: "auto", releaseAll() {}, enqueue(e: any[]) { sent.push(...e); } };
+  const detached = { input: { ...input } };
+  Object.assign(s, { input, interactive: true, state: "live", sid: 0, listeners: new Set(),
+    popouts: new Map([["monitor", detached]]), applyAutoClipboardSync() {}, virtualCursorSid: null });
+  delete s.emit;
+  const delta = { type: "mouseDelta", dx: 4, dy: -8 };
+  s.setVirtualCursor(0, true);
+  s.sendVirtualPointer(0, [delta]);
+  assert.equal(calls.at(-1)[2].drawCursor, true);
+  s.setViewOnly(true);
+  s.emit();
+  assert.equal(detached.input.interactive, false);
+  assert.equal(calls.at(-1)[2].drawCursor, undefined);
+  s.sendVirtualPointer(0, [delta]);
+  s.sendCombo(["ControlLeft", "KeyA"]);
+  s.sendText("blocked");
+  s.setViewOnly(false);
+  assert.equal(detached.input.interactive, true);
+  s.sid = 9;
+  s.sendVirtualPointer(0, [delta]);
+  s.state = "closed";
+  s.sendVirtualPointer(9, [delta]);
+  assert.deepEqual(sent, [delta]);
+});
+
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {
   const h = sessionHarness();
   const connecting = h.session.start();

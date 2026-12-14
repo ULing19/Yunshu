@@ -4,7 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import android.util.Log
+import android.util.AtomicFile
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.core.DirectNetwork
@@ -98,6 +98,7 @@ class AccountManager(
 
     private val file = File(context.filesDir, "account.json")
     private val lock = Any()
+    private val verificationLock = Any()
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<AccountState> = _state.asStateFlow()
 
@@ -106,7 +107,8 @@ class AccountManager(
 
     private fun loadInitialState(): AccountState {
         if (!enabled) return AccountState(enabled = false, loggedIn = true)
-        val sess = loadSession() ?: return AccountState(enabled = true, loggedIn = false)
+        val sess = loadSession()?.takeIf { AccountValidation.recent(it.verifiedAt, it.expiresAt, System.currentTimeMillis()) }
+            ?: return AccountState(enabled = true, loggedIn = false)
         return AccountState(
             enabled = true,
             loggedIn = true,
@@ -120,10 +122,14 @@ class AccountManager(
 
     fun isAuthenticatedLocal(): Boolean {
         if (!enabled) return true
-        return loadSession() != null
+        return _state.value.loggedIn && currentToken() != null
     }
 
-    fun currentToken(): String? = loadSession()?.accessToken
+    fun currentToken(): String? = loadSession()?.takeIf {
+        AccountValidation.recent(it.verifiedAt, it.expiresAt, System.currentTimeMillis())
+    }?.accessToken
+
+    fun hasSavedSession(): Boolean = loadSession() != null
 
     private fun getOrCreateKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -171,13 +177,15 @@ class AccountManager(
     private fun loadSession(): StoredSession? = synchronized(lock) {
         val raw = JsonFile.read(file) ?: return null
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        val sealed = o.optString("tokenSealed", "")
-        val token = (if (sealed.isNotEmpty()) openToken(sealed) else null)
-            ?: o.optString("accessToken", "")
-        if (token.isBlank()) return null
+        val hasSealedToken = o.has("tokenSealed")
+        val value = if (hasSealedToken) openToken(o.optString("tokenSealed", "")) else o.opt("accessToken")
+        val token = AccountValidation.token(value) ?: return null
         val expiresAt = o.optLong("expiresAt", 0L)
-        if (expiresAt > 0L && expiresAt <= System.currentTimeMillis()) return null
-        StoredSession(
+        if (expiresAt <= System.currentTimeMillis()) {
+            runCatching { AtomicFile(file).delete() }
+            return null
+        }
+        val session = StoredSession(
             accessToken = token,
             userId = o.optString("userId", ""),
             phone = o.optString("phone", ""),
@@ -185,22 +193,33 @@ class AccountManager(
             verifiedAt = o.optLong("verifiedAt", 0L),
             expiresAt = expiresAt,
         )
+        if (!hasSealedToken && !persistSession(session)) return null
+        session
     }
 
-    private fun saveSession(s: StoredSession) = synchronized(lock) {
-        val sealed = sealToken(s.accessToken)
+    private fun persistSession(s: StoredSession): Boolean {
+        val sealed = sealToken(s.accessToken) ?: return false
         val o = JSONObject()
             .put("userId", s.userId)
             .put("phone", s.phone)
             .put("passwordSet", s.passwordSet)
             .put("verifiedAt", s.verifiedAt)
             .put("expiresAt", s.expiresAt)
-        if (sealed != null) {
-            o.put("tokenSealed", sealed)
-        } else {
-            o.put("accessToken", s.accessToken)
+        o.put("tokenSealed", sealed)
+        val atomic = AtomicFile(file)
+        val output = runCatching { atomic.startWrite() }.getOrNull() ?: return false
+        return try {
+            output.write(o.toString().toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+            true
+        } catch (_: Exception) {
+            runCatching { atomic.failWrite(output) }
+            false
         }
-        JsonFile.write(file, o.toString())
+    }
+
+    private fun saveSession(s: StoredSession) = synchronized(lock) {
+        if (!persistSession(s)) error("AUTH:storage_error")
         _state.value = AccountState(
             enabled = enabled,
             loggedIn = true,
@@ -213,7 +232,7 @@ class AccountManager(
     }
 
     private fun clearSessionLocked(notice: String?) {
-        runCatching { if (file.exists()) file.delete() }
+        AtomicFile(file).delete()
         _state.value = AccountState(
             enabled = enabled,
             loggedIn = !enabled,
@@ -226,7 +245,11 @@ class AccountManager(
     }
 
     fun logout() {
-        val tok = currentToken()
+        val tok = synchronized(lock) {
+            val token = loadSession()?.accessToken
+            clearSessionLocked(null)
+            token
+        }
         if (!tok.isNullOrBlank() && enabled) {
             Thread {
                 runCatching {
@@ -234,15 +257,14 @@ class AccountManager(
                 }
             }.apply { isDaemon = true; start() }
         }
-        synchronized(lock) { clearSessionLocked(null) }
         onAuthRevoked()
     }
 
-    fun revokeFromApiError(httpCode: Int, body: String) {
-        if (!enabled) return
-        val o = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
-        val tag = mapApiError(httpCode, o)
-        synchronized(lock) { clearSessionLocked(tag) }
+    internal fun revokeIfCurrent(token: String, notice: String) {
+        synchronized(lock) {
+            if (loadSession()?.accessToken != token) return
+            clearSessionLocked(notice)
+        }
         onAuthRevoked()
     }
 
@@ -270,7 +292,7 @@ class AccountManager(
             conn.requestMethod = method
             conn.connectTimeout = 9_000
             conn.readTimeout = 9_000
-            conn.instanceFollowRedirects = true
+            conn.instanceFollowRedirects = false
             conn.setRequestProperty("X-Airhand-Device", devNameEncoded)
             conn.setRequestProperty("X-Airhand-Platform", "android")
             bearer?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
@@ -284,7 +306,19 @@ class AccountManager(
                 val code = conn.responseCode
                 val stream = runCatching { conn.inputStream }.getOrElse { conn.errorStream }
                 val text = if (stream != null) {
-                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+                    runCatching {
+                        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                            val buffer = CharArray(8192)
+                            val result = StringBuilder()
+                            while (true) {
+                                val n = reader.read(buffer)
+                                if (n < 0) break
+                                if (result.length + n > 1024 * 1024) return@use ""
+                                result.append(buffer, 0, n)
+                            }
+                            result.toString()
+                        }
+                    }.getOrDefault("")
                 } else ""
                 return code to text
             } finally {
@@ -301,23 +335,24 @@ class AccountManager(
                 throw IllegalStateException("AUTH:network_error", first)
             }
         }
-        val json = runCatching { JSONObject(text) }.getOrElse { JSONObject().put("raw", text) }
+        val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
         return code to json
     }
 
     private fun parseAndStoreSession(res: JSONObject): AccountState {
-        val token = res.optString("access_token", "").trim()
-        if (token.isEmpty()) error("AUTH:invalid_response")
-        val user = res.optJSONObject("user") ?: JSONObject()
-        val expiresInSec = res.optLong("expires_in", 30L * 24 * 3600)
+        if (res.has("ok") && res.opt("ok") != true) error("AUTH:invalid_response")
+        val token = AccountValidation.token(res.opt("access_token")) ?: error("AUTH:invalid_response")
+        val user = res.optJSONObject("user") ?: error("AUTH:invalid_response")
+        val id = AccountValidation.identity(user) ?: error("AUTH:invalid_response")
         val now = System.currentTimeMillis()
+        val expiresAt = AccountValidation.expiresAt(res.opt("expires_in"), now) ?: error("AUTH:invalid_response")
         val s = StoredSession(
             accessToken = token,
-            userId = user.optString("id", ""),
+            userId = id,
             phone = user.optString("phone", ""),
             passwordSet = res.optBoolean("password_set", user.optBoolean("password_set", false)),
             verifiedAt = now,
-            expiresAt = now + expiresInSec * 1000L,
+            expiresAt = expiresAt,
         )
         saveSession(s)
         return _state.value
@@ -434,13 +469,15 @@ class AccountManager(
         if (code == 401 || code == 403) {
             val errCode = res.optString("error", "")
             if (errCode != "invalid_current_password") {
-                synchronized(lock) { clearSessionLocked(mapApiError(code, res)) }
-                onAuthRevoked()
+                revokeIfCurrent(sess.accessToken, mapApiError(code, res))
             }
             error(mapApiError(code, res))
         }
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
-        saveSession(sess.copy(passwordSet = true, verifiedAt = System.currentTimeMillis()))
+        synchronized(lock) {
+            val current = loadSession()?.takeIf { it.accessToken == sess.accessToken } ?: error("AUTH:unauthorized")
+            saveSession(current.copy(passwordSet = true, verifiedAt = System.currentTimeMillis()))
+        }
         _state.value
     }
 
@@ -493,8 +530,7 @@ class AccountManager(
         )
         if (code == 401 || code == 403) {
             val tag = mapApiError(code, res)
-            synchronized(lock) { clearSessionLocked(tag) }
-            onAuthRevoked()
+            revokeIfCurrent(sess.accessToken, tag)
             error(tag)
         }
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
@@ -520,8 +556,7 @@ class AccountManager(
         )
         if (code == 401 || code == 403) {
             val tag = mapApiError(code, res)
-            synchronized(lock) { clearSessionLocked(tag) }
-            onAuthRevoked()
+            revokeIfCurrent(sess.accessToken, tag)
             error(tag)
         }
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
@@ -565,8 +600,7 @@ class AccountManager(
         val (code, res) = requestJson("GET", "/v1/auth/sessions", bearer = sess.accessToken)
         if (code == 401 || code == 403) {
             val tag = mapApiError(code, res)
-            synchronized(lock) { clearSessionLocked(tag) }
-            onAuthRevoked()
+            revokeIfCurrent(sess.accessToken, tag)
             error(tag)
         }
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
@@ -584,8 +618,7 @@ class AccountManager(
         )
         if (code == 401 || code == 403) {
             val tag = mapApiError(code, res)
-            synchronized(lock) { clearSessionLocked(tag) }
-            onAuthRevoked()
+            revokeIfCurrent(sess.accessToken, tag)
             error(tag)
         }
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
@@ -603,8 +636,7 @@ class AccountManager(
         )
         if (code == 401 || code == 403) {
             val tag = mapApiError(code, res)
-            synchronized(lock) { clearSessionLocked(tag) }
-            onAuthRevoked()
+            revokeIfCurrent(sess.accessToken, tag)
             error(tag)
         }
         if (code != 200 || !res.optBoolean("ok", false)) error(mapApiError(code, res))
@@ -612,64 +644,58 @@ class AccountManager(
     }
 
     /** 启动或切回前台时在线校验白名单与令牌 */
-    fun verifySession(): AccountState {
+    fun verifySession(): AccountState = synchronized(verificationLock) {
         if (!enabled) return AccountState(enabled = false, loggedIn = true)
-        val sess = loadSession() ?: run {
-            val cur = _state.value
-            val next = AccountState(enabled = true, loggedIn = false, notice = cur.notice)
-            _state.value = next
-            return next
+        val snapshot = loadSession()
+        val response = snapshot?.let {
+            runCatching { requestJson("GET", "/v1/me", bearer = it.accessToken) }.getOrNull()
         }
-        return try {
-            val (code, res) = requestJson("GET", "/v1/me", bearer = sess.accessToken)
-            when (code) {
-                200 -> {
-                    val updated = sess.copy(
-                        userId = res.optString("id", sess.userId).ifBlank { sess.userId },
-                        phone = res.optString("phone", sess.phone).ifBlank { sess.phone },
-                        passwordSet = res.optBoolean("password_set", sess.passwordSet),
-                        verifiedAt = System.currentTimeMillis(),
-                    )
-                    saveSession(updated)
-                    _state.value
+        var revoked = false
+        val result = synchronized(lock) {
+            val current = loadSession()
+            if (current == null) {
+                if (_state.value.loggedIn) {
+                    clearSessionLocked("AUTH:unauthorized")
+                    revoked = true
                 }
-                401, 403 -> {
-                    val tag = mapApiError(code, res)
-                    synchronized(lock) { clearSessionLocked(tag) }
-                    onAuthRevoked()
-                    _state.value
+            } else if (current.accessToken == snapshot?.accessToken) {
+                val now = System.currentTimeMillis()
+                val code = response?.first
+                val body = response?.second ?: JSONObject()
+                val id = AccountValidation.identity(body, current.userId)
+                val failure = when {
+                    code == 200 && id != null -> {
+                        val updated = current.copy(
+                            userId = id,
+                            phone = (body.opt("phone") as? String)?.takeIf { it.isNotBlank() } ?: current.phone,
+                            passwordSet = body.opt("password_set") as? Boolean ?: current.passwordSet,
+                            verifiedAt = now,
+                        )
+                        if (runCatching { saveSession(updated) }.isSuccess) null else "AUTH:storage_error"
+                    }
+                    code == 200 && body.opt("disabled") == true -> "AUTH:user_disabled"
+                    code == 200 -> "AUTH:invalid_response"
+                    code == null || code == 408 || code == 429 || code in 500..599 -> {
+                        if (AccountValidation.recent(current.verifiedAt, current.expiresAt, now)) {
+                            _state.value = AccountState(true, true, true, current.userId, current.phone, current.passwordSet)
+                            null
+                        } else "AUTH:network_error"
+                    }
+                    else -> mapApiError(code, body)
                 }
-                else -> offlineFallback(sess)
+                if (failure != null) {
+                    clearSessionLocked(failure)
+                    revoked = true
+                }
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "verifySession offline fallback: ${e.message}")
-            offlineFallback(sess)
-        }
-    }
-
-    private fun offlineFallback(sess: StoredSession): AccountState {
-        val now = System.currentTimeMillis()
-        return if (sess.verifiedAt > 0L && (now - sess.verifiedAt) <= OFFLINE_GRACE_MS) {
-            AccountState(
-                enabled = true,
-                loggedIn = true,
-                offlineGrace = true,
-                userId = sess.userId,
-                phone = sess.phone,
-                passwordSet = sess.passwordSet,
-                notice = null,
-            ).also { _state.value = it }
-        } else {
-            synchronized(lock) { clearSessionLocked("AUTH:network_error") }
-            onAuthRevoked()
             _state.value
         }
+        if (revoked) onAuthRevoked()
+        result
     }
 
     companion object {
-        private const val TAG = "airhand"
         private const val KEY_ALIAS = "airhand_account_token_v1"
-        private const val OFFLINE_GRACE_MS = 7L * 24 * 60 * 60 * 1000
 
         fun validatePassword(pw: String): Boolean {
             if (pw.length < 8 || pw.length > 20) return false
@@ -714,7 +740,7 @@ class AccountManager(
                 "captcha_failed" -> "AUTH:captcha_failed"
                 "rate_limited" -> "AUTH:rate_limited"
                 "" -> "AUTH:http_$status"
-                else -> "AUTH:$code"
+                else -> "AUTH:http_$status"
             }
         }
 

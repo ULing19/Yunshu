@@ -24,26 +24,16 @@ export interface OpenOptions {
   viewOnly?: boolean;
 }
 
-function sameOpenSession(
-  s: RemoteSession,
-  target: { code?: string; directAddr?: string; hostKey?: string | null },
-): boolean {
-  if (target.code && (s.code === target.code || s.directAddr === target.code)) return true;
-  if (target.directAddr && (s.directAddr === target.directAddr || s.code === target.directAddr)) return true;
-  const k = target.hostKey?.trim().toLowerCase();
-  if (k && s.hostKey?.trim().toLowerCase() === k) return true;
-  return false;
-}
-
-/**
- * 连接控制码为 `code` 的电脑，在新建连接标签里显示进度和错误，连上后这个标签变成会话标签。
- * 已经有这台电脑的标签（含局域网/Tailscale 同 hostKey 会话）：切过去（断开了就重新连接）。
- */
+/** Address entries, recent tabs and typed codes use the same connection lifecycle. */
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
+  const target = code.trim();
   const st = store.get();
-  const saved = st.devices.find((d) => d.code === code || (opts.hostKey && devices.isSameDevice(d, { code, hostKey: opts.hostKey })));
-  const targetKey = opts.hostKey ?? saved?.hostKey ?? null;
-  const dup = st.sessions.find((s) => sameOpenSession(s, { code, hostKey: targetKey }));
+  if (!target || st.draft?.busy) return;
+  const direct = target.includes(":");
+  // A key from discovery is a lookup hint. Only a saved, verified key may pin a peer.
+  const saved = st.devices.find((d) => d.code === target)
+    ?? st.devices.find((d) => devices.isSameDevice(d, { code: target, hostKey: opts.hostKey }));
+  const dup = st.sessions.find((s) => devices.isSameDevice(s, { code: target, hostKey: saved?.hostKey }));
   if (dup) {
     if (opts.viewOnly !== undefined) dup.setViewOnly(opts.viewOnly);
     if (st.view === "new") store.closeDraft();
@@ -54,85 +44,46 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     }
     return;
   }
-  if (!st.draft) store.newTab();
-  if (store.get().draft?.busy) return;
-  store.patchDraft({ digits: code.split(""), busy: true, error: null });
-  // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
-  // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
-  const s = new RemoteSession(code, settings, saved, opts.pairing, undefined, !!opts.viewOnly);
-  pending = s;
+  store.setNavPage("remote");
+  store.patchDraft({
+    mode: direct ? "direct" : "relay",
+    ...(direct ? { directAddr: target } : { digits: target.split("") }),
+    pairing: opts.pairing ?? "",
+    viewOnly: !!opts.viewOnly,
+    busy: true,
+    error: null,
+  });
+  let session: RemoteSession | null = null;
   try {
-    await s.open();
-    if (pending !== s) {
-      // 等待期间关掉了新建连接标签
-      s.dispose();
-      return;
-    }
-    store.add(s);
-    // 连上了就记进我的设备（在等对方上线的，等连上时再记）；之后每次重连、改画质也更新
-    if (s.sid !== null) rememberSession(s);
-    s.onConnected = rememberSession;
-    s.onSettingsChange = rememberQuality;
-    s.onInputSettingsChange = rememberInputSettings;
-  } catch (e) {
-    s.dispose();
-    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
+    session = new RemoteSession(target, settings, saved, opts.pairing, direct ? target : undefined, !!opts.viewOnly);
+    pending = session;
+    await session.open();
+    if (pending !== session) return;
+    store.add(session);
+    if (session.sid !== null) rememberSession(session);
+    session.onConnected = rememberSession;
+    session.onSettingsChange = rememberQuality;
+    session.onInputSettingsChange = rememberInputSettings;
+  } catch (error) {
+    session?.dispose();
+    if (pending === session) store.patchDraft({ busy: false, error: toProblem(error) });
   } finally {
-    if (pending === s) pending = null;
+    if (pending === session) pending = null;
   }
 }
 
-/** 通过局域网 IP / Tailscale / MagicDNS 直接发起零中转远程会话（与已连同 hostKey 设备自动去重） */
-export async function openDirectSession(
-  addr: string,
-  settings: QualitySettings,
-  opts: OpenOptions = {},
-): Promise<void> {
-  const cleanAddr = addr.trim();
-  if (!cleanAddr) return;
-  const st = store.get();
-  const saved = st.devices.find((d) => devices.isSameDevice(d, { code: cleanAddr, hostKey: opts.hostKey }));
-  const targetKey = opts.hostKey ?? saved?.hostKey ?? null;
-  const dup = st.sessions.find((s) => sameOpenSession(s, { code: cleanAddr, directAddr: cleanAddr, hostKey: targetKey }));
-  if (dup) {
-    if (opts.viewOnly !== undefined) dup.setViewOnly(opts.viewOnly);
-    if (st.view === "new") store.closeDraft();
-    store.setView(dup.id);
-    if (dup.state === "closed") {
-      if (opts.pairing) dup.pairWith(opts.pairing);
-      else dup.reconnect();
-    }
-    return;
-  }
-  if (!st.draft) store.newTab();
-  if (store.get().draft?.busy) return;
-  store.patchDraft({ busy: true, error: null });
-  const s = new RemoteSession(cleanAddr, settings, saved, opts.pairing, cleanAddr, !!opts.viewOnly);
-  pending = s;
-  try {
-    await s.open();
-    if (pending !== s) {
-      s.dispose();
-      return;
-    }
-    store.add(s);
-    if (s.sid !== null) rememberSession(s);
-    s.onConnected = rememberSession;
-    s.onSettingsChange = rememberQuality;
-    s.onInputSettingsChange = rememberInputSettings;
-  } catch (e) {
-    s.dispose();
-    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
-  } finally {
-    if (pending === s) pending = null;
-  }
+export function cancelConnection() {
+  const session = pending;
+  pending = null;
+  session?.dispose();
+  store.patchDraft({ busy: false, error: null, pairing: "" });
 }
 
 /** 关闭新建连接标签（正在连接就放弃） */
 export function closeDraft() {
   const st = store.get();
   if (!st.draft || st.sessions.length === 0) return;
-  pending = null;
+  cancelConnection();
   store.closeDraft();
 }
 
@@ -158,7 +109,7 @@ export function reopenLast() {
 export async function sendDevicePower(d: SavedDevice, action: PowerAction): Promise<void> {
   const dup = store
     .get()
-    .sessions.find((s) => s.state === "live" && sameOpenSession(s, { code: d.code, hostKey: d.hostKey }));
+    .sessions.find((s) => s.state === "live" && devices.isSameDevice(s, d));
   if (dup) {
     await dup.sendPower(action);
     return;
@@ -424,7 +375,7 @@ export function focusActive() {
 
 /** 新建连接标签：清空输入 */
 export function resetDraft() {
-  store.patchDraft(emptyDraft());
+  store.patchDraft({ digits: emptyDraft().digits, pairing: "", error: null });
 }
 
 // ── 关闭控制台 / 切换为被控端 ──

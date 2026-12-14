@@ -16,7 +16,7 @@ export function deviceOs(os?: string): "win" | "mac" | "linux" | "android" | "io
 }
 
 /** 控制码显示成 "123 456" */
-export const fmtCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
+export const fmtCode = (code: string) => (isSixDigitCode(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
 
 /** 显示的名字：自己起的名字 > 对方的设备名 > 控制码 */
 export const deviceTitle = (d: SavedDevice) => d.alias?.trim() || d.name.trim() || fmtCode(d.code);
@@ -26,6 +26,15 @@ export const sortDevices = (list: SavedDevice[]) => [...list].sort((a, b) => b.l
 
 /** 是否是 6 位中转控制码 */
 export const isSixDigitCode = (code: string) => /^[1-9]\d{5}$/.test(code.trim());
+
+/** Direct connections can be made without a broker. Codes need a previously authenticated key for LAN discovery. */
+export function canConnectOffline(device?: SavedDevice): boolean {
+  return !!device && (device.code.includes(":") || /^[a-f\d]{64}$/i.test(device.hostKey ?? ""));
+}
+
+function validResume(token: ResumeToken | null) {
+  return token?.some((byte) => byte !== 0) ? token : null;
+}
 
 const normKey = (k?: string | null) => k?.trim().toLowerCase() || "";
 
@@ -47,11 +56,10 @@ function mergePair(newest: SavedDevice, older: SavedDevice): SavedDevice {
     : isSixDigitCode(older.code)
       ? older.code
       : newest.code;
-  const keepResume = isSixDigitCode(newest.code)
-    ? (newest.resume ?? older.resume ?? null)
-    : isSixDigitCode(older.code)
-      ? (older.resume ?? newest.resume ?? null)
-      : (newest.resume ?? older.resume ?? null);
+  const keepResume = isSixDigitCode(keepCode)
+    ? (validResume(newest.code === keepCode ? newest.resume : null)
+      ?? validResume(older.code === keepCode ? older.resume : null))
+    : null;
   return {
     code: keepCode,
     alias: newest.alias?.trim() || older.alias?.trim() || null,
@@ -110,7 +118,10 @@ export function remember(
     group: old?.group ?? null,
     name: seen.name.trim() || old?.name || "",
     os: seen.os.trim() || old?.os || "",
-    resume: seen.resume ?? old?.resume ?? null,
+    resume: isSixDigitCode(keepCode)
+      ? (validResume(seen.code === keepCode ? seen.resume : null)
+        ?? validResume(old?.code === keepCode ? old.resume : null))
+      : null,
     lastUsed: now,
     quality: seen.quality ?? old?.quality ?? null,
     mouse: seen.mouse ?? old?.mouse ?? null,
@@ -167,6 +178,8 @@ export function matchDevice(d: SavedDevice, query: string): boolean {
   return (
     deviceTitle(d).toLowerCase().includes(q) ||
     d.name.toLowerCase().includes(q) ||
+    d.os.toLowerCase().includes(q) ||
+    d.code.toLowerCase().includes(q) ||
     (d.group?.toLowerCase().includes(q) ?? false) ||
     (/^\d+$/.test(digits) && d.code.includes(digits))
   );

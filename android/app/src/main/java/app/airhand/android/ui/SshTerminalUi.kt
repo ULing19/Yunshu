@@ -380,7 +380,7 @@ data class SshHostProfile(
 
     fun endpointKey(): String = "${username.trim().lowercase()}@${host.trim().lowercase()}:$port"
 
-    fun toJson(): JSONObject {
+    fun toJson(includeCredentials: Boolean = false): JSONObject {
         val o = JSONObject()
             .put("id", id)
             .put("name", name)
@@ -388,23 +388,26 @@ data class SshHostProfile(
             .put("port", port)
             .put("username", username)
             .put("authType", authType)
-            .put("password", password)
-            .put("privateKey", privateKey)
-            .put("passphrase", passphrase)
             .put("group", group?.trim()?.ifEmpty { null } ?: JSONObject.NULL)
             .put("lastUsed", lastUsed)
             .put("updatedAt", updatedAt)
         jump?.let { j ->
-            o.put(
-                "jump",
-                JSONObject()
-                    .put("host", j.host)
-                    .put("port", j.port)
-                    .put("username", j.username)
+            val jumpJson = JSONObject()
+                .put("host", j.host)
+                .put("port", j.port)
+                .put("username", j.username)
+            if (includeCredentials) {
+                jumpJson
                     .put("password", j.password)
                     .put("privateKey", j.privateKey)
-                    .put("passphrase", j.passphrase),
-            )
+                    .put("passphrase", j.passphrase)
+            }
+            o.put("jump", jumpJson)
+        }
+        if (includeCredentials) {
+            o.put("password", password)
+                .put("privateKey", privateKey)
+                .put("passphrase", passphrase)
         }
         return o
     }
@@ -559,6 +562,7 @@ class SshTerminalManager(private val app: AirhandApp) {
     val tabs = mutableStateListOf<SshTabState>()
     var activeTabId by mutableStateOf<String?>(null)
     var workspaceOpen by mutableStateOf(false)
+    var pendingCredentialProfile by mutableStateOf<SshHostProfile?>(null)
 
     val hasActiveTabs: Boolean get() = tabs.isNotEmpty()
     val hasUnread: Boolean get() = tabs.any { it.unread }
@@ -597,11 +601,15 @@ class SshTerminalManager(private val app: AirhandApp) {
             lastUsed = now,
             updatedAt = now,
         )
+        val previous = hosts.firstOrNull { it.id == clean.id }
         deletedHosts.remove(clean.id)
         hosts.removeAll { it.id == clean.id }
         hosts.add(0, clean)
-        persistHosts(hosts.toList())
-        if (notifySync) app.scheduleWebDavAutoSync(delayMs = 1200L)
+        val persisted = persistHosts(hosts.toList())
+        if (persisted && previous != null && previous.endpointKey() != clean.endpointKey()) {
+            SshCredentialVault.delete(prefs, previous)
+        }
+        if (persisted && notifySync) app.scheduleWebDavAutoSync(delayMs = 1200L)
         return clean
     }
 
@@ -623,16 +631,19 @@ class SshTerminalManager(private val app: AirhandApp) {
             }
         }
         if (changed) {
-            persistHosts(hosts.toList())
-            app.scheduleWebDavAutoSync(delayMs = 1200L)
+            if (persistHosts(hosts.toList())) {
+                app.scheduleWebDavAutoSync(delayMs = 1200L)
+            }
         }
     }
 
     fun deleteHost(id: String) {
+        hosts.firstOrNull { it.id == id }?.let { SshCredentialVault.delete(prefs, it) }
         hosts.removeAll { it.id == id }
         deletedHosts[id] = System.currentTimeMillis()
-        persistHosts(hosts.toList())
-        app.scheduleWebDavAutoSync(delayMs = 1200L)
+        if (persistHosts(hosts.toList())) {
+            app.scheduleWebDavAutoSync(delayMs = 1200L)
+        }
     }
 
     /** 供账号 / WebDAV 同步读取线程安全的 SSH 主机快照与删除墓碑 */
@@ -641,17 +652,39 @@ class SshTerminalManager(private val app: AirhandApp) {
 
     /** 供账号 / WebDAV 同步写回合并后的 SSH 主机（不触发自动同步回环） */
     fun replaceFromSync(merged: List<SshHostProfile>, mergedDeleted: Map<String, Long>) {
+        val localHosts = hosts.toList()
+        val withLocalCredentials = merged.map { remote ->
+            val local = localHosts.firstOrNull {
+                it.id == remote.id && it.endpointKey() == remote.endpointKey()
+            } ?: localHosts.firstOrNull { it.endpointKey() == remote.endpointKey() }
+            if (local != null && SshCredentialVault.hasCredentials(local)) {
+                SshCredentialVault.copyCredentials(local, remote)
+            } else {
+                remote
+            }
+        }
         deletedHosts.clear()
         deletedHosts.putAll(mergedDeleted)
-        merged.forEach { deletedHosts.remove(it.id) }
-        persistHosts(merged)
+        withLocalCredentials.forEach { deletedHosts.remove(it.id) }
+        val persisted = persistHosts(withLocalCredentials)
+        if (!persisted) return
+        localHosts.filter { local ->
+            withLocalCredentials.none {
+                it.id == local.id && it.endpointKey() == local.endpointKey()
+            }
+        }.forEach { SshCredentialVault.delete(prefs, it) }
         scope.launch(Dispatchers.Main) {
             hosts.clear()
-            hosts.addAll(merged)
+            hosts.addAll(withLocalCredentials)
         }
     }
 
     fun openTab(profile: SshHostProfile) {
+        if (SshCredentialVault.requiresCredentials(profile)) {
+            pendingCredentialProfile = profile
+            workspaceOpen = true
+            return
+        }
         val saved = if (hosts.any { it.id == profile.id }) saveHost(profile) else profile
         val tab = SshTabState(id = "ssh-${UUID.randomUUID().toString().take(8)}", profile = saved)
         tabs.add(tab)
@@ -1027,23 +1060,36 @@ class SshTerminalManager(private val app: AirhandApp) {
                 val o = arr.optJSONObject(i) ?: continue
                 SshHostProfile.parse(o)?.let { parsed.add(it) }
             }
+            var migrationSucceeded = true
+            val hydrated = parsed.map { profile ->
+                if (SshCredentialVault.hasCredentials(profile) && !SshCredentialVault.store(prefs, profile)) {
+                    migrationSucceeded = false
+                    profile
+                } else {
+                    SshCredentialVault.hydrate(prefs, SshCredentialVault.withoutCredentials(profile))
+                }
+            }
             hosts.clear()
-            hosts.addAll(parsed)
-            syncedSnapshotHosts = parsed.toList()
+            hosts.addAll(hydrated)
+            syncedSnapshotHosts = hydrated.toList()
+            if (migrationSucceeded && parsed.any { SshCredentialVault.hasCredentials(it) }) {
+                persistHosts(hydrated)
+            }
         }
     }
 
-    private fun persistHosts(list: List<SshHostProfile> = hosts.toList()) {
+    private fun persistHosts(list: List<SshHostProfile> = hosts.toList()): Boolean {
         val clean = list.sortedByDescending { it.effectiveTs() }.take(100)
+        if (!clean.all { SshCredentialVault.store(prefs, it) }) return false
         syncedSnapshotHosts = clean
         val arr = JSONArray()
         for (h in clean) arr.put(h.toJson())
         val delObj = JSONObject()
         deletedHosts.entries.sortedByDescending { it.value }.take(200).forEach { (k, v) -> delObj.put(k, v) }
-        prefs.edit()
+        return prefs.edit()
             .putString("hosts", arr.toString())
             .putString("deleted_hosts", delObj.toString())
-            .apply()
+            .commit()
     }
 }
 
@@ -1085,6 +1131,14 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
     var peers by remember { mutableStateOf<List<DiscoveredSshPeer>>(emptyList()) }
     var editingHost by remember { mutableStateOf<SshHostProfile?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(mgr.pendingCredentialProfile) {
+        mgr.pendingCredentialProfile?.let { profile ->
+            editingHost = profile
+            editorOpen = true
+            mgr.pendingCredentialProfile = null
+        }
+    }
 
     fun triggerScan() {
         if (scanning) return
@@ -2983,6 +3037,9 @@ fun SshHostEditorDialog(
     var jumpPort by remember { mutableStateOf((initial?.jump?.port ?: 22).toString()) }
     var jumpUser by remember { mutableStateOf(initial?.jump?.username ?: "root") }
     var jumpPass by remember { mutableStateOf(initial?.jump?.password.orEmpty()) }
+    var jumpPrivateKey by remember { mutableStateOf(initial?.jump?.privateKey.orEmpty()) }
+    var jumpPassphrase by remember { mutableStateOf(initial?.jump?.passphrase.orEmpty()) }
+    val needsCredentialEntry = initial != null && SshCredentialVault.requiresCredentials(initial)
 
     fun buildProfile(): SshHostProfile? {
         if (host.isBlank()) return null
@@ -3002,6 +3059,8 @@ fun SshHostEditorDialog(
                     port = jumpPort.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
                     username = jumpUser.trim().ifBlank { "root" },
                     password = jumpPass,
+                    privateKey = jumpPrivateKey,
+                    passphrase = jumpPassphrase,
                 )
             } else {
                 null
@@ -3020,6 +3079,13 @@ fun SshHostEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (needsCredentialEntry) {
+                    Text(
+                        "此设备尚未保存该主机的登录凭据，请输入密码或私钥后连接。凭据仅保存在本机。",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp,
+                    )
+                }
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("备注名") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = group, onValueChange = { group = it }, singleLine = true, label = { Text("分组（可选）") }, placeholder = { Text("如 生产环境 / 实验室") }, modifier = Modifier.fillMaxWidth())
                 if (existingGroups.isNotEmpty()) {
@@ -3067,6 +3133,8 @@ fun SshHostEditorDialog(
                         OutlinedTextField(value = jumpUser, onValueChange = { jumpUser = it }, singleLine = true, label = { Text("用户") }, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = jumpPass, onValueChange = { jumpPass = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text("密码") }, modifier = Modifier.weight(1f))
                     }
+                    OutlinedTextField(value = jumpPrivateKey, onValueChange = { jumpPrivateKey = it }, maxLines = 4, label = { Text("跳板机私钥（可选）") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = jumpPassphrase, onValueChange = { jumpPassphrase = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text("私钥口令（可选）") }, modifier = Modifier.fillMaxWidth())
                 }
             }
         },

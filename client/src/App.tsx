@@ -14,6 +14,7 @@ import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
   allowClose,
   applyFullscreen,
+  cancelConnection,
   closeTab,
   loadDevices,
   openHostQrModal,
@@ -24,7 +25,7 @@ import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang, useT } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
-import { store, useStore } from "./lib/store";
+import { store, syncVisibility, useStore } from "./lib/store";
 
 markPlatform();
 
@@ -120,6 +121,7 @@ function Console() {
       store.setAccount(next);
       setAccountStatusUnavailable(false);
       if (next.enabled && !next.loggedIn) {
+        cancelConnection();
         for (const s of [...store.get().sessions]) store.remove(s.id);
       } else if (!prevLogged && next.loggedIn) {
         hydrateAuthorized();
@@ -181,6 +183,7 @@ function Console() {
       if (!document.fullscreenElement) exitImmersive();
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("visibilitychange", syncVisibility);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     return () => {
       unStatus();
@@ -198,6 +201,7 @@ function Console() {
       window.removeEventListener("drop", preventStrayFileDrop);
       window.removeEventListener("beforeunload", confirmLeave);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("visibilitychange", syncVisibility);
     };
   }, [hydrateAuthorized]);
 

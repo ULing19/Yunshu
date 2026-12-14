@@ -2128,6 +2128,8 @@ pub(crate) mod secret {
         Pairing,
         /// 控制台的身份密钥（Windows：用户的 DPAPI）
         ControllerKey,
+        /// SSH 主机凭据（Windows：用户的 DPAPI）
+        SshCredentials,
     }
 
     #[cfg(windows)]
@@ -2136,6 +2138,7 @@ pub(crate) mod secret {
             Kind::HostKey => b"airhand host identity v1",
             Kind::Pairing => b"airhand pairing code v1",
             Kind::ControllerKey => b"airhand console identity v1",
+            Kind::SshCredentials => b"airhand SSH credentials v1",
         }
     }
 
@@ -2258,6 +2261,15 @@ pub(crate) mod secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file path is thread-local, but the recovery snapshot is process-wide.
+    fn use_test_file(file: &Path) -> MutexGuard<'static, ()> {
+        static FILE_TEST: Mutex<()> = Mutex::new(());
+        let guard = FILE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        *last() = None;
+        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.to_owned()));
+        guard
+    }
 
     /// 第一次连上服务器时记下的指纹：跟着服务器地址走，再记只改值，文件被删掉重新生成时接着用
     #[test]
@@ -2754,7 +2766,7 @@ mod tests {
         ));
         let dir = root.join("airhand");
         let file = dir.join(FILE_NAME);
-        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
+        let _guard = use_test_file(&file);
         let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !ok() {
@@ -2823,6 +2835,7 @@ mod tests {
 
         STOP_KEEPING.store(true, std::sync::atomic::Ordering::Relaxed);
         std::thread::sleep(KEEP_CHECK * 4);
+        TEST_PATH.with(|p| *p.borrow_mut() = None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2848,7 +2861,7 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!("airhand-srv-{}", rand::random::<u64>()));
         let file = root.join(FILE_NAME);
-        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
+        let _guard = use_test_file(&file);
         let fp = "55eb6103075a55d9cf97e3ca91bfcca36094dbdb4aee5ba070c2552541f94b47";
         assert!(save_server("203.0.113.10:4433", "not-a-fp").is_err());
         if addresses_locked() {
@@ -2877,7 +2890,7 @@ mod tests {
     fn code_for_server_reclaims_from_default_template() {
         let root = std::env::temp_dir().join(format!("airhand-code-{}", rand::random::<u64>()));
         let file = root.join(FILE_NAME);
-        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
+        let _guard = use_test_file(&file);
         ensure_file().unwrap();
 
         let (active_srv, _) = server_config();

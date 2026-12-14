@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.13"
+        default: "0.9.14"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.13' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.14' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -75,6 +75,49 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+      - name: Validate locked release configuration
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          AIRHAND_SERVER: ${{ secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER || '' }}
+          AIRHAND_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP || '' }}
+          AIRHAND_AUTH_URL: ${{ secrets.AIRHAND_AUTH_URL || vars.AIRHAND_AUTH_URL || '' }}
+          AIRHAND_LOCK_SERVERS: ${{ secrets.AIRHAND_LOCK_SERVERS || vars.AIRHAND_LOCK_SERVERS || '' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from urllib.parse import urlsplit
+
+          missing = []
+          server = os.environ.get("AIRHAND_SERVER", "")
+          if not server or any(ch.isspace() or ord(ch) < 32 for ch in server):
+              missing.append("AIRHAND_SERVER")
+
+          fingerprint = re.sub(r"[\s:]", "", os.environ.get("AIRHAND_SERVER_FP", ""))
+          if not re.fullmatch(r"[0-9a-fA-F]{64}", fingerprint):
+              missing.append("AIRHAND_SERVER_FP")
+
+          auth_url = os.environ.get("AIRHAND_AUTH_URL", "")
+          try:
+              auth = urlsplit(auth_url)
+              auth_valid = (auth.scheme == "https" and bool(auth.hostname)
+                            and auth.username is None and auth.password is None
+                            and not auth.query and not auth.fragment
+                            and not any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in auth_url))
+          except ValueError:
+              auth_valid = False
+          if not auth_valid:
+              missing.append("AIRHAND_AUTH_URL")
+
+          if os.environ.get("AIRHAND_LOCK_SERVERS", "").strip().lower() not in {"1", "true", "yes", "on"}:
+              missing.append("AIRHAND_LOCK_SERVERS")
+
+          if missing:
+              print("::error::Locked release configuration is missing or invalid: " + ", ".join(missing))
+              sys.exit(1)
+          print("Locked release configuration passed validation.")
+          PY
 
   relay:
     name: Compile the relay service
@@ -93,6 +136,7 @@ jobs:
           sudo apt-get -qq install -y musl-tools
           cargo build --locked --release -p airhand-server --target x86_64-unknown-linux-musl
           test -x target/x86_64-unknown-linux-musl/release/airhand-server
+          strip --strip-all target/x86_64-unknown-linux-musl/release/airhand-server
       - uses: actions/upload-artifact@v7
         with:
           name: relay-service
@@ -500,6 +544,13 @@ jobs:
           pattern: "{windows-x64,android,macos-arm64,ios}"
           merge-multiple: true
 
+      - name: Download the Linux relay binary
+        if: ${{ inputs.reuse_run_id == '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: relay-service
+          path: dist
+
       - name: Download compiled artifacts from existing run
         if: ${{ inputs.reuse_run_id != '' }}
         run: |
@@ -512,17 +563,21 @@ jobs:
             read -r artifact suffix <<< "$entry"
             cp "dist_raw/$artifact/Yunshu_${VERSION}_$suffix" dist/
           done
+          cp dist_raw/relay-service/airhand-server dist/
+
+      - name: Name the Linux relay asset
+        run: mv dist/airhand-server "dist/Yunshu_${VERSION}_relay-linux-x86_64"
 
       - name: Verify all platform assets match the release version
         run: |
-          for suffix in windows-x64-setup.exe android.apk macos-arm64.dmg macos-arm64.app.zip ios-unsigned.ipa; do
+          for suffix in windows-x64-setup.exe android.apk macos-arm64.dmg macos-arm64.app.zip ios-unsigned.ipa relay-linux-x86_64; do
             test -s "dist/Yunshu_${VERSION}_${suffix}"
           done
 
       - name: Checksums
         working-directory: dist
         run: |
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 5
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -535,6 +590,19 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.14 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          **使用控制码连接的用户请先将控制端升级到 0.9.14 并登录。** 新服务器会在查询设备前验证账号。已配对设备仍可通过局域网或 Tailscale 地址直接连接。
+
+          - 连接页集中显示附近和最近使用的设备，可直接切换仅观看、调整画质，或按地址、分组和系统名搜索。
+          - 在远控工具栏选择「虚拟鼠标」。单指滑动鼠标下半部时，悬浮鼠标跟手移动，双指滑动可滚动页面。顶部把手可单独调整位置，设置里可调速度、锁定拖动或使用前进和后退。
+          - 虚拟键盘支持 F1–F12、PrtSc、截图快捷键、组合键和数字小键盘。小屏横向使用鼠标时，远端画面保留完整宽度。
+          - 已配对设备收到匹配的局域网回复后即可连接。多个直连地址并行尝试，远控工具栏显示实际线路和往返延迟。
+          - 减少重复音频和输入数据包，降低启动和换路时编码器重配置频率。桌面主窗口隐藏时降低帧率，恢复时请求关键帧。
+          - 每次中继连接和重连均重新核验账号及中继权限。自建服务器请先升级控制端，再为中继配置 HTTPS 账号服务或本机回环鉴权端口。
+          CHANGES
+          fi
           if [ "$v" = 0.9.13 ]; then
             echo '四端可配置 Windows 和 Mac 的锁屏解锁。Windows 支持自动识别、PIN、密码和回车提交选项，Mac 使用系统登录密码。' >> notes.md
             echo 'Mac 被控端回报文本输入焦点，Android 控制端可自动调出软键盘。Android 被控端直接处理媒体音量加减。快传房间排除本机连接。' >> notes.md
@@ -574,6 +642,7 @@ jobs:
           | Android | [云枢 Android APK]($url/Yunshu_${v}_android.apk) |
           | macOS 13+ · Apple silicon | [云枢 DMG]($url/Yunshu_${v}_macos-arm64.dmg) · [云枢应用包]($url/Yunshu_${v}_macos-arm64.app.zip) |
           | iOS / iPadOS 17.4+ | [云枢 iOS 真机 IPA（需自签）]($url/Yunshu_${v}_ios-unsigned.ipa) |
+          | Linux x86_64 | [云枢中继服务（静态 musl 二进制）]($url/Yunshu_${v}_relay-linux-x86_64) |
 
           macOS 版采用 ad-hoc 签名，作为被控端使用时请在系统设置中授予屏幕录制和辅助功能权限。iOS 版支持远控、SSH/SFTP 和 WebDAV，请自签后安装。
 
@@ -594,6 +663,7 @@ jobs:
             "dist/Yunshu_${v}_macos-arm64.dmg#云枢 macOS Apple silicon DMG" \
             "dist/Yunshu_${v}_macos-arm64.app.zip#云枢 macOS Apple silicon 应用包" \
             "dist/Yunshu_${v}_ios-unsigned.ipa#云枢 iOS 真机未签名 IPA" \
+            "dist/Yunshu_${v}_relay-linux-x86_64#云枢 Linux x86_64 中继服务" \
             "dist/SHA256SUMS.txt#云枢 SHA-256 校验清单"
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
           gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"

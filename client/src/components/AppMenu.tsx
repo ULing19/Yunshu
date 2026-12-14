@@ -2042,7 +2042,15 @@ function ServerManager({ compact, onOpenFull }: { compact: boolean; onOpenFull?:
 
       {mode === "share" && (
         <div className="sp-form">
-          {shareSvg && <div className="sp-qr-box" dangerouslySetInnerHTML={{ __html: shareSvg }} />}
+          {shareSvg && (
+            <div className="sp-qr-box">
+              <img
+                className="sp-qr-image"
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(shareSvg)}`}
+                alt={t("server.shareHint")}
+              />
+            </div>
+          )}
           <div className="sp-addr mono">{shareUri}</div>
           <p className="sp-hint">{t("server.shareHint")}</p>
           <div className="sp-actions">

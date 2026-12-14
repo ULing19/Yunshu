@@ -1,10 +1,10 @@
 # Relay account authorization
 
-The broker creates a relay session only after it verifies the controller's account token. Every `Connect` request, including a reconnect request, is checked against the account service before any broker session or waiter is created. Missing tokens, invalid tokens, account service errors, redirects, malformed responses, missing configuration, and accounts without explicit relay permission fail closed with `DirectRequired`.
+The broker requires an account service configuration before startup. Every direct rendezvous checks for an active account before looking up a control code. Every `Connect` request, including a reconnect request, checks the account and its relay grant before creating a broker session or waiter. Missing tokens, invalid or disabled accounts, account service errors, redirects, malformed responses, and missing configuration fail closed. P2P needs a valid account. Relayed sessions additionally need explicit relay permission.
 
 Configure the broker process with the following environment variables.
 
-- `AIRHAND_AUTH_URL` set to the HTTPS origin of the account service. The broker requests `/v1/me` below this origin. A co-located service can instead use `AIRHAND_AUTH_LOCAL_PORT`, which restricts the cleartext endpoint to IPv4 loopback.
+- Set `AIRHAND_AUTH_URL` to the HTTPS base URL of the account service. The broker requests `/v1/me` below this base. A co-located service may instead use `AIRHAND_AUTH_LOCAL_PORT`, which targets IPv4 loopback. The service refuses to start when both settings are absent or invalid.
 - Manage per-account relay permission through `airhand-allowlist`, then select its relay permission menu. Existing and newly created accounts default to P2P-only. Granting or revoking permission takes effect on the next connection request.
 
 The account endpoint must return HTTP 200 and a JSON object with a string `id` and a boolean `relay_allowed` set to `true` for an authorized account. Missing fields, false, and string values are denied. The broker sends the token only as a Bearer authorization header over HTTPS for public services or the explicitly configured loopback endpoint. Redirects are disabled. Authorization requests have bounded token and response sizes, a short timeout, and a concurrency limit. The broker does not log tokens.
@@ -12,6 +12,8 @@ The account endpoint must return HTTP 200 and a JSON object with a string `id` a
 When authorization is denied, no broker session is created, so no application streams or datagrams can be relayed for that request. Devices can still use native LAN or Tailscale direct listeners without creating a broker session.
 
 ## Direct connection negotiation
+
+Account checks are always enabled. Controllers send an account token only to their configured, pinned first-party broker. Missing, invalid, disabled or unverifiable accounts receive `AccountRequired` before any device lookup. A valid P2P-only account can negotiate a direct connection. Relay permission is checked independently for each relay attempt. Older clients that cannot send a token must be upgraded before deploying this broker version. Direct connections to a paired device by its LAN or Tailscale address still authenticate the device using Noise and the host pairing policy independently of the broker.
 
 The version handshake advertises `direct_lookup` when the broker supports direct endpoint discovery. Controllers can request a short Noise rendezvous using a control code and the existing resume credential. The host applies its usual device identity and pairing gate before returning encrypted LAN, Tailscale and STUN listener candidates. Successful pairing is retained for the subsequent direct connection.
 

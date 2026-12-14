@@ -1,7 +1,7 @@
 // Copied into client/src only for the simulator build. The distributable IPA has already been archived.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./lib/api";
+import { api, toProblem } from "./lib/api";
 import { openSession } from "./lib/actions";
 import { store } from "./lib/store";
 import { saveDownload } from "./lib/download";
@@ -17,10 +17,16 @@ async function until(check, label) {
 }
 
 let controllerStage = "CONTROLLER_INITIALIZE";
+const sessionFailures = new Map([
+  "accountRequired", "directRequired", "codeNotFound", "hostOffline", "hostBusy",
+  "pairingRequired", "pairingFailed", "pairingUnavailable", "serverTimeout",
+  "serverUnreachable", "certMismatch", "hostKeyChanged", "rateLimited", "notConnected",
+].map(kind => [kind, "SESSION_" + kind.replace(/[A-Z]/g, "_$&").toUpperCase()]));
 
 async function testController() {
   const progress = label => saveDownload(new Blob([label]), "step-" + label + ".txt");
   let authStage = "auth-runtime-enabled";
+  if (fixture.authMode) controllerStage = "CONTROLLER_AUTH_LOGIN";
   if (fixture.authMode) {
     // auth_state is a native pre-login command. appInfo is an authenticated
     // console RPC and cannot be used to probe the logged-out gate.
@@ -60,6 +66,26 @@ async function testController() {
     await new Promise(resolve => setTimeout(resolve, 20000));
     authStage = "auth-qr-polling";
     await progress(authStage);
+    const accountApi = api.account;
+    if (!accountApi) throw new Error("AUTH_RUNTIME_DISABLED");
+    const qrPoll = accountApi.qrPoll.bind(accountApi);
+    accountApi.qrPoll = async qrId => {
+      try {
+        return await qrPoll(qrId);
+      } catch (error) {
+        const problem = toProblem(error);
+        const message = [
+          problem?.detail,
+          error?.message,
+          error?.detail,
+          typeof error === "string" ? error : null,
+          (() => { try { return JSON.stringify(error); } catch { return null; } })(),
+        ].filter(Boolean).join(" ");
+        const match = message.match(/AUTH:storage_error:(path|encode|keychain_write|session_file|keychain_cleanup)\b/);
+        await progress(match ? "auth-storage-" + match[1] : "auth-qr-poll-rejected");
+        throw error;
+      }
+    };
     loginCard.querySelectorAll('[role="tab"]')[0].click();
     await until(() => store.get().account?.enabled && store.get().account.loggedIn,
       "mock QR account login");
@@ -136,17 +162,42 @@ async function testController() {
 
   await progress("dav");
   controllerStage = "CONTROLLER_SERVER_CONFIG";
-  await api.saveServer(fixture.relay, "");
+  const app = await api.saveServer(fixture.relay, fixture.relayFp);
+  if (!app.pinned || !app.configured) throw new Error("relay not pinned");
+  store.setApp(app);
   await until(async () => (await api.serverStatus()).state === "connected", "relay configuration");
   await progress("relay-connected");
   controllerStage = "CONTROLLER_SESSION";
-  await openSession(fixture.code, {codec: "h264", fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: false}, {pairing: fixture.pairing});
-  const session = await until(() => store.get().sessions.find(s => s.sid !== null), "paired controller session");
+  const quality = {codec: "h264", fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: false};
+  const options = {pairing: fixture.pairing};
+  await openSession(fixture.code, quality, options);
+  if (!fixture.authMode) {
+    // Code lookup needs an account. A manually addressed LAN peer still requires pairing.
+    controllerStage = "CONTROLLER_PUBLIC_DENIAL";
+    const state = store.get();
+    if (state.draft?.error?.kind !== "accountRequired" || state.sessions.length !== 0) {
+      throw new Error("expected unauthenticated lookup to be rejected");
+    }
+    await progress("account-required");
+    controllerStage = "CONTROLLER_SESSION";
+    await openSession(fixture.directAddr, quality, options);
+  }
+  const session = await until(() => {
+    const {draft, sessions} = store.get();
+    if (draft?.error) {
+      controllerStage = sessionFailures.get(draft.error.kind) ?? "CONTROLLER_SESSION";
+      throw new Error("session failed");
+    }
+    return sessions.find(s => s.sid !== null);
+  }, "paired controller session");
   await progress("session-connected");
   controllerStage = "CONTROLLER_FRAME_DECODE";
   // The size callback is emitted only after VideoDecoder outputs a frame in the actual WebKit worker.
   await until(() => session.frames.some(f => f.w > 16 && f.h > 9), "H.264 frame decode");
   await progress("frame-decoded");
+  controllerStage = "CONTROLLER_DIRECT_PATH";
+  await until(() => session.stats.direct && session.state === "live", "direct media path");
+  await progress("direct-path");
   controllerStage = "CONTROLLER_INPUT";
   session.sendText(`Yunshu ${fixture.authMode ? "account" : "public"} input round trip`);
 }
@@ -158,7 +209,7 @@ testController().then(() => saveDownload(new Blob(["passed"]), "controller-resul
     const message = String(e?.message ?? "");
     const code = ["AUTH_RUNTIME_DISABLED", "AUTH_PERMISSION_STATE", "AUTH_PERMISSION_START",
       "AUTH_GATE_RENDER", "AUTH_GATE_MARKUP", "AUTH_PASSWORD_FORM", "AUTH_FIELD_LABELS",
-      "AUTH_NATIVE_SESSION_MISSING", "AUTH_APPINFO_TIMEOUT"].includes(message)
+      "AUTH_NATIVE_SESSION_MISSING", "AUTH_STORAGE_ERROR", "AUTH_APPINFO_TIMEOUT"].includes(message)
       ? message : controllerStage;
     return saveDownload(new Blob(["failed:" + code]), "controller-result.txt");
   });

@@ -10,6 +10,7 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.SshHostProfile
+import app.airhand.android.ui.SshCredentialVault
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -210,7 +211,7 @@ object WebDavSync {
         conn.requestMethod = method
         conn.connectTimeout = TIMEOUT_MS
         conn.readTimeout = TIMEOUT_MS
-        conn.instanceFollowRedirects = true
+        conn.instanceFollowRedirects = !accountSyncMode()
         auth?.let { conn.setRequestProperty("Authorization", it) }
         return conn
     }
@@ -232,11 +233,14 @@ object WebDavSync {
             }
         }
 
-    private fun failHttp(code: Int, body: String): Nothing {
+    private fun failHttp(code: Int, body: String, auth: String?): Nothing {
         if (accountSyncMode() && (code == 401 || code == 403)) {
-            AirhandApp.instance.account.revokeFromApiError(code, body)
             val o = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
-            error(AccountManager.mapApiError(code, o))
+            val notice = AccountManager.mapApiError(code, o)
+            if (auth != null && auth.startsWith("Bearer ")) {
+                AirhandApp.instance.account.revokeIfCurrent(auth.removePrefix("Bearer "), notice)
+            }
+            error(notice)
         }
         error("Cloud sync failed (HTTP $code)")
     }
@@ -269,8 +273,8 @@ object WebDavSync {
                         }
                         TestResult()
                     }
-                    401, 403 -> failHttp(code, readBody(conn))
-                    else -> failHttp(code, readBody(conn))
+                    401, 403 -> failHttp(code, readBody(conn), auth)
+                    else -> failHttp(code, readBody(conn), auth)
                 }
             } finally {
                 conn.disconnect()
@@ -286,8 +290,8 @@ object WebDavSync {
                 when (val code = conn.responseCode) {
                     200 -> JSONObject(readBody(conn))
                     404 -> null
-                    401, 403 -> failHttp(code, readBody(conn))
-                    else -> failHttp(code, readBody(conn))
+                    401, 403 -> failHttp(code, readBody(conn), auth)
+                    else -> failHttp(code, readBody(conn), auth)
                 }
             } finally {
                 conn.disconnect()
@@ -331,7 +335,7 @@ object WebDavSync {
             }
         }
         if (status !in 200..299) {
-            failHttp(status, respBody)
+            failHttp(status, respBody, auth)
         }
     }
 
@@ -508,7 +512,7 @@ object WebDavSync {
 
         val devArr = JSONArray()
         for (d in localDevices) {
-            if (!hostCode.isNullOrBlank() && d.code == hostCode) continue
+            if (!isValidCode(d.code) || d.code == hostCode) continue
             devArr.put(
                 JSONObject()
                     .put("code", d.code)
@@ -526,7 +530,7 @@ object WebDavSync {
         }
 
         val delObj = JSONObject()
-        deletedDevices.forEach { (k, v) -> delObj.put(k, v) }
+        deletedDevices.forEach { (k, v) -> if (isValidCode(k)) delObj.put(k, v) }
 
         val sshArr = JSONArray()
         for (h in sshHosts) sshArr.put(h.toJson())
@@ -837,7 +841,15 @@ object WebDavSync {
             }
             val arr = prof.optJSONArray("sshHosts") ?: continue
             for (i in 0 until arr.length()) {
-                val h = arr.optJSONObject(i)?.let { SshHostProfile.parse(it) } ?: continue
+                val incoming = arr.optJSONObject(i)?.let { SshHostProfile.parse(it) } ?: continue
+                val local = localHosts.firstOrNull {
+                    it.id == incoming.id && it.endpointKey() == incoming.endpointKey()
+                } ?: localHosts.firstOrNull { it.endpointKey() == incoming.endpointKey() }
+                val h = if (local != null && SshCredentialVault.hasCredentials(local)) {
+                    SshCredentialVault.copyCredentials(local, incoming)
+                } else {
+                    incoming
+                }
                 val cur = byId[h.id]
                 if (cur == null || h.effectiveTs() > cur.effectiveTs()) {
                     byId[h.id] = h

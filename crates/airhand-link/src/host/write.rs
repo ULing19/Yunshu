@@ -558,7 +558,7 @@ async fn write_audio(
         // 声音带宽极小：直连通着时双路并发镜像发送（同一密文计数，接收端防重放窗口自动去重），
         // 避免中转 ⇄ 直连切换或单路瞬时拥塞相互拖累，消除音频爆音/断层。
         let d = Bytes::from(sealer.seal_datagram(session_id, datagram::AUDIO, &plain)?);
-        if let Some(direct) = paths.direct() {
+        if let Some(direct) = paths.additional_direct() {
             let (direct_res, relay_res) = tokio::join!(
                 send_datagram(&direct, d.clone(), AUDIO_WAIT_DUAL),
                 send_datagram(paths.relay(), d, AUDIO_WAIT_DUAL),
@@ -572,7 +572,12 @@ async fn write_audio(
                 Err(e) => debug!("dropped an audio packet on relay path: {e}"),
             }
         } else {
-            match send_datagram(paths.relay(), d, AUDIO_WAIT).await {
+            let wait = if paths.is_direct_only() {
+                AUDIO_WAIT_DUAL
+            } else {
+                AUDIO_WAIT
+            };
+            match send_datagram(paths.relay(), d, wait).await {
                 Ok(()) => {}
                 Err(SendDatagramError::ConnectionLost(e)) => return Err(e.into()),
                 Err(e) => debug!("dropped an audio packet on relay path: {e}"),

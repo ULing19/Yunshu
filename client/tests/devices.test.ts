@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { SavedDevice } from "../src/lib/api.ts";
 import {
   MAX_DEVICES,
+  canConnectOffline,
   dedupDevices,
   deviceOs,
   deviceTitle,
@@ -123,6 +124,27 @@ test("多久以前", () => {
   assert.equal(relativeTime(now - 26 * 3600_000, now, "en"), "yesterday");
   assert.equal(relativeTime(now - 3 * 86400_000, now, "zh-CN"), "3天前");
   assert.equal(relativeTime(0, now, "en"), "");
+});
+
+test("直连历史支持主机名、系统和 IPv6 搜索，旧控制码须有有效公钥才能离线重连", () => {
+  const [entry] = remember([], seen("studio.ts.net:4434", "Office"), 1);
+  assert.ok(canConnectOffline(entry));
+  assert.ok(matchDevice(entry, "STUDIO.TS"));
+  assert.ok(matchDevice(entry, "windows"));
+  assert.ok(matchDevice({ ...entry, code: "[fd7a:115c:a1e0::4]:4434" }, "fd7a:115c"));
+  const coded = { ...entry, code: "482913" };
+  assert.ok(!canConnectOffline(coded));
+  assert.ok(!canConnectOffline({ ...coded, hostKey: "bad-key" }));
+  assert.ok(canConnectOffline({ ...coded, hostKey: "bc".repeat(32) }));
+});
+
+test("直连的全零占位凭证不会覆盖设备的有效重连凭证", () => {
+  const hostKey = "ab".repeat(32);
+  const saved = remember([], { ...seen("632971"), hostKey }, 1);
+  const direct = { ...seen("192.168.2.8:4434"), hostKey, resume: Array(16).fill(0) };
+  assert.equal(remember([], direct, 2)[0].resume, null);
+  assert.deepEqual(remember(saved, direct, 2)[0].resume, [1, 2, 3]);
+  assert.deepEqual(remember(saved, { ...direct, code: "632971" }, 2)[0].resume, [1, 2, 3]);
 });
 
 test("配对中转、局域网、Tailscale 连接到同一 hostKey 设备自动去重合并并保留 6 位控制码", () => {

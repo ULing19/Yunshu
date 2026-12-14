@@ -1,10 +1,7 @@
-// 远程控制与设备列表（全面对齐设置中心规整架构）：
-// - ConnectView（远程控制页）：不显示最近连接，左右两张等高大卡片（「允许控制本机」+「控制远程设备」）完整占满当前页，紧凑无多余留白；
-// - MyDevices（设备列表页）：采用和设置中心一致的一行一行圆角分组列表（st-card + 细分割线），右侧配清晰操作按钮。
 import { useEffect, useId, useRef, useState } from "react";
 import { api, toProblem, type DiscoveredHost, type PowerAction, type SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openDirectSession, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup } from "../lib/actions";
-import { deviceOs as osKey, deviceTitle, matchDevice, relativeTime } from "../lib/devices";
+import { cancelConnection, fmtCode, forgetDevice, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup } from "../lib/actions";
+import { canConnectOffline, deviceOs as osKey, deviceTitle, isSixDigitCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { errorText, problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
@@ -16,11 +13,13 @@ import { CopyButton, formatCode6 } from "./AppMenu";
 import {
   IconArrowRight,
   IconBolt,
+  IconChevron,
   IconClipboard,
   IconClose,
   IconDrop,
   IconEye,
   IconFolder,
+  IconHistory,
   IconKey,
   IconLock,
   IconMonitor,
@@ -33,6 +32,7 @@ import {
   IconSearch,
   IconServer,
   IconShield,
+  IconSliders,
   IconTerminal,
   IconWarn,
 } from "./Icons";
@@ -46,7 +46,6 @@ import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 import { IOS } from "../lib/ios";
 import { IosScreenShare } from "./IosScreenShare";
 
-/** 根据主机系统名归类，用于设备行头像差异化色彩与分类筛选 */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
 
 const PRESET_SHORT_ZH: Record<PresetId, string> = {
@@ -69,353 +68,41 @@ const PRESET_SHORT_EN: Record<PresetId, string> = {
   extreme: "120Hz",
 };
 
-const PRESET_ACCENT: Record<PresetId, string> = {
-  saver: "#10b981",
-  balanced: "#3b82f6",
-  smooth: "#4f7cff",
-  hd: "#6366f1",
-  native: "#8b5cf6",
-  ultra: "#c026d3",
-  extreme: "#f43f5e",
-};
-
-/** 从连续弹簧进度 pos ∈ [0, PRESETS.length - 1] 同步插值出规格读数，保证轨道、滑钮、数值由同一弹簧驱动 */
-function formatInterpolatedSpec(pos: number, codecLabel: string): string {
-  const maxIdx = PRESETS.length - 1;
-  const clamped = Math.min(maxIdx, Math.max(0, pos));
-  const lo = Math.floor(clamped);
-  const hi = Math.min(maxIdx, lo + 1);
-  const frac = clamped - lo;
-  const a = PRESETS[lo].settings;
-  const b = PRESETS[hi].settings;
-  const nearest = PRESETS[Math.round(clamped)].settings;
-  const res = nearest.maxShort > 0 ? `${nearest.maxShort}p` : "1:1";
-  const fps = Math.round(a.fps + (b.fps - a.fps) * frac);
-  const kbps = a.bitrateKbps + (b.bitrateKbps - a.bitrateKbps) * frac;
-  const mbpsVal = kbps / 1000;
-  const mbps = mbpsVal >= 10 ? `${Math.round(mbpsVal)}` : mbpsVal % 1 === 0 ? `${mbpsVal.toFixed(0)}` : mbpsVal.toFixed(1);
-  return `${res} · ${fps}fps · ${mbps} Mbps · ${codecLabel}`;
-}
-
-function QualitySlider({
-  preset,
-  codec,
-  disabled,
-  onChange,
-}: {
+function QualityPicker({ preset, codec, disabled, onChange }: {
   preset: PresetId;
   codec: keyof typeof CODEC_LABEL;
   disabled: boolean;
   onChange: (id: PresetId) => void;
 }) {
   const t = useT();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const barRef = useRef<HTMLDivElement>(null);
-  const specRef = useRef<HTMLSpanElement>(null);
-
-  const count = PRESETS.length;
-  const maxIdx = count - 1;
-  const activeIdx = Math.max(0, PRESETS.findIndex((p) => p.id === preset));
-  const [dragging, setDragging] = useState(false);
-  const [visualIdx, setVisualIdx] = useState(activeIdx);
-
-  // 单一物理弹簧状态：轨道、液态滑钮、顶部数值读数全部由此唯一状态同步驱动（仅在拖动/回弹期间运行 RAF，静止 0 开销）
-  const physRef = useRef({
-    pos: activeIdx,
-    vel: 0,
-    target: activeIdx,
-    press: 0,
-    targetPress: 0,
-    stretch: 0,
-    tilt: 0,
-    dragging: false,
-    pointerDown: false,
-    downClientX: 0,
-    lastX: 0,
-    lastTime: 0,
-    raf: 0,
-    lastFrame: 0,
-  });
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-  const presetRef = useRef(preset);
-  presetRef.current = preset;
-  const codecLabel = CODEC_LABEL[codec];
-  const codecLabelRef = useRef(codecLabel);
-  codecLabelRef.current = codecLabel;
-
-  const paint = () => {
-    const ph = physRef.current;
-    const root = rootRef.current;
-    const frac = Math.min(1, Math.max(0, ph.pos / maxIdx));
-    const idx = Math.min(maxIdx, Math.max(0, Math.round(ph.pos)));
-    const pId = PRESETS[idx]?.id ?? presetRef.current;
-    const accent = PRESET_ACCENT[pId];
-    if (root) {
-      root.style.setProperty("--liq-pos", ph.pos.toFixed(4));
-      root.style.setProperty("--liq-frac", frac.toFixed(4));
-      root.style.setProperty("--liq-press", ph.press.toFixed(4));
-      root.style.setProperty("--liq-stretch", Math.abs(ph.stretch).toFixed(4));
-      root.style.setProperty("--liq-tilt", ph.tilt.toFixed(4));
-      root.style.setProperty("--q-accent", accent);
-    }
-    if (specRef.current) {
-      specRef.current.textContent = formatInterpolatedSpec(ph.pos, codecLabelRef.current);
-    }
-    setVisualIdx((prev) => (prev === idx ? prev : idx));
-  };
-
-  const stopRaf = () => {
-    const ph = physRef.current;
-    if (ph.raf) {
-      cancelAnimationFrame(ph.raf);
-      ph.raf = 0;
-    }
-  };
-
-  const ensureSpring = () => {
-    const ph = physRef.current;
-    if (ph.raf) return;
-    ph.lastFrame = performance.now();
-    const step = (now: number) => {
-      const dt = Math.min(0.032, Math.max(0.001, (now - ph.lastFrame) / 1000));
-      ph.lastFrame = now;
-
-      if (!ph.dragging) {
-        // 统一阻尼弹簧：轨道、滑钮与数值同相回弹至目标档位
-        const stiffness = 360;
-        const damping = 25;
-        const accel = (ph.target - ph.pos) * stiffness - ph.vel * damping;
-        ph.vel += accel * dt;
-        ph.pos += ph.vel * dt;
-        ph.pos = Math.min(maxIdx + 0.14, Math.max(-0.14, ph.pos));
-        // 速度耦合液态拉伸形变
-        const targetStretch = Math.max(-0.16, Math.min(0.16, ph.vel * 0.016));
-        ph.stretch += (targetStretch - ph.stretch) * Math.min(1, dt * 18);
-        ph.tilt += (targetStretch * 1.4 - ph.tilt) * Math.min(1, dt * 16);
-      } else {
-        // 拖动静止瞬间平滑回正拉伸
-        ph.stretch *= Math.pow(0.001, dt);
-        ph.tilt *= Math.pow(0.001, dt);
-      }
-
-      // 按压膨起系数平滑过渡
-      ph.press += (ph.targetPress - ph.press) * Math.min(1, dt * 22);
-      paint();
-
-      const settled =
-        !ph.dragging &&
-        Math.abs(ph.target - ph.pos) < 0.0008 &&
-        Math.abs(ph.vel) < 0.002 &&
-        Math.abs(ph.stretch) < 0.001 &&
-        Math.abs(ph.targetPress - ph.press) < 0.002;
-
-      if (settled) {
-        ph.pos = ph.target;
-        ph.vel = 0;
-        ph.stretch = 0;
-        ph.tilt = 0;
-        ph.press = ph.targetPress;
-        paint();
-        ph.raf = 0;
-      } else {
-        ph.raf = requestAnimationFrame(step);
-      }
-    };
-    ph.raf = requestAnimationFrame(step);
-  };
-
-  // 外部 preset 变化（点击刻度/键盘/代码重置）→ 由同一弹簧驱动平滑滑向新档位
-  useEffect(() => {
-    const ph = physRef.current;
-    ph.target = activeIdx;
-    if (!ph.dragging) {
-      if (Math.abs(ph.pos - activeIdx) < 0.0008) {
-        ph.pos = activeIdx;
-        paint();
-      } else {
-        ensureSpring();
-      }
-    }
-  }, [activeIdx]);
-
-  // 编解码器文字变化时同步刷新读数
-  useEffect(() => {
-    paint();
-  }, [codecLabel]);
-
-  useEffect(() => () => stopRaf(), []);
-
-  const rawPosFromClientX = (clientX: number) => {
-    const el = barRef.current;
-    if (!el) return activeIdx;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return activeIdx;
-    const slotW = rect.width / count;
-    const startX = rect.left + slotW / 2;
-    const span = Math.max(1, rect.width - slotW);
-    return Math.min(maxIdx, Math.max(0, ((clientX - startX) / span) * maxIdx));
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (disabled || (e.pointerType === "mouse" && e.button !== 0)) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const ph = physRef.current;
-    const nextPos = rawPosFromClientX(e.clientX);
-    const snapped = Math.min(maxIdx, Math.max(0, Math.round(nextPos)));
-    const nearThumb = Math.abs(nextPos - ph.pos) < 0.68;
-    ph.pointerDown = true;
-    ph.downClientX = e.clientX;
-    ph.targetPress = 1;
-    ph.target = snapped;
-    ph.lastX = nextPos;
-    ph.lastTime = performance.now();
-    if (nearThumb) {
-      // 按在滑钮附近：立刻进入零延迟跟手模式
-      ph.dragging = true;
-      ph.pos = nextPos;
-      ph.vel = 0;
-    } else {
-      // 点选远处档位：交给同一弹簧丝滑飞跃，若接着拖动 >3px 则无缝切入零延迟跟手
-      ph.dragging = false;
-    }
-    setDragging(true);
-    paint();
-    ensureSpring();
-    const nextId = PRESETS[snapped]?.id;
-    if (nextId && nextId !== presetRef.current) onChangeRef.current(nextId);
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const ph = physRef.current;
-    if (!ph.pointerDown || disabled) return;
-    if (!ph.dragging) {
-      if (Math.abs(e.clientX - ph.downClientX) < 3) return;
-      ph.dragging = true;
-      ph.lastX = rawPosFromClientX(e.clientX);
-      ph.lastTime = performance.now();
-    }
-    const now = performance.now();
-    const nextPos = rawPosFromClientX(e.clientX);
-    const dt = Math.max(0.004, (now - ph.lastTime) / 1000);
-    const instVel = (nextPos - ph.lastX) / dt;
-    ph.lastX = nextPos;
-    ph.lastTime = now;
-    ph.pos = nextPos; // 零延迟跟手
-    ph.vel = Math.max(-22, Math.min(22, instVel));
-    const targetStretch = Math.max(-0.18, Math.min(0.18, ph.vel * 0.015));
-    ph.stretch = ph.stretch * 0.45 + targetStretch * 0.55;
-    ph.tilt = ph.tilt * 0.45 + targetStretch * 1.4 * 0.55;
-    const snapped = Math.min(maxIdx, Math.max(0, Math.round(nextPos)));
-    ph.target = snapped;
-    paint();
-    const nextId = PRESETS[snapped]?.id;
-    if (nextId && nextId !== presetRef.current) onChangeRef.current(nextId);
-  };
-
-  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    const ph = physRef.current;
-    if (!ph.pointerDown) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    const wasDragging = ph.dragging;
-    ph.pointerDown = false;
-    ph.dragging = false;
-    ph.targetPress = 0;
-    const snapped = wasDragging ? Math.min(maxIdx, Math.max(0, Math.round(ph.pos))) : ph.target;
-    ph.target = snapped;
-    if (wasDragging) {
-      // 给一点阻尼保留的动量，松手呈现顺滑液态吸附
-      ph.vel = Math.max(-10, Math.min(10, ph.vel * 0.35));
-    }
-    setDragging(false);
-    ensureSpring();
-    const nextId = PRESETS[snapped]?.id;
-    if (nextId && nextId !== presetRef.current) onChangeRef.current(nextId);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (disabled) return;
-    let next = activeIdx;
-    if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = Math.max(0, activeIdx - 1);
-    else if (e.key === "ArrowRight" || e.key === "ArrowUp") next = Math.min(maxIdx, activeIdx + 1);
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = maxIdx;
-    else return;
-    e.preventDefault();
-    const nextId = PRESETS[next]?.id;
-    if (nextId && nextId !== preset) onChange(nextId);
-  };
-
-  const displayPreset = PRESETS[visualIdx]?.id ?? preset;
-  const accent = PRESET_ACCENT[displayPreset];
-  const shortMap = getLang() === "zh" ? PRESET_SHORT_ZH : PRESET_SHORT_EN;
-
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const index = PRESETS.findIndex((item) => item.id === preset);
+  const { fps, maxShort, bitrateKbps } = PRESETS[index].settings;
+  const shortNames = getLang() === "zh" ? PRESET_SHORT_ZH : PRESET_SHORT_EN;
   return (
-    <div
-      className={`nt-field uu-liq-root ${dragging ? "dragging" : ""} ${disabled ? "disabled" : ""}`}
-      ref={rootRef}
-      style={
-        {
-          "--liq-pos": String(activeIdx),
-          "--liq-frac": String(activeIdx / maxIdx),
-          "--liq-press": "0",
-          "--liq-stretch": "0",
-          "--liq-tilt": "0",
-          "--q-accent": accent,
-        } as React.CSSProperties
-      }
-    >
-      <div className="nt-label">
-        <span className="uu-qslider-title">
-          <span>{t("connect.quality")}</span>
-          <span className="uu-qslider-tier-badge">{presetName(displayPreset)}</span>
-        </span>
-        <span className="uu-quality-spec-pill uu-liq-spec-pill" ref={specRef}>
-          {formatInterpolatedSpec(activeIdx, codecLabel)}
-        </span>
-      </div>
-
-      <div
-        ref={barRef}
-        className="uu-liq-bar"
-        role="slider"
-        tabIndex={disabled ? -1 : 0}
-        aria-label={t("connect.quality")}
-        aria-valuemin={0}
-        aria-valuemax={maxIdx}
-        aria-valuenow={activeIdx}
-        aria-valuetext={`${presetName(displayPreset)} (${presetDesc(displayPreset)})`}
-        aria-disabled={disabled}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerEnd}
-        onPointerCancel={handlePointerEnd}
-        onKeyDown={handleKeyDown}
-      >
-        {/* 液态光谱填充轨道（与滑钮、顶部数值共享同一 --liq-pos / --liq-frac 弹簧变量） */}
-        <div className="uu-liq-fill" aria-hidden="true" />
-
-        {/* 液态玻璃水滴底座（居中在当前槽位，按压膨起 + 拖动速度拉伸） */}
-        <div className="uu-liq-droplet" aria-hidden="true" />
-
-        {/* 单行 7 档刻度标签 */}
-        <div className="uu-liq-labels">
-          {PRESETS.map((p, idx) => (
-            <span
-              key={p.id}
-              className={`uu-liq-label ${idx === visualIdx ? "active" : ""}`}
-              title={presetDesc(p.id)}
-            >
-              {shortMap[p.id]}
-            </span>
+    <div className="quality-choice">
+      <button type="button" className="quality-summary" disabled={disabled}
+        aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
+        <IconSliders size={16} />
+        <span>{t("connect.quality")}</span>
+        <strong>{presetName(preset)}</strong>
+        <span className="quality-spec">{maxShort ? `${maxShort}p` : "1:1"} · {fps} fps</span>
+        <IconChevron size={14} />
+      </button>
+      <div className="quality-options" id={id} hidden={!expanded}>
+        <input type="range" min={0} max={PRESETS.length - 1} value={index} disabled={disabled}
+          aria-label={t("connect.quality")} aria-valuetext={presetName(preset)}
+          onChange={(event) => onChange(PRESETS[event.target.valueAsNumber].id)} />
+        <div className="quality-ticks">
+          {PRESETS.map(({ id }) => (
+            <button type="button" key={id} disabled={disabled} aria-pressed={id === preset}
+              aria-label={presetName(id)} title={presetDesc(id)} onClick={() => onChange(id)}>
+              {shortNames[id]}
+            </button>
           ))}
         </div>
-
-        {/* 液态玻璃前表面折射高光环（叠加于标签之上，保证文字清晰同时呈现通透玻璃反射） */}
-        <div className="uu-liq-lens-rim" aria-hidden="true" />
+        <p className="muted small">{presetDesc(preset)} · {bitrateKbps / 1000} Mbps · {CODEC_LABEL[codec]}</p>
       </div>
     </div>
   );
@@ -459,7 +146,7 @@ export function formatDirectEndpoint(rawAddr: string, defaultPort = 4434): strin
   return `[${s}]:${defaultPort}`;
 }
 
-export function ConnectView() {
+export function ConnectView({ scanRequest }: { scanRequest: number }) {
   const t = useT();
   const app = useStore((s) => s.app);
   const tray = useStore((s) => s.tray);
@@ -472,10 +159,14 @@ export function ConnectView() {
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importNotice, setImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [connectMode, setConnectMode] = useState<"relay" | "direct" | "ssh">(() =>
-    store.get().skipRelayOnboarding ? "direct" : "relay",
-  );
-  const [directAddr, setDirectAddr] = useState("");
+  const connectMode = draft?.mode ?? (store.get().skipRelayOnboarding ? "direct" : "relay");
+  const directAddr = draft?.directAddr ?? "";
+  const setDirectAddr = (value: string) => store.patchDraft({ directAddr: value, pairing: "", error: null });
+  const setConnectMode = (mode: Draft["mode"]) => {
+    if (mode === connectMode) return;
+    store.patchDraft({ mode, pairing: "", error: null });
+    setImportNotice(null);
+  };
   const [scanningLan, setScanningLan] = useState(false);
   const [lanHosts, setLanHosts] = useState<DiscoveredHost[]>([]);
   const [lanScanned, setLanScanned] = useState(false);
@@ -496,7 +187,7 @@ export function ConnectView() {
   const error = draft?.error ?? null;
 
   useEffect(() => {
-    if (IOS) return;
+    if (IOS || busy || draft?.error) return;
     const digits = store.get().draft?.digits ?? [];
     const i = digits.findIndex((d) => !d);
     inputs.current[i < 0 ? 5 : i]?.focus();
@@ -505,11 +196,17 @@ export function ConnectView() {
     if (!busy && error && !PAIRING_PROBLEMS.has(error.kind)) inputs.current[5]?.focus();
   }, [busy, error]);
 
+  useEffect(() => {
+    if (scanRequest === 0 || busy) return;
+    setConnectMode("direct");
+    void scanLan();
+  }, [scanRequest]);
+
   if (!draft) return null;
-  const { digits, preset, pairing } = draft;
+  const { digits, preset, pairing, viewOnly } = draft;
   const codec = bestCodec(decoders);
   const code = digits.join("");
-  const ready = /^\d{6}$/.test(code) && code[0] !== "0";
+  const ready = isSixDigitCode(code);
   const directReady = directAddr.trim().length > 0;
   const online = server.state === "connected";
   const known = ready ? devices.find((d) => d.code === code) : undefined;
@@ -517,6 +214,9 @@ export function ConnectView() {
   const pairingProblem = error && PAIRING_PROBLEMS.has(error.kind);
   const showPairing = pairingProblem || pairing.length > 0;
   const pairingReady = /^\d{6}$/.test(pairing);
+  const serverRequired = connectMode === "relay" && (!canConnectOffline(known) || !!pairing);
+  const canStart = !busy && (connectMode === "direct" ? directReady : ready)
+    && (!serverRequired || online) && (!showPairing || pairingReady);
 
   const setFrom = (start: number, text: string) => {
     const only = text.replace(/\D/g, "");
@@ -530,7 +230,7 @@ export function ConnectView() {
       used++;
     }
     const rest = only.slice(used);
-    const patch: Partial<Draft> = { digits: next, error: null };
+    const patch: Partial<Draft> = { digits: next, pairing: "", error: null };
     if (start === 0 && rest.length === 6) patch.pairing = rest;
     store.patchDraft(patch);
     inputs.current[Math.min(i, 5)]?.focus();
@@ -548,6 +248,8 @@ export function ConnectView() {
   const scanLan = async () => {
     if (scanningLan) return;
     setScanningLan(true);
+    setLanHosts([]);
+    setImportNotice(null);
     setLanScanned(false);
     try {
       const hints = (await api.peerDirectHints?.().catch(() => [])) ?? [];
@@ -564,24 +266,20 @@ export function ConnectView() {
   const connectDirectHost = (targetAddr: string, hostKey?: string) => {
     const addr = formatDirectEndpoint(targetAddr);
     if (!addr || busy) return;
-    if (directAddr.trim() && directAddr.trim() !== addr) {
-      setDirectAddr(addr);
-    }
-    void openDirectSession(addr, presetSettings(preset, codec), {
-      pairing: pairingReady ? pairing : null,
+    void openSession(addr, presetSettings(preset, codec), {
+      pairing: !hostKey && pairingReady ? pairing : null,
+      viewOnly,
       ...(hostKey ? { hostKey } : {}),
     });
   };
 
   const connect = () => {
-    if (busy) return;
+    if (!canStart) return;
     if (connectMode === "direct") {
-      if (!directReady) return;
       connectDirectHost(directAddr);
       return;
     }
-    if (!ready || !online) return;
-    void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
+    void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null, viewOnly });
   };
 
   const pasteImportText = async () => {
@@ -699,6 +397,7 @@ export function ConnectView() {
           void api.scandrop.joinRoom(parsed.sdRoom, parsed.sdKey).catch(() => {});
         }
         store.patchDraft({
+          mode: "relay",
           digits: parsed.code.split(""),
           pairing: parsed.pairing ?? "",
           error: null,
@@ -709,7 +408,7 @@ export function ConnectView() {
         } else {
           setImportOpen(false);
           if (online) {
-            void openSession(parsed.code, presetSettings(preset, codec), { pairing: parsed.pairing ?? null });
+            void openSession(parsed.code, presetSettings(preset, codec), { pairing: parsed.pairing ?? null, viewOnly });
           }
         }
         return;
@@ -723,9 +422,7 @@ export function ConnectView() {
   const showHostPanel = api.kind === "desktop" && !!tray && (tray.showsHost || tray.serviceMode);
 
   return (
-    <div className={`uu-workbench uu-workbench-fill ${showHostPanel ? "two-col" : "single-col"}`}>
-      {showHostPanel && <ThisPcPanel onShowQr={() => void openHostQr()} />}
-      {IOS && <IosScreenShare />}
+    <div className={`uu-workbench ${showHostPanel || IOS ? "two-col" : "single-col"}`}>
 
       <section className="st-card uu-panel uu-connect-panel">
         <div className="uu-panel-head">
@@ -758,7 +455,7 @@ export function ConnectView() {
         </div>
 
         <div className="uu-panel-body">
-          <div className="segmented connect-modes" style={{ marginBottom: 12 }}>
+          <div className="segmented connect-modes">
             <button
               type="button"
               className={connectMode === "relay" ? "active" : ""}
@@ -836,6 +533,12 @@ export function ConnectView() {
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => {
                       const v = e.target.value;
+                      if (!v) {
+                        const next = [...digits];
+                        next[i] = "";
+                        store.patchDraft({ digits: next, pairing: "", error: null });
+                        return;
+                      }
                       if (v.length > 1) return setFrom(i, v);
                       if (/^\d$/.test(v)) setFrom(i, v);
                     }}
@@ -848,12 +551,12 @@ export function ConnectView() {
                           next[i - 1] = "";
                           inputs.current[i - 1]?.focus();
                         }
-                        store.patchDraft({ digits: next, error: null });
+                        store.patchDraft({ digits: next, pairing: "", error: null });
                       } else if (e.key === "Delete") {
                         e.preventDefault();
                         const next = [...digits];
                         next[i] = "";
-                        store.patchDraft({ digits: next, error: null });
+                        store.patchDraft({ digits: next, pairing: "", error: null });
                       } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
                       else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
                       else if (e.key === "Home") inputs.current[0]?.focus();
@@ -885,15 +588,11 @@ export function ConnectView() {
                 placeholder={t("connect.directPlaceholder")}
                 disabled={busy}
                 aria-label={t("connect.directAddr")}
-                onChange={(e) => {
-                  setDirectAddr(e.target.value);
-                  if (error) store.patchDraft({ error: null });
-                }}
+                onChange={(e) => setDirectAddr(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") connect();
                 }}
               />
-              <div className="preset-desc muted small">{t("connect.directHint")}</div>
               {lanHosts.length > 0 && (
                 <div className="uu-scan-list">
                   {lanHosts.map((h) => {
@@ -919,7 +618,6 @@ export function ConnectView() {
                         disabled={busy || !target}
                         onClick={() => {
                           if (!target) return;
-                          setDirectAddr(target);
                           connectDirectHost(target, h.hostKey);
                         }}
                       >
@@ -941,7 +639,7 @@ export function ConnectView() {
             </div>
           )}
 
-          {connectMode !== "ssh" && (showPairing || connectMode === "direct") && (
+          {connectMode !== "ssh" && showPairing && (
             <div className="nt-field">
               <div className="nt-label">
                 <span>{t("connect.pairing")}</span>
@@ -966,7 +664,7 @@ export function ConnectView() {
           )}
 
           {connectMode !== "ssh" && (
-            <QualitySlider
+            <QualityPicker
               preset={preset}
               codec={codec}
               disabled={busy}
@@ -980,7 +678,7 @@ export function ConnectView() {
               <span>{problemText(error)}</span>
             </div>
           )}
-          {connectMode !== "ssh" && !online && serverProblem && (
+          {serverRequired && !online && serverProblem && (
             <div className="error-box soft" role="status">
               <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
               <span>
@@ -1028,28 +726,75 @@ export function ConnectView() {
         </div>
 
         {connectMode !== "ssh" && (
-          <div className="uu-panel-foot">
-            <button
-              type="button"
-              className="primary-btn uu-connect-btn"
-              disabled={connectMode === "direct" ? !directReady || busy : !ready || busy || !online}
-              onClick={connect}
-            >
-              {busy ? <span className="spinner" /> : <IconBolt size={17} />}
-              <span>
-                {busy
-                  ? t("connect.busy")
-                  : connectMode === "direct"
-                    ? t("connect.directGo")
-                    : !online
-                      ? t("connect.waitServer")
-                      : t("connect.go")}
-              </span>
-            </button>
+          <div className="uu-panel-foot connect-actions">
+            {busy ? (
+              <>
+                <span role="status" className="connect-pending"><span className="spinner" />{t("connect.busy")}</span>
+                <button type="button" className="btn" onClick={cancelConnection}>{t("confirm.cancel")}</button>
+              </>
+            ) : (
+              <>
+                <label className="watch-option">
+                  <input type="checkbox" checked={viewOnly} className="switch switch-sm"
+                    onChange={(event) => store.patchDraft({ viewOnly: event.target.checked })} />
+                  {t("viewOnly.enter")}
+                </label>
+                <button type="button" className="primary-btn uu-connect-btn" disabled={!canStart} onClick={connect}>
+                  {viewOnly ? <IconEye size={17} /> : <IconArrowRight size={17} />}
+                  <span>{serverRequired && !online ? t("connect.waitServer")
+                    : viewOnly ? t("connect.watch") : t(connectMode === "direct" ? "connect.directGo" : "connect.go")}</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </section>
+      {showHostPanel && <ThisPcPanel onShowQr={() => void openHostQr()} />}
+      {IOS && <IosScreenShare />}
+      <RecentDevices />
     </div>
+  );
+}
+
+function RecentDevices() {
+  const t = useT();
+  const devices = useStore((s) => s.devices);
+  const self = useStore((s) => s.tray?.hostCode);
+  const sessions = useStore((s) => s.sessions);
+  const draft = useStore((s) => s.draft);
+  const online = useStore((s) => s.server.state === "connected");
+  const decoders = useStore((s) => s.decoders);
+  const recent = devices.filter((d) => d.code !== String(self));
+  if (!recent.length) return null;
+  return (
+    <section className="recent-section">
+      <div className="recent-heading">
+        <h2><IconHistory size={16} />{t("nav.recentDevices")}</h2>
+        <button className="text-btn" type="button" onClick={() => store.setNavPage("devices")}>
+          {t("nav.viewAllDevices", { count: recent.length })}<IconArrowRight size={13} />
+        </button>
+      </div>
+      <div className="recent-list">
+        {recent.slice(0, 3).map((d) => {
+          const session = sessions.find((s) => s.code === d.code || (d.hostKey && d.hostKey === s.hostKey));
+          const settings = d.quality ?? presetSettings(draft?.preset ?? "balanced", bestCodec(decoders));
+          const disabled = draft?.busy || (!session && !online && !canConnectOffline(d));
+          return (
+            <button key={d.code} type="button" className="recent-device" disabled={disabled}
+              title={[deviceTitle(d), d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
+              onClick={() => void openSession(d.code, settings, { viewOnly: draft?.viewOnly })}>
+              <span className="recent-icon" data-os={osKey(d.os)}><IconMonitor size={19} /></span>
+              <span className="recent-meta">
+                <strong className="ellipsis">{deviceTitle(d)}</strong>
+                <span className="ellipsis">{session ? sessionStateText(session)
+                  : [d.os || fmtCode(d.code), relativeTime(d.lastUsed, Date.now(), getLang())].filter(Boolean).join(" · ")}</span>
+              </span>
+              {draft?.viewOnly ? <IconEye size={15} /> : <IconArrowRight size={15} />}
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -1146,8 +891,8 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
           </div>
 
           {((tray.directAddrs?.length ?? 0) > 0 || (app?.directAddrs?.length ?? 0) > 0) && (
-            <div className="uu-direct-box">
-              <span className="uu-code-label">{t("hostCard.directAddrs")}</span>
+            <details className="uu-direct-box">
+              <summary><IconServer size={15} />{t("hostCard.directAddrs")}<IconChevron size={14} /></summary>
               <div className="uu-addr-list">
                 {(tray.directAddrs && tray.directAddrs.length > 0 ? tray.directAddrs : (app?.directAddrs ?? [])).map((addr) => {
                   const tag = classifyDirectAddrTag(addr);
@@ -1160,7 +905,7 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                   );
                 })}
               </div>
-            </div>
+            </details>
           )}
 
           {tray.showsHost && (
@@ -1284,9 +1029,7 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
       )}
 
       <div className="uu-panel-foot uu-host-foot">
-        <span className="muted small">
-          {app?.addressesLocked ? statusText : `${t("server.title")} · ${app?.server || "—"}`}
-        </span>
+        {!app?.addressesLocked && <span className="muted small ellipsis">{app?.server}</span>}
         <div className="uu-foot-links">
           {account?.enabled && account?.loggedIn && (
             <button type="button" className="text-btn uu-inline-link" onClick={() => store.openSettings("sync")}>
@@ -1325,6 +1068,7 @@ export function MyDevices({
   const selfCode = tray?.hostCode != null ? String(tray.hostCode).padStart(6, "0") : null;
   const devices = selfCode ? rawDevices.filter((d) => d.code !== selfCode) : rawDevices;
   const saved = useStore((s) => s.devicesSaved);
+  const online = useStore((s) => s.server.state === "connected");
   const sessions = useStore((s) => s.sessions);
   const [query, setQuery] = useState("");
   const [osFilter, setOsFilter] = useState<OsFilter>("all");
@@ -1437,7 +1181,7 @@ export function MyDevices({
     }
   };
 
-  if (devices.length === 0 && !removed && (!desktopSshEnabled || sshHosts.length === 0)) {
+  if (devices.length === 0 && !removed && !tsPeers.length && !tsErr && (!desktopSshEnabled || sshHosts.length === 0)) {
     return (
       <div className="st-stack">
         <div className="st-card st-empty-box">
@@ -1562,7 +1306,7 @@ export function MyDevices({
             </button>
           ))}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+        <div className="directory-tools">
           {desktopSshEnabled && sshTabs.length > 0 && (
             <button
               type="button"
@@ -1603,6 +1347,7 @@ export function MyDevices({
             <input
               value={query}
               placeholder={t("devices.search")}
+              aria-label={t("devices.search")}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && setQuery("")}
             />
@@ -1744,8 +1489,8 @@ export function MyDevices({
           return keys.map((gKey) => {
             const items = grouped.get(gKey) ?? [];
             const colKey = gKey || "__ungrouped__";
-            const collapsed = !!collapsedGroups[colKey];
-            const label = gKey || "未分类";
+            const collapsed = !qLower && !!collapsedGroups[colKey];
+            const label = gKey || t("devices.ungrouped");
             return (
               <section className="st-section" key={colKey}>
                 <div
@@ -1755,6 +1500,8 @@ export function MyDevices({
                   <button
                     type="button"
                     className="group-hdr-btn"
+                    aria-expanded={!collapsed}
+                    disabled={!!qLower}
                     onClick={() => toggleGroupCollapsed(colKey)}
                   >
                     <span style={{ fontSize: 10.5, opacity: 0.75 }}>{collapsed ? "▸" : "▾"}</span>
@@ -1772,7 +1519,7 @@ export function MyDevices({
                       }}
                     >
                       <IconPencil size={12} />
-                      <span>编辑分组</span>
+                      <span>{t("devices.editGroup")}</span>
                     </button>
                   )}
                 </div>
@@ -1786,7 +1533,7 @@ export function MyDevices({
                             key={entry.key}
                             d={d}
                             session={open.get(d.code)}
-                            disabled={disabled}
+                            disabled={disabled || (!online && !canConnectOffline(d))}
                             editing={editing === d.code}
                             menuOpen={menuCode === d.code}
                             powerBusy={powerBusy}
@@ -2232,7 +1979,11 @@ function DeviceRowItem({
       className={`st-row device-row-item ${session ? "open" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
       title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
       onClick={() => !off && !editing && onOpen()}
-      onKeyDown={(e) => e.key === "Enter" && !off && !editing && onOpen()}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget || off || editing || !["Enter", " "].includes(e.key)) return;
+        e.preventDefault();
+        onOpen();
+      }}
     >
       <div className="device-row-left">
         <span className="avatar" data-os={osKey(d.os)}>
@@ -2269,11 +2020,22 @@ function DeviceRowItem({
 
       {!editing && (
         <div className="device-row-right" onClick={(e) => e.stopPropagation()}>
+          <div className="device-shortcuts">
+            <button type="button" className="icon-btn" disabled={off} title={t("viewOnly.enter")}
+              aria-label={t("viewOnly.enter")} onClick={onViewOnly}><IconEye size={16} /></button>
+            {isDesktop && <>
+              <button type="button" className="icon-btn" disabled={off} title={t("explorer.title")}
+                aria-label={t("explorer.title")} onClick={onExplorer}><IconFolder size={16} /></button>
+              <button type="button" className="icon-btn" disabled={off} title={t("terminal.title")}
+                aria-label={t("terminal.title")} onClick={onTerminal}><IconTerminal size={16} /></button>
+            </>}
+          </div>
           <div className="menu-anchor">
             <button
               type="button"
               className={`icon-btn ${menuOpen ? "on" : ""}`}
               title={t("devices.more")}
+              aria-expanded={menuOpen}
               onClick={onToggleMenu}
             >
               <IconMore size={14} />
@@ -2309,19 +2071,21 @@ function DeviceRowItem({
                     <span>{d.group ? `分组：${d.group}` : "设置分组"}</span>
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className="dd-item"
-                  onClick={() => {
-                    onCloseMenu();
-                    onShare();
-                  }}
-                >
-                  <span className="dd-main">
-                    <IconQr size={14} />
-                    <span>{t("qr.shareDevice")}</span>
-                  </span>
-                </button>
+                {isSixDigitCode(d.code) && (
+                  <button
+                    type="button"
+                    className="dd-item"
+                    onClick={() => {
+                      onCloseMenu();
+                      onShare();
+                    }}
+                  >
+                    <span className="dd-main">
+                      <IconQr size={14} />
+                      <span>{t("qr.shareDevice")}</span>
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="dd-item"

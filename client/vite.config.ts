@@ -18,6 +18,7 @@ export default defineConfig({
   build: {
     // WebView2 基于最新 Chromium；网页版也只支持有 WebCodecs 的新浏览器
     target: "es2023",
+    sourcemap: false,
     assetsInlineLimit: 0,
     chunkSizeWarningLimit: 800,
   },

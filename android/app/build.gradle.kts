@@ -78,6 +78,21 @@ run {
     require(ok && (digits == 0 || digits == 64)) {
         "AIRHAND_SERVER_FP must be the 64 hex digit fingerprint printed in the server log (`:` and spaces are allowed)"
     }
+    if (lockServers) {
+        require(defaultServer.isNotBlank() && defaultServer.none { it.isWhitespace() || it.code in 0x7f..0x9f }) {
+            "Locked builds require an AIRHAND_SERVER address"
+        }
+        require(digits == 64) {
+            "Locked builds require a 64-digit AIRHAND_SERVER_FP certificate fingerprint"
+        }
+        val authAuthority = defaultAuthUrl.removePrefix("https://").substringBefore('/')
+        require(defaultAuthUrl.startsWith("https://") && authAuthority.isNotBlank()
+            && '@' !in authAuthority
+            && defaultAuthUrl.none { it.isWhitespace() || it.code in 0x7f..0x9f
+                || it == '?' || it == '#' || it == '\\' }) {
+            "Locked builds require an HTTPS AIRHAND_AUTH_URL"
+        }
+    }
 }
 
 // 自动更新默认指向本项目的 GitHub Releases（ULing19/Yunshu，或私有定制版仓库，见 core/Update.kt）。
@@ -85,7 +100,10 @@ run {
 val defaultUpdateRepo = editionProps["airhand.edition.updateRepo"]?.takeIf { v -> v.isNotEmpty() }
     ?: "ULing19/Yunshu"
 val rawUpdateRepo = setting("airhand.updateRepo", "AIRHAND_UPDATE_REPO")?.trim()
-val updateToken = setting("airhand.updateToken", "AIRHAND_UPDATE_TOKEN", "airhand.edition.updateToken")?.trim() ?: ""
+val updateToken = setting("airhand.updateToken", "AIRHAND_UPDATE_TOKEN", "airhand.edition.updateToken")?.trim().orEmpty()
+require(updateToken.isEmpty()) {
+    "AIRHAND_UPDATE_TOKEN cannot be embedded in an Android client; use a public release repository"
+}
 val updateRepo = when {
     rawUpdateRepo == null -> defaultUpdateRepo
     rawUpdateRepo.equals("none", ignoreCase = true) || rawUpdateRepo.equals("off", ignoreCase = true) -> ""
@@ -119,7 +137,6 @@ android {
         buildConfigField("String", "AUTH_URL", "\"${defaultAuthUrl.replace("\"", "")}\"")
         buildConfigField("boolean", "LOCK_SERVERS", lockServers.toString())
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
-        buildConfigField("String", "UPDATE_TOKEN", "\"${updateToken.replace("\"", "")}\"")
         ndk { abiFilters += rustAbis }
     }
 

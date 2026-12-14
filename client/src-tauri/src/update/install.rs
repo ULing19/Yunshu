@@ -144,9 +144,6 @@ pub(super) fn releases(
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Some(tok) = super::UPDATE_TOKEN {
-        req = req.header("Authorization", &format!("Bearer {tok}"));
-    }
     let resp = req.call();
     let mut resp = match resp {
         Ok(r) => r,
@@ -205,44 +202,7 @@ pub(super) fn download(
     let io = |e: std::io::Error| UpdateProblem::Install {
         detail: format!("can't save the download: {e}"),
     };
-    let get_asset = |url: &str| -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-        if url.starts_with("https://api.github.com/") && super::UPDATE_TOKEN.is_some() {
-            // GitHub 私有 Release 资产 API 会 302 跳转到 objects.githubusercontent.com（带 URL 签名），
-            // 若继续附带 Authorization 头，Azure/S3 存储会返回 400 InvalidAuthenticationInfo：
-            // 所以先用 max_redirects(0) 拿 302 Location，再用不带 Authorization 的 agent 走下载。
-            let no_redir = ureq::Agent::config_builder()
-                .https_only(true)
-                .max_redirects(0)
-                .user_agent(format!(
-                    "Airhand/{} ({})",
-                    crate::config::VERSION,
-                    std::env::consts::OS
-                ))
-                .timeout_connect(Some(Duration::from_secs(20)))
-                .timeout_recv_response(Some(Duration::from_secs(30)))
-                .tls_config(
-                    ureq::tls::TlsConfig::builder()
-                        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                        .build(),
-                )
-                .build()
-                .new_agent();
-            let mut req = no_redir
-                .get(url)
-                .header("Accept", "application/octet-stream");
-            if let Some(tok) = super::UPDATE_TOKEN {
-                req = req.header("Authorization", &format!("Bearer {tok}"));
-            }
-            let r = req.call()?;
-            if r.status().is_redirection()
-                && let Some(loc) = r.headers().get("location").and_then(|v| v.to_str().ok())
-            {
-                return agent.get(loc).call();
-            }
-            return Ok(r);
-        }
-        agent.get(url).call()
-    };
+    let get_asset = |url: &str| agent.get(url).call();
     let expected = match (asset.sha256, &asset.sums) {
         (Some(h), _) => h,
         (None, Some(url)) => {
