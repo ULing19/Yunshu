@@ -101,6 +101,8 @@ const CLEAN_RECOVERY_AFTER: Duration = Duration::from_secs(4);
 const WARM_START_CAP_KBPS: u32 = 8_000;
 const WARM_START_INIT: Duration = Duration::from_millis(1200);
 const WARM_START_SWITCH: Duration = Duration::from_millis(800);
+/// 只对编码器的启动上限分档。发送窗口继续平滑增长，拥塞降速立即生效。
+const ENCODER_STEP: Duration = Duration::from_millis(200);
 
 /// `kbps` 的码率、`fps` 的帧率下平均一帧多少字节
 pub fn frame_bytes(kbps: u32, fps: u8) -> usize {
@@ -171,6 +173,17 @@ impl WarmStart {
         }
         let start = self.start_kbps as f64;
         Some((start * (target_kbps as f64 / start).powf(progress)).round() as u32)
+    }
+
+    fn encoder_cap_kbps(self, target_kbps: u32, warm_acks: u8, now: Instant) -> Option<u32> {
+        let elapsed = now.saturating_duration_since(self.at);
+        if elapsed >= self.duration {
+            return self.cap_kbps(target_kbps, warm_acks, now);
+        }
+        // 同一档的帧共用码率，避免每帧重配硬件编码器。
+        let steps = elapsed.as_millis() / ENCODER_STEP.as_millis();
+        let tick = self.at + ENCODER_STEP * steps as u32;
+        self.cap_kbps(target_kbps, warm_acks, tick)
     }
 }
 
@@ -476,14 +489,13 @@ impl FlowState {
 
     /// 编码器当前使用的码率。
     pub fn bitrate_kbps(&self) -> u32 {
-        if self.adaptive {
-            match self.warm_cap_kbps(Instant::now()) {
-                Some(cap) => self.rate.applied.min(cap),
-                None => self.rate.applied,
-            }
-        } else {
-            self.rate.target
+        if !self.adaptive {
+            return self.rate.target;
         }
+        let cap = self.warm_start.and_then(|warm| {
+            warm.encoder_cap_kbps(self.rate.target, self.warm_acks, Instant::now())
+        });
+        cap.map_or(self.rate.applied, |cap| self.rate.applied.min(cap))
     }
 
     /// 两个相邻报告约覆盖一秒。样本过少时保留已有的码率估计。
@@ -1882,6 +1894,32 @@ mod tests {
         f.owd_jitter_ms = 12.0;
         let (_, high_wan, allow_wan) = f.queue_thresholds();
         assert!(high_wan >= 36.0 && allow_wan >= 50.0);
+    }
+
+    #[test]
+    fn warm_start_bounds_encoder_updates_without_stepping_the_window() {
+        for (duration, steps) in [(WARM_START_INIT, 6), (WARM_START_SWITCH, 4)] {
+            let warm = WarmStart::new(WARM_START_CAP_KBPS, duration);
+            let target = 48_000;
+            let mut last = WARM_START_CAP_KBPS;
+            let mut changes = 0;
+            for ms in 0..=duration.as_millis() as u64 {
+                let now = warm.at + Duration::from_millis(ms);
+                let encoder = warm.encoder_cap_kbps(target, 2, now).unwrap_or(target);
+                let window = warm.cap_kbps(target, 2, now).unwrap_or(target);
+                assert!((last..=window).contains(&encoder));
+                if encoder != last {
+                    changes += 1;
+                    last = encoder;
+                }
+            }
+            assert_eq!(changes, steps);
+            assert_eq!(last, target);
+            assert_eq!(
+                warm.encoder_cap_kbps(target, 1, warm.at + duration),
+                Some(WARM_START_CAP_KBPS)
+            );
+        }
     }
 
     #[test]

@@ -244,10 +244,11 @@ function set(patch: Partial<State>) {
   for (const l of listeners) l();
 }
 
-/** 只有正在显示的会话保持全帧率；只有当前查看的会话（不含多屏总览）播放声音 */
-function syncVisibility() {
+/** 窗口隐藏时也降低主画面的帧率。独立弹窗由会话自身处理。 */
+export function syncVisibility() {
+  const visible = !document.hidden;
   for (const s of state.sessions) {
-    s.setVisible(state.view === "grid" || state.view === s.id);
+    s.setVisible(visible && (state.view === "grid" || state.view === s.id));
     s.setForeground(state.view === s.id);
   }
 }
