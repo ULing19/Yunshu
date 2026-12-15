@@ -104,6 +104,8 @@ async function testController() {
     await progress(authStage);
     await progress("console");
   }
+  const expectedUserId = fixture.authMode ? store.get().account?.userId : undefined;
+  if (fixture.authMode && !expectedUserId) throw new Error("AUTH_NATIVE_SESSION_MISSING");
   controllerStage = "CONTROLLER_IDLE_SHARE_STATE";
   const idleShare = await invoke("ios_share_state");
   if (idleShare.running || idleShare.capturing || idleShare.code || idleShare.pairingCode) {
@@ -128,28 +130,28 @@ async function testController() {
     sid = await invoke("ssh_connect", { config: {
       host: fixture.sshHost, port: fixture.sshPort, username: fixture.user,
       privateKey: fixture.key, enableProbe: false,
-    } });
+    }, expectedUserId });
     controllerStage = "CONTROLLER_SSH_INTERACTIVE";
     await until(() => decodeOutput().includes("test-shell-ready"), "interactive shell ready");
-    await invoke("ssh_input", { sid, data: btoa("terminal-roundtrip\r") });
+    await invoke("ssh_input", { sid, data: btoa("terminal-roundtrip\r"), expectedUserId });
     await until(() => decodeOutput().includes("echo:terminal-roundtrip"), "interactive shell input");
   } finally {
     unlisten();
   }
   controllerStage = "CONTROLLER_SSH_EXEC";
   await until(async () => {
-    try { return (await invoke("ssh_exec_quick", {sid, cmd: "printf apple-controller"})).trim() === "apple-controller"; }
+    try { return (await invoke("ssh_exec_quick", {sid, cmd: "printf apple-controller", expectedUserId})).trim() === "apple-controller"; }
     catch { return false; }
   }, "SSH exec");
   controllerStage = "CONTROLLER_SFTP";
   const data = btoa("Airhand SFTP round trip");
-  const write = await invoke("ssh_sftp", {sid, req: {op: "write", path: fixture.path, offset: 0, truncate: true, data}});
-  const read = await invoke("ssh_sftp", {sid, req: {op: "read", path: fixture.path, offset: 0, len: 128}});
+  const write = await invoke("ssh_sftp", {sid, req: {op: "write", path: fixture.path, offset: 0, truncate: true, data}, expectedUserId});
+  const read = await invoke("ssh_sftp", {sid, req: {op: "read", path: fixture.path, offset: 0, len: 128}, expectedUserId});
   if (write.kind !== "ok" || read.data !== data) throw new Error("SFTP byte comparison");
   await saveDownload(new Blob([atob(read.data)]), "sftp.txt");
   for (const action of ["restart", "shutdown"]) {
     let rejected = false;
-    try { await invoke("ssh_power", { sid, action }); }
+    try { await invoke("ssh_power", { sid, action, expectedUserId }); }
     catch (error) { rejected = String(error).includes("exit status 1"); }
     if (!rejected) throw new Error("SSH power rejection was not reported");
   }
