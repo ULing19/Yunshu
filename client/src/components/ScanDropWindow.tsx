@@ -3,12 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { setLang, useT, type Lang } from "../lib/i18n";
-import { encodeQrMatrix } from "../lib/qr";
+import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
 import { fmtBytes } from "../lib/remoteTools";
 import { ScanDropRtcBridge } from "../lib/scandropRtc";
 import {
-  IconCheck,
   IconClose,
   IconCopy,
   IconDrop,
@@ -95,6 +94,7 @@ function DownloadRequests({ snap }: { snap: ScanDropSnapshot }) {
 }
 
 interface ScanDropSnapshot {
+  roomGeneration?: number;
   incomingTransfers?: DownloadOffer[];
   configured: boolean;
   scandropUrl: string;
@@ -103,6 +103,7 @@ interface ScanDropSnapshot {
   scandropFloatEnabled: boolean;
   dropTempDays: number;
   roomId: string;
+  accountRoom?: boolean;
   selfClientId?: string | null;
   qrUrl: string;
   wsConnected: boolean;
@@ -123,27 +124,6 @@ interface ScanDropSnapshot {
 
 type ViewTab = "transfer" | "pair" | "settings";
 
-function QrSvg({ text, size = 180 }: { text: string; size?: number }) {
-  const matrix = useMemo(() => (text ? encodeQrMatrix(text) : []), [text]);
-  if (!matrix.length) return null;
-  const n = matrix.length;
-  const pad = 2;
-  const viewSize = n + pad * 2;
-  const rects: string[] = [];
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      if (matrix[r][c]) {
-        rects.push(`M${c + pad},${r + pad}h1v1h-1z`);
-      }
-    }
-  }
-  return (
-    <svg viewBox={`0 0 ${viewSize} ${viewSize}`} width={size} height={size} className="sd-qr-svg">
-      <path d={rects.join("")} fill="#0f172a" />
-    </svg>
-  );
-}
-
 const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   configured: false,
   scandropUrl: "",
@@ -152,6 +132,7 @@ const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   scandropFloatEnabled: true,
   dropTempDays: 7,
   roomId: "",
+  accountRoom: false,
   selfClientId: null,
   qrUrl: "",
   wsConnected: false,
@@ -176,56 +157,198 @@ const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   records: [],
 };
 
-let cachedDropSnap: ScanDropSnapshot | null = null;
-let sharedEmbeddedRtc: ScanDropRtcBridge | null = null;
-let sharedEmbeddedUnlisten: Promise<() => void> | null = null;
-let sharedEmbeddedEnsureStarted = false;
-const embeddedListeners = new Set<(s: ScanDropSnapshot) => void>();
+type RoomLoad = "loading" | "ready" | "failed";
+type DropListener = (snap: ScanDropSnapshot | null, load: RoomLoad) => void;
 
-function subscribeEmbeddedDrop(cb: (s: ScanDropSnapshot) => void): () => void {
-  embeddedListeners.add(cb);
-  if (cachedDropSnap) cb(cachedDropSnap);
-  if (!sharedEmbeddedRtc) {
-    const rtc = new ScanDropRtcBridge();
-    sharedEmbeddedRtc = rtc;
-    void rtc.start();
+// Each WebView has a single RTC bridge. Discard its snapshot and pending requests
+// when the last subscriber leaves, including on account changes and sign-out.
+function createDropSession() {
+  const rtc = new ScanDropRtcBridge();
+  const listeners = new Set<DropListener>();
+  let snapshot: ScanDropSnapshot | null = null;
+  let load: RoomLoad = "loading";
+  let revision = 0;
+  let replacingUrl: string | undefined;
+  let disposed = false;
+  let timeout: number | undefined;
+
+  function publish() {
+    for (const listener of listeners) listener(snapshot, load);
   }
-  if (!sharedEmbeddedUnlisten) {
-    sharedEmbeddedUnlisten = getCurrentWebviewWindow().listen<ScanDropSnapshot>("scandrop://state", (ev) => {
-      const next = ev.payload;
-      cachedDropSnap = next;
-      sharedEmbeddedRtc?.reconcile(next);
-      for (const fn of embeddedListeners) fn(next);
-    });
+
+  function receive(next: ScanDropSnapshot) {
+    if (disposed) return;
+    if ((next.roomGeneration ?? 0) < (snapshot?.roomGeneration ?? 0)) return;
+    snapshot = next;
+    // A clipboard or peer update from the old room cannot complete a refresh.
+    if ((next.qrUrl && next.qrUrl !== replacingUrl) ||
+        (!next.configured && !next.scandropUrlLocked && !next.errorText)) {
+      revision++;
+      replacingUrl = undefined;
+      window.clearTimeout(timeout);
+      load = "ready";
+    } else if (load !== "loading") {
+      load = "failed";
+    }
+    rtc.reconcile(next);
+    publish();
   }
-  if (!sharedEmbeddedEnsureStarted || !cachedDropSnap) {
-    sharedEmbeddedEnsureStarted = true;
-    void invoke<ScanDropSnapshot>("scandrop_ensure_room")
-      .then((s) => {
-        cachedDropSnap = s;
-        sharedEmbeddedRtc?.reconcile(s);
-        for (const fn of embeddedListeners) fn(s);
-      })
-      .catch(() =>
-        invoke<ScanDropSnapshot>("scandrop_state")
-          .then((s) => {
-            cachedDropSnap = s;
-            sharedEmbeddedRtc?.reconcile(s);
-            for (const fn of embeddedListeners) fn(s);
-          })
-          .catch(() => {}),
-      );
+
+  async function request(refresh = false) {
+    const id = ++revision;
+    replacingUrl = refresh ? snapshot?.qrUrl : undefined;
+    load = "loading";
+    publish();
+    window.clearTimeout(timeout);
+    const fail = () => {
+      if (disposed || id !== revision) return;
+      revision++;
+      load = "failed";
+      publish();
+    };
+    timeout = window.setTimeout(fail, 10000);
+    try {
+      const next = await invoke<ScanDropSnapshot>(refresh ? "scandrop_refresh" : "scandrop_ensure_room")
+        .catch(() => {
+          if (refresh || disposed || id !== revision) throw new Error();
+          return invoke<ScanDropSnapshot>("scandrop_state");
+        });
+      if (disposed || id !== revision) return;
+      receive(next);
+      if (load === "loading") fail();
+    } catch {
+      fail();
+    }
   }
-  return () => {
-    embeddedListeners.delete(cb);
+
+  const stopListening = getCurrentWebviewWindow().listen<ScanDropSnapshot>("scandrop://state", (event) => receive(event.payload));
+  void rtc.start().catch(() => {});
+  void request();
+
+  return {
+    request,
+    subscribe(listener: DropListener) {
+      listeners.add(listener);
+      listener(snapshot, load);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        disposed = true;
+        window.clearTimeout(timeout);
+        void stopListening.then((stop) => stop()).catch(() => {});
+        rtc.dispose();
+        dropSession = null;
+      };
+    },
   };
+}
+
+let dropSession: ReturnType<typeof createDropSession> | null = null;
+
+function subscribeDrop(listener: DropListener) {
+  dropSession ??= createDropSession();
+  return dropSession.subscribe(listener);
+}
+
+function RoomStatus({ load }: { load: RoomLoad }) {
+  const t = useT();
+  return (
+    <div className="sd-qr-state small muted" role="status">
+      {load === "loading" ? t("sd.loading") : (
+        <>
+          <span>{t("sd.roomFailed")}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void dropSession?.request()}>
+            <IconRefresh size={13} /> {t("sd.retryRoom")}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function PairPanel({ snap, load, onSettings, onTransfer }: {
+  snap: ScanDropSnapshot;
+  load: RoomLoad;
+  onSettings?: () => void;
+  onTransfer?: () => void;
+}) {
+  const t = useT();
+  const [showServer, setShowServer] = useState(false);
+  const serverUri = useMemo(() => {
+    if (snap.scandropUrlLocked || !snap.scandropUrl) return "";
+    try {
+      return formatScanDropServerInvite(snap.scandropUrl);
+    } catch {
+      return "";
+    }
+  }, [snap.scandropUrl, snap.scandropUrlLocked]);
+  const room = !showServer || !serverUri;
+  const uri = room ? (load === "loading" ? "" : snap.qrUrl) : serverUri;
+  const count = snap.peerCount || snap.remotePeerCount || 0;
+  if (!snap.configured && !snap.scandropUrlLocked && load === "ready") {
+    return (
+      <div className="sd-empty-pair">
+        <IconQr size={28} className="muted" />
+        <p className="muted small">{t("sd.pairUnconfigured")}</p>
+        <div className="am-btn-row">
+          {onSettings && <button type="button" className="btn btn-sm btn-primary" onClick={onSettings}>{t("sd.goConfig")}</button>}
+          {count > 0 && onTransfer && <button type="button" className="btn btn-sm" onClick={onTransfer}>{t("sd.goTransfer")}</button>}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="sd-pair">
+      {count > 0 && onTransfer && (
+        <div className="sd-banner ok">
+          <span>{t("sd.pairOnline", { count })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
+          <button type="button" className="chip-btn accent" onClick={onTransfer}>{t("sd.goTransfer")}</button>
+        </div>
+      )}
+      {serverUri && (
+        <div className="segmented sd-qr-switch">
+          <button type="button" className={room ? "active" : ""} aria-pressed={room} onClick={() => setShowServer(false)}>
+            {t("sd.qrRoom")}
+          </button>
+          <button type="button" className={room ? "" : "active"} aria-pressed={!room} onClick={() => setShowServer(true)}>
+            {t("sd.qrServer")}
+          </button>
+        </div>
+      )}
+      {uri ? (
+        <>
+          <div className="muted small center">
+            {room ? t(snap.accountRoom ? "sd.accountRoomHint" : "sd.pairHint") : t("sd.serverQrHint")}
+          </div>
+          <div className="sd-qr-wrap dp-qr-frame">
+            <QrMatrixSvg text={uri} size={196} />
+          </div>
+          {room && snap.roomId && (
+            <div className="sd-room-meta small muted">
+              <span>{t("sd.roomId")}</span>
+              <code className="am-code">{snap.roomId}</code>
+            </div>
+          )}
+          {room && load === "failed" && <span role="alert" className="small muted">{t("sd.roomFailed")}</span>}
+        </>
+      ) : <RoomStatus load={load} />}
+      <div className="sd-pair-actions">
+        <QrCopyButton uri={uri} link />
+        {room && snap.qrUrl && !snap.accountRoom && (
+          <button type="button" className="btn btn-sm" disabled={load === "loading"} onClick={() => void dropSession?.request(true)}>
+            <IconRefresh size={13} /> {t("sd.newRoom")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Keep the authenticated account-room bridge alive while the main desktop role is logged in. */
 export function ScanDropRuntime({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return;
-    return subscribeEmbeddedDrop(() => {});
+    return subscribeDrop(() => {});
   }, [active]);
   return null;
 }
@@ -252,12 +375,10 @@ export function EmbeddedDropPanel({
   onSwitchMode?: (m: "transfer" | "pair" | "settings") => void;
 } = {}) {
   const t = useT();
-  const [snap, setSnap] = useState<ScanDropSnapshot>(() => cachedDropSnap ?? DEFAULT_EMBEDDED_SNAP);
-  const [ready, setReady] = useState<boolean>(() => cachedDropSnap !== null);
-  const [pairQrKind, setPairQrKind] = useState<"room" | "server">("room");
+  const [snap, setSnap] = useState(DEFAULT_EMBEDDED_SNAP);
+  const [load, setLoad] = useState<RoomLoad>("loading");
   const [textDraft, setTextDraft] = useState("");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
@@ -270,26 +391,15 @@ export function EmbeddedDropPanel({
   };
 
   useEffect(() => {
-    const unsub = subscribeEmbeddedDrop((s) => {
-      setSnap(s);
-      setReady(true);
+    const unsubscribe = subscribeDrop((next, state) => {
+      setLoad(state);
+      if (next) setSnap(next);
     });
     return () => {
       window.clearTimeout(toastTimerRef.current);
-      unsub();
+      unsubscribe();
     };
   }, []);
-
-  useEffect(() => {
-    if (mode === "pair" && ready && snap.configured && !snap.qrUrl) {
-      void invoke<ScanDropSnapshot>("scandrop_ensure_room")
-        .then((s) => {
-          cachedDropSnap = s;
-          setSnap(s);
-        })
-        .catch(() => {});
-    }
-  }, [mode, ready, snap.configured, snap.qrUrl]);
 
   const hasScanDrop = snap.peerCount > 0;
   const hasRemote = (snap.remotePeerCount ?? 0) > 0;
@@ -385,109 +495,13 @@ export function EmbeddedDropPanel({
     }
   };
 
-  let serverShareUri = "";
-  if (snap.scandropUrl && !snap.scandropUrlLocked) {
-    try {
-      serverShareUri = formatScanDropServerInvite(snap.scandropUrl);
-    } catch {
-      serverShareUri = "";
-    }
-  }
-  const activeQrUri = pairQrKind === "server" && serverShareUri ? serverShareUri : snap.qrUrl;
-
   if (mode === "pair") {
     return (
       <div className="st-stack">
         <section className="st-section">
           <div className="st-section-title">{t("sd.tabPair")}</div>
           <div className="st-card st-form-card dp-pair-card">
-            {snap.configured ? (
-              <div className="sd-pair">
-                <div className="muted small center">{t("sd.pairHint")}</div>
-                {serverShareUri && (
-                  <div className="segmented sd-qr-switch" style={{ maxWidth: 320 }}>
-                    <button
-                      type="button"
-                      className={pairQrKind === "room" ? "active" : ""}
-                      onClick={() => setPairQrKind("room")}
-                    >
-                      {t("sd.qrRoom")}
-                    </button>
-                    <button
-                      type="button"
-                      className={pairQrKind === "server" ? "active" : ""}
-                      onClick={() => setPairQrKind("server")}
-                    >
-                      {t("sd.qrServer")}
-                    </button>
-                  </div>
-                )}
-                <div className="sd-qr-wrap dp-qr-frame">
-                  {activeQrUri ? (
-                    <QrSvg text={activeQrUri} size={196} />
-                  ) : (
-                    <div style={{ width: 196, height: 196, display: "grid", placeItems: "center" }} className="muted small">
-                      {t("sd.loading")}
-                    </div>
-                  )}
-                </div>
-                <div className="sd-room-meta small muted">
-                  {pairQrKind === "room" ? (
-                    <>
-                      <span>{t("sd.roomId")}</span>
-                      <code className="am-code">{snap.roomId || "—"}</code>
-                    </>
-                  ) : (
-                    <span>{t("sd.serverQrHint")}</span>
-                  )}
-                </div>
-                <div className="sd-pair-actions" style={{ maxWidth: 320 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      if (!activeQrUri) return;
-                      void navigator.clipboard.writeText(activeQrUri).then(() => {
-                        setCopiedLink(true);
-                        window.setTimeout(() => setCopiedLink(false), 1600);
-                      });
-                    }}
-                  >
-                    {copiedLink ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                    <span>{copiedLink ? t("sd.copiedLink") : t("sd.copyLink")}</span>
-                  </button>
-                  {pairQrKind === "room" && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ flex: 1 }}
-                      onClick={() =>
-                        void invoke<ScanDropSnapshot>("scandrop_refresh")
-                          .then((s) => {
-                            cachedDropSnap = s;
-                            setSnap(s);
-                          })
-                          .catch(() => {})
-                      }
-                    >
-                      <IconRefresh size={13} />
-                      <span>{t("sd.newRoom")}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="sd-empty-pair">
-                <IconQr size={28} className="muted" />
-                <p className="muted small">{t("sd.pairUnconfigured")}</p>
-                {onSwitchMode && (
-                  <button type="button" className="btn btn-sm btn-primary" onClick={() => onSwitchMode("settings")}>
-                    {t("sd.goConfig")}
-                  </button>
-                )}
-              </div>
-            )}
+            <PairPanel snap={snap} load={load} onSettings={onSwitchMode && (() => onSwitchMode("settings"))} />
           </div>
         </section>
       </div>
@@ -739,7 +753,7 @@ export function ScanDropWindow() {
   const prevPeersRef = useRef(0);
   const toastTimerRef = useRef<number | undefined>(undefined);
 
-  const [pairQrKind, setPairQrKind] = useState<"room" | "server">("room");
+  const [load, setLoad] = useState<RoomLoad>("loading");
   const [urlInput, setUrlInput] = useState("");
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [floatEnabledInput, setFloatEnabledInput] = useState(true);
@@ -747,7 +761,6 @@ export function ScanDropWindow() {
 
   const [textDraft, setTextDraft] = useState("");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const ballDraggedRef = useRef(false);
@@ -759,48 +772,26 @@ export function ScanDropWindow() {
   };
 
   useEffect(() => {
-    let alive = true;
-    const rtc = new ScanDropRtcBridge();
-    void rtc.start();
-
     const unlistenLang = listen<Lang>("lang-changed", (ev) => setLang(ev.payload));
-
-    const unlistenState = getCurrentWebviewWindow().listen<ScanDropSnapshot>("scandrop://state", (ev) => {
-      const next = ev.payload;
-      cachedDropSnap = next;
-      if (!alive) return;
+    let initialized = false;
+    const unsubscribe = subscribeDrop((next, state) => {
+      setLoad(state);
+      if (!next) return;
       const prevPeers = prevPeersRef.current;
       const nextPeers = next.peerCount || (next.remotePeerCount ?? 0);
       prevPeersRef.current = nextPeers;
       setSnap(next);
-      rtc.reconcile(next);
-      // 首次配对或远控设备接入时自动切到文件传输页
-      if (prevPeers === 0 && nextPeers > 0 && (tabRef.current === "pair" || tabRef.current === "settings")) {
+      if (!initialized) {
+        initialized = true;
+        setUrlInput(next.scandropUrl);
+        setHotkeyInput(next.scandropHotkey);
+        setFloatEnabledInput(next.scandropFloatEnabled !== false);
+        setTempDaysInput(String(next.dropTempDays));
+        setTab(nextPeers || (!next.configured && !next.scandropUrlLocked) ? "transfer" : "pair");
+      } else if (prevPeers === 0 && nextPeers > 0) {
         setTab("transfer");
       }
     });
-
-    void invoke<ScanDropSnapshot>("scandrop_ensure_room")
-      .catch(() => invoke<ScanDropSnapshot>("scandrop_state"))
-      .then((s) => {
-        cachedDropSnap = s;
-        if (!alive) return;
-        const totalPeers = s.peerCount || (s.remotePeerCount ?? 0);
-        setSnap(s);
-        rtc.reconcile(s);
-        prevPeersRef.current = totalPeers;
-        setUrlInput(s.scandropUrl);
-        setHotkeyInput(s.scandropHotkey);
-        setFloatEnabledInput(s.scandropFloatEnabled !== false);
-        setTempDaysInput(String(s.dropTempDays));
-        if (totalPeers > 0) {
-          setTab("transfer");
-        } else if (s.configured) {
-          setTab("pair");
-        } else {
-          setTab("transfer");
-        }
-      });
 
     const win = getCurrentWebviewWindow();
     const unlistenDrop = win.onDragDropEvent(async (ev) => {
@@ -842,18 +833,16 @@ export function ScanDropWindow() {
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
-      alive = false;
+      unsubscribe();
       window.clearTimeout(toastTimerRef.current);
-      rtc.dispose();
       window.removeEventListener("keydown", onKeyDown);
       void unlistenLang.then((fn) => fn());
-      void unlistenState.then((fn) => fn());
       void unlistenDrop.then((fn) => fn());
     };
   }, []);
 
   if (!snap) {
-    return <div className="sd-shell sd-loading">{t("sd.loading")}</div>;
+    return <div className="sd-shell sd-loading"><RoomStatus load={load} /></div>;
   }
 
   const toggleBallMode = async (nextCompact: boolean) => {
@@ -986,16 +975,6 @@ export function ScanDropWindow() {
             : snap.configured
               ? snap.statusText
               : t("sd.statusUnconfigured");
-
-  let serverShareUri = "";
-  if (snap.scandropUrl && !snap.scandropUrlLocked) {
-    try {
-      serverShareUri = formatScanDropServerInvite(snap.scandropUrl);
-    } catch {
-      serverShareUri = "";
-    }
-  }
-  const activeQrUri = pairQrKind === "server" && serverShareUri ? serverShareUri : snap.qrUrl;
 
   if (compactBall) {
     const startBallPress = (e: React.PointerEvent<HTMLElement>) => {
@@ -1181,113 +1160,7 @@ export function ScanDropWindow() {
 
         {/* 配对 / 分享页 */}
         {tab === "pair" && (
-          <div className="sd-pair">
-            {!snap.configured ? (
-              <div className="sd-card sd-empty-pair">
-                <IconQr size={28} className="muted" />
-                <p className="muted small">{t("sd.pairUnconfigured")}</p>
-                <div className="am-btn-row" style={{ justifyContent: "center" }}>
-                  <button type="button" className="btn btn-sm btn-primary" onClick={() => setTab("settings")}>
-                    {t("sd.goConfig")}
-                  </button>
-                  {hasRemote && (
-                    <button type="button" className="btn btn-sm" onClick={() => setTab("transfer")}>
-                      {t("sd.goTransfer")}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <>
-                {paired ? (
-                  <div className="sd-banner ok">
-                    <span>{t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
-                    <button type="button" className="chip-btn accent" onClick={() => setTab("transfer")}>
-                      {t("sd.goTransfer")}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="muted small center">{t("sd.pairHint")}</div>
-                )}
-
-                {serverShareUri && (
-                  <div className="segmented sd-qr-switch">
-                    <button
-                      type="button"
-                      className={pairQrKind === "room" ? "active" : ""}
-                      onClick={() => setPairQrKind("room")}
-                    >
-                      {t("sd.qrRoom")}
-                    </button>
-                    <button
-                      type="button"
-                      className={pairQrKind === "server" ? "active" : ""}
-                      onClick={() => setPairQrKind("server")}
-                    >
-                      {t("sd.qrServer")}
-                    </button>
-                  </div>
-                )}
-
-                <div className="sd-qr-wrap">
-                  {activeQrUri ? (
-                    <QrSvg text={activeQrUri} />
-                  ) : (
-                    <div style={{ width: 180, height: 180, display: "grid", placeItems: "center" }} className="muted small">
-                      {t("sd.loading")}
-                    </div>
-                  )}
-                </div>
-
-                <div className="sd-room-meta small muted">
-                  {pairQrKind === "room" ? (
-                    <>
-                      <span>{t("sd.roomId")}</span>
-                      <code className="am-code">{snap.roomId}</code>
-                    </>
-                  ) : (
-                    <span>{t("sd.serverQrHint")}</span>
-                  )}
-                </div>
-
-                <div className="sd-pair-actions">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      if (!activeQrUri) return;
-                      void navigator.clipboard.writeText(activeQrUri).then(() => {
-                        setCopiedLink(true);
-                        window.setTimeout(() => setCopiedLink(false), 1600);
-                      });
-                    }}
-                  >
-                    {copiedLink ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                    <span>{copiedLink ? t("sd.copiedLink") : t("sd.copyLink")}</span>
-                  </button>
-                  {pairQrKind === "room" && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ flex: 1 }}
-                      onClick={() =>
-                        void invoke<ScanDropSnapshot>("scandrop_refresh")
-                          .then((s) => {
-                            cachedDropSnap = s;
-                            setSnap(s);
-                          })
-                          .catch(() => {})
-                      }
-                    >
-                      <IconRefresh size={13} />
-                      <span>{t("sd.newRoom")}</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
+          <PairPanel snap={snap} load={load} onSettings={() => setTab("settings")} onTransfer={() => setTab("transfer")} />
         )}
 
         {/* 文件传输页 */}

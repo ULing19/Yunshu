@@ -42,6 +42,17 @@ export function matchPreset(s: QualitySettings): PresetId | null {
   return p?.id ?? null;
 }
 
+/** 自定义时只用于定位滑钮，保留用户实际选择的帧率和码率。 */
+export function clarityAnchor(s: QualitySettings): PresetId {
+  if (s.maxShort === 0 || s.maxShort > 1440) {
+    if (!s.adaptive && s.bitrateKbps >= 100000) return "extreme";
+    return s.fps >= 90 && s.bitrateKbps >= 50000 ? "ultra" : "native";
+  }
+  if (s.maxShort > 1080) return "hd";
+  if (s.maxShort <= 720) return "saver";
+  return s.fps >= 45 || s.bitrateKbps >= 6000 ? "smooth" : "balanced";
+}
+
 export const CODEC_LABEL: Record<Codec, string> = {
   h264: "H.264",
   h265: "H.265 / HEVC",

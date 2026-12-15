@@ -51,9 +51,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
@@ -95,7 +99,9 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
-        intent?.let {
+        if (savedInstanceState != null) {
+            tab.intValue = savedInstanceState.getInt(EXTRA_TAB, TAB_CONNECT)
+        } else intent?.let {
             tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue)
             handleInviteIntent(it)
         }
@@ -122,6 +128,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(EXTRA_TAB, tab.intValue)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -236,16 +247,30 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.ScanDropRoom -> {
-            val err = app.scandrop.joinRoom(invite)
-            if (err != null) {
-                err
-            } else {
-                onMessage(context.getString(R.string.scandrop_joined_notice, invite.roomId))
-                onSwitchTab(MainActivity.TAB_TRANSFER)
-                null
+            app.scandrop.joinScannedRoom(invite) { error ->
+                if (error != null) {
+                    onMessage(error)
+                } else {
+                    onMessage(context.getString(R.string.scandrop_joined_notice, invite.roomId))
+                    onSwitchTab(MainActivity.TAB_TRANSFER)
+                }
             }
+            null
         }
     }
+}
+
+@Composable
+private fun TabLabel(label: Int, shortLabel: Int = label) {
+    val config = LocalConfiguration.current
+    val compact = compactPhoneLayout()
+    val fullText = stringResource(label)
+    Text(
+        if (compact) stringResource(shortLabel) else fullText,
+        fontSize = if (compact && config.fontScale > 1.15f) 11.sp else 12.sp,
+        maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics { contentDescription = fullText },
+    )
 }
 
 @Composable
@@ -343,14 +368,14 @@ private fun PhoneHome(
                         onClick = { onTab(MainActivity.TAB_CONNECT) },
                         colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt, null) },
-                        label = { Text(stringResource(R.string.tab_connect)) },
+                        label = { TabLabel(R.string.tab_connect, R.string.tab_home_short) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_DEVICES,
                         onClick = { onTab(MainActivity.TAB_DEVICES) },
                         colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_DEVICES) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
-                        label = { Text(stringResource(R.string.tab_devices)) },
+                        label = { TabLabel(R.string.tab_devices, R.string.tab_devices_short) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_TRANSFER,
@@ -361,7 +386,7 @@ private fun PhoneHome(
                                 Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder, null)
                             }
                         },
-                        label = { Text(stringResource(R.string.tab_transfer)) },
+                        label = { TabLabel(R.string.tab_transfer, R.string.transfer_files) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SHARE,
@@ -377,14 +402,14 @@ private fun PhoneHome(
                                 )
                             }
                         },
-                        label = { Text(stringResource(R.string.tab_share)) },
+                        label = { TabLabel(R.string.tab_share) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SETTINGS,
                         onClick = { onTab(MainActivity.TAB_SETTINGS) },
                         colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
-                        label = { Text(stringResource(R.string.tab_settings)) },
+                        label = { TabLabel(R.string.tab_settings, R.string.tab_settings_short) },
                     )
                 }
             }

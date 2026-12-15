@@ -151,6 +151,21 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlStart(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_setAccountLease(
+    mut env: JNIEnv,
+    _: JClass,
+    json: JString,
+    session_expiry: jlong,
+) {
+    use airhand_link::account_pairing::{self, AccountLease};
+    account_pairing::require_account();
+    let lease = get_string(&mut env, &json)
+        .and_then(|value| serde_json::from_str::<AccountLease>(&value).ok())
+        .map(|lease| lease.limit_to(session_expiry));
+    account_pairing::set_active(lease);
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlSetRelayToken(
     mut env: JNIEnv,
     _: JClass,

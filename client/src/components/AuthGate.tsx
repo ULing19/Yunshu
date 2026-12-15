@@ -1,9 +1,9 @@
 // 私有版受邀用户登录门禁：未登录前拦截所有服务，支持 Android 扫码登录、手机号短信验证码登录/注册（可同步设密码）、密码登录与短信重置密码。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, toProblem, type AccountState } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { encodeQrMatrix } from "../lib/qr";
-import { store, useStore } from "../lib/store";
+import { QrMatrixSvg } from "./QrModal";
+import { useStore } from "../lib/store";
 import { CaptchaModal } from "./CaptchaModal";
 import { IconCheck, IconQr, IconRefresh, IconShield, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
@@ -89,25 +89,10 @@ export function validatePasswordLocal(pw: string): boolean {
   return /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw);
 }
 
-function AuthQrSvg({ text, size = 196 }: { text: string; size?: number }) {
-  const matrix = useMemo(() => (text ? encodeQrMatrix(text) : []), [text]);
-  if (!matrix.length) return null;
-  const n = matrix.length;
-  const pad = 2;
-  const viewSize = n + pad * 2;
-  const rects: string[] = [];
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      if (matrix[r][c]) {
-        rects.push(`M${c + pad},${r + pad}h1v1h-1z`);
-      }
-    }
-  }
-  return (
-    <svg viewBox={`0 0 ${viewSize} ${viewSize}`} width={size} height={size} className="auth-qr-svg">
-      <path d={rects.join("")} fill="#0f172a" />
-    </svg>
-  );
+function maskAccountPhone(phone: string): string {
+  const value = phone.trim();
+  if (/^\+?\d{8,}$/.test(value)) return `${value.slice(0, 3)}••••${value.slice(-3)}`;
+  return value || "—";
 }
 
 export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountState) => void }) {
@@ -126,6 +111,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
   const [cooldown, setCooldown] = useState(0);
   const [sendingSms, setSendingSms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [switchingUserId, setSwitchingUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(() =>
     account?.notice ? formatAuthError(account.notice, t) : null,
   );
@@ -222,7 +208,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         if (qrSessionRef.current !== sess) return;
         if (res.status === "approved" && res.account?.loggedIn) {
           qrSessionRef.current = null;
-          store.setAccount(res.account);
           authenticated.current(res.account);
         } else if (res.status === "rejected" || res.status === "expired") {
           cancelQr();
@@ -304,7 +289,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         setSubmitting(true);
         try {
           const st = await authApi.verifySms(p, c, pw, captchaToken);
-          store.setAccount(st);
           onAuthenticated(st);
         } catch (err) {
           setError(formatAuthError(err, t));
@@ -331,7 +315,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         setSubmitting(true);
         try {
           const st = await authApi.loginPassword(p, pw, captchaToken);
-          store.setAccount(st);
           onAuthenticated(st);
         } catch (err) {
           setError(formatAuthError(err, t));
@@ -361,7 +344,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         setSubmitting(true);
         try {
           const st = await authApi.resetPassword(p, c, pw, captchaToken);
-          store.setAccount(st);
           onAuthenticated(st);
         } catch (err) {
           setError(formatAuthError(err, t));
@@ -382,6 +364,21 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
     setMode(next);
     setError(null);
     setInfoMsg(null);
+  };
+
+  const switchSavedAccount = async (userId: string) => {
+    const authApi = api.account;
+    if (!authApi || switchingUserId) return;
+    setSwitchingUserId(userId);
+    setError(null);
+    try {
+      const next = await authApi.switchSavedAccount(userId);
+      authenticated.current(next);
+    } catch (err) {
+      setError(formatAuthError(err, t));
+    } finally {
+      setSwitchingUserId(null);
+    }
   };
 
   return (
@@ -414,6 +411,24 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
             <IconShield size={13} />
             <span>{t("auth.inviteOnlyBadge")}</span>
           </div>
+        {account?.savedAccounts?.some((saved) => !saved.active) && (
+          <div className="auth-saved-accounts">
+            <div className="auth-saved-accounts-title">{t("auth.savedAccountsTitle")}</div>
+            {account.savedAccounts.filter((saved) => !saved.active).map((saved) => (
+              <div className="auth-saved-account-row" key={saved.userId}>
+                <span className="account-phone">{maskAccountPhone(saved.phone)}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={switchingUserId !== null || submitting}
+                  onClick={() => void switchSavedAccount(saved.userId)}
+                >
+                  {switchingUserId === saved.userId ? t("common.connecting") : t("auth.switchSavedAccount")}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         </div>
 
         <div className="segmented auth-tabs" role="tablist">
@@ -468,7 +483,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
                   <span className="muted small">{t("auth.qrLoading")}</span>
                 </div>
               ) : qrPayload ? (
-                <AuthQrSvg text={qrPayload} size={192} />
+                <QrMatrixSvg className="auth-qr-svg" text={qrPayload} size={192} />
               ) : (
                 <div className="auth-qr-placeholder">
                   <IconQr size={32} className="muted" />

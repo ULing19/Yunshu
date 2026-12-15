@@ -244,7 +244,7 @@ class RemoteSession(
         run {
             val codec = initialCodec(app.settings.value.codec, VideoDecoder.decodable)
             if (monitorMode) {
-                Preset.NATIVE.qualityForFps(codec, initialExtend?.hz ?: 60, hdr = app.settings.value.hdr).copy(drawCursor = true)
+                Preset.NATIVE.monitorQuality(codec, initialExtend?.hz ?: 60, hdr = app.settings.value.hdr)
             } else {
                 Preset.of(app.settings.value.preset).quality(codec, hdr = app.settings.value.hdr)
             }
@@ -450,7 +450,7 @@ class RemoteSession(
                 val directTarget = directAddr
                 // The shared controller can authenticate a paired LAN peer while the
                 // broker is still connecting. Only the native controller must exist.
-                val tryLocal = !hostKey.isNullOrBlank() && pairing.isNullOrBlank()
+                val tryLocal = !hostKey.isNullOrBlank()
                 val serverProblem = if (directTarget != null || tryLocal) {
                     var waited = 0L
                     while (!closed && client.handle() == 0L && waited < FIRST_SERVER_WAIT_MS) {
@@ -978,9 +978,12 @@ class RemoteSession(
                     }
                 }
                 if (curQ.codec != best || curQ.fps != targetFps) {
-                    val preset = Preset.matchClarity(curQ)
-                    val nextQ = (preset?.qualityForFps(best, targetFps, curQ.hdr) ?: curQ.copy(codec = best, fps = targetFps))
-                        .copy(drawCursor = monitorMode)
+                    val nextQ = if (monitorMode && curQ.fps != targetFps) {
+                        Preset.matchMonitor(curQ)?.monitorQuality(best, targetFps, curQ.hdr)
+                            ?: curQ.copy(codec = best, fps = targetFps)
+                    } else {
+                        curQ.copy(codec = best)
+                    }
                     setQuality(nextQ)
                 } else {
                     refreshSettings()
@@ -1569,8 +1572,11 @@ class RemoteSession(
     fun setFps(fps: Int) {
         val cur = quality.value
         val clamped = fps.coerceIn(1, 120)
-        val preset = Preset.matchClarity(cur)
-        val next = (preset?.qualityForFps(cur.codec, clamped, cur.hdr) ?: cur.copy(fps = clamped)).copy(drawCursor = monitorMode)
+        val next = if (monitorMode) {
+            Preset.matchMonitor(cur)?.monitorQuality(cur.codec, clamped, cur.hdr)
+        } else {
+            Preset.matchClarity(cur)?.qualityForFps(cur.codec, clamped, cur.hdr)
+        } ?: cur.copy(fps = clamped)
         setQuality(next)
     }
 

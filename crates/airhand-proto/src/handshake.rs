@@ -78,7 +78,7 @@
 //!   预算用完之后暂停配对（[`HandshakeError::PairingUnavailable`]），要本机用户换一个配对码才恢复。
 //!   解开第 3 条就说明配对码对了、这次握手是新鲜的：这时（发出决定之前）记住对端，换码或清除配对会使旧尝试失效，
 //!   所以记住之前要原子地检查代际，失效了回答 [`HandshakeError::PairingUnavailable`]；
-//! * 成功之后被控端记下这个控制端的公钥，控制端记下被控端的公钥，以后不用再输配对码。
+//! * 成功之后双方记下对端公钥。后续免输码还需验证本次握手的同账号证明。
 //!
 //! # 安全码
 //!
@@ -160,6 +160,27 @@ pub struct HandshakeInit {
     /// Noise 的第 1 条消息
     #[cbor(n(2), with = "minicbor::bytes")]
     pub noise: Vec<u8>,
+    /// 绑定本次 Noise 首包和双方已知公钥的同账号证明。
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub proof: Option<Vec<u8>>,
+}
+
+/// Authenticated bytes shared by both endpoints when proving that they hold a
+/// short-lived credential for the same account.
+pub fn account_pairing_binding(
+    init: &HandshakeInit,
+    controller: &PublicKey,
+    host: &PublicKey,
+) -> Option<Vec<u8>> {
+    if init.pattern != Pattern::Known || init.noise.is_empty() || init.noise.len() > MAX_MSG || init.pake.is_some() {
+        return None;
+    }
+    let mut binding = b"yunshu account pairing v1".to_vec();
+    binding.extend_from_slice(&init.pattern.code().to_le_bytes());
+    binding.extend_from_slice(controller);
+    binding.extend_from_slice(host);
+    binding.extend_from_slice(&init.noise);
+    Some(binding)
 }
 
 /// 被控端 → 控制端（握手期间的每一条）
@@ -383,6 +404,9 @@ pub struct HostVerdict {
     /// `None` 表示接受；拒绝时给出原因。
     #[n(1)]
     pub refused: Option<Refusal>,
+    /// 同账号免输码时，被控端对本次完整握手的证明。
+    #[cbor(n(2), with = "minicbor::bytes")]
+    pub account_proof: Option<Vec<u8>>,
 }
 
 open_enum! {
@@ -401,7 +425,7 @@ open_enum! {
 #[cbor(map)]
 pub struct Confirm {}
 
-/// Noise 的 prologue：把握手绑定到这条 [`HandshakeInit`]（除了 Noise 消息本身）
+/// Noise 的 prologue 绑定模式与 SPAKE2 消息。proof 另行认证生成后的 Noise 首包。
 pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
     let mut p = b"airhand e2e 9".to_vec();
     p.extend_from_slice(&init.pattern.code().to_le_bytes());
@@ -436,6 +460,7 @@ mod tests {
             pattern: Pattern::Pairing,
             pake: Some(vec![1, 2, 3]),
             noise: vec![9; 32],
+            proof: None,
         };
         let p = prologue(&init);
         let other_noise = HandshakeInit {

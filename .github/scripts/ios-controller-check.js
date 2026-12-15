@@ -104,14 +104,20 @@ async function testController() {
     await progress(authStage);
     await progress("console");
   }
+  const expectedUserId = fixture.authMode ? store.get().account?.userId : undefined;
+  if (fixture.authMode && !expectedUserId) throw new Error("AUTH_NATIVE_SESSION_MISSING");
+  controllerStage = "CONTROLLER_IDLE_SHARE_STATE";
   const idleShare = await invoke("ios_share_state");
   if (idleShare.running || idleShare.capturing || idleShare.code || idleShare.pairingCode) {
     throw new Error("A fresh iPhone unexpectedly advertised an active share");
   }
+  controllerStage = "CONTROLLER_SSH_PROBE";
   await until(async () => {
     const peers = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });
     return peers.some(peer => peer.sshOpen && peer.banner.startsWith("SSH-"));
   }, "SSH banner probe");
+  await progress("ssh-probe");
+  controllerStage = "CONTROLLER_SSH_CONNECT";
   let sid;
   const shellOutput = [];
   const unlisten = await listen("ssh-event", event => {
@@ -124,25 +130,28 @@ async function testController() {
     sid = await invoke("ssh_connect", { config: {
       host: fixture.sshHost, port: fixture.sshPort, username: fixture.user,
       privateKey: fixture.key, enableProbe: false,
-    } });
+    }, expectedUserId });
+    controllerStage = "CONTROLLER_SSH_INTERACTIVE";
     await until(() => decodeOutput().includes("test-shell-ready"), "interactive shell ready");
-    await invoke("ssh_input", { sid, data: btoa("terminal-roundtrip\r") });
+    await invoke("ssh_input", { sid, data: btoa("terminal-roundtrip\r"), expectedUserId });
     await until(() => decodeOutput().includes("echo:terminal-roundtrip"), "interactive shell input");
   } finally {
     unlisten();
   }
+  controllerStage = "CONTROLLER_SSH_EXEC";
   await until(async () => {
-    try { return (await invoke("ssh_exec_quick", {sid, cmd: "printf apple-controller"})).trim() === "apple-controller"; }
+    try { return (await invoke("ssh_exec_quick", {sid, cmd: "printf apple-controller", expectedUserId})).trim() === "apple-controller"; }
     catch { return false; }
   }, "SSH exec");
+  controllerStage = "CONTROLLER_SFTP";
   const data = btoa("Airhand SFTP round trip");
-  const write = await invoke("ssh_sftp", {sid, req: {op: "write", path: fixture.path, offset: 0, truncate: true, data}});
-  const read = await invoke("ssh_sftp", {sid, req: {op: "read", path: fixture.path, offset: 0, len: 128}});
+  const write = await invoke("ssh_sftp", {sid, req: {op: "write", path: fixture.path, offset: 0, truncate: true, data}, expectedUserId});
+  const read = await invoke("ssh_sftp", {sid, req: {op: "read", path: fixture.path, offset: 0, len: 128}, expectedUserId});
   if (write.kind !== "ok" || read.data !== data) throw new Error("SFTP byte comparison");
   await saveDownload(new Blob([atob(read.data)]), "sftp.txt");
   for (const action of ["restart", "shutdown"]) {
     let rejected = false;
-    try { await invoke("ssh_power", { sid, action }); }
+    try { await invoke("ssh_power", { sid, action, expectedUserId }); }
     catch (error) { rejected = String(error).includes("exit status 1"); }
     if (!rejected) throw new Error("SSH power rejection was not reported");
   }
@@ -150,14 +159,16 @@ async function testController() {
   await invoke("ssh_close", {sid});
   await progress("ssh");
 
-  const dav = {...await api.webdav.loadConfig(), url: fixture.dav, username: "fixture-user", password: "disposable-dav-password", remoteFile: "sync.json", backupRetention: 1, autoSync: false};
-  await api.webdav.saveConfig(dav);
-  const savedDav = await api.webdav.loadConfig();
+  controllerStage = "CONTROLLER_WEBDAV";
+  const dav = {...await api.webdav.loadConfig(expectedUserId), url: fixture.dav, username: "fixture-user", password: "disposable-dav-password", remoteFile: "sync.json", backupRetention: 1, autoSync: false};
+  await api.webdav.saveConfig(dav, expectedUserId);
+  const savedDav = await api.webdav.loadConfig(expectedUserId);
   if (savedDav.username !== dav.username || savedDav.password !== dav.password) throw new Error("WebDAV credentials did not survive saving");
-  const backup = await api.webdav.backup({shared: {appleTest: "round trip"}});
-  const found = await api.webdav.test(dav);
+  const backup = await api.webdav.backup({shared: {appleTest: "round trip"}}, expectedUserId);
+  const found = await api.webdav.test(dav, expectedUserId);
   if (!backup.ok || !found.profiles.some(p => p.platform === "ios")) throw new Error("WebDAV profile readback");
-  const restored = await api.webdav.restore({sourceProfile: backup.profiles[0].profileId, syncServer: false, syncSettings: true, syncDevices: true}, {});
+  const sourceProfile = fixture.authMode ? "__all__" : backup.profiles[0].profileId;
+  const restored = await api.webdav.restore({sourceProfile, syncServer: false, syncSettings: true, syncDevices: true}, {}, expectedUserId);
   if (!restored.ok || restored.appliedShared?.appleTest !== "round trip") throw new Error("WebDAV restore");
 
   await progress("dav");

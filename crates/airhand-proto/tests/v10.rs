@@ -54,6 +54,7 @@ fn signal_and_handshake_layout() {
             pattern: Pattern::Known,
             pake: None,
             noise: vec![1, 2, 3],
+            proof: None,
         },
         "a200000243010203",
     );
@@ -94,6 +95,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
+            account_proof: None,
         },
         "8101",
     );
@@ -101,6 +103,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
+            account_proof: None,
         },
         "820101",
     );

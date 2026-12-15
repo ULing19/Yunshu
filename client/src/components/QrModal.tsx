@@ -1,31 +1,72 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { encodeQrMatrix } from "../lib/qr";
 import { useT } from "../lib/i18n";
 import { IconCheck, IconClose, IconCopy } from "./Icons";
 
-export function QrMatrixSvg({ text, size = 184 }: { text: string; size?: number }) {
-  const matrix = useMemo(() => (text ? encodeQrMatrix(text) : []), [text]);
-  if (!matrix.length) return null;
-  const n = matrix.length;
-  const pad = 2;
-  const viewSize = n + pad * 2;
-  const rects: string[] = [];
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      if (matrix[r][c]) {
-        rects.push(`M${c + pad},${r + pad}h1v1h-1z`);
+export function QrMatrixSvg({ text, size = 184, className }: { text: string; size?: number; className?: string }) {
+  const t = useT();
+  const qr = useMemo(() => {
+    const matrix = encodeQrMatrix(text);
+    if (!matrix.length) return null;
+    const paths: string[] = [];
+    const pad = 4;
+    for (const [row, cells] of matrix.entries()) {
+      for (let col = 0; col < cells.length; col++) {
+        if (!cells[col]) continue;
+        const start = col;
+        while (cells[col + 1]) col++;
+        const width = col - start + 1;
+        paths.push(`M${start + pad} ${row + pad}h${width}v1h-${width}z`);
       }
     }
-  }
+    return { side: matrix.length + pad * 2, path: paths.join("") };
+  }, [text]);
+  if (!qr) return <span role="status" className="qr-unavailable">{t("qr.tooLong")}</span>;
+  const pixels = Math.max(size, qr.side * 3);
   return (
     <svg
-      viewBox={`0 0 ${viewSize} ${viewSize}`}
-      width={size}
-      height={size}
-      style={{ display: "block", background: "#ffffff", borderRadius: 10, padding: 6 }}
+      className={className}
+      viewBox={`0 0 ${qr.side} ${qr.side}`}
+      width={pixels}
+      height={pixels}
+      shapeRendering="crispEdges"
+      style={{ display: "block", maxWidth: "100%", height: "auto", background: "#fff" }}
     >
-      <path d={rects.join("")} fill="#0f172a" />
+      <path d={qr.path} fill="#0f172a" />
     </svg>
+  );
+}
+
+export function QrCopyButton({ uri, link = false }: { uri: string; link?: boolean }) {
+  const t = useT();
+  const [feedback, setFeedback] = useState<"copied" | "failed" | null>(null);
+  const attempt = useRef(0);
+  useEffect(() => {
+    setFeedback(null);
+    return () => { attempt.current++; };
+  }, [uri]);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  const copy = async () => {
+    const id = ++attempt.current;
+    try {
+      await navigator.clipboard.writeText(uri);
+      if (id === attempt.current) setFeedback("copied");
+    } catch {
+      if (id === attempt.current) setFeedback("failed");
+    }
+  };
+  const label = link ? t("sd.copyLink") : t("qr.copyUri");
+  const success = link ? t("sd.copiedLink") : t("qr.copied");
+  return (
+    <button type="button" disabled={!uri} className={link ? "btn btn-sm" : "primary-btn compact"} onClick={copy}>
+      {feedback === "copied" ? <IconCheck size={14} /> : <IconCopy size={14} />}
+      <span aria-live="polite">{feedback === "failed" ? t("qr.copyFailed") : feedback ? success : label}</span>
+    </button>
   );
 }
 
@@ -43,7 +84,6 @@ export function QrShareModal({
   onClose: () => void;
 }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -52,16 +92,6 @@ export function QrShareModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-
-  const copyUri = async () => {
-    try {
-      await navigator.clipboard.writeText(uri);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
-  };
 
   return (
     <div
@@ -90,10 +120,7 @@ export function QrShareModal({
           <button type="button" className="ghost-btn" onClick={onClose}>
             {t("common.close")}
           </button>
-          <button type="button" className="primary-btn compact" onClick={() => void copyUri()}>
-            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-            <span>{t(copied ? "qr.copied" : "qr.copyUri")}</span>
-          </button>
+          <QrCopyButton uri={uri} />
         </div>
       </div>
     </div>

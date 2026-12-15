@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.16"
+        default: "0.9.17"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -61,10 +61,16 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test account sync service logic
+        run: node --test server/auth-sync.test.mjs server/apply-auth-sync-patch.test.mjs
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.16' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.17' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -118,6 +124,14 @@ jobs:
               sys.exit(1)
           print("Locked release configuration passed validation.")
           PY
+          auth_base="${AIRHAND_AUTH_URL%/}"
+          auth_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 5 --max-time 12 "$auth_base/v1/repo/changes" || true)"
+          if [ "$auth_status" != "401" ]; then
+            echo "::error::Account sync endpoint did not return HTTP 401 to an unauthenticated request (received ${auth_status:-no response})."
+            exit 1
+          fi
+          echo "Account sync endpoint is reachable and rejects unauthenticated access."
 
   relay:
     name: Compile the relay service
@@ -416,6 +430,10 @@ jobs:
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib unlock_vault::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib account::tests::
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib legacy_device_list_is_claimed_once
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib legacy_ssh_hosts_are_claimed_once
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib concurrent_accounts_cannot_both_claim
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib legacy_webdav_config_
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib stored_webdav_password_survives_serialization
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib restores_legacy_unix_webdav_password
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib ad_hoc_permissions_go_stale_across_versions
@@ -590,6 +608,22 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.17 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - 一台设备可以保存并切换多个账号。设备列表、SSH 主机、个人偏好和待同步修改按账号分别保存。
+          - 修复快速切换账号后，旧请求覆盖当前 SSH 主机列表的问题。
+          - 云端按设置项合并更改，其他在线设备收到通知后自动更新。自动和手动同步采用相同的合并规则，重复上传相同内容时保留原版本。
+          - 跨账号远控每次连接都需要配对码，适用于控制码、局域网、Tailscale 直连和中继。已配对的同账号设备通过双方验证后可免输，请将控制端和被控端一并升级。
+          - 修复快传房间二维码加载失败和长邀请链接扫码失败的问题。切换房间后及时隐藏旧二维码，加载超时可直接重试。
+          - Android 小屏和大字体下优化导航和快传按钮。横屏时二维码与操作区并排显示，旋转屏幕后保留当前页签和配对弹窗，点击「复制」即可取用邀请链接。
+          - 桌面、网页、iOS 和 Android 的会话画质面板采用七档滑块，拖动预览、松手应用。自定义画质显示实际参数，修复快速切换预设时旧码率覆盖新选择的问题。
+          - 无线副屏按刷新率显示实际帧率和码率，切换刷新率时保留画质档位。Android TV 可用遥控器左右键调档，确认键循环切换。
+          - Android 远控画面在视频仍持续到达但解码器停滞时自动恢复，并请求关键帧，减少画面卡住后手动重连。
+          - Android 在多个可用网络之间优先保持稳定连接，减少 Wi-Fi 状态波动导致的反复切换，原网络断开后立即重新选路。
+          - 首次迁移旧同步偏好时保留用户选择，同时隔离 WebDAV 凭据、设备档案和账号同步状态。
+          CHANGES
+          fi
           if [ "$v" = 0.9.16 ]; then
             cat >> notes.md <<'CHANGES'
 

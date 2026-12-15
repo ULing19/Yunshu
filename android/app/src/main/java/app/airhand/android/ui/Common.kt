@@ -59,6 +59,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -150,6 +152,12 @@ fun hudPathLabelRes(st: app.airhand.android.core.Stats): Int = when (st.pathKind
     null -> if (st.direct) app.airhand.android.R.string.hud_path_direct else app.airhand.android.R.string.hud_path_relayed
 }
 
+@Composable
+internal fun compactPhoneLayout(): Boolean {
+    val config = LocalConfiguration.current
+    return config.screenWidthDp < 360 || config.screenWidthDp < 360 * config.fontScale
+}
+
 /** 与服务器的连接状态：小圆点 + 语义色胶囊 */
 @Composable
 fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
@@ -171,7 +179,7 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
         modifier = (if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier)
             .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
             Spacer(Modifier.width(7.dp))
             Text(
@@ -179,6 +187,8 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -208,8 +218,10 @@ fun PageHeader(
         }
         Text(
             title,
-            style = MaterialTheme.typography.titleLarge,
+            style = if (compactPhoneLayout()) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         actions()

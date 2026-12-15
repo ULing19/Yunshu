@@ -34,6 +34,7 @@ export interface ScanDropRoomInvite {
   kind: "scandropRoom";
   url: string;
   roomId: string;
+  accountRoom?: boolean;
 }
 
 export interface ServerInviteRaw {
@@ -193,7 +194,13 @@ export function parseAnyInvite(rawInput: string): AnyAirhandInvite | null {
       const u = new URL(raw);
       const roomId = u.searchParams.get("room")?.trim();
       if (roomId && /k=/.test(u.hash)) {
-        return { kind: "scandropRoom", url: raw, roomId };
+        const accountRoom = u.searchParams.get("account") === "1";
+        return {
+          kind: "scandropRoom",
+          url: raw,
+          roomId,
+          ...(accountRoom ? { accountRoom: true } : {}),
+        };
       }
     } catch {
       return null;

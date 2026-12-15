@@ -152,6 +152,9 @@ async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
 
 #[tauri::mobile_entry_point]
 pub fn run() {
+    if config::auth_required() {
+        airhand_link::account_pairing::require_account();
+    }
     // Link the shared Swift host ABI into Tauri's single Rust static library.
     debug_assert_eq!(airhand_ios::ah_protocol_version(), airhand_proto::SIGNAL_VERSION as i32);
     std::hint::black_box(airhand_ios::ah_host_start as *const ());
@@ -215,12 +218,15 @@ pub fn run() {
             auth_revoke_session,
             auth_revoke_other_sessions,
             auth_logout,
+            auth_switch_saved_account,
             webdav_load_config,
             webdav_save_config,
             webdav_test,
             webdav_backup,
             webdav_restore,
             webdav_sync,
+            webdav_pull_remote,
+            webdav_watch,
             ssh::ssh_connect,
             ssh::ssh_input,
             ssh::ssh_resize,

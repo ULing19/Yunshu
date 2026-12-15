@@ -130,6 +130,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -551,7 +552,10 @@ class SshTabState(
  * 支持同时连接多台 Linux 主机（Tailscale / 局域网 / 公网 / JumpHost），挂起后全部后台保活运行。
  */
 class SshTerminalManager(private val app: AirhandApp) {
-    private val prefs = app.getSharedPreferences("airhand_ssh_hosts_v1", Context.MODE_PRIVATE)
+    private val legacyPrefsName = "airhand_ssh_hosts_v1"
+    private val accountScoped = app.account.enabled
+    @Volatile private var accountId = app.account.state.value.userId.takeIf { app.account.state.value.loggedIn }
+    private var prefs = app.getSharedPreferences(preferencesName(accountId), Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val pollerRunning = AtomicBoolean(false)
 
@@ -568,6 +572,52 @@ class SshTerminalManager(private val app: AirhandApp) {
     val hasUnread: Boolean get() = tabs.any { it.unread }
 
     init {
+        if (accountScoped && accountId != null) migrateLegacyPreferences()
+        loadHosts()
+    }
+
+    private fun preferencesName(userId: String?): String {
+        if (!accountScoped) return legacyPrefsName
+        val accountHash = MessageDigest.getInstance("SHA-256")
+            .digest((userId ?: "signed-out").toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "$legacyPrefsName-$accountHash"
+    }
+
+    private fun migrateLegacyPreferences() {
+        val marker = java.io.File(app.filesDir, "ssh-account-migration-v1")
+        if (marker.exists()) return
+        val legacy = app.getSharedPreferences(legacyPrefsName, Context.MODE_PRIVATE)
+        val values = legacy.all
+        if (values.isNotEmpty()) {
+            val editor = prefs.edit()
+            for ((key, value) in values) {
+                when (value) {
+                    is String -> editor.putString(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                }
+            }
+            editor.commit()
+        }
+        marker.writeText("done")
+    }
+
+    /** Load this account's SSH profile store and encrypted credentials. */
+    @Synchronized
+    fun switchAccount(userId: String?) {
+        if (!accountScoped || userId == accountId) return
+        closeAll()
+        pendingCredentialProfile = null
+        hosts.clear()
+        deletedHosts.clear()
+        syncedSnapshotHosts = emptyList()
+        accountId = userId
+        prefs = app.getSharedPreferences(preferencesName(userId), Context.MODE_PRIVATE)
+        if (userId != null) migrateLegacyPreferences()
         loadHosts()
     }
 
@@ -651,8 +701,9 @@ class SshTerminalManager(private val app: AirhandApp) {
         syncedSnapshotHosts to HashMap(deletedHosts)
 
     /** 供账号 / WebDAV 同步写回合并后的 SSH 主机（不触发自动同步回环） */
+    @Synchronized
     fun replaceFromSync(merged: List<SshHostProfile>, mergedDeleted: Map<String, Long>) {
-        val localHosts = hosts.toList()
+        val localHosts = syncedSnapshotHosts
         val withLocalCredentials = merged.map { remote ->
             val local = localHosts.firstOrNull {
                 it.id == remote.id && it.endpointKey() == remote.endpointKey()
@@ -666,16 +717,20 @@ class SshTerminalManager(private val app: AirhandApp) {
         deletedHosts.clear()
         deletedHosts.putAll(mergedDeleted)
         withLocalCredentials.forEach { deletedHosts.remove(it.id) }
-        val persisted = persistHosts(withLocalCredentials)
-        if (!persisted) return
+        check(persistHosts(withLocalCredentials)) { "SSH profile storage failed" }
+        val written = syncedSnapshotHosts
+        val owner = prefs
         localHosts.filter { local ->
             withLocalCredentials.none {
                 it.id == local.id && it.endpointKey() == local.endpointKey()
             }
         }.forEach { SshCredentialVault.delete(prefs, it) }
         scope.launch(Dispatchers.Main) {
-            hosts.clear()
-            hosts.addAll(withLocalCredentials)
+            synchronized(this@SshTerminalManager) {
+                if (prefs !== owner || syncedSnapshotHosts !== written) return@synchronized
+                hosts.clear()
+                hosts.addAll(written)
+            }
         }
     }
 
@@ -1081,15 +1136,16 @@ class SshTerminalManager(private val app: AirhandApp) {
     private fun persistHosts(list: List<SshHostProfile> = hosts.toList()): Boolean {
         val clean = list.sortedByDescending { it.effectiveTs() }.take(100)
         if (!clean.all { SshCredentialVault.store(prefs, it) }) return false
-        syncedSnapshotHosts = clean
         val arr = JSONArray()
         for (h in clean) arr.put(h.toJson())
         val delObj = JSONObject()
         deletedHosts.entries.sortedByDescending { it.value }.take(200).forEach { (k, v) -> delObj.put(k, v) }
-        return prefs.edit()
+        val saved = prefs.edit()
             .putString("hosts", arr.toString())
             .putString("deleted_hosts", delObj.toString())
             .commit()
+        if (saved) syncedSnapshotHosts = clean
+        return saved
     }
 }
 

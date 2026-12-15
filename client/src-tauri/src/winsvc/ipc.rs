@@ -7,9 +7,10 @@
 //! * 被控端 → 托盘：[`AgentStatus`]，连上时发一次，之后有变化就发；
 //! * 托盘 → 被控端：[`ToAgent`]。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use airhand_link::account_pairing::{self, AccountLease};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
@@ -31,7 +32,7 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_WRITE_DATA,
     OPEN_EXISTING,
 };
-use windows::Win32::System::Pipes::GetNamedPipeClientSessionId;
+use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeClientSessionId};
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::HSTRING;
@@ -73,6 +74,9 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToAgent {
+    AccountLease {
+        lease: Option<AccountLease>,
+    },
     KickAll,
     NewCode,
     SetAutostart {
@@ -205,6 +209,7 @@ pub async fn serve(hub: StatusHub, agent: Agent) {
 
 async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
     let session = my_session();
+    let generation = Arc::new(Mutex::new(0_u64));
     let mut server = match create(&name, true) {
         Ok(s) => s,
         Err(e) => {
@@ -231,25 +236,70 @@ async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
         };
         let client = std::mem::replace(&mut server, next);
         let mut client_session = u32::MAX;
+        let mut client_pid = 0;
         unsafe {
             use std::os::windows::io::AsRawHandle;
-            let _ =
-                GetNamedPipeClientSessionId(HANDLE(client.as_raw_handle()), &mut client_session);
+            let handle = HANDLE(client.as_raw_handle());
+            if GetNamedPipeClientSessionId(handle, &mut client_session).is_err()
+                || GetNamedPipeClientProcessId(handle, &mut client_pid).is_err()
+            {
+                continue;
+            }
         }
         if client_session != session {
             warn!(client_session, "rejected a tray from another session");
             continue;
         }
+        if !super::process_path(client_pid)
+            .zip(std::env::current_exe().ok())
+            .is_some_and(|(tray, agent)| super::same_file(&tray, &agent))
+        {
+            warn!("rejected an unrecognized tray executable");
+            continue;
+        }
+        let owner = TrayOwner::new(generation.clone());
         let (hub, agent) = (hub.clone(), agent.clone());
         tokio::spawn(async move {
-            if let Err(e) = serve_tray(client, hub, agent).await {
+            if let Err(e) = serve_tray(client, hub, agent, owner).await {
                 debug!("tray disconnected: {e:#}");
             }
         });
     }
 }
 
-async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Result<()> {
+// A reconnect may reach the agent before the previous pipe reports EOF.
+// Serialize both publication and teardown against the latest accepted tray.
+struct TrayOwner {
+    generation: Arc<Mutex<u64>>,
+    id: u64,
+}
+
+impl TrayOwner {
+    fn new(generation: Arc<Mutex<u64>>) -> Self {
+        let id = {
+            let mut current = generation.lock().unwrap();
+            *current = current.wrapping_add(1);
+            account_pairing::set_active(None);
+            *current
+        };
+        Self { generation, id }
+    }
+
+    fn publish(&self, lease: Option<AccountLease>) {
+        let current = self.generation.lock().unwrap();
+        if self.id == *current {
+            account_pairing::set_active(lease);
+        }
+    }
+}
+
+impl Drop for TrayOwner {
+    fn drop(&mut self) {
+        self.publish(None);
+    }
+}
+
+async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent, owner: TrayOwner) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
     let mut hub_rx = hub.subscribe();
@@ -270,17 +320,18 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
-                    Ok(msg) => handle(msg, &agent, &hub).await,
-                    Err(e) => warn!("invalid message from the tray: {e}"),
+                    Ok(msg) => handle(msg, &agent, &hub, &owner).await,
+                    Err(_) => warn!("invalid message from the tray"),
                 }
             }
         }
     }
 }
 
-async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
+async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub, owner: &TrayOwner) {
     let (cmds, autostart) = (&agent.cmds, &agent.autostart);
     match msg {
+        ToAgent::AccountLease { lease } => owner.publish(lease),
         ToAgent::KickAll => {
             let _ = cmds.send(HostCmd::KickAll);
         }
@@ -586,11 +637,21 @@ async fn talk(
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
+    let mut leases = account_pairing::subscribe();
+    if account_pairing::required() {
+        let lease = leases.borrow_and_update().clone();
+        send_line(&mut w, &ToAgent::AccountLease { lease }).await?;
+    }
     for msg in first.into_iter().flatten() {
         send_line(&mut w, &msg).await?;
     }
     loop {
         tokio::select! {
+            changed = leases.changed(), if account_pairing::required() => {
+                changed?;
+                let lease = leases.borrow_and_update().clone();
+                send_line(&mut w, &ToAgent::AccountLease { lease }).await?;
+            }
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 let st: AgentStatus = serde_json::from_str(&line)?;

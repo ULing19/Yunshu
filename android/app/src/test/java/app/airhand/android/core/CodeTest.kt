@@ -61,6 +61,25 @@ class CodeTest {
     }
 
     @Test
+    fun monitorPresetsSurviveRefreshRateChanges() {
+        for (preset in Preset.entries) {
+            for (hz in VirtualDisplaySpec.REFRESH_RATES) {
+                val q = preset.monitorQuality(Codec.H265, hz, hdr = true)
+                assertEquals(preset, Preset.matchMonitor(q))
+                assertEquals(if (preset.fps < 60) preset.fps else hz, q.fps)
+                assertEquals(Codec.H265, q.codec)
+                assertTrue(q.hdr)
+                assertTrue(q.drawCursor)
+                assertNull(Preset.matchMonitor(q.copy(kbps = q.kbps + 100)))
+            }
+        }
+        val ultra60 = Preset.ULTRA.monitorQuality(Codec.H264, 60)
+        assertEquals(60_000, ultra60.kbps)
+        assertEquals(Preset.ULTRA, Preset.matchMonitor(ultra60))
+        assertEquals(37_500, Preset.NATIVE.monitorQuality(Codec.AV1, 90).kbps)
+    }
+
+    @Test
     fun osKinds() {
         assertEquals(OsKind.ANDROID, OsKind.of("Android 14"))
         assertEquals(OsKind.WINDOWS, OsKind.of("Windows 11 Pro 24H2"))

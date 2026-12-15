@@ -9,6 +9,16 @@ import org.junit.Test
 
 class AccountValidationTest {
     @Test
+    fun acceptsAnEmptyRepositoryAndQuotedRevisionTagsOnly() {
+        val hash = "ab".repeat(32)
+        assertEquals("\"missing\"", AccountValidation.repoRevision("\"missing\""))
+        assertEquals("\"$hash\"", AccountValidation.repoRevision("\"$hash\""))
+        listOf(null, "missing", hash, "\"123\"", "\"$hash\"\r\n").forEach {
+            assertNull(AccountValidation.repoRevision(it))
+        }
+    }
+
+    @Test
     fun verifiesIdentityAndAccountFlagsWithStrictTypes() {
         val me = JSONObject().put("id", "alice").put("disabled", false)
         assertEquals("alice", AccountValidation.identity(me, "alice"))

@@ -1,6 +1,7 @@
 //! 桌面端 Tauri SSH 命令桥接与持久化主机库（基于共享 `airhand-ssh` 纯 Rust 核心，支持随账号 / WebDAV 跨端同步）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -195,10 +196,110 @@ pub struct SshHostsFile {
 }
 
 static HOSTS_IO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static SESSION_SCOPES: LazyLock<Mutex<HashMap<u64, Option<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn hosts_path() -> Option<PathBuf> {
-    let dir = dirs::config_dir()?;
-    Some(dir.join("airhand").join("ssh_hosts.json"))
+fn active_account_scope() -> Option<String> {
+    if !crate::config::auth_required() {
+        return None;
+    }
+    crate::account::load_session().map(|session| session.user_id)
+}
+
+fn require_account_scope(expected_user_id: Option<&str>) -> Result<Option<String>, String> {
+    if !crate::config::auth_required() {
+        return if expected_user_id.is_none() {
+            Ok(None)
+        } else {
+            Err("AUTH:account_changed".into())
+        };
+    }
+    if !crate::account::is_authenticated_local() {
+        return Err("AUTH:unauthorized".into());
+    }
+    let current = active_account_scope().ok_or_else(|| "AUTH:unauthorized".to_string())?;
+    if expected_user_id != Some(current.as_str()) {
+        return Err("AUTH:account_changed".into());
+    }
+    Ok(Some(current))
+}
+
+fn require_ssh_session_scope(sid: u64, expected_user_id: Option<&str>) -> Result<(), String> {
+    let expected = require_account_scope(expected_user_id)?;
+    let owner = SESSION_SCOPES
+        .lock()
+        .map_err(|_| "SSH session state unavailable".to_string())?
+        .get(&sid)
+        .cloned()
+        .ok_or_else(|| "SSH session is closed".to_string())?;
+    if owner != expected {
+        return Err("AUTH:account_changed".into());
+    }
+    Ok(())
+}
+
+fn account_hash(user_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(user_id.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn claim_legacy_ssh_owner_at(marker_path: &std::path::Path, user_id: &str) -> anyhow::Result<bool> {
+    let owner = account_hash(user_id);
+    if let Ok(existing) = std::fs::read_to_string(marker_path) {
+        return Ok(existing.trim() == owner);
+    }
+
+    let parent = marker_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("legacy SSH migration marker path is invalid"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    match options.open(marker_path) {
+        Ok(mut marker) => {
+            if let Err(error) = marker
+                .write_all(owner.as_bytes())
+                .and_then(|_| marker.sync_all())
+            {
+                let _ = std::fs::remove_file(marker_path);
+                return Err(error.into());
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(std::fs::read_to_string(marker_path)?.trim() == owner)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn hosts_path_for_scope(scope: Option<&str>) -> Option<PathBuf> {
+    let dir = dirs::config_dir()?.join("airhand");
+    match scope {
+        Some(user_id) => Some(
+            dir.join("accounts")
+                .join(format!("ssh-hosts-{}.json", account_hash(user_id))),
+        ),
+        None if !crate::config::auth_required() => Some(dir.join("ssh_hosts.json")),
+        None => None,
+    }
+}
+
+fn credential_key_for(host: &StoredSshHost, scope: Option<&str>) -> String {
+    let key = host.credential_key();
+    match scope {
+        Some(user_id) => format!("account-{}-{key}", account_hash(user_id)),
+        None => key,
+    }
 }
 
 pub(crate) fn public_hosts(hosts: &[StoredSshHost]) -> Vec<StoredSshHost> {
@@ -234,9 +335,12 @@ where
     legacy_count > 0
 }
 
-fn save_hosts_store_locked(store: &SshHostsFile) -> anyhow::Result<()> {
-    let Some(path) = hosts_path() else {
-        return Ok(());
+fn save_hosts_store_locked_for_scope(
+    store: &SshHostsFile,
+    scope: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(path) = hosts_path_for_scope(scope) else {
+        anyhow::bail!("AUTH:unauthorized");
     };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -244,7 +348,7 @@ fn save_hosts_store_locked(store: &SshHostsFile) -> anyhow::Result<()> {
 
     let normalized = normalize_ssh_hosts(store.hosts.clone());
     for host in normalized.iter().filter(|host| host.has_credentials()) {
-        credential_store::save(&host.credential_key(), &host.credentials())?;
+        credential_store::save(&credential_key_for(host, scope), &host.credentials())?;
     }
 
     let clean = SshHostsFile {
@@ -295,34 +399,78 @@ pub fn normalize_ssh_hosts(mut hosts: Vec<StoredSshHost>) -> Vec<StoredSshHost> 
     hosts
 }
 
-pub fn load_hosts_store() -> SshHostsFile {
-    let _g = HOSTS_IO_LOCK.lock().ok();
-    let Some(path) = hosts_path() else {
+fn load_hosts_store_unlocked_for_scope(scope: Option<&str>) -> SshHostsFile {
+    let Some(path) = hosts_path_for_scope(scope.as_deref()) else {
         return SshHostsFile::default();
     };
-    let mut store = std::fs::read_to_string(path)
+    let scoped_exists = path.exists();
+    let legacy_path = if scope.is_some() && !scoped_exists {
+        hosts_path_for_scope(None)
+    } else {
+        None
+    };
+    let mut migrated_legacy = false;
+    let mut store = std::fs::read_to_string(&path)
         .ok()
-        .and_then(|s| serde_json::from_str::<SshHostsFile>(&s).ok())
-        .unwrap_or_default();
+        .and_then(|s| serde_json::from_str::<SshHostsFile>(&s).ok());
+    if store.is_none()
+        && let (Some(user_id), Some(legacy_path)) = (scope.as_deref(), legacy_path)
+    {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            let owner_path = parent.join("legacy-ssh-owner");
+            if claim_legacy_ssh_owner_at(&owner_path, user_id).unwrap_or(false) {
+                store = std::fs::read_to_string(legacy_path)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<SshHostsFile>(&text).ok());
+                migrated_legacy = store.is_some();
+            }
+        }
+    }
+    let mut store = store.unwrap_or_default();
     store.hosts = normalize_ssh_hosts(store.hosts);
     let migrated_legacy_credentials = migrate_legacy_credentials(&store.hosts, |host| {
-        credential_store::save(&host.credential_key(), &host.credentials())
+        credential_store::save(
+            &credential_key_for(host, scope.as_deref()),
+            &host.credentials(),
+        )
     });
     for host in &mut store.hosts {
-        let key = host.credential_key();
-        if let Ok(Some(credentials)) = credential_store::read(&key) {
+        let scoped_key = credential_key_for(host, scope.as_deref());
+        let credentials = credential_store::read(&scoped_key)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                migrated_legacy
+                    .then(|| {
+                        credential_store::read(&host.credential_key())
+                            .ok()
+                            .flatten()
+                    })
+                    .flatten()
+            });
+        if let Some(credentials) = credentials {
             host.apply_credentials(credentials);
         }
     }
-    if migrated_legacy_credentials {
-        let _ = save_hosts_store_locked(&store);
+    if migrated_legacy || migrated_legacy_credentials {
+        let _ = save_hosts_store_locked_for_scope(&store, scope.as_deref());
     }
     store
 }
 
-pub fn save_hosts_store(store: &SshHostsFile) -> anyhow::Result<()> {
+pub(crate) fn load_hosts_store_for_scope(scope: Option<&str>) -> SshHostsFile {
     let _g = HOSTS_IO_LOCK.lock().ok();
-    save_hosts_store_locked(store)
+    load_hosts_store_unlocked_for_scope(scope)
+}
+
+pub(crate) fn update_hosts_for_sync(
+    scope: Option<&str>,
+    merge: impl FnOnce(&SshHostsFile) -> SshHostsFile,
+) -> anyhow::Result<()> {
+    let _guard = HOSTS_IO_LOCK.lock().map_err(|_| anyhow::anyhow!("SSH host store unavailable"))?;
+    let local = load_hosts_store_unlocked_for_scope(scope);
+    save_hosts_store_locked_for_scope(&merge(&local), scope)
 }
 
 mod credential_store {
@@ -490,13 +638,24 @@ mod credential_store {
 }
 
 #[tauri::command]
-pub fn ssh_list_hosts() -> Vec<StoredSshHost> {
-    load_hosts_store().hosts
+pub fn ssh_list_hosts(expected_user_id: Option<String>) -> Result<Vec<StoredSshHost>, String> {
+    let scope = require_account_scope(expected_user_id.as_deref())?;
+    let _guard = HOSTS_IO_LOCK
+        .lock()
+        .map_err(|_| "SSH host store unavailable".to_string())?;
+    Ok(load_hosts_store_unlocked_for_scope(scope.as_deref()).hosts)
 }
 
 #[tauri::command]
-pub fn ssh_save_host(mut host: StoredSshHost) -> Result<Vec<StoredSshHost>, String> {
-    let mut store = load_hosts_store();
+pub fn ssh_save_host(
+    mut host: StoredSshHost,
+    expected_user_id: Option<String>,
+) -> Result<Vec<StoredSshHost>, String> {
+    let scope = require_account_scope(expected_user_id.as_deref())?;
+    let _guard = HOSTS_IO_LOCK
+        .lock()
+        .map_err(|_| "SSH host store unavailable".to_string())?;
+    let mut store = load_hosts_store_unlocked_for_scope(scope.as_deref());
     let previous = store
         .hosts
         .iter()
@@ -510,10 +669,10 @@ pub fn ssh_save_host(mut host: StoredSshHost) -> Result<Vec<StoredSshHost>, Stri
     if host.last_used <= 0 {
         host.last_used = now;
     }
-    let credential_key = host.credential_key();
+    let credential_key = credential_key_for(&host, scope.as_deref());
     let old_credential_key = previous
         .as_ref()
-        .map(StoredSshHost::credential_key)
+        .map(|old| credential_key_for(old, scope.as_deref()))
         .filter(|old_key| old_key != &credential_key);
     if host.has_credentials() {
         credential_store::save(&credential_key, &host.credentials())
@@ -534,29 +693,43 @@ pub fn ssh_save_host(mut host: StoredSshHost) -> Result<Vec<StoredSshHost>, Stri
         store.hosts.insert(0, host);
     }
     store.hosts = normalize_ssh_hosts(store.hosts);
-    save_hosts_store(&store).map_err(|e| format!("{e:#}"))?;
+    save_hosts_store_locked_for_scope(&store, scope.as_deref()).map_err(|e| format!("{e:#}"))?;
     Ok(store.hosts)
 }
 
 #[tauri::command]
-pub fn ssh_delete_host(id: String) -> Result<Vec<StoredSshHost>, String> {
-    let mut store = load_hosts_store();
+pub fn ssh_delete_host(
+    id: String,
+    expected_user_id: Option<String>,
+) -> Result<Vec<StoredSshHost>, String> {
+    let scope = require_account_scope(expected_user_id.as_deref())?;
+    let _guard = HOSTS_IO_LOCK
+        .lock()
+        .map_err(|_| "SSH host store unavailable".to_string())?;
+    let mut store = load_hosts_store_unlocked_for_scope(scope.as_deref());
     let now = now_ms();
     if let Some(host) = store.hosts.iter().find(|host| host.id == id) {
-        credential_store::delete(&host.credential_key())
+        credential_store::delete(&credential_key_for(host, scope.as_deref()))
             .map_err(|error| format!("secure credential could not be removed: {error:#}"))?;
     }
     store.hosts.retain(|h| h.id != id);
     if !id.trim().is_empty() {
         store.deleted.insert(id, now);
     }
-    save_hosts_store(&store).map_err(|e| format!("{e:#}"))?;
+    save_hosts_store_locked_for_scope(&store, scope.as_deref()).map_err(|e| format!("{e:#}"))?;
     Ok(store.hosts)
 }
 
 #[tauri::command]
-pub fn ssh_import_hosts(hosts: Vec<StoredSshHost>) -> Result<Vec<StoredSshHost>, String> {
-    let mut store = load_hosts_store();
+pub fn ssh_import_hosts(
+    hosts: Vec<StoredSshHost>,
+    expected_user_id: Option<String>,
+) -> Result<Vec<StoredSshHost>, String> {
+    let scope = require_account_scope(expected_user_id.as_deref())?;
+    let _guard = HOSTS_IO_LOCK
+        .lock()
+        .map_err(|_| "SSH host store unavailable".to_string())?;
+    let mut store = load_hosts_store_unlocked_for_scope(scope.as_deref());
     let now = now_ms();
     for mut h in hosts {
         if h.id.trim().is_empty() || h.host.trim().is_empty() {
@@ -588,7 +761,7 @@ pub fn ssh_import_hosts(hosts: Vec<StoredSshHost>) -> Result<Vec<StoredSshHost>,
         }
     }
     store.hosts = normalize_ssh_hosts(store.hosts);
-    save_hosts_store(&store).map_err(|e| format!("{e:#}"))?;
+    save_hosts_store_locked_for_scope(&store, scope.as_deref()).map_err(|e| format!("{e:#}"))?;
     Ok(store.hosts)
 }
 
@@ -598,14 +771,34 @@ pub(crate) fn manager() -> &'static Arc<SshManager> {
 }
 
 #[tauri::command]
-pub async fn ssh_connect(app: tauri::AppHandle, config: SshConnectConfig) -> Result<u64, String> {
-    if !crate::account::is_authenticated_local() {
-        return Err("authentication required".into());
-    }
+pub async fn ssh_connect(
+    app: tauri::AppHandle,
+    config: SshConnectConfig,
+    expected_user_id: Option<String>,
+) -> Result<u64, String> {
+    let scope = require_account_scope(expected_user_id.as_deref())?;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sid = manager().connect(config, tx).await;
+    if require_account_scope(expected_user_id.as_deref())? != scope {
+        manager().close(sid).await;
+        return Err("AUTH:account_changed".into());
+    }
+    SESSION_SCOPES
+        .lock()
+        .map_err(|_| "SSH session state unavailable".to_string())?
+        .insert(sid, scope);
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            let finished_sid = match &ev {
+                airhand_ssh::SshEvent::Exited { sid, .. }
+                | airhand_ssh::SshEvent::Error { sid, .. } => Some(*sid),
+                _ => None,
+            };
+            if let Some(sid) = finished_sid {
+                if let Ok(mut scopes) = SESSION_SCOPES.lock() {
+                    scopes.remove(&sid);
+                }
+            }
             let _ = app.emit("ssh-event", &ev);
         }
     });
@@ -613,7 +806,12 @@ pub async fn ssh_connect(app: tauri::AppHandle, config: SshConnectConfig) -> Res
 }
 
 #[tauri::command]
-pub async fn ssh_input(sid: u64, data: String) -> Result<bool, String> {
+pub async fn ssh_input(
+    sid: u64,
+    data: String,
+    expected_user_id: Option<String>,
+) -> Result<bool, String> {
+    require_ssh_session_scope(sid, expected_user_id.as_deref())?;
     let bytes = B64
         .decode(data.as_bytes())
         .map_err(|e| format!("invalid base64: {e}"))?;
@@ -621,26 +819,42 @@ pub async fn ssh_input(sid: u64, data: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn ssh_resize(sid: u64, cols: u32, rows: u32) -> Result<bool, String> {
+pub async fn ssh_resize(
+    sid: u64,
+    cols: u32,
+    rows: u32,
+    expected_user_id: Option<String>,
+) -> Result<bool, String> {
+    require_ssh_session_scope(sid, expected_user_id.as_deref())?;
     Ok(manager().resize(sid, cols, rows).await)
 }
 
 #[tauri::command]
 pub async fn ssh_close(sid: u64) -> Result<(), String> {
+    if let Ok(mut scopes) = SESSION_SCOPES.lock() {
+        scopes.remove(&sid);
+    }
     manager().close(sid).await;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn ssh_sftp(sid: u64, req: SftpReq) -> Result<SftpResp, String> {
+pub async fn ssh_sftp(
+    sid: u64,
+    req: SftpReq,
+    expected_user_id: Option<String>,
+) -> Result<SftpResp, String> {
+    require_ssh_session_scope(sid, expected_user_id.as_deref())?;
     Ok(manager().sftp_call(sid, req).await)
 }
 
 #[tauri::command]
-pub async fn ssh_power(sid: u64, action: airhand_ssh::SshPowerAction) -> Result<(), String> {
-    if !crate::account::is_authenticated_local() {
-        return Err("Sign in before sending an SSH power request".into());
-    }
+pub async fn ssh_power(
+    sid: u64,
+    action: airhand_ssh::SshPowerAction,
+    expected_user_id: Option<String>,
+) -> Result<(), String> {
+    require_ssh_session_scope(sid, expected_user_id.as_deref())?;
     manager()
         .power(sid, action)
         .await
@@ -648,7 +862,12 @@ pub async fn ssh_power(sid: u64, action: airhand_ssh::SshPowerAction) -> Result<
 }
 
 #[tauri::command]
-pub async fn ssh_exec_quick(sid: u64, cmd: String) -> Result<String, String> {
+pub async fn ssh_exec_quick(
+    sid: u64,
+    cmd: String,
+    expected_user_id: Option<String>,
+) -> Result<String, String> {
+    require_ssh_session_scope(sid, expected_user_id.as_deref())?;
     manager()
         .exec_quick(sid, &cmd)
         .await
@@ -661,10 +880,13 @@ pub fn ssh_classify_network(host: String) -> String {
 }
 
 #[tauri::command]
-pub async fn ssh_discover_tailscale() -> Result<Vec<airhand_ssh::DiscoveredSshHost>, String> {
+pub async fn ssh_discover_tailscale(
+    expected_user_id: Option<String>,
+) -> Result<Vec<airhand_ssh::DiscoveredSshHost>, String> {
+    let scope = require_account_scope(expected_user_id.as_deref())?;
     #[cfg(target_os = "ios")]
     {
-        let hosts = load_hosts_store().hosts;
+        let hosts = load_hosts_store_for_scope(scope.as_deref()).hosts;
         let mut hints = crate::webdav::cached_peer_direct_addrs();
         hints.extend(hosts.iter().map(|entry| entry.host.clone()));
         let (peers, _) = airhand_link::lan_discovery::discover_tailscale_peer_ips(&hints).await;
@@ -688,9 +910,12 @@ pub async fn ssh_discover_tailscale() -> Result<Vec<airhand_ssh::DiscoveredSshHo
             .collect())
     }
     #[cfg(not(target_os = "ios"))]
-    airhand_ssh::discover_tailscale_ssh()
-        .await
-        .map_err(|e| format!("{e:#}"))
+    {
+        let _ = scope;
+        airhand_ssh::discover_tailscale_ssh()
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
 }
 
 #[tauri::command]
@@ -744,6 +969,54 @@ mod tests {
         let hosts = vec![legacy_host("one"), legacy_host("two")];
         let completed = migrate_legacy_credentials(&hosts, |_host| Ok(()));
         assert!(completed);
+    }
+
+    #[test]
+    fn legacy_ssh_hosts_are_claimed_once_and_owner_can_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker_path = directory.path().join("accounts").join("legacy-ssh-owner");
+
+        assert!(claim_legacy_ssh_owner_at(&marker_path, "first-account").unwrap());
+        assert!(claim_legacy_ssh_owner_at(&marker_path, "first-account").unwrap());
+        assert!(!claim_legacy_ssh_owner_at(&marker_path, "second-account").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(marker_path).unwrap(),
+            account_hash("first-account")
+        );
+    }
+
+    #[test]
+    fn concurrent_accounts_cannot_both_claim_legacy_ssh_hosts() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker_path = directory.path().join("accounts").join("legacy-ssh-owner");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let first_path = marker_path.clone();
+        let first_barrier = barrier.clone();
+        let first = std::thread::spawn(move || {
+            first_barrier.wait();
+            claim_legacy_ssh_owner_at(&first_path, "first-account").unwrap()
+        });
+        let second_path = marker_path.clone();
+        let second_barrier = barrier.clone();
+        let second = std::thread::spawn(move || {
+            second_barrier.wait();
+            claim_legacy_ssh_owner_at(&second_path, "second-account").unwrap()
+        });
+        let first_claimed = first.join().unwrap();
+        let second_claimed = second.join().unwrap();
+
+        assert_ne!(first_claimed, second_claimed);
+        let winner = if first_claimed {
+            ("first-account", "second-account")
+        } else {
+            ("second-account", "first-account")
+        };
+        assert_eq!(
+            std::fs::read_to_string(&marker_path).unwrap(),
+            account_hash(winner.0)
+        );
+        assert!(claim_legacy_ssh_owner_at(&marker_path, winner.0).unwrap());
+        assert!(!claim_legacy_ssh_owner_at(&marker_path, winner.1).unwrap());
     }
 
     #[test]

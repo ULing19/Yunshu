@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Computer
@@ -63,12 +65,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
@@ -88,11 +95,13 @@ import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.QrImportDialog
+import app.airhand.android.ui.QrPanel
 import app.airhand.android.ui.QrScannerActivity
-import app.airhand.android.ui.QrShareDialog
+import app.airhand.android.ui.ScanDropRoomDialog
 import app.airhand.android.ui.RemoteExplorerDialog
 import app.airhand.android.ui.RemoteTerminalDialog
 import app.airhand.android.ui.SettingsGroupCard
+import app.airhand.android.ui.compactPhoneLayout
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,6 +109,25 @@ import kotlinx.coroutines.withContext
 
 private enum class HistoryFilter { ALL, INCOMING, OUTGOING }
 private enum class TransferChannel { REMOTE, SCANDROP }
+
+@Composable
+private fun TransferAction(icon: ImageVector, action: Int, shortLabel: Int, stacked: Boolean) {
+    val description = stringResource(action)
+    if (stacked) {
+        Column(
+            Modifier.clearAndSetSemantics { contentDescription = description },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, null, Modifier.size(20.dp))
+            Text(stringResource(shortLabel), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+    } else {
+        Icon(icon, null, Modifier.size(17.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(description, maxLines = 1)
+    }
+}
 
 /**
  * 独立的「传文件」主页签：
@@ -116,6 +144,9 @@ fun TransferTab(
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val config = LocalConfiguration.current
+    val stacked = config.screenWidthDp < 560 * config.fontScale
+    val compact = compactPhoneLayout()
     val scope = rememberCoroutineScope()
     val settings by app.settings.flow.collectAsState()
     val rawDevices by app.devices.flow.collectAsState()
@@ -138,9 +169,9 @@ fun TransferTab(
 
     var textDraft by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
-    var showRoomQr by remember { mutableStateOf(false) }
-    var showPasteDialog by remember { mutableStateOf(false) }
-    var showPairModal by remember { mutableStateOf(false) }
+    var showRoomQr by rememberSaveable { mutableStateOf(false) }
+    var showPasteDialog by rememberSaveable { mutableStateOf(false) }
+    var showPairModal by rememberSaveable { mutableStateOf(false) }
     var showBgTargetDialog by remember { mutableStateOf(false) }
     var explorerTarget by remember { mutableStateOf<SavedDevice?>(null) }
     var terminalTarget by remember { mutableStateOf<Pair<SavedDevice, String?>?>(null) }
@@ -295,7 +326,7 @@ fun TransferTab(
                     ) {
                         Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text(stringResource(R.string.scandrop_pair_entry), style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.scandrop_pair_entry), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                     Spacer(Modifier.width(4.dp))
                     IconButton(onClick = {
@@ -461,11 +492,11 @@ fun TransferTab(
                                 statusText,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             TextButton(
-                                onClick = { app.scandrop.disconnect() },
+                                onClick = { app.scandrop.disconnect(userInitiated = true) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             ) {
                                 Text(stringResource(R.string.scandrop_disconnect), color = MaterialTheme.colorScheme.error)
@@ -483,7 +514,7 @@ fun TransferTab(
                                 onClick = { showPairModal = true },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             ) {
-                                Text(stringResource(R.string.scandrop_scan_join))
+                                Text(stringResource(if (compact) R.string.qr_scan else R.string.scandrop_scan_join))
                             }
                         }
                     }
@@ -501,6 +532,7 @@ fun TransferTab(
                     }
 
                     // 统一发送按钮行：发文件 / 发图片 / 发剪贴板（手动发送始终保留，与自动同步开关解耦）
+                    val actionPadding = PaddingValues(horizontal = if (stacked) 2.dp else 8.dp, vertical = 10.dp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
@@ -513,12 +545,10 @@ fun TransferTab(
                             },
                             enabled = canSend,
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            contentPadding = actionPadding,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Outlined.UploadFile, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.transfer_notif_action_file), maxLines = 1)
+                            TransferAction(Icons.Outlined.UploadFile, R.string.transfer_notif_action_file, R.string.transfer_files, stacked)
                         }
                         FilledTonalButton(
                             onClick = {
@@ -531,12 +561,10 @@ fun TransferTab(
                             },
                             enabled = canSend,
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            contentPadding = actionPadding,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.transfer_notif_action_image), maxLines = 1)
+                            TransferAction(Icons.Outlined.PhotoLibrary, R.string.transfer_notif_action_image, R.string.transfer_photos, stacked)
                         }
                         OutlinedButton(
                             onClick = {
@@ -589,12 +617,10 @@ fun TransferTab(
                             },
                             enabled = canSend,
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            contentPadding = actionPadding,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.transfer_notif_action_clip), maxLines = 1)
+                            TransferAction(Icons.Outlined.ContentPaste, R.string.transfer_notif_action_clip, R.string.transfer_hist_clipboard, stacked)
                         }
                     }
 
@@ -712,7 +738,7 @@ fun TransferTab(
                                 targetSummary,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -829,93 +855,78 @@ fun TransferTab(
     }
 
     if (showPairModal) {
-        AlertDialog(
-            onDismissRequest = { showPairModal = false },
-            title = { Text(stringResource(R.string.scandrop_card_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        QrPanel(onDismiss = { showPairModal = false }) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        stringResource(R.string.scandrop_card_idle_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        stringResource(R.string.scandrop_card_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
                     )
-                    Button(
+                    TextButton(onClick = { showPairModal = false }) { Text(stringResource(R.string.close)) }
+                }
+                Button(
+                    onClick = {
+                        showPairModal = false
+                        scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java))
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.scandrop_scan_join))
+                }
+                if (dropState.qrUrl.isNotBlank() || settings.scandropUrl.isNotBlank()) {
+                    FilledTonalButton(
                         onClick = {
                             showPairModal = false
-                            scanLauncher.launch(Intent(ctx, QrScannerActivity::class.java))
+                            showRoomQr = true
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
+                        Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.scandrop_scan_join))
+                        Text(stringResource(R.string.scandrop_share_room_qr))
                     }
-                    if (dropState.active && dropState.qrUrl.isNotBlank()) {
-                        FilledTonalButton(
-                            onClick = {
-                                showPairModal = false
-                                showRoomQr = true
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.scandrop_share_room_qr))
-                        }
-                    } else if (settings.scandropUrl.isNotBlank()) {
-                        FilledTonalButton(
-                            onClick = {
-                                showPairModal = false
-                                val err = app.scandrop.createRoom(settings.scandropUrl)
-                                if (err != null) {
-                                    scope.launch { snackbar.showSnackbar(err) }
-                                } else {
-                                    showRoomQr = true
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.scandrop_create_room))
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                showPairModal = false
-                                onOpenSettings()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.open_settings))
-                        }
-                    }
-                    if (!BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                showPairModal = false
-                                showPasteDialog = true
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.Link, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.scandrop_paste_link))
-                        }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            showPairModal = false
+                            onOpenSettings()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.open_settings))
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPairModal = false }) {
-                    Text(stringResource(R.string.close))
+                if (!BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            showPairModal = false
+                            showPasteDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.Link, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.scandrop_paste_link))
+                    }
                 }
-            },
-        )
+                Text(
+                    stringResource(R.string.scandrop_card_idle_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+        }
     }
 
     dropState.offers.firstOrNull()?.let { offer ->
@@ -927,13 +938,8 @@ fun TransferTab(
             dismissButton = { TextButton(onClick = { app.scandrop.decideDownload(offer.id, false) }) { Text(stringResource(R.string.file_decline_download)) } },
         )
     }
-    if (showRoomQr && dropState.qrUrl.isNotBlank()) {
-        QrShareDialog(
-            title = stringResource(R.string.scandrop_room_qr_title, dropState.roomId),
-            subtitle = stringResource(R.string.scandrop_room_qr_subtitle),
-            uri = dropState.qrUrl,
-            onDismiss = { showRoomQr = false },
-        )
+    if (showRoomQr) {
+        ScanDropRoomDialog { showRoomQr = false }
     }
 
     if (showPasteDialog && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {

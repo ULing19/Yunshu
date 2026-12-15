@@ -17,6 +17,9 @@ import {
 } from "../lib/api";
 import {
   applyWebDavSyncResult,
+  captureAccountDataScope,
+  saveNativePreference,
+  toggleHostPreference,
   focusActive,
   openHostQrModal,
   refreshWebDavPeriodicSync,
@@ -52,7 +55,7 @@ import {
 } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
-import { QrMatrixSvg } from "./QrModal";
+import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 
 // ───────────────────────── 通用辅助 ─────────────────────────
 
@@ -163,7 +166,7 @@ export function LangSwitch() {
   const lang = useLang();
   const choose = (l: Lang) => {
     setLang(l);
-    void api.setLanguage(l);
+    void saveNativePreference(api.setLanguage(l), "language");
   };
   return (
     <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
@@ -678,7 +681,7 @@ export function HostSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={tray.lockOnEnd}
-                onChange={() => runTray("lock_on_end")}
+                onChange={() => void toggleHostPreference("lock_on_end")}
               />
             </div>
           )}
@@ -692,7 +695,7 @@ export function HostSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={tray.preventSleep}
-                onChange={() => runTray("prevent_sleep")}
+                onChange={() => void toggleHostPreference("prevent_sleep")}
               />
             </div>
           )}
@@ -706,7 +709,7 @@ export function HostSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={tray.pauseAwdl}
-                onChange={() => runTray("pause_awdl")}
+                onChange={() => void toggleHostPreference("pause_awdl")}
               />
             </div>
           )}
@@ -955,7 +958,7 @@ export function SyncSettingsTab() {
   const account = useStore((s) => s.account);
   const locked = !!app?.addressesLocked;
   if (app?.authRequired || account?.enabled) {
-    return <AccountSettingsTab />;
+    return <AccountSettingsTab key={account?.userId} />;
   }
   return (
     <div className="st-stack">
@@ -1127,7 +1130,6 @@ function WebDavPanel() {
   const [qrMode, setQrMode] = useState<"none" | "share" | "import">("none");
   const [qrUri, setQrUri] = useState("");
   const [qrImportText, setQrImportText] = useState("");
-  const [qrCopied, setQrCopied] = useState(false);
   const autoId = useId();
   const srcId = useId();
   const snapId = useId();
@@ -1209,6 +1211,7 @@ function WebDavPanel() {
     }
     setBusy(true);
     setNotice(null);
+    const accountScope = captureAccountDataScope();
     try {
       const saved = await persistCurrent();
       if (kind === "save") {
@@ -1238,14 +1241,14 @@ function WebDavPanel() {
         });
       } else if (kind === "restore") {
         const res = await dav.restore(currentSelection(saved, true), exportFrontendPrefs());
-        await applyWebDavSyncResult(res);
+        await applyWebDavSyncResult(res, accountScope);
         setProfiles(res.profiles);
         setBackups(res.backups);
         setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
         setNotice({ ok: true, text: t("webdav.restoreOk") });
       } else {
         const res = await dav.sync(currentSelection(saved, false), exportFrontendPrefs());
-        await applyWebDavSyncResult(res);
+        await applyWebDavSyncResult(res, accountScope);
         setProfiles(res.profiles);
         setBackups(res.backups);
         setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
@@ -1487,7 +1490,6 @@ function WebDavPanel() {
                 remoteFile: cfg.remoteFile,
               });
               setQrUri(uri);
-              setQrCopied(false);
               setQrMode("share");
               setNotice(null);
             } catch {
@@ -1518,16 +1520,7 @@ function WebDavPanel() {
           </div>
           <div className="sp-addr mono qr-modal-uri">{qrUri}</div>
           <div className="qr-modal-warn small">{t("qr.webdavWarning")}</div>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => {
-              void navigator.clipboard.writeText(qrUri).then(() => setQrCopied(true));
-            }}
-          >
-            {qrCopied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-            <span>{t(qrCopied ? "qr.copied" : "qr.copyUri")}</span>
-          </button>
+          <QrCopyButton uri={qrUri} />
         </div>
       )}
 
@@ -1638,7 +1631,7 @@ export function UpdateSettingsTab() {
                   type="button"
                   className={u.channel === c ? "active" : ""}
                   aria-pressed={u.channel === c}
-                  onClick={() => void updates.setChannel(c)}
+                  onClick={() => void saveNativePreference(updates.setChannel(c), "updateChannel")}
                 >
                   {t(`update.channel.${c}` as const)}
                 </button>
@@ -1658,7 +1651,7 @@ export function UpdateSettingsTab() {
             type="checkbox"
             className="switch"
             checked={u.autoCheck}
-            onChange={(e) => void updates.setAutoCheck(e.target.checked)}
+            onChange={(e) => void saveNativePreference(updates.setAutoCheck(e.target.checked), "checkUpdates")}
           />
         </div>
       </div>

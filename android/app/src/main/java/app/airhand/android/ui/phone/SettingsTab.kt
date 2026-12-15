@@ -214,18 +214,20 @@ fun SettingsTab(
     val update by app.updater.state.collectAsState()
     var category by remember { mutableStateOf<SettingsCategory?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
-    var webdavBusy by remember { mutableStateOf(false) }
-    var webdavProfiles by remember { mutableStateOf<List<WebDavSync.ProfileSummary>>(emptyList()) }
-    var webdavBackups by remember { mutableStateOf<List<WebDavSync.BackupEntry>>(emptyList()) }
-    var webdavSelectedBackup by remember { mutableStateOf<String?>(null) }
-    var webdavExpanded by remember { mutableStateOf(false) }
+    val syncScope = app.account.syncScope
+    var webdavBusy by remember(syncScope) { mutableStateOf(false) }
+    var webdavProfiles by remember(syncScope) { mutableStateOf<List<WebDavSync.ProfileSummary>>(emptyList()) }
+    var webdavBackups by remember(syncScope) { mutableStateOf<List<WebDavSync.BackupEntry>>(emptyList()) }
+    var webdavSelectedBackup by remember(syncScope) { mutableStateOf<String?>(null) }
+    var webdavExpanded by remember(syncScope) { mutableStateOf(false) }
     var proVideoExpanded by remember { mutableStateOf(false) }
     var proTouchExpanded by remember { mutableStateOf(false) }
-    var showChangePassword by remember { mutableStateOf(false) }
-    var showLogoutConfirm by remember { mutableStateOf(false) }
-    var loggedSessions by remember { mutableStateOf<List<AccountManager.LoggedInSession>>(emptyList()) }
-    var sessionsBusy by remember { mutableStateOf(false) }
-    var kickingSessionId by remember { mutableStateOf<String?>(null) }
+    var showChangePassword by remember(syncScope) { mutableStateOf(false) }
+    var showLogoutConfirm by remember(syncScope) { mutableStateOf(false) }
+    var loggedSessions by remember(syncScope) { mutableStateOf<List<AccountManager.LoggedInSession>>(emptyList()) }
+    var sessionsBusy by remember(syncScope) { mutableStateOf(false) }
+    var kickingSessionId by remember(syncScope) { mutableStateOf<String?>(null) }
+    var switchingAccount by remember { mutableStateOf<String?>(null) }
     val pcQrScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
@@ -239,7 +241,7 @@ fun SettingsTab(
         if (err != null) scope.launch { snackbar.showSnackbar(err) }
     }
     BackHandler(enabled = category != null) { category = null }
-    LaunchedEffect(category, webdavExpanded) {
+    LaunchedEffect(category, webdavExpanded, syncScope) {
         if (category == SettingsCategory.TRANSFER_SYNC && accountMode && account.loggedIn) {
             sessionsBusy = true
             withContext(Dispatchers.IO) { app.account.listSessions() }
@@ -586,12 +588,90 @@ fun SettingsTab(
                                     else R.string.account_status_verified,
                                 ),
                             ) {}
+                            if (account.savedAccounts.size > 1) {
+                                Text(
+                                    stringResource(R.string.auth_saved_accounts_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp),
+                                )
+                                account.savedAccounts.forEach { saved ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            saved.phone.takeIf { it.isNotBlank() }
+                                                ?.let { AccountManager.maskPhone(it) }
+                                                ?: saved.userId.take(16),
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (saved.active) {
+                                            Text(
+                                                stringResource(R.string.account_current),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        } else {
+                                            TextButton(
+                                                enabled = switchingAccount == null,
+                                                onClick = {
+                                                    scope.launch {
+                                                        switchingAccount = saved.userId
+                                                        withContext(Dispatchers.IO) {
+                                                            app.account.switchSavedAccount(saved.userId)
+                                                        }.onSuccess { next ->
+                                                            app.onAccountLoggedIn()
+                                                            snackbar.showSnackbar(
+                                                                ctx.getString(
+                                                                    R.string.account_switched,
+                                                                    AccountManager.maskPhone(next.phone),
+                                                                ),
+                                                            )
+                                                        }.onFailure { e ->
+                                                            snackbar.showSnackbar(
+                                                                AccountManager.formatError(ctx, e.message),
+                                                            )
+                                                        }
+                                                        switchingAccount = null
+                                                    }
+                                                },
+                                            ) {
+                                                Text(
+                                                    if (switchingAccount == saved.userId) {
+                                                        stringResource(R.string.connecting)
+                                                    } else {
+                                                        stringResource(R.string.auth_switch_account)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
+                            }
                             Item(
                                 Icons.Outlined.QrCodeScanner,
                                 stringResource(R.string.auth_scan_pc_qr),
                                 stringResource(R.string.auth_scan_pc_qr_desc),
                             ) {
                                 pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java))
+                            }
+                            Item(
+                                Icons.Outlined.Person,
+                                stringResource(R.string.account_add_account),
+                                stringResource(R.string.account_add_account_desc),
+                            ) {
+                                if (!app.account.prepareAccountAddition()) {
+                                    scope.launch {
+                                        snackbar.showSnackbar(ctx.getString(R.string.account_add_failed))
+                                    }
+                                }
                             }
                             Item(
                                 Icons.Outlined.Lock,
@@ -759,21 +839,6 @@ fun SettingsTab(
                             stringResource(R.string.webdav_never_synced)
                         }
                         SettingsGroupCard {
-                            Toggle(
-                                Icons.Outlined.Sync,
-                                stringResource(R.string.webdav_auto_sync),
-                                stringResource(R.string.account_sync_single_file_desc),
-                                s.webdavAutoSync,
-                            ) { v ->
-                                app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
-                                if (v) app.scheduleWebDavAutoSync(500L)
-                            }
-                            Item(
-                                Icons.Outlined.Schedule,
-                                stringResource(R.string.webdav_auto_sync_interval),
-                                webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
-                                enabled = s.webdavAutoSync,
-                            ) { dialog = "webdavInterval" }
                             CheckRow(
                                 Icons.Outlined.Devices,
                                 stringResource(R.string.webdav_sync_devices),
@@ -801,7 +866,8 @@ fun SettingsTab(
                                 webdavBusy = true
                                 scope.launch {
                                     val sel = WebDavSync.Selection(WebDavSync.SOURCE_ALL, s.webdavSyncDevices, false, s.webdavSyncSettings)
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true, scope = syncScope) }
+                                    if (app.account.syncScope !== syncScope) return@launch
                                     webdavBusy = false
                                     res.onSuccess { r ->
                                         webdavProfiles = r.profiles
@@ -818,7 +884,8 @@ fun SettingsTab(
                             Item(Icons.Outlined.CloudUpload, stringResource(R.string.account_sync_upload_overwrite), enabled = !webdavBusy) {
                                 webdavBusy = true
                                 scope.launch {
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.backup(app) }
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.backup(app, syncScope) }
+                                    if (app.account.syncScope !== syncScope) return@launch
                                     webdavBusy = false
                                     res.onSuccess { r ->
                                         webdavProfiles = r.profiles
@@ -840,7 +907,8 @@ fun SettingsTab(
                                 webdavBusy = true
                                 scope.launch {
                                     val sel = WebDavSync.Selection(WebDavSync.SOURCE_ALL, s.webdavSyncDevices, false, s.webdavSyncSettings)
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false, scope = syncScope) }
+                                    if (app.account.syncScope !== syncScope) return@launch
                                     webdavBusy = false
                                     res.onSuccess { r ->
                                         webdavProfiles = r.profiles
@@ -1682,22 +1750,28 @@ fun SettingsTab(
                 app.updateSettings { it.copy(sessionMenuStyle = m) }
             },
         )
-        "preset" -> ChoiceDialog(
-            title = stringResource(R.string.default_quality),
-            options = Preset.entries,
-            selected = Preset.of(s.preset),
-            label = { p ->
-                Column {
-                    Text(presetName(p))
-                    Text(presetDesc(p), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            },
-            onDismiss = { dialog = null },
-            onSelect = { p ->
-                dialog = null
-                app.updateSettings { it.copy(preset = p.id) }
-            },
-        )
+        "preset" -> {
+            var selected by remember(s.preset) { mutableStateOf(Preset.of(s.preset)) }
+            AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text(stringResource(R.string.default_quality)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        QualityDeck(selected, s.codec) { selected = it }
+                        Text(presetDesc(selected), style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        app.updateSettings { it.copy(preset = selected.id) }
+                        dialog = null
+                    }) { Text(stringResource(R.string.save)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) }
+                },
+            )
+        }
         "mode" -> ChoiceDialog(
             title = stringResource(R.string.touch_mode),
             options = TouchMode.entries,

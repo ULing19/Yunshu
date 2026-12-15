@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -180,6 +181,14 @@ object ScanDropCrypto {
         return ChunkFrame(id, idx, iv, cipher)
     }
 
+    fun matchesAccountInvite(invite: AirhandInvite.ScanDropRoom, roomId: String, key: String): Boolean {
+        if (!invite.accountRoom || invite.roomId.trim().lowercase() != roomId) return false
+        return java.security.MessageDigest.isEqual(
+            invite.keyB64.trim().trimEnd('=').toByteArray(),
+            key.trimEnd('=').toByteArray(),
+        )
+    }
+
     fun normalizeBaseUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         require(trimmed.isNotEmpty()) { "ScanDrop URL is empty" }
@@ -220,6 +229,7 @@ class ScanDropClient(private val app: AirhandApp) {
         val baseUrl: String = "",
         val roomId: String = "",
         val qrUrl: String = "",
+        val accountRoom: Boolean = false,
         val peers: Map<String, String> = emptyMap(),
         val error: String? = null,
         val busyText: String? = null,
@@ -273,32 +283,58 @@ class ScanDropClient(private val app: AirhandApp) {
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var activeKey: ByteArray? = null
     @Volatile private var activeKeyB64: String = ""
-    private var accountRoom = false
+    @Volatile private var accountRoom = false
+    @Volatile private var accountRoomPaused = false
     @Volatile private var accountRelayAllowed = false
-    @Volatile private var accountRoomTicket = ""
 
     /** Called on an IO dispatcher. The broker authenticates each account before returning its room. */
     fun refreshAccountRoom() {
+        val generation = sessionGen.get()
+        if (accountRoomPaused || (!accountRoom && activeRoomId.isNotEmpty())) return
+        val accountScope = app.account.syncScope
         val token = app.account.currentToken() ?: return
-        val raw = Native.accountTransferRoom(token) ?: return
-        val credentials = runCatching { JSONObject(raw) }.getOrNull() ?: return
-        synchronized(this) {
-            if (app.account.currentToken() != token) return
-            val id = credentials.optString("id")
-            val key = credentials.optString("key")
-            val ticket = credentials.optString("wsTicket")
-            if (ticket.isBlank()) return
-            if (id.length != 32 || key.isBlank() || activeRoomId == id && accountRoom) return
-            val bytes = runCatching { ScanDropCrypto.decodeBase64Url(key) }.getOrNull() ?: return
-            if (bytes.size != 32) return
-            val base = runCatching { ScanDropCrypto.normalizeBaseUrl(app.settings.value.scandropUrl) }.getOrNull() ?: return
-            activeKeyB64 = key
-            accountRoomTicket = ticket
-            accountRelayAllowed = credentials.optBoolean("relayAllowed", false)
-            accountRoom = true
-            startRoomLocked(base, id, bytes, key.take(8), "")
-        }
+        loadAccountRoom(token, accountScope, generation, null)
     }
+
+    /** An invite can arrive before the initial account-room lookup finishes. */
+    private fun loadAccountRoom(
+        token: String,
+        accountScope: Any,
+        generation: Int,
+        invite: AirhandInvite.ScanDropRoom?,
+    ): String? {
+        val unavailable = app.getString(R.string.qr_account_room_unavailable)
+        val raw = Native.accountTransferRoom(token) ?: return unavailable
+        val credentials = runCatching { JSONObject(raw) }.getOrNull() ?: return unavailable
+        val id = credentials.optString("id")
+        val key = credentials.optString("key").trimEnd('=')
+        val ticket = credentials.optString("wsTicket")
+        if (ticket.isBlank() || id.length != 32 || key.isBlank()) return unavailable
+        if (invite != null && !ScanDropCrypto.matchesAccountInvite(invite, id, key)) {
+            return app.getString(R.string.qr_account_room_other_account)
+        }
+        synchronized(this) {
+            if (app.account.syncScope !== accountScope || app.account.currentToken() != token) return unavailable
+            val base = runCatching { ScanDropCrypto.normalizeBaseUrl(app.settings.value.scandropUrl) }.getOrNull()
+                ?: return unavailable
+            val sameRoom = accountRoom && activeRoomId == id && activeKeyB64 == key && activeBaseUrl == base
+            if (sessionGen.get() != generation) return if (sameRoom) null else unavailable
+            val bytes = runCatching { ScanDropCrypto.decodeBase64Url(key) }.getOrNull() ?: return unavailable
+            if (bytes.size != 32) return unavailable
+            accountRelayAllowed = credentials.optBoolean("relayAllowed", false)
+            if (sameRoom) {
+                bytes.fill(0)
+                return null
+            }
+            activeKeyB64 = key
+            accountRoom = true
+            accountRoomPaused = false
+            val qrUrl = "${base}?room=$id&account=1#k=$key"
+            startRoomLocked(base, id, bytes, key.take(8), qrUrl, ticket)
+        }
+        return null
+    }
+
     @Volatile private var activeKeyFp: String = ""
     @Volatile private var activeBaseUrl: String = ""
     @Volatile private var activeRoomId: String = ""
@@ -325,9 +361,9 @@ class ScanDropClient(private val app: AirhandApp) {
         app,
         sendSignal = { signal -> activeWs?.send(signal.toString()) },
         onMessage = { peerId, binary, bytes ->
-            scope.launch(rxDispatcher) {
-                val ws = activeWs ?: return@launch
-                val gen = sessionGen.get()
+            val gen = sessionGen.get()
+            val ws = activeWs
+            if (ws != null) scope.launch(rxDispatcher) {
                 if (binary) handleBinaryMessage(ws, gen, bytes, peerId)
                 else handleTextMessage(ws, gen, String(bytes, Charsets.UTF_8), peerId)
             }
@@ -367,9 +403,31 @@ class ScanDropClient(private val app: AirhandApp) {
 
     private val incoming = ConcurrentHashMap<String, IncomingFile>()
 
-    /** 加入扫描到的 ScanDrop 房间（自动把服务地址写入设置，不跳转浏览器） */
+    fun joinScannedRoom(invite: AirhandInvite.ScanDropRoom, onResult: (String?) -> Unit) {
+        if (!invite.accountRoom) {
+            onResult(joinRoom(invite))
+            return
+        }
+        val accountScope = app.account.syncScope
+        val token = app.account.currentToken()
+        if (token == null) {
+            onResult(app.getString(R.string.auth_login_required_toast))
+            return
+        }
+        val generation = sessionGen.get()
+        scope.launch {
+            val error = loadAccountRoom(token, accountScope, generation, invite)
+            mainHandler.post {
+                if (app.account.syncScope !== accountScope || app.account.currentToken() != token) return@post
+                if (error == null && (!accountRoom || !ScanDropCrypto.matchesAccountInvite(invite, activeRoomId, activeKeyB64))) return@post
+                if (error != null && sessionGen.get() != generation) return@post
+                onResult(error)
+            }
+        }
+    }
+
     @Synchronized
-    fun joinRoom(invite: AirhandInvite.ScanDropRoom): String? {
+    private fun joinRoom(invite: AirhandInvite.ScanDropRoom): String? {
         val keyBytes = runCatching { ScanDropCrypto.decodeBase64Url(invite.keyB64) }.getOrNull()
         if (keyBytes == null || keyBytes.size != 32) {
             return app.getString(R.string.scandrop_invalid_key)
@@ -380,7 +438,7 @@ class ScanDropClient(private val app: AirhandApp) {
             runCatching { ScanDropCrypto.normalizeBaseUrl(invite.baseUrl.ifBlank { invite.url }) }.getOrNull()
         } ?: return app.getString(R.string.qr_invalid)
         val roomId = invite.roomId.trim().lowercase()
-        if (roomId.isEmpty()) return app.getString(R.string.qr_invalid)
+        if (!roomId.matches(Regex("[a-z0-9_-]{1,32}"))) return app.getString(R.string.qr_invalid)
 
         // 自动将扫描到的 ScanDrop 服务地址写入本机设置（私有锁定版本除外）
         if (!BuildConfig.LOCK_SERVERS && app.settings.value.scandropUrl != baseUrl) {
@@ -388,6 +446,7 @@ class ScanDropClient(private val app: AirhandApp) {
         }
         val keyFp = invite.keyB64.take(8)
         accountRoom = false
+        accountRelayAllowed = false
         activeKeyB64 = invite.keyB64.trim().trimEnd('=')
         startRoomLocked(baseUrl, roomId, keyBytes, keyFp, "${baseUrl}?room=$roomId#k=${invite.keyB64}")
         return null
@@ -416,6 +475,7 @@ class ScanDropClient(private val app: AirhandApp) {
         if (activeRoomId.isNotEmpty() && activeKeyB64.isNotEmpty()) {
             return activeRoomId to activeKeyB64
         }
+        if (app.account.enabled) return null
         val err = createRoom()
         if (err != null) return null
         return if (activeRoomId.isNotEmpty() && activeKeyB64.isNotEmpty()) {
@@ -423,14 +483,23 @@ class ScanDropClient(private val app: AirhandApp) {
         } else null
     }
 
-    /** 在手机端新建一个 ScanDrop 房间并生成二维码，供电脑或其他设备扫码加入 */
+    /** Both QR entry points wait for the verified room, including during login. */
+    suspend fun ensureRoomForShare(): String? {
+        if (activeQrUrl.isNotBlank()) return null
+        if (!app.account.enabled) return createRoom()
+        val generation = sessionGen.get()
+        val scope = app.account.syncScope
+        val token = app.account.currentToken() ?: return app.getString(R.string.auth_login_required_toast)
+        return withContext(Dispatchers.IO) { loadAccountRoom(token, scope, generation, null) }
+    }
+
     @Synchronized
-    fun createRoom(rawBaseUrl: String = app.settings.value.scandropUrl): String? {
-        if (accountRoom) return null
+    private fun createRoom(): String? {
+        if (activeQrUrl.isNotBlank()) return null
         val effectiveUrl = if (BuildConfig.LOCK_SERVERS && BuildConfig.DEFAULT_SCANDROP_URL.isNotBlank()) {
             BuildConfig.DEFAULT_SCANDROP_URL
         } else {
-            rawBaseUrl.ifBlank { BuildConfig.DEFAULT_SCANDROP_URL }
+            app.settings.value.scandropUrl.ifBlank { BuildConfig.DEFAULT_SCANDROP_URL }
         }
         val baseUrl = runCatching { ScanDropCrypto.normalizeBaseUrl(effectiveUrl) }.getOrNull()
             ?: return app.getString(R.string.qr_scandrop_need_url)
@@ -445,7 +514,8 @@ class ScanDropClient(private val app: AirhandApp) {
     }
 
     @Synchronized
-    fun disconnect() {
+    fun disconnect(userInitiated: Boolean = false) {
+        accountRoomPaused = userInitiated
         sessionGen.incrementAndGet()
         reconnectJob?.cancel()
         reconnectJob = null
@@ -456,7 +526,6 @@ class ScanDropClient(private val app: AirhandApp) {
         activeKey = null
         accountRoom = false
         accountRelayAllowed = false
-        accountRoomTicket = ""
         activeKeyB64 = ""
         activeKeyFp = ""
         activeBaseUrl = ""
@@ -607,6 +676,7 @@ class ScanDropClient(private val app: AirhandApp) {
         keyBytes: ByteArray,
         keyFp: String,
         qrUrl: String,
+        initialTicket: String? = null,
     ) {
         val gen = sessionGen.incrementAndGet()
         reconnectJob?.cancel()
@@ -633,13 +703,15 @@ class ScanDropClient(private val app: AirhandApp) {
             baseUrl = baseUrl,
             roomId = roomId,
             qrUrl = qrUrl,
+            accountRoom = accountRoom,
             peers = emptyMap(),
             error = null,
         )
-        connectWs(gen)
+        connectWs(gen, initialTicket)
     }
 
-    private fun connectWs(gen: Int) {
+    @Synchronized
+    private fun connectWs(gen: Int, ticket: String?) {
         if (sessionGen.get() != gen) return
         val wsUrl = runCatching {
             ScanDropCrypto.buildWsUrl(activeBaseUrl, activeRoomId, app.settings.deviceName())
@@ -653,32 +725,22 @@ class ScanDropClient(private val app: AirhandApp) {
             req,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (sessionGen.get() != gen) {
-                        webSocket.close(1000, "stale")
-                        return
-                    }
-                    activeWs = webSocket
-                    reconnectAttempt = 0
-                    peersMap.clear()
-                    sameMachinePeers.clear()
-                    _state.value = _state.value.copy(wsConnected = true, peers = emptyMap(), error = null)
-                    if (accountRoom) {
-                        val token = app.account.currentToken()
-                        val raw = token?.let { Native.accountTransferRoom(it) }
-                        val auth = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
-                        if (auth == null || auth.optString("id") != activeRoomId ||
-                            auth.optString("key").trimEnd('=') != activeKeyB64.trimEnd('=') ||
-                            auth.optString("wsTicket").isBlank()) {
-                            webSocket.close(1008, "account room auth unavailable")
+                    synchronized(this@ScanDropClient) {
+                        if (sessionGen.get() != gen || activeWs !== webSocket) {
+                            webSocket.close(1000, "stale")
                             return
                         }
-                        accountRoomTicket = auth.optString("wsTicket")
-                        accountRelayAllowed = auth.optBoolean("relayAllowed", false)
-                        webSocket.send(JSONObject().put("type", "room-auth").put("ticket", accountRoomTicket).toString())
-                    } else {
-                        sendCryptoHello(webSocket, to = null, reply = false)
+                        // Send the broker ticket first. Admission has a short deadline after open.
+                        if (accountRoom) {
+                            if (ticket.isNullOrBlank() || app.account.currentToken() == null) {
+                                webSocket.close(1008, "account room auth unavailable")
+                                return
+                            }
+                            webSocket.send(JSONObject().put("type", "room-auth").put("ticket", ticket).toString())
+                        } else {
+                            sendCryptoHello(webSocket, to = null, reply = false)
+                        }
                     }
-                    TransferNotification.refresh(app)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -696,19 +758,20 @@ class ScanDropClient(private val app: AirhandApp) {
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    handleDisconnect(gen, null)
+                    handleDisconnect(gen, webSocket, null)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    handleDisconnect(gen, t.message ?: t.javaClass.simpleName)
+                    handleDisconnect(gen, webSocket, t.message ?: t.javaClass.simpleName)
                 }
             },
         )
         activeWs = ws
     }
 
-    private fun handleDisconnect(gen: Int, errMsg: String?) {
-        if (sessionGen.get() != gen) return
+    @Synchronized
+    private fun handleDisconnect(gen: Int, ws: WebSocket?, errMsg: String?) {
+        if (sessionGen.get() != gen || activeWs !== ws) return
         activeWs = null
         rtc.closeAll()
         peersMap.clear()
@@ -722,7 +785,25 @@ class ScanDropClient(private val app: AirhandApp) {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(backoff)
-            if (sessionGen.get() == gen) connectWs(gen)
+            if (sessionGen.get() != gen) return@launch
+            if (!accountRoom) {
+                connectWs(gen, null)
+                return@launch
+            }
+            // Fetch fresh admission before reconnecting, outside the room lock.
+            val accountScope = app.account.syncScope
+            val token = app.account.currentToken()
+            val auth = token?.let { Native.accountTransferRoom(it) }?.let { runCatching { JSONObject(it) }.getOrNull() }
+            synchronized(this@ScanDropClient) {
+                if (sessionGen.get() != gen || app.account.syncScope !== accountScope || activeWs != null) return@launch
+                if (auth == null || app.account.currentToken() != token || auth.optString("id") != activeRoomId ||
+                    auth.optString("key").trimEnd('=') != activeKeyB64 || auth.optString("wsTicket").isBlank()) {
+                    handleDisconnect(gen, null, app.getString(R.string.qr_account_room_unavailable))
+                    return@launch
+                }
+                accountRelayAllowed = auth.optBoolean("relayAllowed", false)
+                connectWs(gen, auth.optString("wsTicket"))
+            }
         }
     }
 
@@ -771,7 +852,7 @@ class ScanDropClient(private val app: AirhandApp) {
     }
 
     private fun handleTextMessage(ws: WebSocket, gen: Int, raw: String, directFrom: String? = null) {
-        if (sessionGen.get() != gen) return
+        if (sessionGen.get() != gen || activeWs !== ws) return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         if (directFrom != null) {
             if (!peersMap.containsKey(directFrom) || obj.optString("type") !in DIRECT_DATA_TYPES) return
@@ -784,7 +865,12 @@ class ScanDropClient(private val app: AirhandApp) {
             "welcome", "peers", "peer-joined" -> {
                 val kind = obj.optString("type")
                 if (kind == "welcome") {
-                    obj.optStringOrNull("clientId")?.let { selfClientId = it }
+                    synchronized(this) {
+                        if (sessionGen.get() != gen || activeWs !== ws) return
+                        reconnectAttempt = 0
+                        selfClientId = obj.optStringOrNull("clientId")
+                        _state.value = _state.value.copy(wsConnected = true, error = null)
+                    }
                 }
                 val newPeers = ArrayList<String>()
                 if (kind == "welcome" || kind == "peers") {
@@ -967,7 +1053,7 @@ class ScanDropClient(private val app: AirhandApp) {
     }
 
     private fun handleBinaryMessage(ws: WebSocket, gen: Int, bin: ByteArray, directFrom: String? = null) {
-        if (sessionGen.get() != gen) return
+        if (sessionGen.get() != gen || activeWs !== ws) return
         val key = activeKey ?: return
         val frame = runCatching { ScanDropCrypto.unpackChunkFrame(bin) }.getOrNull() ?: return
         val tr = incoming[frame.transferId] ?: return

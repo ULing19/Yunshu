@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AuthGate } from "./components/AuthGate";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DesktopWorkspace } from "./components/DesktopWorkspace";
@@ -14,12 +14,14 @@ import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
   allowClose,
   applyFullscreen,
-  cancelConnection,
+  captureAccountDataScope,
   closeTab,
-  loadDevices,
+  hydrateAuthorized,
+  isCurrentAccountDataScope,
   openHostQrModal,
   reopenLast,
-  runWebDavAutoSync,
+  watchAccountSync,
+  updateAccountState,
 } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
@@ -78,16 +80,6 @@ function Console() {
   const authChecking = api.kind === "desktop" && !!api.account && account === null && !accountStatusUnavailable;
   const authLocked = api.kind === "desktop" && !!account?.enabled && !account.loggedIn;
 
-  const hydrateAuthorized = useCallback(() => {
-    void api.appInfo().then((info) => {
-      store.setApp(info);
-      setLang(info.lang);
-    });
-    void api.serverStatus().then(store.setServer);
-    void api.tray?.state().then(store.setTray);
-    void loadDevices().then(() => runWebDavAutoSync(true));
-  }, []);
-
   useEffect(() => {
     if (!api.account) {
       void hydrateAuthorized();
@@ -95,37 +87,31 @@ function Console() {
     }
 
     let active = true;
+    const scope = captureAccountDataScope();
     setAccountStatusUnavailable(false);
     void api.account
       .state()
       .then((next) => {
-        if (!active) return;
-        store.setAccount(next);
-        if (!next.enabled || next.loggedIn) hydrateAuthorized();
+        if (!active || !isCurrentAccountDataScope(scope)) return;
+        updateAccountState(next);
+        if (!next.enabled) hydrateAuthorized();
       })
       .catch(() => {
-        if (!active) return;
-        store.setAccount(null);
+        if (!active || !isCurrentAccountDataScope(scope)) return;
+        updateAccountState(null, { endSessions: false, hydrate: false });
         setAccountStatusUnavailable(true);
       });
 
     return () => {
       active = false;
     };
-  }, [accountStatusRetry, hydrateAuthorized]);
+  }, [accountStatusRetry]);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
     const unAuth = api.account?.onChanged((next) => {
-      const prevLogged = store.get().account?.loggedIn;
-      store.setAccount(next);
+      updateAccountState(next);
       setAccountStatusUnavailable(false);
-      if (next.enabled && !next.loggedIn) {
-        cancelConnection();
-        for (const s of [...store.get().sessions]) store.remove(s.id);
-      } else if (!prevLogged && next.loggedIn) {
-        hydrateAuthorized();
-      }
     });
     // 桌面版托盘状态统一订阅（供标题栏、主页本机卡片与设置中心共享，避免各组件重复拉取）
     const unTray = api.tray?.onChanged(store.setTray);
@@ -203,7 +189,14 @@ function Console() {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("visibilitychange", syncVisibility);
     };
-  }, [hydrateAuthorized]);
+  }, []);
+
+  useEffect(() => {
+    const dav = api.kind === "desktop" ? api.webdav : undefined;
+    if (!dav || !account?.loggedIn || !account.userId) return;
+
+    return watchAccountSync(dav, account.userId);
+  }, [account?.loggedIn, account?.userId]);
 
   // 退出沉浸模式（包括关掉了全屏中的会话、切到了别的页面）时，窗口也退出全屏
   const wasImmersive = useRef(immersive);
@@ -216,7 +209,7 @@ function Console() {
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
-      <ScanDropRuntime active={api.kind === "desktop" && !!account?.enabled && !!account.loggedIn} />
+      <ScanDropRuntime key={account?.userId} active={api.kind === "desktop" && !!account?.enabled && !!account.loggedIn} />
       {!immersive && <TitleBar />}
       <main className="main">
         {authChecking ? (
@@ -236,7 +229,11 @@ function Console() {
             </section>
           </div>
         ) : authLocked ? (
-          <AuthGate onAuthenticated={() => hydrateAuthorized()} />
+          <AuthGate
+            onAuthenticated={(next) => {
+              updateAccountState(next);
+            }}
+          />
         ) : api.kind === "desktop" && app && app.configured === false && !app.addressesLocked && !skipRelay ? (
           <ServerOnboarding />
         ) : view === "grid" && sessions.length > 0 ? (
@@ -244,7 +241,7 @@ function Console() {
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (
-          <DesktopWorkspace />
+          <DesktopWorkspace key={account?.userId} />
         )}
       </main>
       <ConfirmDialog />

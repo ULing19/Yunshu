@@ -34,7 +34,7 @@
 //! * 之后只认它：对不上返回 [`Problem::HostKeyChanged`]，不自动重连，由用户决定要不要相信新的身份
 //!   （不带公钥再连一次）；
 //! * 被控端要求配对时返回 [`Problem::PairingRequired`]：界面请用户输入对方托盘里的配对码，带着它再连一次
-//!   （[`ConnectOptions::pairing`]）。配对之后被控端记住本机，以后不用再输；
+//!   （[`ConnectOptions::pairing`]）。账号版仅在双方已配对且验证为同账号时免输码；
 //! * [`SessionInfo::safety`] 是安全码：被控端显示的是同一个，第一次连接时两边的人可以对一下。
 //!
 //! # 通道和数据报
@@ -577,13 +577,8 @@ impl ControllerService {
             .as_deref()
             .filter(|key| !key.trim().is_empty())
             .and_then(secure::unhex32);
-        let pairing_requested = opts
-            .pairing
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty());
-
         if let Some(saved_host_key) =
-            saved_host_key.filter(|key| !pairing_requested && key != self.inner.identity.public())
+            saved_host_key.filter(|key| key != self.inner.identity.public())
         {
             let discovery_deadline = (TokioInstant::now() + DIRECT_DISCOVERY_BUDGET).min(deadline);
             let hint = self
@@ -607,7 +602,8 @@ impl ControllerService {
                 let connected = self
                     .dial_discovered_known_host(hosts, saved_host_key, &opts, direct_deadline)
                     .await?;
-                if let Some((dialed, initiator)) = connected {
+                if let Some((dialed, mut initiator)) = connected {
+                    initiator.pin_rendezvous_host(saved_host_key);
                     let link = match tokio::time::timeout_at(
                         deadline,
                         establish_direct(
@@ -633,6 +629,7 @@ impl ControllerService {
             }
         }
 
+        let mut rendezvous_host = None;
         let lookup_live = self
             .inner
             .live
@@ -702,7 +699,10 @@ impl ControllerService {
                 (TokioInstant::now() + Duration::from_secs(6)).min(direct_deadline);
             match tokio::time::timeout_at(lookup_deadline, lookup).await {
                 Ok(Ok((key, addrs))) => {
-                    opts.pairing = None;
+                    // A separate session handshake follows address negotiation.
+                    // Reuse the entered PIN only inside this call and pin the
+                    // authenticated host even if we fall back to the relay.
+                    rendezvous_host = Some(key);
                     opts.host_key = Some(secure::hex(&key));
                     let until = (TokioInstant::now() + P2P_DIAL_BUDGET).min(direct_deadline);
                     let addrs = addrs
@@ -710,10 +710,11 @@ impl ControllerService {
                         .map(direct::canonical)
                         .filter(|addr| crate::rendezvous::valid_candidate(*addr))
                         .collect();
-                    if let Some((dialed, noise)) = self
+                    if let Some((dialed, mut noise)) = self
                         .try_direct_candidates(addrs, &opts, connector.as_ref(), until)
                         .await?
                     {
+                        noise.pin_rendezvous_host(key);
                         let link = tokio::time::timeout_at(
                             deadline,
                             establish_direct(
@@ -742,7 +743,7 @@ impl ControllerService {
                 _ => {}
             }
         }
-        match tokio::time::timeout_at(deadline, self.connect_via_relay(code, opts, ui, frontend))
+        match tokio::time::timeout_at(deadline, self.connect_via_relay(code, opts, ui, frontend, rendezvous_host))
             .await
         {
             Ok(result) => result,
@@ -795,6 +796,7 @@ impl ControllerService {
         opts: ConnectOptions,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
+        rendezvous_host: Option<[u8; 32]>,
     ) -> Result<SessionInfo, Problem> {
         let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
         let pairing = match opts.pairing.as_deref().map(str::trim) {
@@ -810,7 +812,7 @@ impl ControllerService {
         // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
         // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
         let intro = intro_for_options(&self.inner.cfg.name, &self.inner.cfg.os, &opts);
-        let (initiator, init) = secure::initiate(InitiatorParams {
+        let (mut initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
             host_key,
@@ -818,6 +820,9 @@ impl ControllerService {
             intro: &intro,
         })
         .map_err(Problem::failed)?;
+        if let Some(key) = rendezvous_host {
+            initiator.pin_rendezvous_host(key);
+        }
         let resume = opts.resume;
         let live = self
             .inner

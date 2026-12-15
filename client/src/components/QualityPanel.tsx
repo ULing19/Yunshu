@@ -3,11 +3,12 @@ import type { Codec, QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
-import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { CODEC_LABEL, codecHint, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore } from "../lib/store";
-import { IconInfo } from "./Icons";
+import { IconClose, IconInfo } from "./Icons";
 import { Popover } from "./Popover";
+import { QualityPicker } from "./QualityPicker";
 
 const FPS = [15, 24, 30, 60, 90, 120];
 /** 没有 label 的是"原始分辨率"（文字随界面语言） */
@@ -22,7 +23,13 @@ const RES: { v: number; label?: string }[] = [
 // 码率滑块使用对数刻度：0.5 ~ 200 Mbps（与协议里 QualitySettings 的上限 200_000 kbps 一致）
 const MIN_KBPS = 500;
 const MAX_KBPS = 200000;
-const toSlider = (kbps: number) => (Math.log(kbps / MIN_KBPS) / Math.log(MAX_KBPS / MIN_KBPS)) * 100;
+const toSlider = (kbps: number) =>
+  (Math.log(Math.max(MIN_KBPS, Math.min(MAX_KBPS, kbps)) / MIN_KBPS) / Math.log(MAX_KBPS / MIN_KBPS)) * 100;
+function pointerPosition(event: React.PointerEvent<HTMLInputElement>): number {
+  const rect = event.currentTarget.getBoundingClientRect();
+  // 16px 滑钮的中心在两端各留 8px。
+  return Math.max(0, Math.min(100, (event.clientX - rect.left - 8) * 100 / Math.max(1, rect.width - 16)));
+}
 const fromSlider = (v: number) => {
   const k = MIN_KBPS * Math.pow(MAX_KBPS / MIN_KBPS, v / 100);
   return k >= 10000 ? Math.round(k / 1000) * 1000 : Math.round(k / 100) * 100;
@@ -53,15 +60,28 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   useSession(s);
   const decoders = useStore((st) => st.decoders);
   const enhance = useStore((st) => st.enhance);
-  const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
-  const timer = useRef<number | undefined>(undefined);
   const adaptiveId = useId();
   const cur = s.settings;
-  const preset = matchPreset(cur);
+  const [sliderPos, setSliderPos] = useState<number | null>(null);
+  const drag = useRef<{ pointer: number; base: QualitySettings } | null>(null);
+  const draftKbps = sliderPos === null ? cur.bitrateKbps : fromSlider(sliderPos);
+  const position = sliderPos ?? toSlider(cur.bitrateKbps);
+  const preview = draftKbps === cur.bitrateKbps ? cur : { ...cur, bitrateKbps: draftKbps };
 
-  useEffect(() => setDraftKbps(cur.bitrateKbps), [cur.bitrateKbps]);
-
-  const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
+  // 只在松手时请求切换码率，避免延时回调覆盖新档位。
+  const resetSlider = () => {
+    drag.current = null;
+    setSliderPos(null);
+  };
+  useEffect(resetSlider, [s, s.sid, cur]);
+  const apply = (patch: Partial<QualitySettings>) => {
+    resetSlider();
+    s.updateSettings({ ...s.settings, ...patch });
+  };
+  const setBitrate = (position: number) => {
+    const bitrateKbps = fromSlider(position);
+    if (bitrateKbps !== s.settings.bitrateKbps) apply({ bitrateKbps });
+  };
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
   // 高亮对方实际在用的格式（与工具栏一致）：请求的格式对方建不起来时会回退到 H.264
   const activeCodec = s.encoder?.codec ?? cur.codec;
@@ -75,24 +95,22 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   return (
     <Popover className="quality-panel" onClose={onClose}>
-      <div className="qp-head pop-title">{t("quality.title")}</div>
+      <div className="qp-head pop-title">
+        {t("quality.title")}
+        <button type="button" className="qp-close" onClick={onClose} aria-label={t("common.close")}>
+          <IconClose size={16} />
+        </button>
+      </div>
 
       <div className="qp-body">
-        <div className="segmented wrap" role="group" aria-label={t("quality.preset")}>
-          {PRESETS.map((p) => (
-            <button
-              key={p.id}
-              className={preset === p.id ? "active" : ""}
-              title={presetDesc(p.id)}
-              onClick={() => s.updateSettings(presetSettings(p.id, cur.codec))}
-            >
-              {presetName(p.id)}
-            </button>
-          ))}
-          <button className={preset === null ? "active" : ""} disabled>
-            {t("quality.custom")}
-          </button>
-        </div>
+        <QualityPicker
+          key={s.sid}
+          label={t("quality.preset")}
+          preset={preview}
+          codec={cur.codec}
+          disabled={false}
+          onChange={(id) => apply(presetSettings(id, s.settings.codec))}
+        />
 
         <div className="qp-grid">
           <Label text={t("quality.resolution")} />
@@ -120,13 +138,34 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               min={0}
               max={100}
               step={0.5}
-              value={toSlider(draftKbps)}
+              value={position}
+              style={{ "--bitrate-pos": `${position}%` } as React.CSSProperties}
               aria-label={t("quality.bitrate")}
+              aria-valuetext={fmtKbps(draftKbps)}
+              onPointerDown={(e) => {
+                if (e.button !== 0 || !e.isPrimary || drag.current) return;
+                e.preventDefault();
+                e.currentTarget.focus({ preventScroll: true });
+                drag.current = { pointer: e.pointerId, base: cur };
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setSliderPos(pointerPosition(e));
+              }}
+              onPointerMove={(e) => {
+                if (drag.current?.pointer === e.pointerId) setSliderPos(pointerPosition(e));
+              }}
+              onPointerUp={(e) => {
+                const pending = drag.current;
+                if (pending?.pointer !== e.pointerId) return;
+                resetSlider();
+                if (s.settings === pending.base) setBitrate(pointerPosition(e));
+              }}
+              onPointerCancel={resetSlider}
+              onLostPointerCapture={resetSlider}
               onChange={(e) => {
-                const k = fromSlider(Number(e.target.value));
-                setDraftKbps(k);
-                clearTimeout(timer.current);
-                timer.current = window.setTimeout(() => apply({ bitrateKbps: k }), 250);
+                if (drag.current) return;
+                const next = Number(e.target.value);
+                setSliderPos(next);
+                setBitrate(next);
               }}
             />
             <span className="qp-value">{fmtKbps(draftKbps)}</span>

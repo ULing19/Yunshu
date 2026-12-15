@@ -26,6 +26,8 @@
 //! 读写几帧不用把 Noise、SPAKE2 这些它用不到的库也编译进去。
 
 #[cfg(feature = "client")]
+pub mod account_pairing;
+#[cfg(feature = "client")]
 mod audio;
 #[cfg(feature = "client")]
 pub mod clock;
