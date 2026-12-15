@@ -338,7 +338,7 @@ export async function refreshWebDavPeriodicSync(cfg?: WebDavConfig): Promise<voi
     if (accountMode && !st.account?.loggedIn) return;
     const c = cfg ?? (await dav.loadConfig());
     if (!isCurrentAccountDataScope(scope)) return;
-    if (!c.autoSync || (!accountMode && !c.url.trim()) || c.autoSyncIntervalMin <= 0) return;
+    if ((!accountMode && (!c.autoSync || !c.url.trim())) || c.autoSyncIntervalMin <= 0) return;
     const ms = Math.max(60_000, c.autoSyncIntervalMin * 60_000);
     periodicSyncTimer = window.setInterval(() => {
       void runWebDavAutoSync();
@@ -375,7 +375,7 @@ export async function runWebDavAutoSync(initPeriodic = false): Promise<void> {
     const cfg = await dav.loadConfig();
     if (!isCurrentAccountDataScope(scope)) return;
     if (initPeriodic) void refreshWebDavPeriodicSync(cfg);
-    if (!cfg.autoSync || (!accountMode && !cfg.url.trim())) return;
+    if (!accountMode && (!cfg.autoSync || !cfg.url.trim())) return;
     const locked = !!store.get().app?.addressesLocked || accountMode;
     const res = await dav.sync(
       {
@@ -415,9 +415,6 @@ export async function runWebDavRemotePull(
 
   autoSyncInFlight = true;
   try {
-    const cfg = await dav.loadConfig();
-    if (!isCurrentAccountDataScope(scope)) return false;
-    if (!cfg.autoSync) return false;
     const result = await dav.pullRemote(exportFrontendPrefs());
     if (!isCurrentAccountDataScope(scope)) return false;
     await applyWebDavSyncResult(result, scope);

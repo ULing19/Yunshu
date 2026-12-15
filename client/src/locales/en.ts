@@ -960,7 +960,7 @@ const en: Record<MsgKey, Msg> = {
   "account.sessions.refresh": "Refresh",
   "account.sync.title": "Account Cloud Sync",
   "account.sync.singleFileTitle": "Unified Single Cloud Profile",
-  "account.sync.singleFileDesc": "Each account keeps one shared cloud profile reused across all your Windows and Android devices",
+  "account.sync.singleFileDesc": "Signed-in devices receive account cloud changes in real time. Choose below whether to sync device lists and preferences.",
   "account.sync.uploadOverwrite": "Upload & Overwrite",
   "account.sync.restoreCloud": "Restore from Cloud",
   "account.sync.backupOk": "Cloud profile updated",

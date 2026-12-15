@@ -1144,7 +1144,7 @@
     <string name="account_sessions_last_active">Last active %1$s</string>
     <string name="account_sessions_refresh">Refresh signed-in devices</string>
     <string name="account_sync_title">Account Cloud Sync</string>
-    <string name="account_sync_single_file_desc">One unified cloud profile per account, automatically shared across all your Windows and Android devices</string>
+    <string name="account_sync_single_file_desc">Signed-in devices receive account cloud changes in real time. Choose below whether to sync device lists and preferences.</string>
     <string name="account_sync_upload_overwrite">Upload &amp; Overwrite</string>
     <string name="account_sync_restore_cloud">Restore from Cloud</string>
     <string name="account_sync_ok">Account cloud sync complete</string>

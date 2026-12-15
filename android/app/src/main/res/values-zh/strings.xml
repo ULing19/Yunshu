@@ -1138,7 +1138,7 @@
     <string name="account_sessions_last_active">最近活跃 %1$s</string>
     <string name="account_sessions_refresh">刷新已登录设备</string>
     <string name="account_sync_title">账号云同步</string>
-    <string name="account_sync_single_file_desc">同一账号仅保留唯一一份云端配置，所有 Windows 与 Android 设备自动共享复用</string>
+    <string name="account_sync_single_file_desc">同一账号各端登录后实时获取云端变更，可在下方选择同步设备列表与偏好</string>
     <string name="account_sync_upload_overwrite">上传覆盖云端</string>
     <string name="account_sync_restore_cloud">从云端恢复</string>
     <string name="account_sync_ok">账号云同步完成</string>

@@ -86,6 +86,7 @@ class AirhandApp : Application() {
     private var periodicSyncJob: Job? = null
     private var accountSyncWatchJob: Job? = null
     private val autoSyncInFlight = AtomicBoolean(false)
+    private val autoSyncPending = AtomicBoolean(false)
 
     private val _sessions = MutableStateFlow<List<RemoteSession>>(emptyList())
 
@@ -235,6 +236,7 @@ class AirhandApp : Application() {
         periodicSyncJob?.cancel()
         accountSyncWatchJob?.cancel()
         accountSyncWatchJob = null
+        autoSyncPending.set(false)
         endAllSessions()
         if (::terminal.isInitialized) terminal.close()
         if (::ssh.isInitialized) ssh.closeAll()
@@ -268,7 +270,7 @@ class AirhandApp : Application() {
                 val remoteProfileChanged = snapshot.profileRevisions.any { (profileId, profileRevision) ->
                     profileId != ownProfileId && profileRevisions[profileId] != profileRevision
                 }
-                if (revision != null && snapshot.revision != revision && remoteProfileChanged && settings.value.webdavAutoSync) {
+                if (revision != null && snapshot.revision != revision && remoteProfileChanged) {
                     runWebDavAutoSyncNow()
                 }
                 revision = snapshot.revision
@@ -278,7 +280,7 @@ class AirhandApp : Application() {
     }
 
     private fun canCloudSync(s: Settings): Boolean =
-        if (account.enabled) s.webdavAutoSync && account.isAuthenticatedLocal()
+        if (account.enabled) account.isAuthenticatedLocal()
         else s.webdavAutoSync && s.webdavUrl.isNotBlank()
 
     /** 按当前配置刷新周期定时同步协程（周期 <= 0 或关闭自动同步时停止） */
@@ -299,7 +301,10 @@ class AirhandApp : Application() {
     private fun runWebDavAutoSyncNow(pushLocalSettings: Boolean = false) {
         val cur = settings.value
         if (!canCloudSync(cur)) return
-        if (!autoSyncInFlight.compareAndSet(false, true)) return
+        if (!autoSyncInFlight.compareAndSet(false, true)) {
+            autoSyncPending.set(true)
+            return
+        }
         try {
             WebDavSync.pullOrSync(
                 app = this@AirhandApp,
@@ -314,6 +319,7 @@ class AirhandApp : Application() {
             )
         } finally {
             autoSyncInFlight.set(false)
+            if (autoSyncPending.getAndSet(false)) scheduleWebDavAutoSync(delayMs = 250L)
         }
     }
 

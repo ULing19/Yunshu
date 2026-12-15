@@ -971,7 +971,7 @@ export default {
   "account.sessions.refresh": "刷新",
   "account.sync.title": "账号云同步",
   "account.sync.singleFileTitle": "全设备统一云配置",
-  "account.sync.singleFileDesc": "同一账号仅保留唯一一份云端配置与备份，Windows 与 Android 登录即自动复用设备列表与偏好",
+  "account.sync.singleFileDesc": "同一账号各端登录后实时获取云端变更，可在下方选择同步设备列表与偏好",
   "account.sync.uploadOverwrite": "上传覆盖云端",
   "account.sync.restoreCloud": "从云端恢复",
   "account.sync.backupOk": "已更新账号云端配置",

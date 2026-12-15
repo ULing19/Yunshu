@@ -33,8 +33,6 @@ const DEFAULT_ACCOUNT_SYNC: WebDavConfig = {
   deletedDevices: {},
 };
 
-const INTERVAL_OPTIONS = [0, 5, 15, 30, 60, 360, 1440];
-
 function maskPhoneDisplay(phone: string): string {
   const s = phone.trim();
   if (/^\+861\d{10}$/.test(s)) return `+86 ${s.slice(3, 6)} ${s.slice(6, 10)} ${s.slice(10)}`;
@@ -196,27 +194,6 @@ export function AccountSettingsTab() {
           void refreshWebDavPeriodicSync(saved);
         })
         .catch(() => {});
-    }
-  };
-
-  const intervalLabel = (min: number) => {
-    switch (min) {
-      case 0:
-        return t("webdav.interval.changeOnly");
-      case 5:
-        return t("webdav.interval.5m");
-      case 15:
-        return t("webdav.interval.15m");
-      case 30:
-        return t("webdav.interval.30m");
-      case 60:
-        return t("webdav.interval.1h");
-      case 360:
-        return t("webdav.interval.6h");
-      case 1440:
-        return t("webdav.interval.24h");
-      default:
-        return t("webdav.interval.customMin", { min });
     }
   };
 
@@ -680,39 +657,6 @@ export function AccountSettingsTab() {
                 <span>{busySync === "sync" ? t("account.sync.working") : t("account.sync.syncNow")}</span>
               </button>
             </div>
-
-            <div className="st-row">
-              <div className="st-row-text">
-                <div className="st-row-title">{t("webdav.autoSync")}</div>
-                <div className="st-row-desc">{t("webdav.autoSyncHint")}</div>
-              </div>
-              <input
-                type="checkbox"
-                className="switch"
-                checked={cfg.autoSync}
-                onChange={(e) => patchSync({ autoSync: e.target.checked })}
-              />
-            </div>
-
-            {cfg.autoSync && (
-              <div className="st-row">
-                <div className="st-row-text">
-                  <div className="st-row-title">{t("webdav.autoSyncInterval")}</div>
-                </div>
-                <select
-                  className="sp-input wd-select"
-                  style={{ width: "auto", minWidth: 156 }}
-                  value={cfg.autoSyncIntervalMin}
-                  onChange={(e) => patchSync({ autoSyncIntervalMin: Number(e.target.value) })}
-                >
-                  {INTERVAL_OPTIONS.map((m) => (
-                    <option key={m} value={m}>
-                      {intervalLabel(m)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
 
             <div className="st-row">
               <div className="st-row-text">

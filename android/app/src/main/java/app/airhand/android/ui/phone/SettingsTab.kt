@@ -838,21 +838,6 @@ fun SettingsTab(
                             stringResource(R.string.webdav_never_synced)
                         }
                         SettingsGroupCard {
-                            Toggle(
-                                Icons.Outlined.Sync,
-                                stringResource(R.string.webdav_auto_sync),
-                                stringResource(R.string.account_sync_single_file_desc),
-                                s.webdavAutoSync,
-                            ) { v ->
-                                app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
-                                if (v) app.scheduleWebDavAutoSync(500L)
-                            }
-                            Item(
-                                Icons.Outlined.Schedule,
-                                stringResource(R.string.webdav_auto_sync_interval),
-                                webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
-                                enabled = s.webdavAutoSync,
-                            ) { dialog = "webdavInterval" }
                             CheckRow(
                                 Icons.Outlined.Devices,
                                 stringResource(R.string.webdav_sync_devices),
