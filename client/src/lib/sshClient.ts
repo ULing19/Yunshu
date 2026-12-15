@@ -233,6 +233,8 @@ class SshClientStore {
   private onHostsChangedCb: (() => void) | null = null;
   private backendSynced = false;
   private accountUserId: string | null = null;
+  // A new read, edit or account switch invalidates older host snapshots, even A → B → A.
+  private hostsRevision = 0;
 
   setOnHostsChanged(cb: () => void) {
     this.onHostsChangedCb = cb;
@@ -240,11 +242,11 @@ class SshClientStore {
 
   setAccountScope(userId: string | null) {
     if (this.accountUserId === userId) return;
-    this.closeAllTabs();
+    this.hostsRevision++;
     this.accountUserId = userId;
     this.backendSynced = false;
     this.state.hosts = loadSavedHosts(userId);
-    this.emit();
+    this.closeAllTabs();
     void this.syncFromBackend();
   }
 
@@ -255,10 +257,11 @@ class SshClientStore {
   /** 从本机安全存储加载 SSH 主机，首次迁移旧版浏览器记录 */
   async syncFromBackend(): Promise<void> {
     if (!this.hasTauri()) return;
+    const revision = ++this.hostsRevision;
     const expectedUserId = this.accountUserId;
     try {
       const remote = await invoke<SshHostProfile[]>("ssh_list_hosts", { expectedUserId });
-      if (expectedUserId !== this.accountUserId) return;
+      if (revision !== this.hostsRevision) return;
       if (remote.length === 0 && !this.backendSynced && this.state.hosts.length > 0) {
         const migrated = await invoke<SshHostProfile[]>("ssh_import_hosts", {
           expectedUserId,
@@ -272,7 +275,7 @@ class SshClientStore {
             updatedAt: h.updatedAt ?? h.lastUsed ?? Date.now(),
           })),
         });
-        if (expectedUserId !== this.accountUserId) return;
+        if (revision !== this.hostsRevision) return;
         this.state.hosts = migrated;
         persistHosts(migrated, expectedUserId);
         this.backendSynced = true;
@@ -427,6 +430,25 @@ class SshClientStore {
     };
   }
 
+  private commitHostChange(command: "ssh_save_host" | "ssh_delete_host", change: { host: SshHostProfile } | { id: string }) {
+    const revision = ++this.hostsRevision;
+    const expectedUserId = this.accountUserId;
+    persistHosts(this.state.hosts, expectedUserId);
+    this.emit();
+    if (!this.hasTauri()) return;
+    void invoke<SshHostProfile[]>(command, { ...change, expectedUserId })
+      .then((saved) => {
+        if (expectedUserId !== this.accountUserId) return;
+        if (revision === this.hostsRevision) {
+          this.state.hosts = saved;
+          persistHosts(saved, expectedUserId);
+          this.emit();
+        }
+        this.onHostsChangedCb?.();
+      })
+      .catch(() => {});
+  }
+
   saveHost(profile: Omit<SshHostProfile, "id" | "lastUsed"> & { id?: string }): SshHostProfile {
     const id = profile.id || `ssh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const now = Date.now();
@@ -446,20 +468,7 @@ class SshClientStore {
     };
     const filtered = this.state.hosts.filter((h) => h.id !== id);
     this.state.hosts = [next, ...filtered];
-    const expectedUserId = this.accountUserId;
-    persistHosts(this.state.hosts, expectedUserId);
-    this.emit();
-    if (this.hasTauri()) {
-      void invoke<SshHostProfile[]>("ssh_save_host", { host: next, expectedUserId })
-        .then((saved) => {
-          if (expectedUserId !== this.accountUserId) return;
-          this.state.hosts = saved;
-          persistHosts(saved, expectedUserId);
-          this.emit();
-          this.onHostsChangedCb?.();
-        })
-        .catch(() => {});
-    }
+    this.commitHostChange("ssh_save_host", { host: next });
     return next;
   }
 
@@ -481,20 +490,7 @@ class SshClientStore {
 
   deleteHost(id: string) {
     this.state.hosts = this.state.hosts.filter((h) => h.id !== id);
-    const expectedUserId = this.accountUserId;
-    persistHosts(this.state.hosts, expectedUserId);
-    this.emit();
-    if (this.hasTauri()) {
-      void invoke<SshHostProfile[]>("ssh_delete_host", { id, expectedUserId })
-        .then((saved) => {
-          if (expectedUserId !== this.accountUserId) return;
-          this.state.hosts = saved;
-          persistHosts(saved, expectedUserId);
-          this.emit();
-          this.onHostsChangedCb?.();
-        })
-        .catch(() => {});
-    }
+    this.commitHostChange("ssh_delete_host", { id });
   }
 
   selectTab(tabId: string | null) {

@@ -24,15 +24,14 @@ function harness(storage = new Map<string, string>()) {
     applyThemeDom() {}, broadcastThemeToNative() {}, loadThemeMode: () => "auto",
     api: { webdav: dav, appInfo: async () => ({ lang: "zh" }) },
     devices: { dedupDevices: (list: unknown[]) => list },
-    sshStore: { setAccountScope() {}, syncFromBackend() {} },
     setLang() {},
   };
-  const source = ["store.ts", "actions.ts"].map(file =>
+  const source = ["store.ts", "sshClient.ts", "actions.ts"].map(file =>
     fs.readFileSync(new URL("../src/lib/" + file, import.meta.url), "utf8")
       .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "")
       .replace(/^export \{ .* \} from .*;\r?\n/gm, "")
   ).join("\n");
-  const bindings = ["store", "updateAccountState", "captureAccountDataScope", "runCloudSync",
+  const bindings = ["store", "sshStore", "updateAccountState", "captureAccountDataScope", "runCloudSync",
     "exportFrontendPrefs", "watchAccountSync"];
   vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") +
     "\nObject.assign(globalThis, {" + bindings.join(",") + "});", context);
@@ -40,7 +39,7 @@ function harness(storage = new Map<string, string>()) {
     context.updateAccountState({ enabled: true, loggedIn: true, userId }, { hydrate: false });
   const run = (kind: string) => context.runCloudSync(kind, context.captureAccountDataScope());
   const edits = () => Array.from(context.exportFrontendPrefs().changedSettings);
-  return { login, run, edits, store: context.store, watch: context.watchAccountSync, config, dav, ok, timers };
+  return { login, run, edits, store: context.store, watch: context.watchAccountSync, config, dav, ok, timers, context };
 }
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -83,6 +82,32 @@ test("A to B to A discards a late response even when the user ID matches again",
   assert.equal(h.store.get().localCursor, true);
   assert.equal(h.store.get().devices.length, 0);
   assert.equal(h.store.get().accountSync, null);
+});
+
+test("late SSH host lists and edits cannot overwrite a newer list after switching back", async () => {
+  const h = harness();
+  const pending: ((hosts: { id: string }[]) => void)[] = [];
+  h.context.window.__TAURI_INTERNALS__ = {};
+  h.context.invoke = () => new Promise(resolve => pending.push(resolve));
+  const ssh = h.context.sshStore;
+  h.login("A");
+  ssh.saveHost({ id: "old", name: "Old", username: "demo", host: "demo.example" });
+  ssh.deleteHost("old");
+  h.login("B");
+  h.login("A");
+  const fresh = ssh.syncFromBackend();
+  assert.equal(pending.length, 6);
+  pending.pop()!([{ id: "current" }]);
+  await fresh;
+  for (const resolve of pending.reverse()) {
+    resolve([{ id: "stale" }]);
+    await tick();
+    assert.equal(ssh.get().hosts[0].id, "current");
+  }
+  h.login("B");
+  assert.equal(ssh.get().hosts.length, 0);
+  h.login("A");
+  assert.equal(ssh.get().hosts[0].id, "current");
 });
 
 test("serial auto and manual uploads keep edits made while the first upload is in flight", async () => {

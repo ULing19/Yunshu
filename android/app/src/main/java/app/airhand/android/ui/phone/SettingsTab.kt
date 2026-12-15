@@ -1750,22 +1750,28 @@ fun SettingsTab(
                 app.updateSettings { it.copy(sessionMenuStyle = m) }
             },
         )
-        "preset" -> ChoiceDialog(
-            title = stringResource(R.string.default_quality),
-            options = Preset.entries,
-            selected = Preset.of(s.preset),
-            label = { p ->
-                Column {
-                    Text(presetName(p))
-                    Text(presetDesc(p), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            },
-            onDismiss = { dialog = null },
-            onSelect = { p ->
-                dialog = null
-                app.updateSettings { it.copy(preset = p.id) }
-            },
-        )
+        "preset" -> {
+            var selected by remember(s.preset) { mutableStateOf(Preset.of(s.preset)) }
+            AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text(stringResource(R.string.default_quality)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        QualityDeck(selected, s.codec) { selected = it }
+                        Text(presetDesc(selected), style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        app.updateSettings { it.copy(preset = selected.id) }
+                        dialog = null
+                    }) { Text(stringResource(R.string.save)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) }
+                },
+            )
+        }
         "mode" -> ChoiceDialog(
             title = stringResource(R.string.touch_mode),
             options = TouchMode.entries,

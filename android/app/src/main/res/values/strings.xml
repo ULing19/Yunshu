@@ -302,6 +302,7 @@
     <string name="preset_extreme_desc">Native resolution · 120 fps · 150 Mbps fixed, near-lossless for LAN / direct P2P</string>
     <string name="quality_fps">Frame rate</string>
     <string name="quality_bitrate">Bitrate limit</string>
+    <string name="quality_custom">Custom</string>
     <string name="quality_adaptive">Adaptive bitrate</string>
     <string name="quality_adaptive_desc">Scale bitrate down when congested; turn off to lock target bitrate</string>
     <string name="codec">Video format</string>

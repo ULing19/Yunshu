@@ -66,11 +66,19 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
         return Quality(chosenFps, scaledKbps, maxShort, adaptive, codec, hdr)
     }
 
+    /** 副屏按显示器刷新率调整高帧率档，省流和均衡保留各自的帧率上限。 */
+    fun monitorQuality(codec: Codec, hz: Int, hdr: Boolean = false): Quality =
+        qualityForFps(codec, if (fps >= 60) hz else fps, hdr).copy(drawCursor = true)
+
     companion object {
         val DEFAULT = BALANCED
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
         fun match(q: Quality) = entries.firstOrNull {
             it.fps == q.fps && it.kbps == q.kbps && it.maxShort == q.maxShort && it.adaptive == q.adaptive
+        }
+
+        fun matchMonitor(q: Quality): Preset? = entries.firstOrNull {
+            it.monitorQuality(q.codec, q.fps, q.hdr) == q
         }
 
         /** 即使单独调整了帧率（如 90 / 120 fps），也识别当前对应的清晰度档位 */

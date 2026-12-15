@@ -3362,7 +3362,22 @@ select.sp-input option {
 }
 .qp-head {
   flex: none;
-  padding: 14px 16px 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 10px 6px 16px;
+}
+.qp-close {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--text-2);
+}
+.qp-close:hover, .qp-close:focus-visible {
+  background: var(--hover-2);
+  color: var(--text);
 }
 .qp-body {
   flex: 1 1 auto;
@@ -3373,6 +3388,18 @@ select.sp-input option {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  container-type: inline-size;
+}
+.qp-body .uu-liq-root {
+  flex: none;
+}
+.qp-body .nt-label {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.qp-body .uu-liq-spec-pill {
+  max-width: 100%;
+  line-height: 1.5;
 }
 .quality-panel .segmented button {
   padding: 5px 6px;
@@ -3415,12 +3442,65 @@ select.sp-input option {
 .qp-bitrate input[type="range"] {
   flex: 1;
   min-width: 0;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+  --track: linear-gradient(to right, var(--brand-2), var(--brand-3) var(--bitrate-pos), var(--edge-3) var(--bitrate-pos));
+}
+.qp-bitrate input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 6px;
+  background: var(--track);
+}
+.qp-bitrate input[type="range"]::-webkit-slider-thumb {
+  margin-top: -5px;
+  box-shadow: 0 0 0 2px var(--brand-2), 0 2px 6px rgba(15, 23, 42, 0.25);
+}
+.qp-bitrate input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 6px;
+  background: var(--track);
+}
+.qp-bitrate input[type="range"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .qp-value {
   min-width: 62px;
   text-align: right;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  white-space: nowrap;
+}
+@container (max-width: 335px) {
+  .qp-grid {
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+  }
+  .qp-grid .segmented, .qp-grid .qp-bitrate {
+    grid-column: 1 / -1;
+    margin-bottom: 4px;
+  }
+  .qp-grid .segmented {
+    flex-wrap: wrap;
+  }
+  .qp-grid .segmented button {
+    padding-inline: 3px;
+  }
+}
+@media (max-width: 460px) {
+  .tb-right.rail-open .popover.quality-panel {
+    right: -2px;
+    max-width: calc(100vw - 20px);
+    background: var(--surface-card);
+    z-index: 31;
+  }
+  .quality-panel .qp-body {
+    padding-inline: 12px;
+  }
 }
 /* 分组小标题：下面的设置只影响本机，不发给对方 */
 .qp-section {

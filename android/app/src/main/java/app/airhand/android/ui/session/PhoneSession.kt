@@ -191,8 +191,7 @@ import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.ScanDropRoomDialog
 import app.airhand.android.ui.phone.TransferRecordCard
 import app.airhand.android.ui.phone.DesktopUnlockDialog
-import app.airhand.android.ui.phone.presetDesc
-import app.airhand.android.ui.phone.presetName
+import app.airhand.android.ui.phone.QualityDeck
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.snapPercent
@@ -2107,30 +2106,26 @@ private fun Quality(session: RemoteSession) {
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
-    val current = Preset.match(q)
-    Preset.entries.forEach { p ->
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { session.setQuality(p.quality(q.codec, q.hdr)) }
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RadioButton(selected = p == current, onClick = null)
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text(presetName(p), style = MaterialTheme.typography.bodyLarge)
-                Text(presetDesc(p), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    var sliderPos by remember(session, q) { mutableStateOf<Float?>(null) }
+    val previewKbps = sliderPos?.let(::sliderToKbps) ?: q.kbps
+    val preview = q.copy(kbps = previewKbps)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        QualityDeck(
+            selected = Preset.matchClarity(preview) ?: Preset.DEFAULT,
+            codec = q.codec.wire,
+            custom = preview.takeIf { Preset.match(it) == null },
+        ) { preset ->
+            sliderPos = null
+            session.setQuality(preset.quality(q.codec, q.hdr))
         }
     }
 
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
 
-    // 自定义帧率（30 / 60 / 90 / 120 fps）
+    // 可单独调节帧率，保留当前码率上限。
     Text(stringResource(R.string.quality_fps), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
     FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(30, 60, 90, 120).forEach { fps ->
+        listOf(15, 24, 30, 60, 90, 120).forEach { fps ->
             FilterChip(
                 selected = q.fps == fps,
                 onClick = { session.setQuality(q.copy(fps = fps)) },
@@ -2140,8 +2135,6 @@ private fun Quality(session: RemoteSession) {
     }
 
     // 自定义码率上限（1 ~ 200 Mbps 对数滑块，兼顾低码率微调与 150~200 Mbps 极限画质）
-    var sliderPos by remember(q.kbps) { mutableFloatStateOf(kbpsToSlider(q.kbps)) }
-    val previewKbps = sliderToKbps(sliderPos)
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.quality_bitrate), style = MaterialTheme.typography.bodyMedium)
@@ -2152,11 +2145,14 @@ private fun Quality(session: RemoteSession) {
             )
         }
         Slider(
-            value = sliderPos,
+            value = sliderPos ?: kbpsToSlider(q.kbps),
             onValueChange = { sliderPos = it },
             onValueChangeFinished = {
-                val target = sliderToKbps(sliderPos)
-                if (target != q.kbps) session.setQuality(q.copy(kbps = target))
+                val target = sliderPos?.let(::sliderToKbps)
+                sliderPos = null
+                if (target != null && target != q.kbps && session.quality.value == q) {
+                    session.setQuality(q.copy(kbps = target))
+                }
             },
             valueRange = 0f..1f,
         )
@@ -2209,7 +2205,7 @@ private fun kbpsToSlider(kbps: Int): Float {
 private fun sliderToKbps(t: Float): Int {
     val raw = MIN_CUSTOM_KBPS * (MAX_CUSTOM_KBPS.toDouble() / MIN_CUSTOM_KBPS).pow(t.coerceIn(0f, 1f).toDouble())
     val step = when {
-        raw < 10_000 -> 500
+        raw < 10_000 -> 100
         raw < 50_000 -> 2_000
         else -> 5_000
     }
@@ -2318,7 +2314,7 @@ private fun VideoCategoryPage(
         }
     }
 
-    MenuSection(stringResource(R.string.menu_quality))
+    HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
     Quality(session)
 
     if (displays.size > 1) {

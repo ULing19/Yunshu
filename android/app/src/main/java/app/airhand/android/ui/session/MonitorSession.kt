@@ -50,7 +50,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -86,8 +85,7 @@ import app.airhand.android.core.Preset
 import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.ConfirmDialog
-import app.airhand.android.ui.phone.presetDesc
-import app.airhand.android.ui.phone.presetName
+import app.airhand.android.ui.phone.QualityDeck
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.LocalAirhandDark
 import kotlinx.coroutines.delay
@@ -556,7 +554,7 @@ private fun MonitorSettingsSheet(
                 ) {
                     VirtualDisplaySpec.REFRESH_RATES.forEach { hz ->
                         FilterChip(
-                            selected = spec.hz == hz && quality.fps == hz,
+                            selected = spec.hz == hz,
                             onClick = { session.setMonitorRefreshRate(hz) },
                             label = { Text(stringResource(R.string.hz_value, hz)) },
                         )
@@ -566,30 +564,15 @@ private fun MonitorSettingsSheet(
 
             // 2. 清晰度 / 画质
             HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 16.dp))
-            Text(
-                stringResource(R.string.menu_quality),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-            )
-            val currentPreset = Preset.matchClarity(quality)
-            Preset.entries.forEach { p ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            val targetFps = if (p.fps >= 60) spec.hz else p.fps
-                            session.setQuality(p.qualityForFps(quality.codec, targetFps).copy(drawCursor = true))
-                        }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = p == currentPreset, onClick = null)
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(presetName(p), style = MaterialTheme.typography.bodyLarge)
-                        Text(presetDesc(p), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+                val current = Preset.matchMonitor(quality)
+                QualityDeck(
+                    selected = current ?: Preset.matchClarity(quality) ?: Preset.NATIVE,
+                    codec = quality.codec.wire,
+                    custom = quality.takeIf { current == null },
+                    monitorHz = spec.hz,
+                ) { preset ->
+                    session.setQuality(preset.monitorQuality(quality.codec, spec.hz, quality.hdr))
                 }
             }
 

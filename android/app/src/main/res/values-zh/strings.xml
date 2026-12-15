@@ -296,6 +296,7 @@
     <string name="preset_extreme_desc">原始分辨率 · 120 fps · 150 Mbps 固定码率，近无损极限画质</string>
     <string name="quality_fps">目标帧率</string>
     <string name="quality_bitrate">码率上限</string>
+    <string name="quality_custom">自定义</string>
     <string name="quality_adaptive">自适应码率</string>
     <string name="quality_adaptive_desc">网络拥塞时自动降码率保流畅；关闭后锁定目标码率</string>
     <string name="codec">编码格式</string>

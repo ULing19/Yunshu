@@ -144,6 +144,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.ui.session.PowerEligibility
 import app.airhand.android.core.PathKind
 import app.airhand.android.core.Preset
+import app.airhand.android.core.Quality
 import app.airhand.android.core.Problem
 import app.airhand.android.core.QrInvite
 import app.airhand.android.core.ServerState
@@ -829,7 +830,7 @@ fun ConnectTab(
                         val ready = if (direct) directAddr.isNotBlank() else Code.parse(code) != null
                         val pending = busyCode ?: waitingCode
                         Spacer(Modifier.height(12.dp))
-                        PreConnectQualityDeck(activePreset, settings.codec, pending == null) { chosen ->
+                        QualityDeck(activePreset, settings.codec, enabled = pending == null) { chosen ->
                             app.updateSettings { it.copy(preset = chosen.id) }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2045,16 +2046,6 @@ private fun rememberClipHasText(): Boolean {
     return has
 }
 
-private fun presetLabelRes(p: Preset): Int = when (p) {
-    Preset.SAVER -> R.string.preset_saver
-    Preset.BALANCED -> R.string.preset_balanced
-    Preset.SMOOTH -> R.string.preset_smooth
-    Preset.HD -> R.string.preset_hd
-    Preset.NATIVE -> R.string.preset_native
-    Preset.ULTRA -> R.string.preset_ultra
-    Preset.EXTREME -> R.string.preset_extreme
-}
-
 private fun presetShortTick(p: Preset, zh: Boolean): String = if (zh) {
     when (p) {
         Preset.SAVER -> "省流"
@@ -2088,8 +2079,7 @@ private fun presetAccentColor(p: Preset, dark: Boolean): Color = when (p) {
 }
 
 /** 从连续弹簧进度 pos ∈ [0, Preset.entries.lastIndex] 实时插值规格读数，确保轨道、液态滑钮、顶部数值同弹簧同步变化 */
-private fun presetInterpolatedSpecText(pos: Float): String {
-    val entries = Preset.entries
+private fun presetInterpolatedSpecText(pos: Float, entries: List<Quality>): String {
     val maxIdx = (entries.size - 1).coerceAtLeast(1)
     val clamped = pos.coerceIn(0f, maxIdx.toFloat())
     val lo = floor(clamped.toDouble()).toInt().coerceIn(0, maxIdx)
@@ -2103,7 +2093,7 @@ private fun presetInterpolatedSpecText(pos: Float): String {
     val kbps = a.kbps + (b.kbps - a.kbps) * frac
     val mbpsVal = kbps / 1000f
     val mbps = when {
-        mbpsVal >= 10f -> "${mbpsVal.roundToInt()}M"
+        mbpsVal >= 10f && frac > 0f -> "${mbpsVal.roundToInt()}M"
         abs(mbpsVal - mbpsVal.roundToInt()) < 0.05f -> "${mbpsVal.roundToInt()}M"
         else -> "${"%.1f".format(mbpsVal)}M"
     }
@@ -2119,23 +2109,30 @@ private val SLIDER_GRADIENT_COLORS = listOf(
 )
 
 @Composable
-private fun PreConnectQualityDeck(
+internal fun QualityDeck(
     selected: Preset,
     codec: String,
-    enabled: Boolean,
+    enabled: Boolean = true,
+    custom: Quality? = null,
+    monitorHz: Int? = null,
     onSelect: (Preset) -> Unit,
 ) {
     val isDark = LocalAirhandDark.current
     val haptic = LocalHapticFeedback.current
     val isZh = LocalContext.current.resources.configuration.locales[0].language == "zh"
     val presets = Preset.entries
+    val specs = remember(monitorHz) {
+        presets.map { preset ->
+            if (monitorHz == null) preset.quality(Codec.H264) else preset.monitorQuality(Codec.H264, monitorHz)
+        }
+    }
     val count = presets.size
     val maxIdx = presets.lastIndex
     val activeIdx = selected.ordinal
     val title = stringResource(R.string.menu_quality)
     val codecLabel = Codec.fromWire(codec)?.label?.substringBefore(" /") ?: if (isZh) "自动" else "Auto"
     val currentOnSelect by rememberUpdatedState(onSelect)
-    val currentSelected by rememberUpdatedState(selected)
+    val currentSelected by rememberUpdatedState(selected.takeIf { custom == null })
     fun commit(pos: Float): Boolean {
         val next = presets[pos.roundToInt().coerceIn(0, maxIdx)]
         if (!enabled || next == currentSelected) return false
@@ -2162,6 +2159,14 @@ private fun PreConnectQualityDeck(
     val stretch = if (dragging) 0f else (springPos.velocity * 0.015f).coerceIn(-0.16f, 0.16f)
     val displayIdx = pos.roundToInt()
     val displayPreset = presets[displayIdx]
+    val customLabel = stringResource(R.string.quality_custom)
+    val spec = if (custom != null && !dragging) {
+        val res = if (custom.maxShort > 0) "${custom.maxShort}p" else "1:1"
+        val mbps = (custom.kbps / 1000.0).toString().removeSuffix(".0")
+        "$res · ${custom.fps}fps · ${mbps}M"
+    } else {
+        presetInterpolatedSpecText(pos, specs)
+    }
     val accent by animateColorAsState(presetAccentColor(displayPreset, isDark), label = "qualityAccent")
     val wellBg = if (isDark) Color(0xFF0B111E).copy(alpha = 0.64f) else Color(0xFFE0E8F8).copy(alpha = 0.78f)
     val wellBorder = if (dragging) {
@@ -2174,7 +2179,7 @@ private fun PreConnectQualityDeck(
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val fontScale = LocalDensity.current.fontScale
-        val compact = maxWidth.value < 370f * fontScale
+        val compact = maxWidth.value < (if (isZh) 370f else 420f) * fontScale
         val tickSize = ((maxWidth.value - 6f) / count / 3.5f / fontScale).coerceIn(8f, 11.5f).sp
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             @Composable
@@ -2199,7 +2204,7 @@ private fun PreConnectQualityDeck(
                         },
                     ) {
                         Text(
-                            stringResource(presetLabelRes(displayPreset)),
+                            if (custom != null && !dragging) customLabel else presetName(displayPreset),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = accent,
@@ -2221,7 +2226,7 @@ private fun PreConnectQualityDeck(
                     },
                 ) {
                     Text(
-                        "${presetInterpolatedSpecText(pos)} · $codecLabel",
+                        "$spec · $codecLabel",
                         fontFamily = Mono,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -2240,7 +2245,7 @@ private fun PreConnectQualityDeck(
                     Spec()
                 }
             }
-            val description = stringResource(presetLabelRes(selected))
+            val description = if (custom != null) "$customLabel · $spec" else presetName(selected)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2254,7 +2259,7 @@ private fun PreConnectQualityDeck(
                         progressBarRangeInfo = ProgressBarRangeInfo(activeIdx.toFloat(), 0f..maxIdx.toFloat(), maxIdx - 1)
                         if (enabled) setProgress { commit(it) } else disabled()
                     }
-                    .pointerInput(enabled) {
+                    .pointerInput(enabled, selected, custom, codec, monitorHz) {
                         if (!enabled) return@pointerInput
                         val pad = 3.dp.toPx()
                         awaitEachGesture {
@@ -2392,7 +2397,7 @@ private fun PreConnectQualityDeck(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = presetShortTick(p, isZh),
+                                text = if (monitorHz != null && p.fps > 60) "${p.kbps / 1000}M" else presetShortTick(p, isZh),
                                 fontSize = tickSize,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 color = when {
