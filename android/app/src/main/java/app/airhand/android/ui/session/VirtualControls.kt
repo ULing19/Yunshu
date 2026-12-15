@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -69,9 +71,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.R
@@ -90,6 +96,7 @@ import kotlinx.coroutines.launch
 internal fun VirtualControls(
     session: RemoteSession,
     os: OsKind,
+    actions: List<SystemAction>,
     page: Int,
     onPage: (Int) -> Unit,
     onClose: () -> Unit,
@@ -111,22 +118,43 @@ internal fun VirtualControls(
             KeyRow {
                 Text(
                     stringResource(R.string.vi_keyboard),
-                    modifier = Modifier.weight(1.5f).padding(start = 8.dp),
+                    modifier = Modifier.weight(1.7f).heightIn(max = bar).padding(horizontal = 6.dp).fitKeyLabel(),
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
+                    softWrap = false,
                 )
                 PadKey(stringResource(R.string.vi_ime), bar, ratio = 1.4f, onTap = onIme)
                 PadKey("×", bar, ratio = .55f, description = stringResource(R.string.hide_keyboard), onTap = onClose)
             }
-            KeyboardKeys(session, os, keyHeight, bar, page, onPage)
+            KeyboardKeys(session, os, actions, keyHeight, bar, page, onPage)
         }
     }
 }
 
 @Composable
-private fun KeyRow(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp),
+private fun KeyRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+// Keep the full touch target. Scale just the legend if a fixed key is too narrow or short.
+private fun Modifier.fitKeyLabel() = layout { measurable, constraints ->
+    val text = measurable.measure(Constraints())
+    val width = constraints.constrainWidth(text.width)
+    val height = constraints.constrainHeight(text.height)
+    layout(width, height) {
+        val x = (width - text.width) / 2
+        val y = (height - text.height) / 2
+        if (text.width <= width && text.height <= height) {
+            text.place(x, y)
+        } else {
+            val scale = minOf(width.toFloat() / text.width, height.toFloat() / text.height)
+            text.placeWithLayer(x, y) {
+                scaleX = scale
+                scaleY = scale
+            }
+        }
+    }
 }
 
 @Composable
@@ -151,6 +179,7 @@ private fun RowScope.PadKey(
     ) {
         Text(
             label, maxLines = 1, softWrap = false,
+            modifier = Modifier.padding(horizontal = 2.dp).fitKeyLabel(),
             color = if (active) colors.onPrimary else colors.onSurface,
             fontWeight = FontWeight.Medium,
             fontSize = when {
@@ -163,39 +192,76 @@ private fun RowScope.PadKey(
 }
 
 @Composable
-private fun KeyboardKeys(session: RemoteSession, os: OsKind, height: Dp, bar: Dp, page: Int, onPage: (Int) -> Unit) {
+private fun RowScope.ShortcutKey(label: String, keys: String? = null, onTap: () -> Unit) {
+    Column(
+        Modifier.weight(1f).fillMaxHeight().heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(role = Role.Button, onClick = onTap)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(label, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        if (keys != null) {
+            Text(
+                keys, fontSize = 11.sp, lineHeight = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun KeyboardKeys(
+    session: RemoteSession, os: OsKind, actions: List<SystemAction>, height: Dp, bar: Dp, page: Int, onPage: (Int) -> Unit,
+) {
     var mods by remember(session) { mutableStateOf(VirtualModifiers()) }
-    val mobile = os == OsKind.ANDROID || os == OsKind.IOS
-    val actions = session.hello.value?.actions.orEmpty()
+    val shortcuts = remember(os) { combos(os) }
     val nativeShot = SystemAction.SCREENSHOT in actions
-    val tabs = listOf(R.string.vi_main, R.string.vi_symbols, R.string.vi_fn, R.string.vi_num, R.string.vi_combos)
+    val hasShortcuts = shortcuts.isNotEmpty() || actions.isNotEmpty()
+    val shortcutPage = VirtualKeys.rows.size
+    val activePage = when {
+        page in VirtualKeys.rows.indices -> page
+        page == shortcutPage && hasShortcuts -> shortcutPage
+        else -> 0
+    }
     KeyRow {
-        tabs.forEachIndexed { i, label ->
-            PadKey(stringResource(label), bar, active = page == i, ratio = if (i == 4 || i == 2) 1.55f else 1f) {
-                if (i == 4) mods = VirtualModifiers()
+        listOf(R.string.vi_main, R.string.vi_symbols, R.string.vi_fn, R.string.vi_num).forEachIndexed { i, label ->
+            PadKey(stringResource(label), bar, active = activePage == i, ratio = if (label == R.string.vi_fn) 1.55f else 1f) {
                 onPage(i)
             }
         }
-        if (!mobile || nativeShot) {
-            PadKey(stringResource(R.string.vi_shot), bar) {
+        if (hasShortcuts) {
+            PadKey(stringResource(R.string.vi_combos), bar, active = activePage == shortcutPage, ratio = 1.55f) {
+                mods = VirtualModifiers()
+                onPage(shortcutPage)
+            }
+        }
+        if (nativeShot || shortcuts.isNotEmpty()) {
+            val description = if (nativeShot) actionLabel(SystemAction.SCREENSHOT) else stringResource(shortcuts.first().label)
+            PadKey(stringResource(R.string.vi_shot), bar, description = description) {
                 mods = VirtualModifiers()
                 if (nativeShot) session.system(SystemAction.SCREENSHOT)
-                else session.input(Input.chord(combos(os).first().codes))
+                else session.input(Input.chord(shortcuts.first().codes))
             }
         }
     }
-    if (page == 4) {
+    if (activePage == shortcutPage) {
         Column(Modifier.heightIn(max = (height + 4.dp) * 6).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (mobile) {
-                actions.toList().chunked(2).forEach { pair ->
-                    KeyRow { pair.forEach { action -> PadKey(actionLabel(action), height) { session.system(action) } } }
+            if (shortcuts.isEmpty()) {
+                actions.chunked(2).forEach { pair ->
+                    KeyRow(Modifier.height(IntrinsicSize.Min)) {
+                        pair.forEach { action -> ShortcutKey(actionLabel(action)) { session.system(action) } }
+                    }
                 }
             } else {
-                combos(os).chunked(2).forEach { pair ->
-                    KeyRow {
+                shortcuts.chunked(2).forEach { pair ->
+                    KeyRow(Modifier.height(IntrinsicSize.Min)) {
                         pair.forEach { combo ->
-                            PadKey(stringResource(combo.label), height) { session.input(Input.chord(combo.codes)) }
+                            ShortcutKey(stringResource(combo.label), combo.keys(os)) {
+                                session.input(Input.chord(combo.codes))
+                            }
                         }
                     }
                 }
@@ -223,17 +289,21 @@ private fun KeyboardKeys(session: RemoteSession, os: OsKind, height: Dp, bar: Dp
     KeyRow {
         VirtualKeys.modifiers.forEach { renderKey(it) }
         if (mods.selected.isEmpty()) {
-            Text(stringResource(R.string.vi_mod_hint), Modifier.weight(2.6f), fontSize = 10.sp, lineHeight = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            Text(
+                stringResource(R.string.vi_mod_hint),
+                Modifier.weight(2.6f).height(height).fitKeyLabel(),
+                fontSize = 10.sp, lineHeight = 11.sp, textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, softWrap = false,
+            )
         } else {
-            PadKey(stringResource(R.string.vi_send), height) {
+            PadKey(stringResource(R.string.vi_send), height, ratio = 1.3f) {
                 session.input(Input.chord(mods.selected))
                 mods = VirtualModifiers()
             }
-            PadKey(stringResource(R.string.vi_clear), height) { mods = VirtualModifiers() }
+            PadKey(stringResource(R.string.vi_clear), height, ratio = 1.3f) { mods = VirtualModifiers() }
         }
     }
-    VirtualKeys.rows[page].forEach { row ->
+    VirtualKeys.rows[activePage].forEach { row ->
         KeyRow { row.forEach { renderKey(it) } }
     }
 }

@@ -326,7 +326,8 @@ private fun TvMenu(
         val preset = Preset.matchClarity(q) ?: Preset.DEFAULT
         var qualityFocused by remember { mutableStateOf(false) }
         fun selectQuality(next: Preset) {
-            session.setQuality(next.quality(q.codec, q.hdr))
+            val current = session.quality.value
+            session.setQuality(next.quality(current.codec, current.hdr))
         }
         Box(
             Modifier
@@ -335,14 +336,16 @@ private fun TvMenu(
                 .border(2.dp, if (qualityFocused) Color.White else Color.Transparent, RoundedCornerShape(14.dp))
                 .onFocusChanged { qualityFocused = it.isFocused }
                 .onPreviewKeyEvent { event ->
+                    // Several key releases can arrive before Compose redraws the selected tier.
+                    val current = Preset.matchClarity(session.quality.value) ?: Preset.DEFAULT
                     val index = when (event.key.nativeKeyCode) {
-                        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> (preset.ordinal - 1).coerceAtLeast(0)
-                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> (preset.ordinal + 1).coerceAtMost(Preset.entries.lastIndex)
+                        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> (current.ordinal - 1).coerceAtLeast(0)
+                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> (current.ordinal + 1).coerceAtMost(Preset.entries.lastIndex)
                         AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> (preset.ordinal + 1) % Preset.entries.size
+                        AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> (current.ordinal + 1) % Preset.entries.size
                         else -> return@onPreviewKeyEvent false
                     }
-                    if (event.type == KeyEventType.KeyUp && index != preset.ordinal) {
+                    if (event.type == KeyEventType.KeyUp && index != current.ordinal) {
                         selectQuality(Preset.entries[index])
                     }
                     true
