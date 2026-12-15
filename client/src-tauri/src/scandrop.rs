@@ -94,9 +94,8 @@ pub(crate) fn cleanup_room_state() {
             old.key_bytes.fill(0);
             old.wake.notify_one();
         }
+        cancel_room_transfers(|_| true);
     }
-    clear_incoming_transfers();
-    consent_waiters().lock().unwrap().clear();
     pending_remote_drops().lock().unwrap().clear();
     emit_snapshot();
 }
@@ -510,7 +509,8 @@ pub fn decline_incoming_transfer(id: &str) -> Result<()> {
     let transfer_id = id
         .strip_prefix("scandrop:")
         .context("invalid incoming transfer id")?;
-    if let Some(transfer) = incoming_transfers().lock().unwrap().remove(transfer_id) {
+    let removed = incoming_transfers().lock().unwrap().remove(transfer_id);
+    if let Some(transfer) = removed {
         if let Some(file) = transfer.file {
             drop(file);
         }
@@ -530,15 +530,34 @@ pub fn decline_incoming_transfer(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn clear_incoming_transfers() {
-    let mut map = incoming_transfers().lock().unwrap();
-    for (_, tr) in map.drain() {
-        drop(tr.file);
-        if let Some(dest) = tr.dest {
+// Called under the room lock. Dropping the reply sender wakes a delivery that
+// would otherwise wait five minutes for consent from a disconnected device.
+fn cancel_room_transfers(cancel: impl Fn(&str) -> bool) {
+    consent_waiters().lock().unwrap().retain(|_, (peer, _)| !cancel(peer));
+    incoming_transfers().lock().unwrap().retain(|_, tr| {
+        if !cancel(&tr.sender_id) {
+            return true;
+        }
+        drop(tr.file.take());
+        if let Some(dest) = tr.dest.take() {
             let _ = std::fs::remove_file(dest);
         }
-    }
-    pending_remote_drops().lock().unwrap().clear();
+        false
+    });
+}
+
+fn reconcile_room_peers(room: &mut RoomState) {
+    cancel_room_transfers(|peer| !room.peers.contains_key(peer));
+    room.p2p_peers.retain(|peer, _| room.peers.contains_key(peer));
+    refresh_p2p_route(room);
+}
+
+fn refresh_p2p_route(room: &mut RoomState) {
+    let active = room.p2p_peers.iter().next();
+    room.p2p_connected = active.is_some();
+    room.p2p_peer_id = active.map(|(peer, _)| peer.clone());
+    room.p2p_route = active.map(|(_, route)| route.clone());
+    update_status_text(room);
 }
 
 fn send_p2p_raw(kind: u8, payload: &[u8]) -> bool {
@@ -662,12 +681,8 @@ pub fn set_p2p_state(
             if !changed {
                 return;
             }
-            r.p2p_connected = !r.p2p_peers.is_empty();
-            let active = r.p2p_peers.iter().next();
-            r.p2p_peer_id = active.map(|(peer, _)| peer.clone());
-            r.p2p_route = active.map(|(_, route)| route.clone());
             r.last_activity = Instant::now();
-            update_status_text(r);
+            refresh_p2p_route(r);
             true
         } else {
             false
@@ -1313,6 +1328,7 @@ fn join_room(
             old.key_bytes.fill(0);
             old.wake.notify_one();
         }
+        cancel_room_transfers(|_| true);
         *guard = Some(RoomState {
             account_owner: owner.map(str::to_owned),
             relay_allowed,
@@ -1343,9 +1359,6 @@ fn join_room(
             wake: wake.clone(),
         });
     }
-
-    clear_incoming_transfers();
-
 
     tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
     emit_snapshot();
@@ -1401,6 +1414,7 @@ pub fn start_or_refresh_room() {
             old.key_bytes.fill(0);
             old.wake.notify_one();
         }
+        cancel_room_transfers(|_| true);
         *guard = Some(RoomState {
             account_owner: None,
             relay_allowed: None,
@@ -1431,9 +1445,6 @@ pub fn start_or_refresh_room() {
             wake: wake.clone(),
         });
     }
-
-    clear_incoming_transfers();
-
 
     if should_spawn {
         tauri::async_runtime::spawn(run_ws_loop(room_id, ws_url, stop, wake));
@@ -2054,26 +2065,27 @@ fn offer_to_room(name: &str, mime: &str, size: u64, source: TransferSource) -> R
 
 struct FileRoute { room: String, sender: String, peer: String, tx: mpsc::Sender<Message>, require_p2p: bool }
 impl FileRoute {
+    fn direct_ready(&self) -> Result<bool> {
+        let room = active_room().lock().unwrap();
+        let r = room.as_ref().filter(|r| {
+            r.room_id == self.room
+                && r.data_tx.as_ref().is_some_and(|tx| tx.same_channel(&self.tx))
+                && r.self_client_id.as_deref() == Some(self.sender.as_str())
+                && r.peers.contains_key(&self.peer)
+                && !r.same_machine_peers.contains(&self.peer)
+        }).context("recipient disconnected")?;
+        Ok(r.p2p_peers.contains_key(&self.peer))
+    }
+
     async fn send(&self, mut value: serde_json::Value) -> Result<()> {
         value["to"] = self.peer.clone().into();
-        let direct = {
-            let room = active_room().lock().unwrap();
-            let r = room.as_ref().filter(|r| r.room_id == self.room && r.peers.contains_key(&self.peer)
-                && r.self_client_id.as_deref() != Some(self.peer.as_str()) && !r.same_machine_peers.contains(&self.peer)).context("recipient disconnected")?;
-            r.p2p_peers.contains_key(&self.peer)
-        };
-        if direct && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()) }
+        if self.direct_ready()? && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()) }
         if self.require_p2p && value["type"] == "file-chunk" {
             // An invitation can wake a closed WebView. Allow its ICE session to form after consent.
             let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
             while tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let ready = {
-                    let room = active_room().lock().unwrap();
-                    let r = room.as_ref().filter(|r| r.room_id == self.room && r.peers.contains_key(&self.peer)).context("recipient disconnected")?;
-                    r.p2p_peers.contains_key(&self.peer)
-                };
-                if ready && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()); }
+                if self.direct_ready()? && send_p2p_json(Some(&self.sender), value.clone()) { return Ok(()); }
             }
             bail!("接收设备的 P2P 直连已断开，文件没有通过中继发送");
         }
@@ -2174,8 +2186,8 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
         // and accept the result only for the same authenticated account and room.
         let account = {
             let guard = active_room().lock().unwrap();
-            guard.as_ref().filter(|r| r.room_id == room_id)
-                .and_then(|r| r.account_owner.clone().map(|owner| (owner, r.ws_ticket.clone())))
+            let Some(room) = guard.as_ref().filter(|r| Arc::ptr_eq(&r.stop, &stop)) else { return };
+            room.account_owner.clone().map(|owner| (owner, room.ws_ticket.clone()))
         };
         let room_ticket = if let Some((owner, cached)) = account {
             let ticket = if attempt == 0 && !connected_before { cached } else {
@@ -2189,7 +2201,9 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     creds.ws_ticket.filter(|value| !value.is_empty())
                 }.await;
                 if let Some(ticket) = &refreshed {
-                    if let Some(r) = active_room().lock().unwrap().as_mut().filter(|r| r.room_id == room_id && r.account_owner.as_deref() == Some(owner.as_str())) { r.ws_ticket = Some(ticket.clone()); }
+                    if let Some(r) = active_room().lock().unwrap().as_mut().filter(|r| Arc::ptr_eq(&r.stop, &stop)) {
+                        r.ws_ticket = Some(ticket.clone());
+                    }
                 }
                 refreshed
             };
@@ -2221,7 +2235,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
 
                 let (key_fp, machine) = {
                     let mut guard = active_room().lock().unwrap();
-                    let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+                    let Some(r) = guard.as_mut().filter(|r| Arc::ptr_eq(&r.stop, &stop)) else {
                         return;
                     };
                     r.self_client_id = None;
@@ -2284,7 +2298,6 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                         }
                     }
                 }
-                clear_incoming_transfers();
                 None
             }
             Ok(Err(e)) => {
@@ -2294,14 +2307,12 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
             Err(_) => Some("连接中继超时".into()),
         };
 
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
         {
             let mut guard = active_room().lock().unwrap();
-            let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+            let Some(r) = guard.as_mut().filter(|r| Arc::ptr_eq(&r.stop, &stop)) else {
                 return;
             };
+            cancel_room_transfers(|_| true);
             r.ws_connected = false;
             r.self_client_id = None;
             r.peers.clear();
@@ -2312,11 +2323,14 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
             r.p2p_peers.clear();
             r.ctrl_tx = None;
             r.data_tx = None;
-            r.status_text = "正在重连中继…".into();
-            r.error_text = connect_error;
+            if !stop.load(Ordering::Acquire) {
+                r.status_text = "正在重连中继…".into();
+                r.error_text = connect_error;
+            }
         }
         // 状态快照也需要房间锁，必须在解锁后发送。
         emit_snapshot();
+        if stop.load(Ordering::Acquire) { break; }
         let delay = Duration::from_millis(BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)]);
         attempt = attempt.saturating_add(1);
         tokio::select! {
@@ -2334,6 +2348,9 @@ fn handle_ws_text(
     let Ok(val) = serde_json::from_str::<serde_json::Value>(txt) else {
         return;
     };
+    let current = |room: &&mut RoomState| {
+        room.room_id == room_id && room.ctrl_tx.as_ref().is_some_and(|tx| tx.same_channel(out_tx))
+    };
     let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match kind {
         "welcome" | "peers" | "peer-joined" => {
@@ -2343,7 +2360,7 @@ fn handle_ws_text(
             let mut machine = String::new();
             {
                 let mut guard = active_room().lock().unwrap();
-                if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
+                if let Some(r) = guard.as_mut().filter(current) {
                     r.last_activity = Instant::now();
                     local_fp = r.key_fp.clone();
                     machine = machine_tag(&r.room_id, &r.key_bytes);
@@ -2382,13 +2399,8 @@ fn handle_ws_text(
                             r.auto_sent_once = true;
                             should_auto_send = true;
                         }
-                    } else {
-                        r.p2p_peers.clear();
-                        r.p2p_connected = false;
-                        r.p2p_peer_id = None;
-                        r.p2p_route = None;
                     }
-                    update_status_text(r);
+                    reconcile_room_peers(r);
                 }
             }
             for peer_id in new_peers {
@@ -2413,19 +2425,10 @@ fn handle_ws_text(
         "peer-left" => {
             if let Some(id) = val.get("clientId").and_then(|v| v.as_str()) {
                 let mut guard = active_room().lock().unwrap();
-                if let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) {
+                if let Some(r) = guard.as_mut().filter(current) {
                     r.peers.remove(id);
                     r.same_machine_peers.remove(id);
-                    r.p2p_peers.remove(id);
-                    r.p2p_connected = !r.p2p_peers.is_empty();
-                    let active = r.p2p_peers.iter().next();
-                    r.p2p_peer_id = active.map(|(peer, _)| peer.clone());
-                    r.p2p_route = active.map(|(_, route)| route.clone());
-                    if r.peers.is_empty() {
-                        r.status_text = "等待手机扫码加入…".into();
-                    } else {
-                        update_status_text(r);
-                    }
+                    reconcile_room_peers(r);
                 }
             }
 
@@ -2438,7 +2441,7 @@ fn handle_ws_text(
             let from = val.get("from").and_then(|v| v.as_str()).unwrap_or("");
             let (local_fp, machine, removed) = {
                 let mut guard = active_room().lock().unwrap();
-                let Some(r) = guard.as_mut().filter(|r| r.room_id == room_id) else {
+                let Some(r) = guard.as_mut().filter(current) else {
                     return;
                 };
                 if !remote_e2ee || (!remote_fp.is_empty() && remote_fp != r.key_fp) {
@@ -2454,12 +2457,7 @@ fn handle_ws_text(
                 if same_machine {
                     r.same_machine_peers.insert(from.to_owned());
                     r.peers.remove(from);
-                    r.p2p_peers.remove(from);
-                    r.p2p_connected = !r.p2p_peers.is_empty();
-                    let active = r.p2p_peers.iter().next();
-                    r.p2p_peer_id = active.map(|(id, _)| id.clone());
-                    r.p2p_route = active.map(|(_, route)| route.clone());
-                    update_status_text(r);
+                    reconcile_room_peers(r);
                 }
                 (r.key_fp.clone(), machine, same_machine)
             };
@@ -2608,6 +2606,11 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
                 .take(64)
                 .collect();
             {
+                // A peer may have left while its encrypted metadata was being decoded.
+                let room = active_room().lock().unwrap();
+                if !room.as_ref().is_some_and(|r| {
+                    r.room_id == room_id && r.key_bytes == key && r.peers.contains_key(&sender_id)
+                }) { return; }
                 let mut incoming = incoming_transfers().lock().unwrap();
                 if incoming.len() >= 64 || incoming.contains_key(tid) { return }
                 incoming.insert(
@@ -2780,6 +2783,7 @@ mod tests {
     #[tokio::test]
     async fn independent_recipients_receive_bytes_only_after_their_own_acceptance() {
         let (tx, mut events) = mpsc::channel(12);
+        let (control, _) = mpsc::unbounded_channel();
         let key = [21; 32];
         let name = "consent-test";
         let room = RoomState {
@@ -2789,11 +2793,10 @@ mod tests {
             ws_connected: true, same_machine_peers: HashSet::new(), peers: [("acceptor".into(), "Device A".into()), ("decliner".into(), "Device B".into())].into_iter().collect(),
             p2p_connected: false, p2p_peer_id: None, p2p_route: None, p2p_peers: HashMap::new(), status_text: String::new(), error_text: None,
             clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
-            auto_send_on_join: false, auto_sent_once: false, last_activity: Instant::now(), ctrl_tx: None, data_tx: Some(tx),
+            auto_send_on_join: false, auto_sent_once: false, last_activity: Instant::now(), ctrl_tx: Some(control.clone()), data_tx: Some(tx),
             stop: Arc::new(AtomicBool::new(false)), wake: Arc::new(Notify::new()),
         };
         *active_room().lock().unwrap() = Some(room);
-        let (control, _) = mpsc::unbounded_channel();
         let own_tag = machine_tag(name, &key);
         handle_ws_text(name, &serde_json::json!({
             "type": "peer-joined", "clientId": "other-window", "device": "Local device"
@@ -2833,6 +2836,35 @@ mod tests {
             }
         }
         assert!(events.try_recv().is_err());
+        // Both inbound invitations and outbound consent waits belong to a
+        // specific peer, even if the server only sends a full roster update.
+        let meta = encrypt_payload(&key, &serde_json::to_vec(&FileMeta {
+            sender_machine: None, name: "pending.txt".into(), size: 1, mime: "text/plain".into(), total_chunks: 1,
+        }).unwrap()).unwrap();
+        let mut replies = HashMap::new();
+        for peer in ["acceptor", "decliner"] {
+            handle_data_text(name, &serde_json::json!({
+                "type": "file-offer", "from": peer, "to": "sender", "transferId": peer, "meta": meta,
+            }), false);
+            let (reply, receiver) = tokio::sync::oneshot::channel();
+            consent_waiters().lock().unwrap().insert(peer.into(), (peer.into(), reply));
+            replies.insert(peer, receiver);
+            set_p2p_state(name, true, Some(peer.into()), Some("lan".into()));
+        }
+        assert_eq!(incoming_transfer_summaries().len(), 2);
+        let (stale, _) = mpsc::unbounded_channel();
+        let leave = r#"{"type":"peer-left","clientId":"decliner"}"#;
+        handle_ws_text(name, leave, &stale);
+        assert_eq!(incoming_transfer_summaries().len(), 2);
+        handle_ws_text(name, leave, &control);
+        assert!(replies.remove("decliner").unwrap().await.is_err());
+        assert_eq!(incoming_transfer_summaries()[0].id, "scandrop:acceptor");
+        assert_eq!(active_room().lock().unwrap().as_ref().unwrap().p2p_peer_id.as_deref(), Some("acceptor"));
+        assert!(consent_waiters().lock().unwrap().contains_key("acceptor"));
+        handle_ws_text(name, r#"{"type":"peers","peers":[]}"#, &control);
+        assert!(replies.remove("acceptor").unwrap().await.is_err());
+        assert!(incoming_transfer_summaries().is_empty());
+        assert!(!active_room().lock().unwrap().as_ref().unwrap().p2p_connected);
         cleanup_room_state();
     }
 
