@@ -219,21 +219,10 @@ pub fn load_for_account(user_id: &str) -> Vec<Device> {
     let Some(base_dir) = account_devices_dir() else {
         return Vec::new();
     };
-    let owner_path = base_dir.join("legacy-device-owner");
-    let owner = match std::fs::read_to_string(&owner_path) {
-        Ok(owner) => Some(owner),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return Vec::new(),
-    };
-    let account_key = account_key(user_id);
-    let can_migrate = owner.as_deref().map_or(true, |owner| owner == account_key);
-    if !can_migrate {
-        return Vec::new();
-    }
-
     // Claim the old shared list before copying it. The marker and source are
     // retained so a failed write can be retried without assigning it elsewhere.
-    if owner.is_none() && write_atomic(&owner_path, account_key.as_bytes()).is_err() {
+    let owner_path = base_dir.join("legacy-device-owner");
+    if !claim_legacy_device_owner_at(&owner_path, user_id).unwrap_or(false) {
         return Vec::new();
     }
     let legacy = load();
@@ -274,6 +263,44 @@ fn account_key(user_id: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+fn claim_legacy_device_owner_at(marker_path: &Path, user_id: &str) -> Result<bool> {
+    use std::io::Write;
+
+    let owner = account_key(user_id);
+    if let Ok(existing) = std::fs::read_to_string(marker_path) {
+        return Ok(existing.trim() == owner);
+    }
+
+    let parent = marker_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("legacy device migration marker path is invalid"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    match options.open(marker_path) {
+        Ok(mut marker) => {
+            if let Err(error) = marker
+                .write_all(owner.as_bytes())
+                .and_then(|_| marker.sync_all())
+            {
+                let _ = std::fs::remove_file(marker_path);
+                return Err(error.into());
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(std::fs::read_to_string(marker_path)?.trim() == owner)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn read_account_devices(path: &Path) -> Vec<Device> {
@@ -604,6 +631,60 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["222222"]
         );
+    }
+
+    #[test]
+    fn legacy_device_list_is_claimed_once_and_owner_can_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker_path = directory
+            .path()
+            .join("accounts")
+            .join("legacy-device-owner");
+
+        assert!(claim_legacy_device_owner_at(&marker_path, "first-account").unwrap());
+        assert!(claim_legacy_device_owner_at(&marker_path, "first-account").unwrap());
+        assert!(!claim_legacy_device_owner_at(&marker_path, "second-account").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(marker_path).unwrap(),
+            account_key("first-account")
+        );
+    }
+
+    #[test]
+    fn concurrent_accounts_cannot_both_claim_the_legacy_device_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker_path = directory
+            .path()
+            .join("accounts")
+            .join("legacy-device-owner");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let first_path = marker_path.clone();
+        let first_barrier = barrier.clone();
+        let first = std::thread::spawn(move || {
+            first_barrier.wait();
+            claim_legacy_device_owner_at(&first_path, "first-account").unwrap()
+        });
+        let second_path = marker_path.clone();
+        let second_barrier = barrier.clone();
+        let second = std::thread::spawn(move || {
+            second_barrier.wait();
+            claim_legacy_device_owner_at(&second_path, "second-account").unwrap()
+        });
+        let first_claimed = first.join().unwrap();
+        let second_claimed = second.join().unwrap();
+
+        assert_ne!(first_claimed, second_claimed);
+        let winner = if first_claimed {
+            ("first-account", "second-account")
+        } else {
+            ("second-account", "first-account")
+        };
+        assert_eq!(
+            std::fs::read_to_string(&marker_path).unwrap(),
+            account_key(winner.0)
+        );
+        assert!(claim_legacy_device_owner_at(&marker_path, winner.0).unwrap());
+        assert!(!claim_legacy_device_owner_at(&marker_path, winner.1).unwrap());
     }
 
     #[test]

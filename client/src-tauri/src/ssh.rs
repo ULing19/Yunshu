@@ -1,6 +1,7 @@
 //! 桌面端 Tauri SSH 命令桥接与持久化主机库（基于共享 `airhand-ssh` 纯 Rust 核心，支持随账号 / WebDAV 跨端同步）。
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -245,6 +246,42 @@ fn account_hash(user_id: &str) -> String {
         .collect()
 }
 
+fn claim_legacy_ssh_owner_at(marker_path: &std::path::Path, user_id: &str) -> anyhow::Result<bool> {
+    let owner = account_hash(user_id);
+    if let Ok(existing) = std::fs::read_to_string(marker_path) {
+        return Ok(existing.trim() == owner);
+    }
+
+    let parent = marker_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("legacy SSH migration marker path is invalid"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    match options.open(marker_path) {
+        Ok(mut marker) => {
+            if let Err(error) = marker
+                .write_all(owner.as_bytes())
+                .and_then(|_| marker.sync_all())
+            {
+                let _ = std::fs::remove_file(marker_path);
+                return Err(error.into());
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(std::fs::read_to_string(marker_path)?.trim() == owner)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn hosts_path_for_scope(scope: Option<&str>) -> Option<PathBuf> {
     let dir = dirs::config_dir()?.join("airhand");
     match scope {
@@ -382,12 +419,7 @@ fn load_hosts_store_unlocked_for_scope(scope: Option<&str>) -> SshHostsFile {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
             let owner_path = parent.join("legacy-ssh-owner");
-            let owner = std::fs::read_to_string(&owner_path).ok();
-            let user_hash = account_hash(user_id);
-            if owner.as_deref().is_none_or(|owner| owner == user_hash) {
-                if owner.is_none() {
-                    let _ = std::fs::write(&owner_path, user_hash.as_bytes());
-                }
+            if claim_legacy_ssh_owner_at(&owner_path, user_id).unwrap_or(false) {
                 store = std::fs::read_to_string(legacy_path)
                     .ok()
                     .and_then(|text| serde_json::from_str::<SshHostsFile>(&text).ok());
@@ -937,6 +969,54 @@ mod tests {
         let hosts = vec![legacy_host("one"), legacy_host("two")];
         let completed = migrate_legacy_credentials(&hosts, |_host| Ok(()));
         assert!(completed);
+    }
+
+    #[test]
+    fn legacy_ssh_hosts_are_claimed_once_and_owner_can_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker_path = directory.path().join("accounts").join("legacy-ssh-owner");
+
+        assert!(claim_legacy_ssh_owner_at(&marker_path, "first-account").unwrap());
+        assert!(claim_legacy_ssh_owner_at(&marker_path, "first-account").unwrap());
+        assert!(!claim_legacy_ssh_owner_at(&marker_path, "second-account").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(marker_path).unwrap(),
+            account_hash("first-account")
+        );
+    }
+
+    #[test]
+    fn concurrent_accounts_cannot_both_claim_legacy_ssh_hosts() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker_path = directory.path().join("accounts").join("legacy-ssh-owner");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let first_path = marker_path.clone();
+        let first_barrier = barrier.clone();
+        let first = std::thread::spawn(move || {
+            first_barrier.wait();
+            claim_legacy_ssh_owner_at(&first_path, "first-account").unwrap()
+        });
+        let second_path = marker_path.clone();
+        let second_barrier = barrier.clone();
+        let second = std::thread::spawn(move || {
+            second_barrier.wait();
+            claim_legacy_ssh_owner_at(&second_path, "second-account").unwrap()
+        });
+        let first_claimed = first.join().unwrap();
+        let second_claimed = second.join().unwrap();
+
+        assert_ne!(first_claimed, second_claimed);
+        let winner = if first_claimed {
+            ("first-account", "second-account")
+        } else {
+            ("second-account", "first-account")
+        };
+        assert_eq!(
+            std::fs::read_to_string(&marker_path).unwrap(),
+            account_hash(winner.0)
+        );
+        assert!(claim_legacy_ssh_owner_at(&marker_path, winner.0).unwrap());
+        assert!(!claim_legacy_ssh_owner_at(&marker_path, winner.1).unwrap());
     }
 
     #[test]

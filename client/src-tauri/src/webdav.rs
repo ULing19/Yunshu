@@ -527,11 +527,11 @@ pub fn load_config() -> WebDavConfig {
                     .lock()
                     .ok()
                     .is_some_and(|_guard| claim_legacy_webdav_owner(user_id));
-            if can_migrate {
+            Some(if can_migrate {
                 migrate_legacy_config_for_account(legacy.as_ref().expect("checked above"))
             } else {
                 WebDavConfig::default()
-            }
+            })
         }
         (None, _) => stored_config(config_path(None)),
     }

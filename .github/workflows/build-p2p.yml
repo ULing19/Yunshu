@@ -430,6 +430,9 @@ jobs:
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib unlock_vault::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib account::tests::
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib legacy_device_list_is_claimed_once
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib legacy_ssh_hosts_are_claimed_once
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib concurrent_accounts_cannot_both_claim
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib legacy_webdav_config_
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib stored_webdav_password_survives_serialization
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib restores_legacy_unix_webdav_password
