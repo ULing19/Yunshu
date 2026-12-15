@@ -211,7 +211,7 @@ function Console() {
               profileRevisions[profileId] !== profileRevision,
           );
           if (revision !== null && snapshot.revision !== revision && remoteProfileChanged) {
-            if (config.autoSync && !(await runWebDavRemotePull(account.userId))) {
+            if (!(await runWebDavRemotePull(account.userId))) {
               await pause(2500);
               continue;
             }
