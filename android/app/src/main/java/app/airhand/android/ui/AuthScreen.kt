@@ -189,7 +189,7 @@ fun AuthScreen(
         val res = withContext(Dispatchers.IO) { app.account.qrCreate(deviceName, platform) }
         res.onSuccess { created ->
             val bmp = withContext(Dispatchers.Default) {
-                QrCode.toBitmap(created.qrPayload, pixelSize = 512, quietZone = 2)?.asImageBitmap()
+                QrCode.toBitmap(created.qrPayload, pixelSize = 512)?.asImageBitmap()
             }
             if (bmp != null) {
                 qrSession = created

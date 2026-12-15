@@ -160,6 +160,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
@@ -187,7 +188,7 @@ import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QrScannerActivity
-import app.airhand.android.ui.QrShareDialog
+import app.airhand.android.ui.ScanDropRoomDialog
 import app.airhand.android.ui.phone.TransferRecordCard
 import app.airhand.android.ui.phone.DesktopUnlockDialog
 import app.airhand.android.ui.phone.presetDesc
@@ -3236,19 +3237,17 @@ private fun DropCategoryPage(session: RemoteSession) {
         if (raw.isEmpty()) return@rememberLauncherForActivityResult
         when (val inv = QrInvite.parse(raw)) {
             is AirhandInvite.ScanDropRoom -> {
-                val err = airhandApp.scandrop.joinRoom(inv)
-                if (err != null) {
-                    android.widget.Toast.makeText(ctx, err, android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    channel = 1
-                    android.widget.Toast.makeText(
-                        ctx,
-                        ctx.getString(R.string.scandrop_joined_notice, inv.roomId),
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                airhandApp.scandrop.joinScannedRoom(inv) { error ->
+                    if (error == null) channel = 1
+                    val message = error ?: ctx.getString(R.string.scandrop_joined_notice, inv.roomId)
+                    android.widget.Toast.makeText(ctx, message, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
             is AirhandInvite.ScanDropServer -> {
+                if (BuildConfig.LOCK_SERVERS || BuildConfig.AUTH_URL.isNotBlank()) {
+                    android.widget.Toast.makeText(ctx, R.string.qr_invalid, android.widget.Toast.LENGTH_SHORT).show()
+                    return@rememberLauncherForActivityResult
+                }
                 airhandApp.updateSettings(skipAutoSync = true) { it.copy(scandropUrl = inv.url) }
                 android.widget.Toast.makeText(ctx, R.string.qr_scandrop_imported, android.widget.Toast.LENGTH_SHORT).show()
             }
@@ -3481,7 +3480,7 @@ private fun DropCategoryPage(session: RemoteSession) {
                                 }
                             }
                             TextButton(
-                                onClick = { airhandApp.scandrop.disconnect() },
+                                onClick = { airhandApp.scandrop.disconnect(userInitiated = true) },
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             ) {
                                 Text(stringResource(R.string.scandrop_disconnect), color = MaterialTheme.colorScheme.error)
@@ -3508,20 +3507,13 @@ private fun DropCategoryPage(session: RemoteSession) {
                             }
                             if (settings.scandropUrl.isNotBlank()) {
                                 OutlinedButton(
-                                    onClick = {
-                                        val err = airhandApp.scandrop.createRoom(settings.scandropUrl)
-                                        if (err != null) {
-                                            android.widget.Toast.makeText(ctx, err, android.widget.Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            showRoomQr = true
-                                        }
-                                    },
+                                    onClick = { showRoomQr = true },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(5.dp))
-                                    Text(stringResource(R.string.scandrop_create_room), maxLines = 1)
+                                    Text(stringResource(R.string.scandrop_share_room_qr), maxLines = 1)
                                 }
                             } else {
                                 OutlinedButton(
@@ -3812,12 +3804,7 @@ private fun DropCategoryPage(session: RemoteSession) {
         }
     }
 
-    if (showRoomQr && dropState.qrUrl.isNotBlank()) {
-        QrShareDialog(
-            title = stringResource(R.string.scandrop_room_qr_title, dropState.roomId),
-            subtitle = stringResource(R.string.scandrop_room_qr_subtitle),
-            uri = dropState.qrUrl,
-            onDismiss = { showRoomQr = false },
-        )
+    if (showRoomQr) {
+        ScanDropRoomDialog { showRoomQr = false }
     }
 }

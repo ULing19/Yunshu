@@ -3286,9 +3286,7 @@ async fn scandrop_ensure_room() -> scandrop::ScanDropSnapshot {
             .await
             .unwrap_or_else(|_| scandrop::current_snapshot());
     }
-    tauri::async_runtime::spawn_blocking(scandrop::ensure_room_and_snapshot)
-        .await
-        .unwrap_or_else(|_| scandrop::ensure_room_and_snapshot())
+    scandrop::ensure_room_and_snapshot().await
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -3471,7 +3469,9 @@ async fn scandrop_remove_record(id: u64) {
 #[tauri::command]
 async fn scandrop_refresh() -> scandrop::ScanDropSnapshot {
     tauri::async_runtime::spawn_blocking(|| {
-        scandrop::start_or_refresh_room();
+        if account::is_authenticated_local() {
+            scandrop::start_or_refresh_room();
+        }
         scandrop::current_snapshot()
     })
     .await

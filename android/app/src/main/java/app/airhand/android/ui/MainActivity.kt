@@ -236,14 +236,15 @@ fun applyAirhandInvite(
             null
         }
         is AirhandInvite.ScanDropRoom -> {
-            val err = app.scandrop.joinRoom(invite)
-            if (err != null) {
-                err
-            } else {
-                onMessage(context.getString(R.string.scandrop_joined_notice, invite.roomId))
-                onSwitchTab(MainActivity.TAB_TRANSFER)
-                null
+            app.scandrop.joinScannedRoom(invite) { error ->
+                if (error != null) {
+                    onMessage(error)
+                } else {
+                    onMessage(context.getString(R.string.scandrop_joined_notice, invite.roomId))
+                    onSwitchTab(MainActivity.TAB_TRANSFER)
+                }
             }
+            null
         }
     }
 }

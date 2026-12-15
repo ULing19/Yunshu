@@ -653,6 +653,8 @@ export default {
 
   "common.close": "关闭",
   "qr.copyUri": "复制配置码",
+  "qr.tooLong": "内容过长，无法生成二维码。请复制链接或配置码。",
+  "qr.copyFailed": "复制失败，请重试",
   "qr.copied": "已复制",
   "qr.hostTitle": "本机配对二维码",
   "qr.hostSubtitle": "使用手机或其他设备的云枢扫码，即可一键配对并连接本机。",
@@ -805,6 +807,9 @@ export default {
   "sd.copy": "复制",
   "sd.pairOnline": "已有 {count} 台设备在线，可扫码加入更多设备",
   "sd.pairHint": "使用手机扫描二维码即可建立端到端加密快传通道",
+  "sd.accountRoomHint": "请使用登录同一账号的设备扫码加入",
+  "sd.roomFailed": "暂时无法获取房间二维码",
+  "sd.retryRoom": "重新获取",
   "sd.pairUnconfigured": "尚未配置 ScanDrop 服务地址。若手机已通过云枢远控连接本机，可直接切换到“文件传输”页发送；如需脱离远控单独扫码快传，请先填写 ScanDrop 地址。",
   "sd.qrRoom": "当前房间二维码",
   "sd.qrServer": "服务地址二维码",

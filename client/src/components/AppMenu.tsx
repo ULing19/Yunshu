@@ -55,7 +55,7 @@ import {
 } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
-import { QrMatrixSvg } from "./QrModal";
+import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 
 // ───────────────────────── 通用辅助 ─────────────────────────
 
@@ -1130,7 +1130,6 @@ function WebDavPanel() {
   const [qrMode, setQrMode] = useState<"none" | "share" | "import">("none");
   const [qrUri, setQrUri] = useState("");
   const [qrImportText, setQrImportText] = useState("");
-  const [qrCopied, setQrCopied] = useState(false);
   const autoId = useId();
   const srcId = useId();
   const snapId = useId();
@@ -1491,7 +1490,6 @@ function WebDavPanel() {
                 remoteFile: cfg.remoteFile,
               });
               setQrUri(uri);
-              setQrCopied(false);
               setQrMode("share");
               setNotice(null);
             } catch {
@@ -1522,16 +1520,7 @@ function WebDavPanel() {
           </div>
           <div className="sp-addr mono qr-modal-uri">{qrUri}</div>
           <div className="qr-modal-warn small">{t("qr.webdavWarning")}</div>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => {
-              void navigator.clipboard.writeText(qrUri).then(() => setQrCopied(true));
-            }}
-          >
-            {qrCopied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-            <span>{t(qrCopied ? "qr.copied" : "qr.copyUri")}</span>
-          </button>
+          <QrCopyButton uri={qrUri} />
         </div>
       )}
 

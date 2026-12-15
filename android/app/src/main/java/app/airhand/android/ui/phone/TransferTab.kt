@@ -89,7 +89,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.QrImportDialog
 import app.airhand.android.ui.QrScannerActivity
-import app.airhand.android.ui.QrShareDialog
+import app.airhand.android.ui.ScanDropRoomDialog
 import app.airhand.android.ui.RemoteExplorerDialog
 import app.airhand.android.ui.RemoteTerminalDialog
 import app.airhand.android.ui.SettingsGroupCard
@@ -465,7 +465,7 @@ fun TransferTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             TextButton(
-                                onClick = { app.scandrop.disconnect() },
+                                onClick = { app.scandrop.disconnect(userInitiated = true) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             ) {
                                 Text(stringResource(R.string.scandrop_disconnect), color = MaterialTheme.colorScheme.error)
@@ -851,7 +851,7 @@ fun TransferTab(
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.scandrop_scan_join))
                     }
-                    if (dropState.active && dropState.qrUrl.isNotBlank()) {
+                    if (dropState.qrUrl.isNotBlank() || settings.scandropUrl.isNotBlank()) {
                         FilledTonalButton(
                             onClick = {
                                 showPairModal = false
@@ -863,24 +863,6 @@ fun TransferTab(
                             Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.scandrop_share_room_qr))
-                        }
-                    } else if (settings.scandropUrl.isNotBlank()) {
-                        FilledTonalButton(
-                            onClick = {
-                                showPairModal = false
-                                val err = app.scandrop.createRoom(settings.scandropUrl)
-                                if (err != null) {
-                                    scope.launch { snackbar.showSnackbar(err) }
-                                } else {
-                                    showRoomQr = true
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.QrCode2, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.scandrop_create_room))
                         }
                     } else {
                         OutlinedButton(
@@ -927,13 +909,8 @@ fun TransferTab(
             dismissButton = { TextButton(onClick = { app.scandrop.decideDownload(offer.id, false) }) { Text(stringResource(R.string.file_decline_download)) } },
         )
     }
-    if (showRoomQr && dropState.qrUrl.isNotBlank()) {
-        QrShareDialog(
-            title = stringResource(R.string.scandrop_room_qr_title, dropState.roomId),
-            subtitle = stringResource(R.string.scandrop_room_qr_subtitle),
-            uri = dropState.qrUrl,
-            onDismiss = { showRoomQr = false },
-        )
+    if (showRoomQr) {
+        ScanDropRoomDialog { showRoomQr = false }
     }
 
     if (showPasteDialog && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {

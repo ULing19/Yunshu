@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -24,7 +24,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OnceCell, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
@@ -82,9 +82,13 @@ fn webview_dirs() -> &'static Mutex<Vec<PathBuf>> {
     WEBVIEW_DIRS.get_or_init(Mutex::default)
 }
 
+// Advance under the room lock on every replacement and logout, even A → B → A.
+static ROOM_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn cleanup_room_state() {
     {
         let mut guard = active_room().lock().unwrap();
+        ROOM_GENERATION.fetch_add(1, Ordering::AcqRel);
         if let Some(mut old) = guard.take() {
             old.stop.store(true, Ordering::Release);
             old.key_bytes.fill(0);
@@ -132,41 +136,52 @@ fn spawn_idle_watcher(app: AppHandle) {
     });
 }
 
-/// Keep a verified account's transfer connection available in either desktop role.
-/// Old brokers ignore account-room requests; manually joined rooms keep working there.
-static ACCOUNT_ROOM_LOOKUP: AtomicBool = AtomicBool::new(false);
+/// Concurrent startup, verification and window requests share a lookup until the room changes.
+struct AccountRoomLookup {
+    generation: u64,
+    done: OnceCell<()>,
+}
+
+fn room_lookup(slot: &Mutex<Weak<AccountRoomLookup>>, generation: u64) -> Arc<AccountRoomLookup> {
+    let mut slot = slot.lock().unwrap();
+    if let Some(pending) = slot.upgrade().filter(|lookup| lookup.generation == generation) {
+        return pending;
+    }
+    let next = Arc::new(AccountRoomLookup { generation, done: OnceCell::new() });
+    *slot = Arc::downgrade(&next);
+    next
+}
 
 pub fn refresh_account_room() {
-    if !crate::config::auth_required() || ACCOUNT_ROOM_LOOKUP.swap(true, Ordering::AcqRel) { return; }
-    tauri::async_runtime::spawn(async {
-        struct Lookup;
-        impl Drop for Lookup { fn drop(&mut self) { ACCOUNT_ROOM_LOOKUP.store(false, Ordering::Release); } }
-        let _lookup = Lookup;
+    if crate::config::auth_required() {
+        tauri::async_runtime::spawn(ensure_account_room());
+    }
+}
+
+pub async fn ensure_account_room() {
+    static LOOKUP: Mutex<Weak<AccountRoomLookup>> = Mutex::new(Weak::new());
+    let generation = {
+        let guard = active_room().lock().unwrap();
+        // A periodic account check must not interrupt an explicitly joined room.
+        if guard.as_ref().is_some_and(|r| r.account_owner.is_none() && !r.qr_url.is_empty()) {
+            return;
+        }
+        ROOM_GENERATION.load(Ordering::Acquire)
+    };
+    let lookup = room_lookup(&LOOKUP, generation);
+    lookup.done.get_or_init(|| async {
         let Some(session) = crate::account::load_session() else { return };
         let Some(cfg) = crate::config::try_link() else { return };
         if crate::config::drop_settings().scandrop_url.is_empty() { return }
         let Some(creds) = airhand_link::net::account_room(&cfg).await else { return };
-        let Some(ws_ticket) = creds.ws_ticket.as_deref().filter(|ticket| !ticket.is_empty()) else { return };
-        let room_id = creds.id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let Some(ticket) = creds.ws_ticket.filter(|ticket| !ticket.is_empty()) else { return };
         if crate::account::current_token().as_deref() != Some(session.access_token.as_str()) { return }
-        let ticket = ws_ticket.to_owned();
-        let relay_allowed = creds.relay_allowed;
+        let room_id = creds.id.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let room_key = URL_SAFE_NO_PAD.encode(creds.key);
-        let already_active = {
-            let mut guard = active_room().lock().unwrap();
-            match guard.as_mut().filter(|room| room.room_id == room_id && room.account_owner.as_deref() == Some(&session.user_id)) {
-                Some(room) => {
-                    room.ws_ticket = Some(ticket.clone());
-                    room.relay_allowed = relay_allowed;
-                    true
-                }
-                None => false,
-            }
-        };
-        if !already_active {
-            let _ = join_room(&room_id, &room_key, Some(&session.user_id), relay_allowed, Some(ticket));
-        }
-    });
+        let _ = join_room(
+            &room_id, &room_key, Some(&session.user_id), creds.relay_allowed, Some(ticket), generation,
+        );
+    }).await;
 }
 
 #[cfg(target_os = "ios")]
@@ -218,6 +233,7 @@ pub struct ClipboardPreview {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanDropSnapshot {
+    pub room_generation: u64,
     pub configured: bool,
     pub scandrop_url: String,
     pub scandrop_url_locked: bool,
@@ -933,6 +949,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
         let mut peer_ids: Vec<String> = r.peers.keys().cloned().collect();
         peer_ids.sort();
         ScanDropSnapshot {
+            room_generation: ROOM_GENERATION.load(Ordering::Acquire),
             configured: !r.base_url.is_empty(),
             scandrop_url: exposed_url,
             scandrop_url_locked: url_locked,
@@ -962,6 +979,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
         }
     } else {
         ScanDropSnapshot {
+            room_generation: ROOM_GENERATION.load(Ordering::Acquire),
             configured: !cfg.scandrop_url.trim().is_empty(),
             scandrop_url: exposed_url,
             scandrop_url_locked: url_locked,
@@ -999,7 +1017,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
 }
 
 /// 确保后端已启动 ScanDrop 房间并返回最新快照（供主窗口内嵌页与独立浮窗单次异步调用，不阻塞主线程）
-pub fn ensure_room_and_snapshot() -> ScanDropSnapshot {
+pub async fn ensure_room_and_snapshot() -> ScanDropSnapshot {
     let needs_start = {
         let mut guard = active_room().lock().unwrap();
         if let Some(r) = guard.as_mut() {
@@ -1009,7 +1027,9 @@ pub fn ensure_room_and_snapshot() -> ScanDropSnapshot {
             true
         }
     };
-    if needs_start {
+    if needs_start && crate::config::auth_required() {
+        ensure_account_room().await;
+    } else if needs_start {
         start_or_refresh_room();
     } else {
         spawn_clipboard_preview_refresh();
@@ -1143,41 +1163,29 @@ pub fn set_window_compact(app: &AppHandle, compact: bool) -> Result<()> {
 
 /// 确保已有活跃 ScanDrop 房间并返回 `(room_id, key_b64)`（供本机一码双联配对二维码嵌入，扫一次同时配对远控与文件快传）
 pub fn ensure_room_credentials() -> Option<(String, String)> {
-    let cfg = crate::config::drop_settings();
-    if active_room().lock().unwrap().as_ref().is_some_and(|r| r.account_owner.is_some()) { return None; }
-    if cfg.scandrop_url.trim().is_empty() {
+    if crate::config::drop_settings().scandrop_url.trim().is_empty() {
         return None;
     }
-    let existing = {
+    let credentials = || {
         let mut guard = active_room().lock().unwrap();
-        if let Some(r) = guard.as_mut() {
-            r.last_activity = Instant::now();
-            if !r.room_id.is_empty() && !r.key_b64.is_empty() && !r.qr_url.is_empty() {
-                Some((r.room_id.clone(), r.key_b64.clone()))
-            } else {
-                None
-            }
-        } else {
-            None
+        let room = guard.as_mut()?;
+        if room.account_owner.is_some() || room.qr_url.is_empty() || room.key_b64.is_empty() {
+            return None;
         }
+        room.last_activity = Instant::now();
+        Some((room.room_id.clone(), room.key_b64.clone()))
     };
-    if existing.is_some() {
+    let existing = credentials();
+    if existing.is_some() || crate::config::auth_required() {
         return existing;
     }
     start_or_refresh_room();
-    let guard = active_room().lock().unwrap();
-    guard.as_ref().and_then(|r| {
-        if !r.room_id.is_empty() && !r.key_b64.is_empty() {
-            Some((r.room_id.clone(), r.key_b64.clone()))
-        } else {
-            None
-        }
-    })
+    credentials()
 }
 
 /// 加入对端提供的指定 ScanDrop 房间（用于 Windows 扫描/导入 Android 一码双联二维码时自动连入快传房间）
 pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Result<ScanDropSnapshot> {
-    join_room(raw_room_id, raw_key_b64, None, None, None)
+    join_room(raw_room_id, raw_key_b64, None, None, None, ROOM_GENERATION.load(Ordering::Acquire))
 }
 
 /// Join an account room only after the broker confirms that its credentials belong to
@@ -1196,6 +1204,7 @@ pub async fn join_room_from_invite(
         bail!("invalid account room id");
     }
 
+    let generation = ROOM_GENERATION.load(Ordering::Acquire);
     let session = crate::account::load_session().ok_or_else(|| anyhow::anyhow!("AUTH:unauthorized"))?;
     let cfg = crate::config::try_link().ok_or_else(|| anyhow::anyhow!("account relay is not configured"))?;
     let credentials = airhand_link::net::account_room(&cfg)
@@ -1226,10 +1235,18 @@ pub async fn join_room_from_invite(
         Some(&session.user_id),
         credentials.relay_allowed,
         Some(ticket),
+        generation,
     )
 }
 
-fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>, relay_allowed: Option<bool>, ws_ticket: Option<String>) -> Result<ScanDropSnapshot> {
+fn join_room(
+    raw_room_id: &str,
+    raw_key_b64: &str,
+    owner: Option<&str>,
+    relay_allowed: Option<bool>,
+    ws_ticket: Option<String>,
+    generation: u64,
+) -> Result<ScanDropSnapshot> {
     let cfg = crate::config::drop_settings();
     if cfg.scandrop_url.trim().is_empty() {
         bail!("ScanDrop service URL is not configured");
@@ -1269,9 +1286,28 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>, relay_al
 
     {
         let mut guard = active_room().lock().unwrap();
-        if owner.is_some() && (crate::account::load_session().as_ref().map(|session| session.user_id.as_str()) != owner || ws_ticket.as_deref().is_none_or(str::is_empty)) {
-            bail!("account session changed during room lookup");
+        if owner.is_some() {
+            if crate::account::load_session().as_ref().map(|session| session.user_id.as_str()) != owner
+                || ws_ticket.as_deref().is_none_or(str::is_empty)
+            {
+                bail!("account session changed during room lookup");
+            }
+            if let Some(room) = guard.as_mut().filter(|room| {
+                room.account_owner.as_deref() == owner && room.room_id == room_id
+                    && room.key_b64 == key_b64 && room.base_url == base_url
+            }) {
+                if ROOM_GENERATION.load(Ordering::Acquire) == generation {
+                    room.ws_ticket = ws_ticket;
+                    room.relay_allowed = relay_allowed;
+                }
+                drop(guard);
+                return Ok(current_snapshot());
+            }
         }
+        if ROOM_GENERATION.load(Ordering::Acquire) != generation {
+            bail!("room changed during lookup");
+        }
+        ROOM_GENERATION.fetch_add(1, Ordering::AcqRel);
         if let Some(mut old) = guard.take() {
             old.stop.store(true, Ordering::Release);
             old.key_bytes.fill(0);
@@ -1318,7 +1354,14 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>, relay_al
 }
 
 pub fn start_or_refresh_room() {
-    if active_room().lock().unwrap().as_ref().is_some_and(|r| r.account_owner.is_some()) { refresh_account_room(); return }
+    let generation = {
+        let guard = active_room().lock().unwrap();
+        if guard.as_ref().is_some_and(|r| r.account_owner.is_some()) {
+            refresh_account_room();
+            return;
+        }
+        ROOM_GENERATION.load(Ordering::Acquire)
+    };
     let cfg = crate::config::drop_settings();
     let preview = ClipboardPreview {
         kind: "none".into(),
@@ -1351,6 +1394,8 @@ pub fn start_or_refresh_room() {
 
     {
         let mut guard = active_room().lock().unwrap();
+        if ROOM_GENERATION.load(Ordering::Acquire) != generation { return; }
+        ROOM_GENERATION.fetch_add(1, Ordering::AcqRel);
         if let Some(mut old) = guard.take() {
             old.stop.store(true, Ordering::Release);
             old.key_bytes.fill(0);
@@ -1470,7 +1515,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
             }
         };
         if !has_room {
-            std::thread::spawn(start_or_refresh_room);
+            tauri::async_runtime::spawn(ensure_room_and_snapshot());
         } else {
             emit_snapshot();
             spawn_clipboard_preview_refresh();
@@ -1527,7 +1572,7 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
             }
         };
         if !has_room {
-            std::thread::spawn(start_or_refresh_room);
+            tauri::async_runtime::spawn(ensure_room_and_snapshot());
         }
 
         let mut builder = WebviewWindowBuilder::new(
@@ -2789,6 +2834,19 @@ mod tests {
         }
         assert!(events.try_recv().is_err());
         cleanup_room_state();
+    }
+
+    #[test]
+    fn account_room_lookups_share_requests_only_until_switch_or_completion() {
+        let slot = Mutex::new(Weak::new());
+        let first = room_lookup(&slot, 0);
+        assert!(Arc::ptr_eq(&first, &room_lookup(&slot, 0)));
+        let switched = room_lookup(&slot, 1);
+        assert!(!Arc::ptr_eq(&first, &switched));
+        drop(first);
+        assert!(Arc::ptr_eq(&switched, &room_lookup(&slot, 1)));
+        drop(switched);
+        assert!(slot.lock().unwrap().upgrade().is_none());
     }
 
     #[test]

@@ -642,6 +642,8 @@ const en: Record<MsgKey, Msg> = {
 
   "common.close": "Close",
   "qr.copyUri": "Copy config code",
+  "qr.tooLong": "Too much data for a QR code. Copy the link or configuration code instead.",
+  "qr.copyFailed": "Copy failed. Try again.",
   "qr.copied": "Copied",
   "qr.hostTitle": "This computer's pairing QR",
   "qr.hostSubtitle": "Scan with 云枢 on phone or another device to pair and connect.",
@@ -794,6 +796,9 @@ const en: Record<MsgKey, Msg> = {
   "sd.copy": "Copy",
   "sd.pairOnline": "{count} device(s) online — scan to add another",
   "sd.pairHint": "Scan with your phone to start an end-to-end encrypted transfer channel",
+  "sd.accountRoomHint": "Scan with a device signed in to the same account",
+  "sd.roomFailed": "Unable to load the room QR code",
+  "sd.retryRoom": "Try again",
   "sd.pairUnconfigured": "No ScanDrop server URL is configured yet. If a phone is controlling this PC via 云枢, switch to Transfer to send files directly; otherwise configure a ScanDrop URL.",
   "sd.qrRoom": "Room QR",
   "sd.qrServer": "Server URL QR",

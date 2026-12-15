@@ -1,8 +1,8 @@
 // 私有版受邀用户登录门禁：未登录前拦截所有服务，支持 Android 扫码登录、手机号短信验证码登录/注册（可同步设密码）、密码登录与短信重置密码。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, toProblem, type AccountState } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { encodeQrMatrix } from "../lib/qr";
+import { QrMatrixSvg } from "./QrModal";
 import { useStore } from "../lib/store";
 import { CaptchaModal } from "./CaptchaModal";
 import { IconCheck, IconQr, IconRefresh, IconShield, IconWarn } from "./Icons";
@@ -93,27 +93,6 @@ function maskAccountPhone(phone: string): string {
   const value = phone.trim();
   if (/^\+?\d{8,}$/.test(value)) return `${value.slice(0, 3)}••••${value.slice(-3)}`;
   return value || "—";
-}
-
-function AuthQrSvg({ text, size = 196 }: { text: string; size?: number }) {
-  const matrix = useMemo(() => (text ? encodeQrMatrix(text) : []), [text]);
-  if (!matrix.length) return null;
-  const n = matrix.length;
-  const pad = 2;
-  const viewSize = n + pad * 2;
-  const rects: string[] = [];
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      if (matrix[r][c]) {
-        rects.push(`M${c + pad},${r + pad}h1v1h-1z`);
-      }
-    }
-  }
-  return (
-    <svg viewBox={`0 0 ${viewSize} ${viewSize}`} width={size} height={size} className="auth-qr-svg">
-      <path d={rects.join("")} fill="#0f172a" />
-    </svg>
-  );
 }
 
 export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountState) => void }) {
@@ -504,7 +483,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
                   <span className="muted small">{t("auth.qrLoading")}</span>
                 </div>
               ) : qrPayload ? (
-                <AuthQrSvg text={qrPayload} size={192} />
+                <QrMatrixSvg className="auth-qr-svg" text={qrPayload} size={192} />
               ) : (
                 <div className="auth-qr-placeholder">
                   <IconQr size={32} className="muted" />

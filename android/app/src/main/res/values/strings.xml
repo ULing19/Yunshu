@@ -879,6 +879,9 @@
     <string name="qr_use_system_camera_hint">No standalone scanner app found — scan any 云枢 QR directly with your phone\'s Camera app or paste the code above</string>
     <string name="qr_invalid">Unrecognized 云枢 QR or config code</string>
     <string name="qr_account_room_other_account">This account room is available only to devices signed in to the same account</string>
+    <string name="qr_account_room_unavailable">Could not verify the account room. Check your connection and try again.</string>
+    <string name="qr_unavailable">Unable to generate a QR code. Copy the configuration code to share it.</string>
+    <string name="qr_account_room_hint">Scan with a device signed in to the same account</string>
     <string name="qr_import_btn">Import QR</string>
     <string name="qr_import_title">Import QR / config code</string>
     <string name="qr_import_hint">Supports sign-in, device pairing &amp; file transfer</string>
@@ -959,7 +962,7 @@
     <string name="scandrop_card_title">ScanDrop Direct Transfer</string>
     <string name="scandrop_card_idle_desc">Scan the ScanDrop QR code on your computer to connect inside 云枢 (server URL is saved automatically)</string>
     <string name="scandrop_scan_join">Scan to connect</string>
-    <string name="scandrop_create_room">Create room</string>
+    <string name="scandrop_room_loading">Loading room QR code…</string>
     <string name="scandrop_paste_link">Paste room or server link</string>
     <string name="scandrop_status_connected">Connected · %1$s</string>
     <string name="scandrop_status_waiting">Room %1$s · waiting for peer…</string>

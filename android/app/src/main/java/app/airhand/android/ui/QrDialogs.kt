@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -28,6 +30,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +50,44 @@ import app.airhand.android.R
 import app.airhand.android.core.QrCode
 import app.airhand.android.ui.theme.Mono
 
+@Composable
+fun ScanDropRoomDialog(onDismiss: () -> Unit) {
+    val app = AirhandApp.instance
+    val room by app.scandrop.state.collectAsState()
+    val accountScope = remember { app.account.syncScope }
+    var attempt by remember { mutableStateOf(0) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    if (accountScope !== app.account.syncScope) {
+        LaunchedEffect(Unit) { onDismiss() }
+    } else if (room.qrUrl.isNotBlank()) {
+        QrShareDialog(
+            title = stringResource(R.string.scandrop_room_qr_title, room.roomId),
+            subtitle = stringResource(if (room.accountRoom) R.string.qr_account_room_hint else R.string.scandrop_room_qr_subtitle),
+            uri = room.qrUrl,
+            onDismiss = onDismiss,
+        )
+    } else {
+        LaunchedEffect(attempt) {
+            error = null
+            error = app.scandrop.ensureRoomForShare()
+        }
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.scandrop_share_room_qr)) },
+            text = { Text(error ?: stringResource(R.string.scandrop_room_loading)) },
+            confirmButton = {
+                if (error != null) {
+                    TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.retry)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            },
+        )
+    }
+}
+
 /** 通用二维码展示与分享弹窗（支持中转服务器 / 配对设备 / WebDAV / ScanDrop） */
 @Composable
 fun QrShareDialog(
@@ -57,14 +99,14 @@ fun QrShareDialog(
 ) {
     val ctx = LocalContext.current
     val bmp = remember(uri) { QrCode.toBitmap(uri, pixelSize = 640) }
-    var copied by remember { mutableStateOf(false) }
+    var copied by remember(uri) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -89,6 +131,8 @@ fun QrShareDialog(
                             modifier = Modifier.size(216.dp),
                         )
                     }
+                } else {
+                    Text(stringResource(R.string.qr_unavailable), color = MaterialTheme.colorScheme.error)
                 }
                 Text(
                     uri,
@@ -113,6 +157,7 @@ fun QrShareDialog(
         },
         confirmButton = {
             TextButton(
+                enabled = uri.isNotBlank(),
                 onClick = {
                     AirhandApp.instance.clipboard.write(uri)
                     copied = true
