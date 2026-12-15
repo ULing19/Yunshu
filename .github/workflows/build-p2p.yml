@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.18"
+        default: "0.9.19"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.18' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.19' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -608,6 +608,15 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.19 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - 修复文件快传邀请残留、接收方离线后发送端长时间等待，以及多人接收时状态互相影响的问题。
+          - Android 和桌面端统一按接收方隔离传输，断线、切换房间和 P2P 恢复失败时及时清理临时文件与等待任务。
+          - Android 文件传输增加分块确认和接收端串行处理，大文件、空文件和最后一块分块的落盘流程更加稳定。
+          - P2P 可用时优先直连，关闭中继时文件数据不会偷偷回落到中继。连接重建和旧连接回调也增加了会话校验。
+          CHANGES
+          fi
           if [ "$v" = 0.9.18 ]; then
             cat >> notes.md <<'CHANGES'
 

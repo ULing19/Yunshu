@@ -10,7 +10,9 @@ import android.widget.Toast
 import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,19 +31,15 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.security.SecureRandom
-import java.util.TreeMap
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -239,19 +237,7 @@ class ScanDropClient(private val app: AirhandApp) {
         val connected: Boolean get() = active && wsConnected && peers.isNotEmpty()
     }
 
-    private data class IncomingFile(
-        val id: String,
-        val senderId: String,
-        val name: String,
-        val size: Long,
-        val mime: String,
-        val totalChunks: Int,
-        val tempFile: File,
-        val out: FileOutputStream,
-        var receivedBytes: Long = 0,
-        var nextContiguous: Int = 0,
-        val oos: TreeMap<Int, ByteArray> = TreeMap(),
-    )
+    private val transfers = ScanDropTransfers()
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -278,7 +264,6 @@ class ScanDropClient(private val app: AirhandApp) {
         .build()
 
     private val sessionGen = AtomicInteger(0)
-    private val nextTransferId = AtomicLong(1L)
 
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var activeKey: ByteArray? = null
@@ -343,8 +328,8 @@ class ScanDropClient(private val app: AirhandApp) {
     @Volatile private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
 
-    private val peersMap = ConcurrentHashMap<String, String>()
-    private val sameMachinePeers = ConcurrentHashMap.newKeySet<String>()
+    private var peersMap: Map<String, String> = emptyMap()
+    private val sameMachinePeers = mutableSetOf<String>()
     private val installationIdentity: String by lazy {
         android.provider.Settings.Secure.getString(app.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
             ?.takeIf { it.isNotBlank() } ?: app.settings.identity()
@@ -359,49 +344,117 @@ class ScanDropClient(private val app: AirhandApp) {
     }
     private val rtc = ScanDropRtc(
         app,
+        scope = CoroutineScope(scope.coroutineContext + rxDispatcher),
+        lock = this,
         sendSignal = { signal -> activeWs?.send(signal.toString()) },
         onMessage = { peerId, binary, bytes ->
-            val gen = sessionGen.get()
             val ws = activeWs
+            val gen = sessionGen.get()
             if (ws != null) scope.launch(rxDispatcher) {
                 if (binary) handleBinaryMessage(ws, gen, bytes, peerId)
                 else handleTextMessage(ws, gen, String(bytes, Charsets.UTF_8), peerId)
             }
         },
-        onState = { peerId, connected ->
-            if (!connected) Log.d(TAG, "ScanDrop P2P closed for peer $peerId")
-        },
     )
-    private val pendingOffers = ConcurrentHashMap<String, FileInvitation>()
-    private val waiting = ConcurrentHashMap<String, Pair<String, kotlinx.coroutines.CompletableDeferred<Boolean>>>()
-    private val offerExpiryJob = scope.launch {
-        while (true) {
-            delay(OFFER_EXPIRY_SWEEP_MS)
-            val now = android.os.SystemClock.elapsedRealtime()
-            val expired = pendingOffers.values.filter { now - it.createdAtMs >= OFFER_TTL_MS }
-            if (expired.isNotEmpty()) {
-                expired.forEach { pendingOffers.remove(it.id, it) }
-                _state.value = _state.value.copy(offers = pendingOffers.values.toList())
+
+    init {
+        scope.launch {
+            while (true) {
+                delay(OFFER_EXPIRY_SWEEP_MS)
+                synchronized(this@ScanDropClient) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val ws = activeWs
+                    val expiredOffers = transfers.offers.values
+                        .filter { now - it.createdAtMs >= OFFER_TTL_MS }
+                    expiredOffers.forEach { offer ->
+                        transfers.offers.remove(offer.id)
+                        if (ws != null && offer.sender in peersMap) {
+                            sendToPeer(ws, offer.sender, JSONObject()
+                                .put("type", "file-decline")
+                                .put("transferId", offer.id))
+                        }
+                    }
+                    val expiredIncoming = transfers.incoming.values
+                        .filter { now - it.lastProgressMs >= RECEIVE_TIMEOUT_MS }
+                    expiredIncoming.forEach { incoming ->
+                        transfers.incoming.remove(incoming.offer.id, incoming)
+                        incoming.discard()
+                        if (ws != null && incoming.offer.sender in peersMap) {
+                            sendToPeer(ws, incoming.offer.sender, JSONObject()
+                                .put("type", "file-decline")
+                                .put("transferId", incoming.offer.id))
+                        }
+                    }
+                    if (expiredOffers.isNotEmpty() || expiredIncoming.isNotEmpty()) {
+                        publishPeers()
+                        TransferNotification.refresh(app)
+                    }
+                }
             }
         }
     }
 
-    fun decideDownload(id: String, accept: Boolean) {
+    private fun publishPeers() {
+        _state.value = _state.value.copy(peers = peersMap, offers = transfers.offers.values.toList())
+    }
+
+    private fun updatePeers(ws: WebSocket, next: Map<String, String>) {
+        val previous = peersMap
+        peersMap = next
+        transfers.retainPeers(next.keys)
+        for (id in previous.keys - next.keys) rtc.closePeer(id)
+        for (id in next.keys - previous.keys) {
+            sendCryptoHello(ws, to = id, reply = false)
+            rtc.peerJoined(id, selfClientId.orEmpty())
+        }
+        publishPeers()
+        TransferNotification.refresh(app)
+    }
+
+    private fun clearRoomPeers() {
+        selfClientId = null
+        peersMap = emptyMap()
+        sameMachinePeers.clear()
+        transfers.retainPeers(emptySet())
+        rtc.closeAll()
+    }
+
+    fun decideDownload(offer: FileInvitation, accept: Boolean) {
         scope.launch(rxDispatcher) {
-            val offer = pendingOffers.remove(id) ?: return@launch
-            _state.value = _state.value.copy(offers = pendingOffers.values.toList())
-            val ws = activeWs ?: return@launch
-            val permitted = if (!accept) false else runCatching {
-                val file = File.createTempFile("rx-", ".part", rxTempDir())
-                incoming[id] = IncomingFile(id, offer.sender, offer.name, offer.size, offer.mime, offer.chunks, file, FileOutputStream(file))
-                true
-            }.getOrDefault(false)
-            sendToPeer(ws, offer.sender, JSONObject().put("type", if (permitted) "file-accept" else "file-decline")
-                .put("to", offer.sender).put("transferId", id).toString())
+            synchronized(this@ScanDropClient) {
+                if (transfers.offers[offer.id] !== offer) return@launch
+                transfers.offers.remove(offer.id)
+                publishPeers()
+                val ws = activeWs ?: return@launch
+                if (offer.sender !in peersMap) return@launch
+                val permitted = accept && android.os.SystemClock.elapsedRealtime() - offer.createdAtMs < OFFER_TTL_MS
+                val incoming = if (permitted) openIncoming(offer) else null
+                if (incoming != null) transfers.incoming[offer.id] = incoming
+                val reply = JSONObject()
+                    .put("type", if (incoming != null) "file-accept" else "file-decline")
+                    .put("transferId", offer.id)
+                    .put("chunkAcks", true)
+                if (!sendToPeer(ws, offer.sender, reply) && incoming != null) {
+                    transfers.incoming.remove(offer.id)
+                    incoming.discard()
+                }
+            }
         }
     }
 
-    private val incoming = ConcurrentHashMap<String, IncomingFile>()
+    private fun openIncoming(offer: FileInvitation): ScanDropTransfers.IncomingFile? {
+        var temp: File? = null
+        return try {
+            temp = File.createTempFile("rx-", ".part", rxTempDir())
+            ScanDropTransfers.IncomingFile(offer, temp, FileOutputStream(temp)).also {
+                it.lastProgressMs = android.os.SystemClock.elapsedRealtime()
+            }
+        } catch (e: java.io.IOException) {
+            temp?.delete()
+            _state.value = _state.value.copy(error = app.getString(R.string.scandrop_receive_failed))
+            null
+        }
+    }
 
     fun joinScannedRoom(invite: AirhandInvite.ScanDropRoom, onResult: (String?) -> Unit) {
         if (!invite.accountRoom) {
@@ -520,8 +573,8 @@ class ScanDropClient(private val app: AirhandApp) {
         reconnectJob?.cancel()
         reconnectJob = null
         activeWs?.close(1000, "user disconnect")
-        rtc.closeAll()
         activeWs = null
+        clearRoomPeers()
         activeKey?.fill(0)
         activeKey = null
         accountRoom = false
@@ -531,16 +584,13 @@ class ScanDropClient(private val app: AirhandApp) {
         activeBaseUrl = ""
         activeRoomId = ""
         activeQrUrl = ""
-        selfClientId = null
-        peersMap.clear()
-        sameMachinePeers.clear()
-        clearIncoming()
         _state.value = State()
         TransferNotification.refresh(app)
     }
 
     fun canSend(): Boolean = activeWs != null && activeKey != null && _state.value.connected
 
+    @Synchronized
     fun sendText(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
@@ -551,9 +601,7 @@ class ScanDropClient(private val app: AirhandApp) {
             val msg = JSONObject()
                 .put("type", "text")
                 .put("payload", payload)
-            val peers = peersMap.keys.filter { it != selfClientId && it !in sameMachinePeers }
-            val sent = if (peers.isEmpty()) sendRoomMessage(ws, msg.toString())
-                else peers.map { sendToPeer(ws, it, msg.toString()) }.any { it }
+            val sent = peersMap.keys.map { sendToPeer(ws, it, msg) }.any { it }
             if (sent) {
                 val isUrl = TransferHistory.isPureUrl(trimmed)
                 TransferHistory.record(
@@ -570,23 +618,33 @@ class ScanDropClient(private val app: AirhandApp) {
     }
 
     fun sendUris(context: Context, uris: List<Uri>, onDone: (Int) -> Unit = {}) {
-        if (uris.isEmpty()) {
+        val ws = activeWs
+        val peers = synchronized(this) { peersMap.keys.toList() }
+        if (uris.isEmpty() || ws == null || peers.isEmpty()) {
             onDone(0)
             return
         }
         scope.launch {
             var okCount = 0
             for (uri in uris) {
-                if (sendSingleUri(context, uri)) okCount++
+                if (activeWs !== ws) break
+                try {
+                    if (sendSingleUri(context, uri, ws, peers)) okCount++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "ScanDrop could not read shared file: ${e.javaClass.simpleName}")
+                }
             }
-            _state.value = _state.value.copy(busyText = null)
             onDone(okCount)
         }
     }
 
-    private suspend fun sendSingleUri(context: Context, uri: Uri): Boolean {
-        val ws = activeWs ?: return false
-        val key = activeKey ?: return false
+    private suspend fun sendSingleUri(context: Context, uri: Uri, ws: WebSocket, peers: List<String>): Boolean {
+        val key = synchronized(this) {
+            if (activeWs !== ws || peers.none { it in peersMap }) return false
+            activeKey ?: return false
+        }
 
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
         var size = -1L
@@ -607,66 +665,97 @@ class ScanDropClient(private val app: AirhandApp) {
         val mime = context.contentResolver.getType(uri)?.takeIf { it.isNotBlank() }
             ?: ClipFiles.inferMimeType(safeName)
 
-        // 如果系统没给出文件大小，则先读进临时文件获得准确字节数
-        var tempCopy: File? = null
-        if (size < 0L) {
-            tempCopy = File(rxTempDir(), "tx_${System.currentTimeMillis()}.bin")
-            val copied = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { ins ->
-                    tempCopy.outputStream().use { out -> ins.copyTo(out) }
-                }
-            }.isSuccess
-            if (!copied) {
-                tempCopy.delete()
-                return false
-            }
-            size = tempCopy.length()
-        }
-
-        val chunkSize = 32 * 1024
-        val chunkCount = (size + chunkSize - 1) / chunkSize
-        if (chunkCount > Int.MAX_VALUE) { tempCopy?.delete(); return false }
-        val meta = JSONObject().put("senderMachine", machineTag()).put("name", safeName).put("size", size).put("mime", mime).put("totalChunks", chunkCount.toInt())
-        val encrypted = ScanDropCrypto.encryptPayloadJson(key, meta.toString().toByteArray(Charsets.UTF_8))
-        val generation = sessionGen.get()
-        val peers = peersMap.keys.filter { it != selfClientId && it !in sameMachinePeers }
-        val staged = tempCopy
+        // A provider may only expose a stream. Stage it once for all recipients.
+        val staged = if (size < 0L) File.createTempFile("tx-", ".part", rxTempDir()) else null
         return try {
-            kotlinx.coroutines.coroutineScope {
-                peers.map { peer -> async(Dispatchers.IO) {
-                    val id = java.util.UUID.randomUUID().toString()
-                    val reply = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                    waiting[id] = peer to reply
-                    try {
-                        fun message(type: String) = JSONObject().put("type", type).put("to", peer).put("transferId", id)
-                        if (!sendPeerMessage(ws, peer, message("file-offer").put("meta", encrypted).toString())) return@async false
-                        if (kotlinx.coroutines.withTimeoutOrNull(300_000L) { reply.await() } != true) return@async false
-                        val stream = staged?.inputStream() ?: context.contentResolver.openInputStream(uri) ?: return@async false
-                        stream.use { input ->
-                            val buf = ByteArray(chunkSize)
-                            var remaining = size
-                            var index = 0
-                            while (remaining > 0 && sessionGen.get() == generation) {
-                                val n = minOf(remaining, chunkSize.toLong()).toInt()
-                                java.io.DataInputStream(input).readFully(buf, 0, n)
-                                while (ws.queueSize() > 2 * 1024 * 1024 && sessionGen.get() == generation) delay(30)
-                                val (iv, cipher) = ScanDropCrypto.encryptBytes(key, buf.copyOf(n))
-                                val frame = ScanDropCrypto.encodeBase64Url(ScanDropCrypto.packChunkFrame(id, index++, iv, cipher))
-                                if (!sendPeerMessage(ws, peer, message("file-chunk").put("frame", frame).toString())) return@async false
-                                remaining -= n
-                            }
-                            remaining == 0L && sendPeerMessage(ws, peer, message("file-end").toString())
-                        }
-                    } catch (_: java.io.IOException) { false }
-                    finally { waiting.remove(id) }
-                } }.awaitAll().any { it }
-            }.also { sent ->
-                if (sent) TransferHistory.record(kind = if (mime.startsWith("image/")) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
-                    outgoing = true, title = safeName, preview = TransferHistory.formatSize(size), source = TransferHistory.Source.SCANDROP,
-                    savedUri = uri.toString(), mimeType = mime, sizeBytes = size)
+            if (staged != null) {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    staged.outputStream().use { out -> input.copyTo(out) }
+                } ?: return false
+                size = staged.length()
             }
+            if (size > CHUNK_SIZE.toLong() * MAX_TOTAL_CHUNKS) return false
+            val chunks = ((size + CHUNK_SIZE - 1) / CHUNK_SIZE).toInt()
+            val tag = synchronized(this) {
+                if (activeWs !== ws) return false
+                machineTag()
+            }
+            val meta = JSONObject().put("senderMachine", tag).put("name", safeName)
+                .put("size", size).put("mime", mime).put("totalChunks", chunks)
+            val encrypted = ScanDropCrypto.encryptPayloadJson(key, meta.toString().toByteArray(Charsets.UTF_8))
+            val sent = kotlinx.coroutines.coroutineScope {
+                peers.map { peer ->
+                    async {
+                        val delivery = ScanDropTransfers.Delivery(peer, chunks)
+                        sendFile(ws, delivery, encrypted, key, size) {
+                            staged?.inputStream() ?: context.contentResolver.openInputStream(uri)
+                        }
+                    }
+                }.awaitAll().any { it }
+            }
+            if (sent && activeWs === ws) {
+                TransferHistory.record(
+                    kind = if (mime.startsWith("image/")) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
+                    outgoing = true, title = safeName, preview = TransferHistory.formatSize(size),
+                    source = TransferHistory.Source.SCANDROP, savedUri = uri.toString(), mimeType = mime, sizeBytes = size,
+                )
+            }
+            sent
         } finally {
-            tempCopy?.delete()
+            staged?.delete()
+        }
+    }
+
+    private suspend fun sendFile(
+        ws: WebSocket,
+        delivery: ScanDropTransfers.Delivery,
+        meta: JSONObject,
+        key: ByteArray,
+        size: Long,
+        openStream: () -> java.io.InputStream?,
+    ): Boolean {
+        val peer = delivery.peer
+        val id = java.util.UUID.randomUUID().toString()
+        fun message(type: String) = JSONObject().put("type", type).put("to", peer).put("transferId", id)
+        var finished = false
+        try {
+            synchronized(this) {
+                if (activeWs !== ws || peer !in peersMap) return false
+                transfers.outgoing[id] = delivery
+                rtc.ensureConnected(peer)
+                if (!sendToPeer(ws, peer, message("file-offer").put("meta", meta))) return false
+            }
+            if (withTimeoutOrNull(OFFER_TTL_MS) { delivery.accepted.await() } != true) return false
+            val stream = openStream() ?: return false
+            java.io.DataInputStream(stream).use { input ->
+                val buf = ByteArray(CHUNK_SIZE)
+                var remaining = size
+                var index = 0
+                while (remaining > 0) {
+                    if (!delivery.awaitProgress(index) || activeWs !== ws) return false
+                    val n = minOf(remaining, CHUNK_SIZE.toLong()).toInt()
+                    input.readFully(buf, 0, n)
+                    val (iv, cipher) = ScanDropCrypto.encryptBytes(key, if (n == buf.size) buf else buf.copyOf(n))
+                    val frame = ScanDropCrypto.encodeBase64Url(ScanDropCrypto.packChunkFrame(id, index, iv, cipher))
+                    val chunk = message("file-chunk").put("frame", frame).toString()
+                    if (!sendChunk(ws, peer, chunk)) return false
+                    remaining -= n
+                    index++
+                }
+                if (!delivery.awaitProgress(index, final = true)) return false
+                finished = synchronized(this) { sendToPeer(ws, peer, message("file-end")) }
+                return finished
+            }
+        } catch (_: java.io.IOException) {
+            return false
+        } catch (_: SecurityException) {
+            return false
+        } finally {
+            synchronized(this) {
+                if (transfers.outgoing.remove(id) != null && !finished) {
+                    sendToPeer(ws, peer, message("file-decline"))
+                }
+            }
         }
     }
 
@@ -682,19 +771,15 @@ class ScanDropClient(private val app: AirhandApp) {
         reconnectJob?.cancel()
         reconnectJob = null
         activeWs?.close(1000, "switch room")
-        rtc.closeAll()
         activeWs = null
+        clearRoomPeers()
         activeKey?.fill(0)
-        clearIncoming()
-        peersMap.clear()
-        sameMachinePeers.clear()
 
         activeKey = keyBytes
         activeKeyFp = keyFp
         activeBaseUrl = baseUrl
         activeRoomId = roomId
         activeQrUrl = qrUrl
-        selfClientId = null
         reconnectAttempt = 0
 
         _state.value = State(
@@ -773,11 +858,8 @@ class ScanDropClient(private val app: AirhandApp) {
     private fun handleDisconnect(gen: Int, ws: WebSocket?, errMsg: String?) {
         if (sessionGen.get() != gen || activeWs !== ws) return
         activeWs = null
-        rtc.closeAll()
-        peersMap.clear()
-        sameMachinePeers.clear()
-        clearIncoming()
-        _state.value = _state.value.copy(wsConnected = false, peers = emptyMap(), error = errMsg, busyText = null)
+        clearRoomPeers()
+        _state.value = _state.value.copy(wsConnected = false, peers = emptyMap(), offers = emptyList(), error = errMsg, busyText = null)
         TransferNotification.refresh(app)
 
         val backoff = BACKOFF_MS[reconnectAttempt.coerceAtMost(BACKOFF_MS.lastIndex)]
@@ -819,129 +901,139 @@ class ScanDropClient(private val app: AirhandApp) {
         ws.send(msg.toString())
     }
 
-    private fun sendRoomMessage(ws: WebSocket, raw: String): Boolean {
-        val peers = peersMap.keys.filter { it != selfClientId && it !in sameMachinePeers }
-        if (peers.isNotEmpty()) return peers.map { sendToPeer(ws, it, raw) }.any { it }
+    private suspend fun sendChunk(ws: WebSocket, peer: String, raw: String): Boolean {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            val waitMs = synchronized(this) {
+                if (activeWs !== ws || peer !in peersMap) return false
+                if (rtc.isOpen(peer)) {
+                    if (rtc.bufferedAmount(peer) <= MAX_BUFFERED_BYTES) return rtc.sendText(peer, raw)
+                    10L
+                } else if (accountRoom && accountRelayAllowed) {
+                    if (ws.queueSize() <= MAX_BUFFERED_BYTES) return ws.send(raw)
+                    20L
+                } else {
+                    rtc.ensureConnected(peer)
+                    80L
+                }
+            }
+            delay(waitMs)
+        }
         return false
     }
 
-    private fun sendPeerMessage(ws: WebSocket, peer: String, raw: String): Boolean {
-        if (peer == selfClientId || peer in sameMachinePeers) return false
-        if (rtc.isOpen(peer)) return rtc.sendText(peer, raw)
-        if (JSONObject(raw).optString("type") in FILE_SIGNALS) return ws.send(raw)
-        // Give ICE a short window; manual rooms and non-relay accounts never send payloads over WS.
-        if (!accountRoom || !accountRelayAllowed) {
-            val generation = sessionGen.get()
-            val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
-            while (android.os.SystemClock.elapsedRealtime() < deadline && sessionGen.get() == generation) {
-                if (peer == selfClientId || peer in sameMachinePeers) return false
-                if (rtc.isOpen(peer)) return rtc.sendText(peer, raw)
-                Thread.sleep(100)
-            }
-            return false
-        }
-        return ws.send(raw)
-    }
-
-    private fun sendToPeer(ws: WebSocket, peer: String, raw: String): Boolean {
-        if (peer == selfClientId || peer in sameMachinePeers) return false
-        val addressed = runCatching { JSONObject(raw).put("to", peer).toString() }.getOrNull() ?: return false
-        return if (rtc.isOpen(peer)) rtc.sendText(peer, addressed)
-        else if ((accountRoom && accountRelayAllowed) || JSONObject(raw).optString("type") in FILE_SIGNALS) ws.send(addressed)
-        else false
+    // Called under the room lock. Only file control messages can always use signalling.
+    private fun sendToPeer(ws: WebSocket, peer: String, msg: JSONObject): Boolean {
+        if (activeWs !== ws || peer !in peersMap) return false
+        val raw = msg.put("to", peer).toString()
+        val kind = msg.optString("type")
+        if (kind == "file-offer" || kind == "file-decline") return ws.send(raw)
+        if (rtc.isOpen(peer) && rtc.sendText(peer, raw)) return true
+        rtc.ensureConnected(peer)
+        return ((accountRoom && accountRelayAllowed) || kind in FILE_SIGNALS) && ws.send(raw)
     }
 
     private fun handleTextMessage(ws: WebSocket, gen: Int, raw: String, directFrom: String? = null) {
         if (sessionGen.get() != gen || activeWs !== ws) return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val kind = obj.optString("type")
         if (directFrom != null) {
-            if (!peersMap.containsKey(directFrom) || obj.optString("type") !in DIRECT_DATA_TYPES) return
+            if (kind !in DIRECT_DATA_TYPES) return
             obj.put("from", directFrom)
         }
-        if (obj.optString("to").let { it.isNotBlank() && it != selfClientId }) return
         val fromId = obj.optString("from")
-        if (fromId == selfClientId || fromId in sameMachinePeers && obj.optString("type") != "crypto-hello") return
-        when (obj.optString("type")) {
-            "welcome", "peers", "peer-joined" -> {
-                val kind = obj.optString("type")
-                if (kind == "welcome") {
-                    synchronized(this) {
-                        if (sessionGen.get() != gen || activeWs !== ws) return
+        synchronized(this) {
+            if (activeWs !== ws || sessionGen.get() != gen) return
+            if (obj.optString("to").let { it.isNotBlank() && it != selfClientId }) return
+            if (kind in DIRECT_DATA_TYPES && fromId !in peersMap) return
+            if (directFrom == null && (kind == "file-chunk" || kind == "text") && !(accountRoom && accountRelayAllowed)) return
+            if (fromId == selfClientId || fromId in sameMachinePeers && kind != "crypto-hello") return
+            when (kind) {
+                "welcome", "peers", "peer-joined" -> {
+                    if (kind == "welcome") {
                         reconnectAttempt = 0
                         selfClientId = obj.optStringOrNull("clientId")
                         _state.value = _state.value.copy(wsConnected = true, error = null)
                     }
-                }
-                val newPeers = ArrayList<String>()
-                if (kind == "welcome" || kind == "peers") {
-                    val prev = peersMap.keys.toSet()
-                    peersMap.clear()
-                    val arr = obj.optJSONArray("peers")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val p = arr.optJSONObject(i) ?: continue
-                            val id = p.optString("clientId").takeIf { it.isNotBlank() } ?: continue
-                            if (id == selfClientId || id in sameMachinePeers) continue
-                            val dev = p.optString("device").ifBlank { app.getString(R.string.unknown_device) }
-                            if (id !in prev) newPeers.add(id)
-                            peersMap[id] = dev
+                    val next = if (kind == "peer-joined") peersMap.toMutableMap() else mutableMapOf()
+                    fun addPeer(p: JSONObject) {
+                        val id = p.optString("clientId")
+                        if (id.isBlank() || id == selfClientId || id in sameMachinePeers) return
+                        next[id] = p.optString("device").ifBlank { app.getString(R.string.unknown_device) }
+                    }
+                    if (kind == "peer-joined") {
+                        addPeer(obj)
+                    } else {
+                        val arr = obj.optJSONArray("peers")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(::addPeer)
                         }
                     }
-                } else {
-                    val id = obj.optString("clientId").takeIf { it.isNotBlank() }
-                    if (id != null && id != selfClientId && id !in sameMachinePeers) {
-                        val dev = obj.optString("device").ifBlank { app.getString(R.string.unknown_device) }
-                        if (!peersMap.containsKey(id)) newPeers.add(id)
-                        peersMap[id] = dev
-                    }
-                }
-                for (pid in newPeers) {
-                    sendCryptoHello(ws, to = pid, reply = false)
-                    rtc.peerJoined(pid, selfClientId.orEmpty())
-                }
-                _state.value = _state.value.copy(peers = HashMap(peersMap))
-                TransferNotification.refresh(app)
-            }
-            "peer-left" -> {
-                val id = obj.optString("clientId")
-                if (id.isNotBlank()) {
-                    peersMap.remove(id)
-                    sameMachinePeers.remove(id)
-                    rtc.closePeer(id)
-                    _state.value = _state.value.copy(peers = HashMap(peersMap))
-                    TransferNotification.refresh(app)
-                }
-            }
-            "crypto-hello" -> {
-                val remoteE2ee = obj.optBoolean("e2ee", false)
-                val remoteFp = obj.optString("keyFp", "")
-                val isReply = obj.optBoolean("reply", false)
-                val from = obj.optString("from", "")
-                if (!remoteE2ee || (remoteFp.isNotEmpty() && remoteFp != activeKeyFp)) {
-                    _state.value = _state.value.copy(error = app.getString(R.string.scandrop_key_mismatch))
-                    sessionGen.incrementAndGet()
-                    ws.close(1000, "key mismatch")
+                    updatePeers(ws, next)
                     return
                 }
-                val ownTag = machineTag()
-                if (from.isNotBlank() && ownTag.isNotEmpty() && obj.optString("machineTag") == ownTag) {
-                    sameMachinePeers.add(from)
-                    peersMap.remove(from)
-                    rtc.closePeer(from)
-                    _state.value = _state.value.copy(peers = HashMap(peersMap))
-                    TransferNotification.refresh(app)
+                "peer-left" -> {
+                    val id = obj.optString("clientId")
+                    sameMachinePeers.remove(id)
+                    updatePeers(ws, peersMap - id)
+                    return
                 }
-                if (!isReply && from.isNotEmpty()) {
-                    sendCryptoHello(ws, to = from, reply = true)
+                "crypto-hello" -> {
+                    val fp = obj.optString("keyFp")
+                    if (!obj.optBoolean("e2ee") || (fp.isNotEmpty() && fp != activeKeyFp)) {
+                        sessionGen.incrementAndGet()
+                        ws.close(1000, "key mismatch")
+                        activeWs = null
+                        clearRoomPeers()
+                        _state.value = _state.value.copy(
+                            wsConnected = false, peers = emptyMap(), offers = emptyList(),
+                            error = app.getString(R.string.scandrop_key_mismatch),
+                        )
+                        TransferNotification.refresh(app)
+                        return
+                    }
+                    val ownTag = machineTag()
+                    if (fromId.isNotBlank() && ownTag.isNotEmpty() && obj.optString("machineTag") == ownTag) {
+                        sameMachinePeers.add(fromId)
+                        updatePeers(ws, peersMap - fromId)
+                    }
+                    if (!obj.optBoolean("reply") && fromId.isNotBlank()) {
+                        sendCryptoHello(ws, to = fromId, reply = true)
+                    }
+                    return
+                }
+                "rtc-offer", "rtc-answer", "rtc-ice", "rtc-bye", "rtc-reprobe" -> {
+                    if (fromId in peersMap) rtc.handleSignal(obj, selfClientId.orEmpty())
+                    return
+                }
+                "file-accept", "file-decline", "file-ack" -> {
+                    val id = obj.optString("transferId")
+                    val delivery = transfers.outgoing[id]?.takeIf { it.peer == fromId }
+                    when (kind) {
+                        "file-accept" -> delivery?.accept(obj.optBoolean("chunkAcks"))
+                        "file-ack" -> delivery?.acknowledge(obj.optInt("contiguousIndex", -1))
+                        "file-decline" -> {
+                            delivery?.cancel()
+                            if (transfers.offers[id]?.sender == fromId) {
+                                transfers.offers.remove(id)
+                                publishPeers()
+                            }
+                            if (transfers.incoming[id]?.offer?.sender == fromId) {
+                                transfers.incoming.remove(id)?.discard()
+                            }
+                        }
+                    }
+                    return
                 }
             }
-            "rtc-offer", "rtc-answer", "rtc-ice", "rtc-bye", "rtc-reprobe" -> rtc.handleSignal(obj, selfClientId.orEmpty())
+        }
+        when (kind) {
             "text" -> {
                 val payload = obj.optJSONObject("payload") ?: return
                 val key = activeKey ?: return
                 val plain = runCatching { ScanDropCrypto.decryptPayloadJson(key, payload) }.getOrNull() ?: return
                 val text = String(plain, Charsets.UTF_8)
-                if (text.isBlank()) return
+                if (text.isBlank() || activeWs !== ws) return
                 app.clipboard.write(text)
                 val isUrl = TransferHistory.isPureUrl(text)
                 TransferHistory.record(
@@ -953,27 +1045,15 @@ class ScanDropClient(private val app: AirhandApp) {
                     fullText = text,
                 )
             }
-            "file-accept", "file-decline" -> {
-                val pending = waiting[obj.optString("transferId")] ?: return
-                if (pending.first == obj.optString("from").ifBlank { directFrom.orEmpty() }) pending.second.complete(obj.optString("type") == "file-accept")
-            }
             "file-chunk" -> {
-                val id = obj.optString("transferId")
-                val tr = incoming[id] ?: return
-                if (tr.senderId != obj.optString("from").ifBlank { directFrom.orEmpty() }) return
                 val frame = obj.optString("frame")
                 if (frame.length > 512 * 1024) return
                 val bytes = runCatching { ScanDropCrypto.decodeBase64Url(frame) }.getOrNull() ?: return
-                if (runCatching { ScanDropCrypto.unpackChunkFrame(bytes).transferId }.getOrNull() == id) handleBinaryMessage(ws, gen, bytes, directFrom)
+                handleBinaryMessage(ws, gen, bytes, fromId, obj.optString("transferId"))
             }
             "file-start", "file-offer" -> {
-                val tid = obj.optString("transferId").takeIf { it.isNotBlank() } ?: return
-                val senderId = obj.optString("from").ifBlank { directFrom.orEmpty() }
-                val existing = incoming[tid]
-                if (existing != null) {
-                    sendAck(ws, senderId.ifBlank { existing.senderId }, tid, -1, existing.nextContiguous - 1)
-                    return
-                }
+                val tid = obj.optString("transferId").takeIf { it.isNotBlank() && it.length <= 96 } ?: return
+                val senderId = fromId
                 val encMeta = obj.optJSONObject("meta") ?: return
                 val key = activeKey ?: return
                 val metaBytes = runCatching { ScanDropCrypto.decryptPayloadJson(key, encMeta) }.getOrNull() ?: return
@@ -985,104 +1065,121 @@ class ScanDropClient(private val app: AirhandApp) {
                 val mime = meta.optString("mime").takeIf { it.isNotBlank() && it != "application/octet-stream" }
                     ?: ClipFiles.inferMimeType(name)
                 val totalChunks = meta.optInt("totalChunks", 0)
-                if (senderId.isBlank() || !peersMap.containsKey(senderId) || tid.length > 96 || size < 0 ||
-                    totalChunks < 0 || totalChunks > MAX_TOTAL_CHUNKS ||
-                    ((size == 0L) != (totalChunks == 0)) || pendingOffers.size >= 64) return
-                val now = android.os.SystemClock.elapsedRealtime()
-                pendingOffers.values.filter { now - it.createdAtMs >= OFFER_TTL_MS }.forEach { pendingOffers.remove(it.id, it) }
-                pendingOffers.putIfAbsent(tid, FileInvitation(tid, senderId, name, size, mime, totalChunks))
-                _state.value = _state.value.copy(offers = pendingOffers.values.toList())
+                if (size < 0 || totalChunks !in 0..MAX_TOTAL_CHUNKS || ((size == 0L) != (totalChunks == 0))) return
+                synchronized(this) {
+                    if (activeWs !== ws || activeKey !== key || senderId !in peersMap) return
+                    val existing = transfers.incoming[tid]
+                    if (existing != null) {
+                        if (existing.offer.sender == senderId) sendAck(ws, senderId, tid, -1, existing.nextContiguous - 1)
+                        return
+                    }
+                    if (tid in transfers.offers || transfers.offers.size + transfers.incoming.size >= 64) return
+                    transfers.offers[tid] = FileInvitation(tid, senderId, name, size, mime, totalChunks)
+                    publishPeers()
+                }
             }
             "file-end" -> {
-                val tid = obj.optString("transferId").takeIf { it.isNotBlank() } ?: return
-                if (incoming[tid]?.senderId != obj.optString("from").ifBlank { directFrom.orEmpty() }) return
-                val tr = incoming.remove(tid) ?: return
+                val tid = obj.optString("transferId")
+                val tr = synchronized(this) {
+                    if (activeWs !== ws || transfers.incoming[tid]?.offer?.sender != fromId) return
+                    transfers.incoming.remove(tid) ?: return
+                }
+                val offer = tr.offer
                 try {
                     tr.out.flush()
                     tr.out.close()
                 } catch (e: Exception) {
-                    failIncoming(tr, e)
+                    failIncoming(ws, tr, e)
                     return
                 }
-                _state.value = _state.value.copy(busyText = null)
-                if (tr.nextContiguous == tr.totalChunks && tr.oos.isEmpty() && tr.tempFile.length() == tr.size) {
-                    val savedUri = runCatching { ClipFiles.saveStreamToDownloads(app, emptyList(), tr.name, tr.mime) { dst ->
+                if (tr.nextContiguous == offer.chunks && tr.oos.isEmpty() && tr.tempFile.length() == offer.size) {
+                    val savedUri = runCatching { ClipFiles.saveStreamToDownloads(app, emptyList(), offer.name, offer.mime) { dst ->
                         tr.tempFile.inputStream().use { src -> src.copyTo(dst) }
                     } }.getOrNull()
                     tr.tempFile.delete()
                     if (savedUri != null) {
-                        val isImg = tr.mime.startsWith("image/", ignoreCase = true) || ClipFiles.isImageFilename(tr.name)
+                        val isImg = offer.mime.startsWith("image/", ignoreCase = true) || ClipFiles.isImageFilename(offer.name)
                         val recordId = TransferHistory.record(
                             kind = if (isImg) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
                             outgoing = false,
-                            title = tr.name,
+                            title = offer.name,
                             preview = buildList {
-                                if (tr.size > 0L) add(TransferHistory.formatSize(tr.size))
+                                if (offer.size > 0L) add(TransferHistory.formatSize(offer.size))
                                 add(app.getString(R.string.transfer_saved_in_downloads))
                             }.joinToString(" · "),
                             source = TransferHistory.Source.SCANDROP,
                             savedUri = savedUri.toString(),
-                            mimeType = tr.mime,
-                            sizeBytes = tr.size,
+                            mimeType = offer.mime,
+                            sizeBytes = offer.size,
                         )
                         ClipFiles.postIncomingBanner(
                             recordId = recordId,
-                            title = tr.name,
+                            title = offer.name,
                             savedUri = savedUri.toString(),
-                            mimeType = tr.mime,
+                            mimeType = offer.mime,
                         )
-                        ClipFiles.notifySavedFile(app, tr.name, savedUri, tr.mime)
+                        ClipFiles.notifySavedFile(app, offer.name, savedUri, offer.mime)
                         mainHandler.post {
                             Toast.makeText(
                                 app,
-                                app.getString(R.string.transfer_received_saved, tr.name),
+                                app.getString(R.string.transfer_received_saved, offer.name),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
                     } else {
-                        Log.w(TAG, "ScanDrop received file could not be saved: ${tr.name}")
-                        _state.value = _state.value.copy(error = app.getString(R.string.scandrop_save_failed))
+                        Log.w(TAG, "ScanDrop received file could not be saved: ${offer.name}")
+                        synchronized(this) {
+                            if (activeWs === ws) _state.value = _state.value.copy(error = app.getString(R.string.scandrop_save_failed))
+                        }
                     }
-                    runCatching { tr.tempFile.delete() }
                 } else {
-                    Log.w(TAG, "ScanDrop incomplete file discarded: ${tr.name} (${tr.nextContiguous}/${tr.totalChunks})")
+                    Log.w(TAG, "ScanDrop incomplete file discarded: ${offer.name} (${tr.nextContiguous}/${offer.chunks})")
                     tr.tempFile.delete()
                 }
             }
         }
     }
 
-    private fun handleBinaryMessage(ws: WebSocket, gen: Int, bin: ByteArray, directFrom: String? = null) {
-        if (sessionGen.get() != gen || activeWs !== ws) return
-        val key = activeKey ?: return
+    private fun handleBinaryMessage(
+        ws: WebSocket,
+        gen: Int,
+        bin: ByteArray,
+        directFrom: String? = null,
+        expectedId: String? = null,
+    ) {
         val frame = runCatching { ScanDropCrypto.unpackChunkFrame(bin) }.getOrNull() ?: return
-        val tr = incoming[frame.transferId] ?: return
-        if (!directFrom.isNullOrBlank() && tr.senderId != directFrom) return
-        if (frame.chunkIndex !in 0 until tr.totalChunks) return
+        if (expectedId != null && frame.transferId != expectedId) return
+        val key = activeKey ?: return
+        val tr = synchronized(this) {
+            if (sessionGen.get() != gen || activeWs !== ws || activeKey !== key) return
+            if (directFrom == null && !(accountRoom && accountRelayAllowed)) return
+            transfers.incoming[frame.transferId] ?: return
+        }
+        val offer = tr.offer
+        if (directFrom != null && offer.sender != directFrom) return
+        if (frame.chunkIndex !in 0 until offer.chunks) return
         val plain = runCatching { ScanDropCrypto.decryptBytes(key, frame.iv, frame.cipher) }.getOrNull() ?: return
-        synchronized(tr) {
-            if (frame.chunkIndex < tr.nextContiguous || tr.oos.containsKey(frame.chunkIndex)) return
-            if (plain.size > 256 * 1024 || plain.size > tr.size - tr.receivedBytes) return
-            if (frame.chunkIndex != tr.nextContiguous && tr.oos.size >= MAX_OOS_CHUNKS) return
-            tr.receivedBytes += plain.size
-            if (frame.chunkIndex == tr.nextContiguous) {
-                try { tr.out.write(plain) } catch (e: Exception) {
-                    failIncoming(tr, e)
-                    return
-                }
-                tr.nextContiguous++
+        val contiguous = try {
+            synchronized(tr) {
+                if (frame.chunkIndex < tr.nextContiguous || tr.oos.containsKey(frame.chunkIndex)) return
+                if (plain.size > 256 * 1024 || plain.size > offer.size - tr.receivedBytes) return
+                if (frame.chunkIndex != tr.nextContiguous && tr.oos.size >= MAX_OOS_CHUNKS) return
+                tr.receivedBytes += plain.size
+                tr.lastProgressMs = android.os.SystemClock.elapsedRealtime()
+                tr.oos[frame.chunkIndex] = plain
                 while (true) {
                     val next = tr.oos.remove(tr.nextContiguous) ?: break
-                    try { tr.out.write(next) } catch (e: Exception) {
-                        failIncoming(tr, e)
-                        return
-                    }
+                    tr.out.write(next)
                     tr.nextContiguous++
                 }
-            } else if (tr.oos.size < MAX_OOS_CHUNKS) {
-                tr.oos[frame.chunkIndex] = plain
+                tr.nextContiguous - 1
             }
-            sendAck(ws, tr.senderId, tr.id, frame.chunkIndex, tr.nextContiguous - 1)
+        } catch (e: java.io.IOException) {
+            failIncoming(ws, tr, e)
+            return
+        }
+        synchronized(this) {
+            if (transfers.incoming[offer.id] === tr) sendAck(ws, offer.sender, offer.id, frame.chunkIndex, contiguous)
         }
     }
 
@@ -1092,36 +1189,28 @@ class ScanDropClient(private val app: AirhandApp) {
             .put("transferId", tid)
             .put("receivedIndex", receivedIdx)
             .put("contiguousIndex", contiguousIdx)
-        if (to.isNotBlank()) msg.put("to", to)
-        sendToPeer(ws, to, msg.toString())
+        sendToPeer(ws, to, msg)
     }
 
     private fun rxTempDir(): File = File(app.cacheDir, "scandrop_rx").apply { mkdirs() }
 
-    private fun failIncoming(tr: IncomingFile, error: Throwable) {
-        incoming.remove(tr.id, tr)
-        runCatching { tr.out.close() }
-        runCatching { tr.tempFile.delete() }
-        Log.w(TAG, "ScanDrop receive failed for ${tr.name}", error)
-        _state.value = _state.value.copy(busyText = null, error = app.getString(R.string.scandrop_receive_failed))
-    }
-
-    private fun clearIncoming() {
-        pendingOffers.clear()
-        for ((_, pending) in waiting.values) pending.complete(false)
-        waiting.clear()
-        _state.value = _state.value.copy(offers = emptyList())
-        for ((_, tr) in incoming) {
-            runCatching { tr.out.close() }
-            runCatching { tr.tempFile.delete() }
-        }
-        incoming.clear()
+    @Synchronized
+    private fun failIncoming(ws: WebSocket, tr: ScanDropTransfers.IncomingFile, error: Throwable) {
+        tr.discard()
+        if (activeWs !== ws) return
+        transfers.incoming.remove(tr.offer.id, tr)
+        sendToPeer(ws, tr.offer.sender, JSONObject().put("type", "file-decline").put("transferId", tr.offer.id))
+        Log.w(TAG, "ScanDrop receive failed: ${error.javaClass.simpleName}")
+        _state.value = _state.value.copy(error = app.getString(R.string.scandrop_receive_failed))
     }
 
     companion object {
         private val DIRECT_DATA_TYPES = setOf("file-offer", "file-start", "file-accept", "file-decline", "file-ack", "file-end", "file-chunk", "text")
         private val FILE_SIGNALS = setOf("file-offer", "file-accept", "file-decline", "file-end", "file-ack")
         private const val TAG = "ScanDropClient"
+        private const val CHUNK_SIZE = 32 * 1024
+        private const val MAX_BUFFERED_BYTES = 1024L * 1024L
+        private const val RECEIVE_TIMEOUT_MS = 90_000L
         private const val MAX_OOS_CHUNKS = 64
         private const val MAX_TOTAL_CHUNKS = 1_000_000
         private const val OFFER_TTL_MS = 5 * 60 * 1000L
