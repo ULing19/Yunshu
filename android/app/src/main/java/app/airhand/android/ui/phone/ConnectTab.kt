@@ -166,6 +166,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.pathLabelRes
 import app.airhand.android.ui.PageHeader
+import app.airhand.android.ui.compactPhoneLayout
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.DiscoveredSshPeer
@@ -255,6 +256,7 @@ fun ConnectTab(
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val compact = compactPhoneLayout()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
@@ -506,7 +508,7 @@ fun ConnectTab(
         item {
             PageHeader(
                 title = stringResource(if (devicesOnly) R.string.my_devices else R.string.app_name),
-                leading = if (devicesOnly) null else ({ Logo(30.dp) }),
+                leading = if (devicesOnly) null else ({ Logo(if (compact) 24.dp else 30.dp) }),
                 actions = {
                     if (devicesOnly) {
                         if (showSshSection) {
@@ -639,7 +641,7 @@ fun ConnectTab(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(icon, null, tint = fg, modifier = Modifier.size(15.dp))
+                                        if (!compact) Icon(icon, null, tint = fg, modifier = Modifier.size(15.dp))
                                         Text(
                                             label,
                                             color = fg,
@@ -873,9 +875,15 @@ fun ConnectTab(
                                     contentPadding = PaddingValues(horizontal = 6.dp),
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
-                                    Icon(Icons.Outlined.Monitor, null, Modifier.size(17.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(stringResource(R.string.connect_second_monitor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (!compact) {
+                                        Icon(Icons.Outlined.Monitor, null, Modifier.size(17.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                    }
+                                    Text(
+                                        stringResource(if (compact) R.string.connect_monitor_short else R.string.connect_second_monitor),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 Button(
                                     onClick = {
@@ -888,7 +896,7 @@ fun ConnectTab(
                                 ) {
                                     val label = when {
                                         watchOnly -> R.string.view_only_enter
-                                        direct -> R.string.connect_direct_go
+                                        direct && !compact -> R.string.connect_direct_go
                                         else -> R.string.connect
                                     }
                                     Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)

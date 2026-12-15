@@ -33,14 +33,17 @@
 
     <!-- Tabs -->
     <string name="tab_connect">Remote</string>
-    <string name="tab_share">Share screen</string>
+    <string name="tab_share">Share</string>
     <string name="tab_settings">Settings</string>
+    <string name="tab_home_short">Home</string>
+    <string name="tab_devices_short">Hosts</string>
+    <string name="tab_settings_short">Setup</string>
 
     <!-- Server -->
     <string name="server">Server</string>
     <string name="server_online">Online</string>
     <string name="server_offline">Offline</string>
-    <string name="server_connecting">Connecting to the server…</string>
+    <string name="server_connecting">Connecting…</string>
     <string name="server_connected">Connected to the server</string>
 
     <!-- Remote tab -->
@@ -348,7 +351,7 @@
     <string name="disconnect_text">Disconnect from “%1$s”.</string>
     <string name="latency_ms">%1$d ms</string>
     <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
-    <string name="server_direct_only">LAN Direct Only</string>
+    <string name="server_direct_only">Direct only</string>
     <string name="path_direct">Direct</string>
     <string name="path_lan">LAN Direct</string>
     <string name="path_tailscale">Tailscale Direct</string>
@@ -362,7 +365,7 @@
     <string name="hud_path_relayed">Relayed UDP</string>
     <string name="connect_mode_relay">Code</string>
     <string name="connect_mode_direct">Direct</string>
-    <string name="connect_direct_addr">Host address</string>
+    <string name="connect_direct_addr">Address</string>
     <string name="connect_direct_hint">LAN or Tailscale address</string>
     <string name="connect_direct_go">Direct connect</string>
     <string name="connect_scan_lan">Scan</string>
@@ -487,6 +490,7 @@
 
     <!-- Second monitor mode -->
     <string name="connect_second_monitor">Second monitor</string>
+    <string name="connect_monitor_short">2nd screen</string>
     <string name="monitor_active">Second monitor · tap to return</string>
     <string name="monitor_settings">Monitor settings</string>
     <string name="monitor_display_options">Display &amp; audio</string>
@@ -873,7 +877,6 @@
     <string name="share_cfg_preview">Ready to import: %1$s</string>
 
     <!-- QR pairing, unified all-format transfer & notification bar -->
-    <string name="qr_copy_uri">Copy config code</string>
     <string name="qr_paste">Paste</string>
     <string name="qr_scan">Scan QR</string>
     <string name="qr_import_confirm">Import</string>
@@ -933,6 +936,8 @@
     <string name="transfer_notif_action_file">Send File</string>
     <string name="transfer_notif_action_image">Send Image</string>
     <string name="transfer_notif_action_clip">Send Clipboard</string>
+    <string name="transfer_files">Files</string>
+    <string name="transfer_photos">Photos</string>
     <string name="transfer_no_active_session">Connect to a device first to transfer files directly</string>
     <string name="transfer_direct_badge">Direct over current remote session · no extra pairing needed</string>
     <string name="transfer_send_any_file">Send any file</string>
@@ -960,15 +965,15 @@
     <string name="scandrop_key_mismatch">End-to-end encryption key mismatch — please scan again</string>
     <string name="scandrop_sending">Sending %1$s…</string>
     <string name="scandrop_receiving">Receiving %1$s…</string>
-    <string name="scandrop_card_title">ScanDrop Direct Transfer</string>
-    <string name="scandrop_card_idle_desc">Scan the ScanDrop QR code on your computer to connect inside 云枢 (server URL is saved automatically)</string>
+    <string name="scandrop_card_title">Pair devices</string>
+    <string name="scandrop_card_idle_desc">Scan the other device’s room QR or share yours to pair for file transfer.</string>
     <string name="scandrop_scan_join">Scan to connect</string>
     <string name="scandrop_room_loading">Loading room QR code…</string>
-    <string name="scandrop_paste_link">Paste room or server link</string>
+    <string name="scandrop_paste_link">Paste a link</string>
     <string name="scandrop_status_connected">Connected · %1$s</string>
     <string name="scandrop_status_waiting">Room %1$s · waiting for peer…</string>
     <string name="scandrop_status_connecting">Connecting to relay…</string>
-    <string name="scandrop_room_qr_title">ScanDrop Room · %1$s</string>
+    <string name="scandrop_room_qr_title">Room · %1$s</string>
     <string name="scandrop_room_qr_subtitle">Scan with another device to join this end-to-end encrypted transfer room</string>
     <string name="scandrop_joined_notice">Connected to ScanDrop room %1$s</string>
     <string name="scandrop_share_room_qr">Share QR</string>
@@ -1007,7 +1012,7 @@
     <string name="drop_channel_scandrop">All room devices</string>
     <string name="drop_sending_files">Sending %1$d item(s)…</string>
     <string name="drop_sending_failed">Transfer failed, check connection</string>
-    <string name="drop_scandrop_not_connected">Not in a ScanDrop room yet — scan a QR code or open Quick Drop on PC</string>
+    <string name="drop_scandrop_not_connected">No device connected</string>
     <string name="drop_scandrop_open_pc">Open PC Quick Drop</string>
     <string name="floating_handle_opacity">Floating ball &amp; menu opacity</string>
     <string name="floating_handle_opacity_desc">Adjust opacity for the floating ball, quick pill, and expanded settings panel</string>
@@ -1022,8 +1027,8 @@
     <string name="theme_auto">System default</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="scandrop_pair_entry">Pair / Room QR</string>
-    <string name="quick_transfer_bg_title">Quick transfer when not remote-controlling</string>
+    <string name="scandrop_pair_entry">Pair / QR</string>
+    <string name="quick_transfer_bg_title">Background transfer</string>
     <string name="quick_transfer_bg_desc">Keep a lightweight encrypted transfer link to your paired PC while 云枢 is open or sharing, without waking screens or locking Windows</string>
     <string name="quick_transfer_target_title">Quick transfer target PC</string>
     <string name="quick_transfer_target_auto">Auto (last used desktop)</string>
