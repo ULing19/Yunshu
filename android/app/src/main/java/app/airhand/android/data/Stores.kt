@@ -14,6 +14,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+
+internal fun scopedAccountFile(context: Context, name: String, enabled: Boolean, userId: String?): File {
+    if (!enabled) return File(context.filesDir, name)
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest((userId ?: "signed-out").toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+    val stem = name.substringBeforeLast('.')
+    val extension = name.substringAfterLast('.', "")
+    val scopedName = if (extension.isEmpty()) "$stem-$digest" else "$stem-$digest.$extension"
+    return File(context.filesDir, scopedName)
+}
+
+internal fun migrateLegacyAccountFileOnce(context: Context, legacy: File, target: File, markerName: String) {
+    val marker = File(context.filesDir, markerName)
+    if (marker.exists()) return
+    if (!target.exists()) JsonFile.read(legacy)?.let { JsonFile.write(target, it) }
+    JsonFile.write(marker, "done")
+}
 
 /**
  * 应用的全部数据：都是 JSON 文件，放在应用自己的数据目录（`filesDir`）里。
@@ -429,16 +448,41 @@ data class Settings(
     }
 }
 
-class SettingsStore(context: Context) {
-    private val file = File(context.filesDir, "settings.json")
-    private val _flow = MutableStateFlow(load())
+class SettingsStore(
+    private val context: Context,
+    private val accountScoped: Boolean = false,
+    initialUserId: String? = null,
+) {
+    private val legacyFile = File(context.filesDir, "settings.json")
+    @Volatile private var accountId = initialUserId
+    private var file = scopedAccountFile(context, "settings.json", accountScoped, accountId)
+    private val _flow = MutableStateFlow(load(file))
     val flow: StateFlow<Settings> = _flow.asStateFlow()
     val value: Settings get() = _flow.value
 
     private val systemName: String = defaultDeviceName(context)
 
-    private fun load(): Settings =
-        JsonFile.read(file)?.let { runCatching { Settings.parse(JSONObject(it)) }.getOrNull() } ?: Settings()
+    init {
+        if (accountScoped && accountId != null) {
+            migrateLegacyAccountFileOnce(context, legacyFile, file, "settings-account-migration-v1")
+            _flow.value = load(file)
+        }
+    }
+
+    private fun load(target: File): Settings =
+        JsonFile.read(target)?.let { runCatching { Settings.parse(JSONObject(it)) }.getOrNull() } ?: Settings()
+
+    @Synchronized
+    fun switchAccount(userId: String?) {
+        if (!accountScoped || userId == accountId) return
+        val nextFile = scopedAccountFile(context, "settings.json", true, userId)
+        if (userId != null) {
+            migrateLegacyAccountFileOnce(context, legacyFile, nextFile, "settings-account-migration-v1")
+        }
+        accountId = userId
+        file = nextFile
+        _flow.value = load(nextFile)
+    }
 
     @Synchronized
     fun update(f: (Settings) -> Settings) {
@@ -555,18 +599,37 @@ data class SavedDevice(
 
 class DeviceStore(
     context: Context,
+    private val accountScoped: Boolean = false,
+    initialUserId: String? = null,
     private val onRemoved: (String) -> Unit = {},
     private val onCleared: () -> Unit = {},
     private val onChanged: () -> Unit = {},
 ) {
-    private val file = File(context.filesDir, "devices.json")
-    private val deletedFile = File(context.filesDir, "deleted_devices.json")
-    private val _flow = MutableStateFlow(load())
+    private val filesContext = context
+    private val legacyFile = File(context.filesDir, "devices.json")
+    private val legacyDeletedFile = File(context.filesDir, "deleted_devices.json")
+    @Volatile private var accountId = initialUserId
+    private var file = scopedAccountFile(context, "devices.json", accountScoped, accountId)
+    private var deletedFile = scopedAccountFile(context, "deleted_devices.json", accountScoped, accountId)
+    private val _flow = MutableStateFlow(load(file))
     val flow: StateFlow<List<SavedDevice>> = _flow.asStateFlow()
-    private val deleted = loadDeleted()
+    private var deleted = loadDeleted(deletedFile)
 
-    private fun loadDeleted(): MutableMap<String, Long> {
-        val text = JsonFile.read(deletedFile) ?: return HashMap()
+    init {
+        if (accountScoped && accountId != null) {
+            migrateLegacyAccountFileOnce(filesContext, legacyFile, file, "devices-account-migration-v1")
+            val marker = File(filesContext.filesDir, "deleted-devices-account-migration-v1")
+            if (!marker.exists()) {
+                if (!deletedFile.exists()) JsonFile.read(legacyDeletedFile)?.let { JsonFile.write(deletedFile, it) }
+                JsonFile.write(marker, "done")
+            }
+            deleted = loadDeleted(deletedFile)
+            _flow.value = load(file)
+        }
+    }
+
+    private fun loadDeleted(target: File): MutableMap<String, Long> {
+        val text = JsonFile.read(target) ?: return HashMap()
         return runCatching {
             val o = JSONObject(text)
             val m = HashMap<String, Long>()
@@ -640,8 +703,8 @@ class DeviceStore(
         return out.sortedByDescending { it.lastUsed }.take(MAX)
     }
 
-    private fun load(): List<SavedDevice> {
-        val text = JsonFile.read(file) ?: return emptyList()
+    private fun load(target: File): List<SavedDevice> {
+        val text = JsonFile.read(target) ?: return emptyList()
         return dedup(
             runCatching {
                 val a = JSONArray(text)
@@ -656,6 +719,27 @@ class DeviceStore(
         _flow.value = sorted
         JsonFile.write(file, JSONArray(sorted.map { it.toJson() }).toString())
         if (notifyChange) onChanged()
+    }
+
+    /** Keep saved devices and deletion tombstones within the active account's local namespace. */
+    @Synchronized
+    fun switchAccount(userId: String?) {
+        if (!accountScoped || userId == accountId) return
+        val nextFile = scopedAccountFile(filesContext, "devices.json", true, userId)
+        val nextDeletedFile = scopedAccountFile(filesContext, "deleted_devices.json", true, userId)
+        if (userId != null) {
+            migrateLegacyAccountFileOnce(filesContext, legacyFile, nextFile, "devices-account-migration-v1")
+            val marker = File(filesContext.filesDir, "deleted-devices-account-migration-v1")
+            if (!marker.exists()) {
+                if (!nextDeletedFile.exists()) JsonFile.read(legacyDeletedFile)?.let { JsonFile.write(nextDeletedFile, it) }
+                JsonFile.write(marker, "done")
+            }
+        }
+        accountId = userId
+        file = nextFile
+        deletedFile = nextDeletedFile
+        deleted = loadDeleted(nextDeletedFile)
+        _flow.value = load(nextFile)
     }
 
     /** WebDAV 同步/恢复批量替换设备列表（不触发自动同步回环，不误删已有解锁凭据） */

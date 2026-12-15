@@ -103,6 +103,7 @@ interface ScanDropSnapshot {
   scandropFloatEnabled: boolean;
   dropTempDays: number;
   roomId: string;
+  accountRoom?: boolean;
   selfClientId?: string | null;
   qrUrl: string;
   wsConnected: boolean;
@@ -152,6 +153,7 @@ const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   scandropFloatEnabled: true,
   dropTempDays: 7,
   roomId: "",
+  accountRoom: false,
   selfClientId: null,
   qrUrl: "",
   wsConnected: false,
@@ -457,7 +459,7 @@ export function EmbeddedDropPanel({
                     {copiedLink ? <IconCheck size={13} /> : <IconCopy size={13} />}
                     <span>{copiedLink ? t("sd.copiedLink") : t("sd.copyLink")}</span>
                   </button>
-                  {pairQrKind === "room" && (
+                  {pairQrKind === "room" && !snap.accountRoom && (
                     <button
                       type="button"
                       className="btn btn-sm"

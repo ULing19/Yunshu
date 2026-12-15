@@ -17,6 +17,7 @@ import {
 } from "../lib/api";
 import {
   applyWebDavSyncResult,
+  captureAccountDataScope,
   focusActive,
   openHostQrModal,
   refreshWebDavPeriodicSync,
@@ -1209,6 +1210,7 @@ function WebDavPanel() {
     }
     setBusy(true);
     setNotice(null);
+    const accountScope = captureAccountDataScope();
     try {
       const saved = await persistCurrent();
       if (kind === "save") {
@@ -1238,14 +1240,14 @@ function WebDavPanel() {
         });
       } else if (kind === "restore") {
         const res = await dav.restore(currentSelection(saved, true), exportFrontendPrefs());
-        await applyWebDavSyncResult(res);
+        await applyWebDavSyncResult(res, accountScope);
         setProfiles(res.profiles);
         setBackups(res.backups);
         setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
         setNotice({ ok: true, text: t("webdav.restoreOk") });
       } else {
         const res = await dav.sync(currentSelection(saved, false), exportFrontendPrefs());
-        await applyWebDavSyncResult(res);
+        await applyWebDavSyncResult(res, accountScope);
         setProfiles(res.profiles);
         setBackups(res.backups);
         setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));

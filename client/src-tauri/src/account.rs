@@ -12,7 +12,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 use sha2::{Digest, Sha256};
 
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(9);
@@ -97,7 +96,7 @@ impl StoredAccountSession {
             None
         };
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let token_key = (!disk.access_token.is_empty()).then(|| token_key(&disk.access_token));
+        let token_key = (!disk.access_token.is_empty()).then(|| session_key(&disk.user_id));
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let token_key = None;
         if token_sealed.is_some() || token_key.is_some() {
@@ -129,7 +128,20 @@ impl StoredAccountSession {
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn token_key(token: &str) -> String {
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    sha256_hex(token.as_bytes())
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn session_key(user_id: &str) -> String {
+    sha256_hex(format!("airhand-account:{user_id}").as_bytes())
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn sha256_hex(value: &[u8]) -> String {
+    Sha256::digest(value)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -208,6 +220,16 @@ pub struct AccountState {
     pub password_set: bool,
     #[serde(default)]
     pub notice: Option<String>,
+    #[serde(default)]
+    pub saved_accounts: Vec<SavedAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAccount {
+    pub user_id: String,
+    pub phone: String,
+    pub active: bool,
 }
 
 impl AccountState {
@@ -220,6 +242,7 @@ impl AccountState {
             phone: String::new(),
             password_set: false,
             notice: None,
+            saved_accounts: Vec::new(),
         }
     }
 
@@ -232,6 +255,7 @@ impl AccountState {
             phone: String::new(),
             password_set: false,
             notice,
+            saved_accounts: saved_accounts(None),
         }
     }
 
@@ -244,6 +268,7 @@ impl AccountState {
             phone: s.phone.clone(),
             password_set: s.password_set,
             notice: None,
+            saved_accounts: saved_accounts(Some(&s.user_id)),
         }
     }
 }
@@ -357,20 +382,86 @@ fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 8192 && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
+fn saved_session_path(user_id: &str) -> Option<PathBuf> {
+    if user_id.is_empty() {
+        return None;
+    }
+    let parent = session_path()?.parent()?.join("accounts");
+    let key = Sha256::digest(user_id.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Some(parent.join(format!("{key}.json")))
+}
+
+fn saved_accounts(active_user_id: Option<&str>) -> Vec<SavedAccount> {
+    let mut sessions = Vec::new();
+    if let Some(session) = read_session()
+        && valid_token(&session.access_token)
+        && !session.user_id.is_empty()
+        && session.expires_at > now_ms()
+    {
+        sessions.push(session);
+    }
+    if let Some(directory) = session_path().and_then(|path| path.parent().map(|p| p.join("accounts")))
+        && let Ok(entries) = std::fs::read_dir(directory)
+    {
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file())
+                || entry.path().extension().is_none_or(|extension| extension != "json")
+            {
+                continue;
+            }
+            if let Some(session) = read_session_file(&entry.path())
+                && !sessions.iter().any(|existing| existing.user_id == session.user_id)
+            {
+                sessions.push(session);
+            }
+        }
+    }
+    let mut accounts = sessions
+        .into_iter()
+        .filter(|session| !session.user_id.is_empty() && session.expires_at > now_ms())
+        .map(|session| SavedAccount {
+            active: active_user_id == Some(session.user_id.as_str()),
+            user_id: session.user_id,
+            phone: session.phone,
+        })
+        .collect::<Vec<_>>();
+    accounts.sort_by(|left, right| {
+        right
+            .active
+            .cmp(&left.active)
+            .then_with(|| left.phone.to_lowercase().cmp(&right.phone.to_lowercase()))
+    });
+    accounts
+}
+
 // Call only with SESSION_LOCK held. Verification performs network I/O outside the lock.
 fn read_session() -> Option<AccountSession> {
     let path = session_path()?;
+    read_session_file(&path)
+}
+
+fn read_session_file(path: &std::path::Path) -> Option<AccountSession> {
     let raw = std::fs::read_to_string(path).ok()?;
     let stored: StoredAccountSession = serde_json::from_str(&raw).ok()?;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let session = {
         if let Some(expected_key) = stored.token_key.as_deref() {
             let token = read_keychain_token_for(expected_key).ok().flatten()?;
-            if token_key(&token) != expected_key {
+            let stable_key = session_key(&stored.session.user_id);
+            if token_key(&token) != expected_key && stable_key != expected_key {
                 return None;
             }
             let mut session = stored.session;
             session.access_token = token;
+            if expected_key != stable_key {
+                write_session_file(path, &session).ok()?;
+                if !keychain_token_referenced(expected_key, path) {
+                    let _ = delete_keychain_token_for(expected_key);
+                }
+            }
             session
         } else {
             // Migrate legacy plaintext and passthrough-token files to Keychain.
@@ -378,7 +469,7 @@ fn read_session() -> Option<AccountSession> {
             if !valid_token(&session.access_token) {
                 return None;
             }
-            write_session(&session).ok()?;
+            write_session_file(path, &session).ok()?;
             session
         }
     };
@@ -394,13 +485,27 @@ fn read_session() -> Option<AccountSession> {
 }
 
 fn write_session(session: &AccountSession) -> Result<()> {
-    let path = session_path().ok_or_else(|| anyhow!("AUTH:storage_error:path"))?;
+    let active_path = session_path().ok_or_else(|| anyhow!("AUTH:storage_error:path"))?;
+    if let Some(previous) = read_session_file(&active_path)
+        && previous.user_id != session.user_id
+    {
+        if let Some(path) = saved_session_path(&previous.user_id) {
+            write_session_file(&path, &previous)?;
+        }
+    }
+    if let Some(path) = saved_session_path(&session.user_id) {
+        write_session_file(&path, session)?;
+    }
+    write_session_file(&active_path, session)
+}
+
+fn write_session_file(path: &std::path::Path, session: &AccountSession) -> Result<()> {
     let stored =
         StoredAccountSession::encode(session).map_err(|_| anyhow!("AUTH:storage_error:encode"))?;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let (new_key, previous_key) = {
-        let new_key = token_key(&session.access_token);
-        let previous_key = std::fs::read_to_string(&path)
+        let new_key = session_key(&session.user_id);
+        let previous_key = std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())
             .and_then(|stored| stored.token_key);
@@ -408,12 +513,14 @@ fn write_session(session: &AccountSession) -> Result<()> {
             .map_err(|_| anyhow!("AUTH:storage_error:keychain_write"))?;
         (new_key, previous_key)
     };
-    let result = write_stored_session(&path, &stored)
+    let result = write_stored_session(path, &stored)
         .map_err(|_| anyhow!("AUTH:storage_error:session_file"));
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         if result.is_ok() {
-            if let Some(previous_key) = previous_key.filter(|key| key != &new_key) {
+            if let Some(previous_key) = previous_key.filter(|key| key != &new_key)
+                && !keychain_token_referenced(&previous_key, path)
+            {
                 delete_keychain_token_for(&previous_key)
                     .map_err(|_| anyhow!("AUTH:storage_error:keychain_cleanup"))?;
             }
@@ -472,25 +579,70 @@ fn replace_session_file(temporary: &std::path::Path, destination: &std::path::Pa
 }
 
 fn remove_session() {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let keychain_account = session_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())
-        .and_then(|stored| stored.token_key);
-    let removed = match session_path() {
-        Some(path) => match std::fs::remove_file(path) {
+    let active_session = read_session();
+    let removed_active = match session_path() {
+        Some(path) => match std::fs::remove_file(&path) {
             Ok(()) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(_) => false,
         },
         None => true,
     };
-    if removed {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        if let Some(account) = keychain_account {
-            let _ = delete_keychain_token_for(&account);
+    let active_user_id = active_session
+        .map(|session| session.user_id)
+        .or_else(active_session_user_id_from_disk);
+    if removed_active && let Some(user_id) = active_user_id {
+        if let Some(path) = saved_session_path(&user_id) {
+            remove_session_file(&path);
         }
     }
+}
+
+fn active_session_user_id_from_disk() -> Option<String> {
+    let raw = std::fs::read_to_string(session_path()?).ok()?;
+    let stored: StoredAccountSession = serde_json::from_str(&raw).ok()?;
+    (!stored.session.user_id.is_empty()).then_some(stored.session.user_id)
+}
+
+fn remove_session_file(path: &std::path::Path) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let keychain_key = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())
+        .and_then(|stored| stored.token_key);
+    let removed = match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if removed
+        && let Some(key) = keychain_key
+        && !keychain_token_referenced(&key, path)
+    {
+        let _ = delete_keychain_token_for(&key);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn keychain_token_referenced(key: &str, excluded_path: &std::path::Path) -> bool {
+    let mut paths = Vec::new();
+    if let Some(active) = session_path() {
+        paths.push(active);
+    }
+    if let Some(accounts) = session_path().and_then(|path| path.parent().map(|p| p.join("accounts")))
+        && let Ok(entries) = std::fs::read_dir(accounts)
+    {
+        paths.extend(entries.flatten().map(|entry| entry.path()));
+    }
+    paths.into_iter().any(|path| {
+        path != excluded_path
+            && std::fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())
+                .and_then(|stored| stored.token_key)
+                .is_some_and(|stored_key| stored_key == key)
+    })
 }
 
 pub fn clear_if_current(token: &str) {
@@ -521,6 +673,45 @@ pub fn load_state() -> AccountState {
         Some(s) => AccountState::from_session(&s, false),
         None => AccountState::logged_out(None),
     }
+}
+
+pub fn switch_saved_account(user_id: &str) -> Result<AccountState> {
+    if !crate::config::auth_required() {
+        bail!("AUTH:disabled");
+    }
+    let user_id = user_id.trim();
+    if user_id.is_empty() || user_id.len() > 256 {
+        bail!("AUTH:account_not_found");
+    }
+    let path = saved_session_path(user_id).ok_or_else(|| anyhow!("AUTH:account_not_found"))?;
+    let snapshot = {
+        let _guard = SESSION_LOCK.lock().unwrap();
+        read_session_file(&path).filter(|session| session.user_id == user_id)
+    }
+    .ok_or_else(|| anyhow!("AUTH:account_not_found"))?;
+    if snapshot.expires_at <= now_ms() {
+        let _guard = SESSION_LOCK.lock().unwrap();
+        remove_session_file(&path);
+        bail!("AUTH:session_expired");
+    }
+
+    let (status, value) = request_json("GET", "/v1/me", Some(&snapshot.access_token), None)?;
+    let mut verified = snapshot.clone();
+    if status != 200 || !apply_verification(&mut verified, &value, now_ms()) {
+        if status == 401 || status == 403 {
+            let _guard = SESSION_LOCK.lock().unwrap();
+            remove_session_file(&path);
+        }
+        bail!("{}", map_api_error(status, &value));
+    }
+
+    let _guard = SESSION_LOCK.lock().unwrap();
+    let latest = read_session_file(&path).ok_or_else(|| anyhow!("AUTH:account_changed"))?;
+    if latest.access_token != snapshot.access_token || latest.user_id != snapshot.user_id {
+        bail!("AUTH:account_changed");
+    }
+    write_session(&verified)?;
+    Ok(AccountState::from_session(&verified, false))
 }
 
 // ───────────────────────────── HTTP 辅助（直连优先 + 系统代理兜底） ─────────────────────────────
@@ -1230,7 +1421,7 @@ mod tests {
         let stored: StoredAccountSession = serde_json::from_str(&json).unwrap();
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let expected_key = token_key(&session.access_token);
+            let expected_key = session_key(&session.user_id);
             assert!(stored.session.access_token.is_empty());
             assert_eq!(stored.token_key.as_deref(), Some(expected_key.as_str()));
             assert!(json.find(&session.access_token).is_none());
@@ -1258,7 +1449,7 @@ mod tests {
         let encoded = StoredAccountSession::encode(&restored).unwrap();
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let expected_key = token_key("disposable-legacy-token");
+            let expected_key = session_key("fixture-user");
             assert!(encoded.session.access_token.is_empty());
             assert_eq!(encoded.token_key.as_deref(), Some(expected_key.as_str()));
         }

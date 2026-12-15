@@ -63,6 +63,11 @@ class QrCodeTest {
             room,
         )
 
+        val accountRoom = QrInvite.parse(
+            "https://drop.example.com/?room=0123456789abcdef0123456789abcdef&account=1#k=secret",
+        )
+        assertEquals(true, (accountRoom as AirhandInvite.ScanDropRoom).accountRoom)
+
         val sdKey = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
         val unifiedUri = QrInvite.formatDevice(
             code = "234567",

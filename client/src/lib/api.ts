@@ -644,6 +644,11 @@ export interface SyncActionResult {
   appliedDesktop?: Record<string, unknown> | null;
 }
 
+export interface RepoWatchSnapshot {
+  revision: string;
+  profileRevisions: Record<string, string>;
+}
+
 export interface HostShareInfo {
   code: string | null;
   pairing: string | null;
@@ -664,6 +669,13 @@ export interface AccountState {
   phone: string;
   passwordSet: boolean;
   notice?: string | null;
+  savedAccounts?: SavedAccount[];
+}
+
+export interface SavedAccount {
+  userId: string;
+  phone: string;
+  active: boolean;
 }
 
 export interface SmsSendResult {
@@ -742,6 +754,7 @@ export interface AccountApi {
   revokeSession(sessionId: string): Promise<SessionListResult>;
   revokeOtherSessions(): Promise<SessionListResult>;
   logout(): Promise<AccountState>;
+  switchSavedAccount(userId: string): Promise<AccountState>;
 }
 
 export interface ScanDropSettings {
@@ -759,7 +772,7 @@ export interface ScanDropControlApi {
   saveSettings(settings: ScanDropSettings): Promise<void>;
   openWindow(): Promise<void>;
   saveUrl(url: string): Promise<void>;
-  joinRoom?(roomId: string, keyB64: string): Promise<void>;
+  joinRoom?(roomId: string, keyB64: string, accountRoom?: boolean): Promise<void>;
 }
 
 /** 桌面版 WebDAV 云同步 API（由 Rust webdav.rs 实现） */
@@ -770,6 +783,8 @@ export interface WebDavApi {
   backup(frontend: FrontendPrefs): Promise<SyncActionResult>;
   restore(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
   sync(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
+  pullRemote(frontend: FrontendPrefs): Promise<SyncActionResult>;
+  watch(revision: string | null): Promise<RepoWatchSnapshot>;
 }
 
 /** 与系统托盘同源于 Rust StatusHub 的本机状态快照（仅桌面版） */
@@ -900,9 +915,9 @@ export interface Backend {
    */
   readonly popouts?: PopoutFrames;
   /** 我的设备（桌面版：config.toml 里的）。返回 null 表示不能保存（网页版：只在本页面的内存里） */
-  loadDevices(): Promise<SavedDevice[] | null>;
+  loadDevices(expectedUserId?: string): Promise<SavedDevice[] | null>;
   /** 保存整个列表 */
-  saveDevices(devices: SavedDevice[]): Promise<void>;
+  saveDevices(devices: SavedDevice[], expectedUserId?: string): Promise<void>;
   /**
    * 剪贴板里的文件（见 files.ts）。这里复制的文件（粘贴到画面上、拖到画面上的）公告给被控端，它粘贴时才来取
    * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步，只有拖放走这里

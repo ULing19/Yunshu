@@ -5597,6 +5597,65 @@ input[type="range"]::-webkit-slider-thumb {
 .account-meta-row {
   border-top: 1px solid var(--line);
 }
+.account-saved-list {
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
+}
+.account-saved-heading {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+.account-saved-row {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.account-add-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 24px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: blur(14px);
+}
+.account-add-overlay .auth-gate {
+  min-height: auto;
+  padding: 24px 0;
+}
+.account-add-close {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 1;
+}
+.auth-saved-accounts {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--well) 72%, transparent);
+}
+.auth-saved-accounts-title {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.auth-saved-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+}
 .account-pill-status {
   font-size: 11.5px;
   font-weight: 550;

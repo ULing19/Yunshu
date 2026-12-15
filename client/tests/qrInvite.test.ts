@@ -59,6 +59,13 @@ test("round-trips scandrop server and parses scandrop room URL", () => {
     url: "https://drop.example.com/?room=abcd1234#k=secretkey",
     roomId: "abcd1234",
   });
+
+  const hexRoom = parseAnyInvite("https://drop.example.com/?room=0123456789abcdef0123456789abcdef#k=secretkey");
+  assert.equal(hexRoom?.kind, "scandropRoom");
+  assert.equal(hexRoom?.kind === "scandropRoom" ? hexRoom.accountRoom : true, undefined);
+
+  const accountRoom = parseAnyInvite("https://drop.example.com/?room=0123456789abcdef0123456789abcdef&account=1#k=secretkey");
+  assert.equal(accountRoom?.kind === "scandropRoom" ? accountRoom.accountRoom : false, true);
 });
 
 test("parses server invite", () => {

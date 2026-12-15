@@ -95,6 +95,9 @@ mod update_channel;
 
 const CONSOLE: &str = "main";
 
+/// Keep account transitions, device persistence, and sync result application in one identity scope.
+static ACCOUNT_SYNC_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(not(target_os = "ios"))]
 /// 正在退出（或卸载）：关掉控制台时不再切回被控端（见 [`on_console_destroyed`]）
 static EXITING: AtomicBool = AtomicBool::new(false);
@@ -1395,16 +1398,14 @@ async fn host_share_info(state: tauri::State<'_, AppState>) -> Result<HostShareI
 async fn scandrop_join_room(
     room_id: String,
     key_b64: String,
+    account_room: Option<bool>,
 ) -> Result<scandrop::ScanDropSnapshot, Problem> {
     if !account::is_authenticated_local() {
         return Err(Problem::failed("AUTH:unauthorized"));
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        scandrop::join_room_with_credentials(&room_id, &key_b64)
-    })
-    .await
-    .map_err(Problem::failed)?
-    .map_err(|e| Problem::failed(format!("{e:#}")))
+    scandrop::join_room_from_invite(&room_id, &key_b64, account_room.unwrap_or(false))
+        .await
+        .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
 #[tauri::command]
@@ -1425,9 +1426,26 @@ async fn peer_direct_hints() -> Vec<String> {
 
 /// 我的设备（配置文件里本账户的）
 #[tauri::command]
-async fn devices_load(state: tauri::State<'_, AppState>) -> Result<Vec<devices::Device>, Problem> {
+async fn devices_load(
+    state: tauri::State<'_, AppState>,
+    expected_user_id: Option<String>,
+) -> Result<Vec<devices::Device>, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    if config::auth_required() && expected_user_id.is_none() {
+        return Ok(Vec::new());
+    }
+    if let Some(expected_user_id) = expected_user_id.as_deref() {
+        let current = account::load_state();
+        if !current.logged_in || current.user_id != expected_user_id {
+            return Ok(Vec::new());
+        }
+    }
     let self_code = current_host_code_str(&state);
-    let mut list = tauri::async_runtime::spawn_blocking(devices::load)
+    let account_user_id = expected_user_id.clone();
+    let mut list = tauri::async_runtime::spawn_blocking(move || match account_user_id {
+        Some(user_id) => devices::load_for_account(&user_id),
+        None => devices::load(),
+    })
         .await
         .unwrap_or_default();
     if let Some(sc) = self_code {
@@ -1442,7 +1460,40 @@ async fn devices_load(state: tauri::State<'_, AppState>) -> Result<Vec<devices::
 async fn devices_save(
     state: tauri::State<'_, AppState>,
     devices: Vec<devices::Device>,
+    expected_user_id: Option<String>,
 ) -> Result<(), Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    if config::auth_required() && expected_user_id.is_none() {
+        return Ok(());
+    }
+    if let Some(expected_user_id) = expected_user_id.as_deref() {
+        let current = account::load_state();
+        if !current.logged_in || current.user_id != expected_user_id {
+            return Ok(());
+        }
+    }
+    devices_save_inner(state, devices, expected_user_id).await
+}
+
+async fn devices_save_inner(
+    state: tauri::State<'_, AppState>,
+    devices: Vec<devices::Device>,
+    account_user_id: Option<String>,
+) -> Result<(), Problem> {
+    if let Some(user_id) = account_user_id {
+        let incoming = devices.clone();
+        let diff_devices = incoming.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let previous = devices::load_for_account(&user_id);
+            webdav::note_devices_diff(&previous, &diff_devices);
+            devices::save_for_account(&user_id, &incoming)
+        })
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|error| Problem::failed(format!("{error:#}")))?;
+        return Ok(());
+    }
+
     let incoming = devices.clone();
     let list = tauri::async_runtime::spawn_blocking(move || {
         let prev = devices::load();
@@ -1717,8 +1768,16 @@ fn start_account_verification(app: &AppHandle) {
     });
 }
 
+fn activate_after_account_login(app: &AppHandle, state: &account::AccountState, previous_user: &str) {
+    if state.logged_in && !previous_user.is_empty() && previous_user != state.user_id {
+        deactivate_authenticated_services(app, state);
+    }
+    activate_authenticated_services(app);
+}
+
 #[tauri::command]
 async fn auth_verify(app: AppHandle) -> account::AccountState {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     tauri::async_runtime::spawn_blocking(move || {
         let st = account::verify_session();
         if !st.enabled {
@@ -1785,6 +1844,8 @@ async fn auth_verify_sms(
     password: Option<String>,
     captcha_token: String,
 ) -> Result<account::AccountState, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    let previous_user = account::load_state().user_id;
     let st = tauri::async_runtime::spawn_blocking(move || {
         account::verify_sms(&phone, &code, password.as_deref(), &captcha_token)
     })
@@ -1792,7 +1853,11 @@ async fn auth_verify_sms(
     .map_err(Problem::failed)?
     .map_err(|e| Problem::failed(format!("{e:#}")))?;
     let app_c = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
+    let state_for_activation = st.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        activate_after_account_login(&app_c, &state_for_activation, &previous_user)
+    })
+    .await;
     Ok(st)
 }
 
@@ -1803,6 +1868,8 @@ async fn auth_login_password(
     password: String,
     captcha_token: String,
 ) -> Result<account::AccountState, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    let previous_user = account::load_state().user_id;
     let st = tauri::async_runtime::spawn_blocking(move || {
         account::login_password(&phone, &password, &captcha_token)
     })
@@ -1810,7 +1877,11 @@ async fn auth_login_password(
     .map_err(Problem::failed)?
     .map_err(|e| Problem::failed(format!("{e:#}")))?;
     let app_c = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
+    let state_for_activation = st.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        activate_after_account_login(&app_c, &state_for_activation, &previous_user)
+    })
+    .await;
     Ok(st)
 }
 
@@ -1822,6 +1893,8 @@ async fn auth_reset_password(
     password: String,
     captcha_token: String,
 ) -> Result<account::AccountState, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    let previous_user = account::load_state().user_id;
     let st = tauri::async_runtime::spawn_blocking(move || {
         account::reset_password(&phone, &code, &password, &captcha_token)
     })
@@ -1829,7 +1902,11 @@ async fn auth_reset_password(
     .map_err(Problem::failed)?
     .map_err(|e| Problem::failed(format!("{e:#}")))?;
     let app_c = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c)).await;
+    let state_for_activation = st.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        activate_after_account_login(&app_c, &state_for_activation, &previous_user)
+    })
+    .await;
     Ok(st)
 }
 
@@ -1884,6 +1961,8 @@ async fn auth_qr_poll(
     app: AppHandle,
     qr_id: String,
 ) -> Result<account::QrPollResult, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    let previous_user = account::load_state().user_id;
     let res = tauri::async_runtime::spawn_blocking(move || account::qr_poll(&qr_id))
         .await
         .map_err(Problem::failed)?
@@ -1895,7 +1974,11 @@ async fn auth_qr_poll(
         // already been written by `account::qr_poll`, so service activation is
         // safe to continue in the blocking pool after the response is sent.
         let app_c = app.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || activate_authenticated_services(&app_c));
+        if let Some(state) = res.account.clone() {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                activate_after_account_login(&app_c, &state, &previous_user)
+            });
+        }
     }
     Ok(res)
 }
@@ -1950,6 +2033,7 @@ async fn auth_revoke_other_sessions(app: AppHandle) -> Result<account::SessionLi
 
 #[tauri::command]
 async fn auth_logout(app: AppHandle) -> account::AccountState {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     let st = tauri::async_runtime::spawn_blocking(account::logout)
         .await
         .unwrap_or_else(|_| account::AccountState::logged_out(None));
@@ -1957,6 +2041,27 @@ async fn auth_logout(app: AppHandle) -> account::AccountState {
     let st_c = st.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || deactivate_authenticated_services(&app_c, &st_c)).await;
     st
+}
+
+#[tauri::command]
+async fn auth_switch_saved_account(
+    app: AppHandle,
+    user_id: String,
+) -> Result<account::AccountState, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    let state = tauri::async_runtime::spawn_blocking(move || account::switch_saved_account(&user_id))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|error| Problem::failed(format!("{error:#}")))?;
+    let app_handle = app.clone();
+    let state_for_restart = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        deactivate_authenticated_services(&app_handle, &state_for_restart);
+        activate_authenticated_services(&app_handle);
+    })
+    .await
+    .map_err(Problem::failed)?;
+    Ok(state)
 }
 
 fn check_sync_auth_revoke(app: &AppHandle, err_msg: &str) {
@@ -1982,8 +2087,10 @@ async fn webdav_load_config() -> webdav::WebDavConfig {
 
 #[tauri::command]
 async fn webdav_save_config(mut config: webdav::WebDavConfig) -> Result<webdav::WebDavConfig, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     tauri::async_runtime::spawn_blocking(move || {
         let existing = webdav::load_config();
+        config.account_scope = existing.account_scope.clone();
         if config.profile_id.trim().is_empty() {
             config.profile_id = existing.profile_id;
         }
@@ -2005,6 +2112,7 @@ async fn webdav_save_config(mut config: webdav::WebDavConfig) -> Result<webdav::
 async fn webdav_test(app: AppHandle, config: webdav::WebDavConfig) -> Result<webdav::WebDavTestResult, Problem> {
     let res = tauri::async_runtime::spawn_blocking(move || {
         let mut cfg = config;
+        cfg.account_scope = webdav::load_config().account_scope;
         if cfg.profile_id.trim().is_empty() {
             cfg.profile_id = webdav::load_config().profile_id;
         }
@@ -2025,28 +2133,40 @@ async fn webdav_backup(
     state: tauri::State<'_, AppState>,
     frontend: webdav::FrontendPrefs,
 ) -> Result<webdav::SyncActionResult, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     let host_code = current_host_code_str(&state);
+    let cfg = webdav::load_config();
+    let account_scope = cfg.account_scope.clone();
+    let devices_scope = account_scope.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let cfg = webdav::load_config();
-        let local_devices = devices::load();
-        webdav::backup_now(&cfg, &local_devices, host_code, &frontend)
+        webdav::with_sync_lock(|| {
+            let local_devices = match devices_scope.as_deref() {
+                Some(user_id) => devices::load_for_account(user_id),
+                None => devices::load(),
+            };
+            webdav::backup_now(&cfg, &local_devices, host_code, &frontend)
+        })
     })
     .await
     .map_err(Problem::failed)?;
-    res.map_err(|e| {
+    let result = res.map_err(|e| {
         let msg = format!("{e:#}");
         check_sync_auth_revoke(&app, &msg);
         Problem::failed(msg)
-    })
+    })?;
+    webdav::ensure_current_account_scope(account_scope.as_deref())
+        .map_err(|error| Problem::failed(format!("{error:#}")))?;
+    Ok(result)
 }
 
 async fn apply_webdav_result(
     app: &AppHandle,
     state: &tauri::State<'_, AppState>,
     res: &webdav::SyncActionResult,
+    account_user_id: Option<&str>,
 ) {
     if let Some(devs) = &res.applied_devices {
-        let _ = devices_save(state.clone(), devs.clone()).await;
+        let _ = devices_save_inner(state.clone(), devs.clone(), account_user_id.map(str::to_owned)).await;
     }
     if let Some(srv) = &res.applied_server
         && !config::addresses_locked()
@@ -2132,11 +2252,19 @@ async fn webdav_restore(
     selection: webdav::SyncSelection,
     frontend: webdav::FrontendPrefs,
 ) -> Result<webdav::SyncActionResult, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     let host_code = current_host_code_str(&state);
+    let cfg = webdav::load_config();
+    let account_scope = cfg.account_scope.clone();
+    let devices_scope = account_scope.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let cfg = webdav::load_config();
-        let local_devices = devices::load();
-        webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, false)
+        webdav::with_sync_lock(|| {
+            let local_devices = match devices_scope.as_deref() {
+                Some(user_id) => devices::load_for_account(user_id),
+                None => devices::load(),
+            };
+            webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, false)
+        })
     })
     .await
     .map_err(Problem::failed)?
@@ -2145,7 +2273,9 @@ async fn webdav_restore(
         check_sync_auth_revoke(&app, &msg);
         Problem::failed(msg)
     })?;
-    apply_webdav_result(&app, &state, &res).await;
+    webdav::ensure_current_account_scope(account_scope.as_deref())
+        .map_err(|error| Problem::failed(format!("{error:#}")))?;
+    apply_webdav_result(&app, &state, &res, account_scope.as_deref()).await;
     Ok(res)
 }
 
@@ -2156,11 +2286,19 @@ async fn webdav_sync(
     selection: webdav::SyncSelection,
     frontend: webdav::FrontendPrefs,
 ) -> Result<webdav::SyncActionResult, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     let host_code = current_host_code_str(&state);
+    let cfg = webdav::load_config();
+    let account_scope = cfg.account_scope.clone();
+    let devices_scope = account_scope.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let cfg = webdav::load_config();
-        let local_devices = devices::load();
-        webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, true)
+        webdav::with_sync_lock(|| {
+            let local_devices = match devices_scope.as_deref() {
+                Some(user_id) => devices::load_for_account(user_id),
+                None => devices::load(),
+            };
+            webdav::pull_or_sync(&cfg, &selection, &local_devices, host_code, &frontend, true)
+        })
     })
     .await
     .map_err(Problem::failed)?
@@ -2169,8 +2307,68 @@ async fn webdav_sync(
         check_sync_auth_revoke(&app, &msg);
         Problem::failed(msg)
     })?;
-    apply_webdav_result(&app, &state, &res).await;
+    webdav::ensure_current_account_scope(account_scope.as_deref())
+        .map_err(|error| Problem::failed(format!("{error:#}")))?;
+    apply_webdav_result(&app, &state, &res, account_scope.as_deref()).await;
     Ok(res)
+}
+
+#[tauri::command]
+async fn webdav_pull_remote(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    frontend: webdav::FrontendPrefs,
+) -> Result<webdav::SyncActionResult, Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    let host_code = current_host_code_str(&state);
+    let cfg = webdav::load_config();
+    let account_scope = cfg.account_scope.clone();
+    let devices_scope = account_scope.clone();
+    let selection = webdav::SyncSelection {
+        source_profile: webdav::SOURCE_ALL.to_owned(),
+        sync_devices: cfg.sync_devices,
+        sync_server: false,
+        sync_settings: cfg.sync_settings,
+        backup_file: None,
+    };
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        webdav::with_sync_lock(|| {
+            let local_devices = match devices_scope.as_deref() {
+                Some(user_id) => devices::load_for_account(user_id),
+                None => devices::load(),
+            };
+            webdav::pull_remote_changes(&cfg, &selection, &local_devices, host_code, &frontend)
+        })
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|error| {
+        let message = format!("{error:#}");
+        check_sync_auth_revoke(&app, &message);
+        Problem::failed(message)
+    })?;
+    webdav::ensure_current_account_scope(account_scope.as_deref())
+        .map_err(|error| Problem::failed(format!("{error:#}")))?;
+    apply_webdav_result(&app, &state, &res, account_scope.as_deref()).await;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn webdav_watch(
+    app: AppHandle,
+    revision: Option<String>,
+) -> Result<webdav::RepoWatchSnapshot, Problem> {
+    let cfg = webdav::load_config();
+    tauri::async_runtime::spawn_blocking(move || {
+        webdav::watch_account_repo(&cfg, revision.as_deref())
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(|error| {
+        let message = format!("{error:#}");
+        check_sync_auth_revoke(&app, &message);
+        Problem::failed(message)
+    })
 }
 
 // ───────────────────────────── 入口 ─────────────────────────────
@@ -2359,6 +2557,7 @@ pub fn run() {
             auth_revoke_session,
             auth_revoke_other_sessions,
             auth_logout,
+            auth_switch_saved_account,
             scandrop_set_compact,
             scandrop_open_window,
             scandrop_close_window,
@@ -2402,6 +2601,8 @@ pub fn run() {
             webdav_backup,
             webdav_restore,
             webdav_sync,
+            webdav_pull_remote,
+            webdav_watch,
             tray_state,
             tray_action,
             export_share_config,

@@ -3,7 +3,7 @@
 // 会话和桌面版一样走 WebSocket（console.ts），连的是同一个端口的 `/ws`。网页版自己的：
 // * 剪贴板在浏览器里同步（navigator.clipboard），规则与桌面版相同：只同步连接之后的变化，并抑制回声；
 // * 没有被控端模式、托盘和窗口；"我的设备"不保存。
-import type { AppInfo, Backend, Command, ConnectOptions, Problem, SessionEvent, SessionInfo } from "../api";
+import type { AppInfo, Backend, Command, ConnectOptions, Problem, SavedDevice, SessionEvent, SessionInfo } from "../api";
 import { ConsoleLink, type MediaView } from "../console";
 import { getLang } from "../i18n";
 
@@ -234,10 +234,10 @@ class WebConsole extends ConsoleLink implements Backend {
     return () => {};
   }
   // 网页版不保存"我的设备"（不写浏览器的存储）：只在本页面的内存里，刷新后清空
-  async loadDevices() {
+  async loadDevices(_expectedUserId?: string) {
     return null;
   }
-  async saveDevices() {}
+  async saveDevices(_devices: SavedDevice[], _expectedUserId?: string) {}
 }
 
 export function webBackend(): Backend {

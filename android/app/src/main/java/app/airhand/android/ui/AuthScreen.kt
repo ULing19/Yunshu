@@ -153,6 +153,7 @@ fun AuthScreen(
     var cooldown by remember { mutableIntStateOf(0) }
     var sendingSms by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
+    var switchingAccount by remember { mutableStateOf<String?>(null) }
     var error by remember(accountState.notice) {
         mutableStateOf(accountState.notice?.let { AccountManager.formatError(ctx, it) })
     }
@@ -255,6 +256,22 @@ fun AuthScreen(
         tab = next
         error = null
         infoMsg = null
+    }
+
+    fun switchSavedAccount(userId: String) {
+        if (switchingAccount != null) return
+        switchingAccount = userId
+        error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { app.account.switchSavedAccount(userId) }
+            switchingAccount = null
+            result.onSuccess {
+                app.onAccountLoggedIn()
+                onAuthenticated()
+            }.onFailure { e ->
+                error = AccountManager.formatError(ctx, e.message)
+            }
+        }
     }
 
     fun sendSmsCode() {
@@ -488,6 +505,56 @@ fun AuthScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                    }
+                }
+
+                if (accountState.savedAccounts.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                stringResource(R.string.auth_saved_accounts_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            accountState.savedAccounts.forEach { saved ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        saved.phone.takeIf { it.isNotBlank() }?.let(AccountManager::maskPhone)
+                                            ?: saved.userId.take(16),
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    OutlinedButton(
+                                        enabled = switchingAccount == null && !submitting,
+                                        onClick = { switchSavedAccount(saved.userId) },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            if (switchingAccount == saved.userId) {
+                                                stringResource(R.string.connecting)
+                                            } else {
+                                                stringResource(R.string.auth_switch_account)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

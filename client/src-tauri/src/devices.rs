@@ -32,6 +32,9 @@ use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use toml_edit::{Datetime, InlineTable, Item, Table, Value};
 use tracing::warn;
 
@@ -43,6 +46,8 @@ pub const MAX_IN_FILE: usize = 200;
 const MAX_TEXT: usize = 200;
 /// 加密后的 `code` 的长度上限
 const MAX_CODE: usize = 1024;
+
+static ACCOUNT_DEVICE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// 一台设备。和控制台之间是 JSON（camelCase）；`code` 在内存里是 6 位数字，写进文件之前才加密（[`seal`]）
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -195,6 +200,125 @@ pub fn load() -> Vec<Device> {
     };
     let list = entries(&doc).into_iter().filter_map(open).collect();
     normalize(list)
+}
+
+/// Read the active Yunshu account's local device list. Signed-in account data is
+/// stored separately from the legacy, device-wide config so account switches
+/// cannot expose or overwrite another account's saved devices.
+pub fn load_for_account(user_id: &str) -> Vec<Device> {
+    let Ok(_guard) = ACCOUNT_DEVICE_LOCK.lock() else {
+        return Vec::new();
+    };
+    let Some(path) = account_devices_path(user_id) else {
+        return Vec::new();
+    };
+    if path.exists() {
+        return read_account_devices(&path);
+    }
+
+    let Some(base_dir) = account_devices_dir() else {
+        return Vec::new();
+    };
+    let owner_path = base_dir.join("legacy-device-owner");
+    let owner = match std::fs::read_to_string(&owner_path) {
+        Ok(owner) => Some(owner),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Vec::new(),
+    };
+    let account_key = account_key(user_id);
+    let can_migrate = owner.as_deref().map_or(true, |owner| owner == account_key);
+    if !can_migrate {
+        return Vec::new();
+    }
+
+    // Claim the old shared list before copying it. The marker and source are
+    // retained so a failed write can be retried without assigning it elsewhere.
+    if owner.is_none() && write_atomic(&owner_path, account_key.as_bytes()).is_err() {
+        return Vec::new();
+    }
+    let legacy = load();
+    if legacy.is_empty() {
+        return Vec::new();
+    }
+    if save_account_devices_locked(&path, &legacy).is_err() {
+        warn!("could not migrate legacy saved devices into account storage");
+        return Vec::new();
+    }
+    read_account_devices(&path)
+}
+
+/// Persist one account's device list without touching any other account's data.
+pub fn save_for_account(user_id: &str, devices: &[Device]) -> Result<()> {
+    let _guard = ACCOUNT_DEVICE_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("account device store lock is unavailable"))?;
+    let path = account_devices_path(user_id)
+        .ok_or_else(|| anyhow::anyhow!("cannot resolve account device storage directory"))?;
+    save_account_devices_locked(&path, devices)
+}
+
+fn account_devices_dir() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("airhand").join("accounts"))
+}
+
+fn account_devices_path(user_id: &str) -> Option<PathBuf> {
+    Some(account_devices_path_in(&account_devices_dir()?, user_id))
+}
+
+fn account_devices_path_in(base_dir: &Path, user_id: &str) -> PathBuf {
+    base_dir.join(format!("devices-{}.json", account_key(user_id)))
+}
+
+fn account_key(user_id: &str) -> String {
+    Sha256::digest(user_id.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn read_account_devices(path: &Path) -> Vec<Device> {
+    let Some(text) = std::fs::read_to_string(path).ok() else {
+        return Vec::new();
+    };
+    let Ok(stored) = serde_json::from_str::<Vec<Device>>(&text) else {
+        warn!("account device file is invalid JSON");
+        return Vec::new();
+    };
+    normalize(stored.into_iter().filter_map(open).collect())
+}
+
+fn save_account_devices_locked(path: &Path, devices: &[Device]) -> Result<()> {
+    let Some(parent) = path.parent() else {
+        anyhow::bail!("account device storage directory is unavailable");
+    };
+    std::fs::create_dir_all(parent)?;
+    let sealed = normalize(devices.to_vec())
+        .into_iter()
+        .map(seal)
+        .collect::<Result<Vec<_>>>()?;
+    let data = serde_json::to_vec(&sealed)?;
+    write_atomic(path, &data)
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let Some(parent) = path.parent() else {
+        anyhow::bail!("storage directory is unavailable");
+    };
+    std::fs::create_dir_all(parent)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&tmp, path)?;
+    }
+    Ok(())
 }
 
 /// 文件里的所有项（`code` 还没解密）
@@ -455,6 +579,31 @@ mod tests {
             server: None,
             group: None,
         }
+    }
+
+    #[test]
+    fn account_device_files_are_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path_a = account_devices_path_in(dir.path(), "account-a");
+        let path_b = account_devices_path_in(dir.path(), "account-b");
+
+        save_account_devices_locked(&path_a, &[device("111111", 1)]).unwrap();
+        save_account_devices_locked(&path_b, &[device("222222", 2)]).unwrap();
+
+        assert_eq!(
+            read_account_devices(&path_a)
+                .iter()
+                .map(|d| d.code.as_str())
+                .collect::<Vec<_>>(),
+            ["111111"]
+        );
+        assert_eq!(
+            read_account_devices(&path_b)
+                .iter()
+                .map(|d| d.code.as_str())
+                .collect::<Vec<_>>(),
+            ["222222"]
+        );
     }
 
     #[test]

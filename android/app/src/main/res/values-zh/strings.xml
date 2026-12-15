@@ -872,6 +872,7 @@
     <string name="qr_import_confirm">导入</string>
     <string name="qr_use_system_camera_hint">未检测到独立扫码应用：可直接使用系统相机扫描云枢二维码唤起导入，或粘贴配置码</string>
     <string name="qr_invalid">无法识别的云枢二维码或配置码</string>
+    <string name="qr_account_room_other_account">账号房间仅允许登录同一账号的设备连接</string>
     <string name="qr_import_btn">扫码 / 导入</string>
     <string name="qr_import_title">导入二维码 / 配置码</string>
     <string name="qr_import_hint">支持登录、配对设备与文件传输</string>
@@ -1119,6 +1120,13 @@
     <string name="account_password_updated">账号密码已更新</string>
     <string name="account_logout_btn">退出登录</string>
     <string name="account_logout_desc">退出后将停止远程控制与文件快传服务，需重新登录方可使用</string>
+    <string name="account_add_account">添加其他账号</string>
+    <string name="account_add_account_desc">保留此设备上的当前账号，并登录另一个账号</string>
+    <string name="account_add_failed">无法准备切换账号，请重试</string>
+    <string name="account_current">当前账号</string>
+    <string name="account_switched">已切换到 %1$s</string>
+    <string name="auth_saved_accounts_title">此设备上的账号</string>
+    <string name="auth_switch_account">切换</string>
     <string name="account_sessions_title">已登录设备</string>
     <string name="account_sessions_desc">查看同一账号当前登录的所有终端，并可将其他设备踢下线</string>
     <string name="account_sessions_current">当前设备</string>

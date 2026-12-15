@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, toProblem, type AccountState } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { encodeQrMatrix } from "../lib/qr";
-import { store, useStore } from "../lib/store";
+import { useStore } from "../lib/store";
 import { CaptchaModal } from "./CaptchaModal";
 import { IconCheck, IconQr, IconRefresh, IconShield, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
@@ -89,6 +89,12 @@ export function validatePasswordLocal(pw: string): boolean {
   return /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw);
 }
 
+function maskAccountPhone(phone: string): string {
+  const value = phone.trim();
+  if (/^\+?\d{8,}$/.test(value)) return `${value.slice(0, 3)}••••${value.slice(-3)}`;
+  return value || "—";
+}
+
 function AuthQrSvg({ text, size = 196 }: { text: string; size?: number }) {
   const matrix = useMemo(() => (text ? encodeQrMatrix(text) : []), [text]);
   if (!matrix.length) return null;
@@ -126,6 +132,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
   const [cooldown, setCooldown] = useState(0);
   const [sendingSms, setSendingSms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [switchingUserId, setSwitchingUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(() =>
     account?.notice ? formatAuthError(account.notice, t) : null,
   );
@@ -222,7 +229,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         if (qrSessionRef.current !== sess) return;
         if (res.status === "approved" && res.account?.loggedIn) {
           qrSessionRef.current = null;
-          store.setAccount(res.account);
           authenticated.current(res.account);
         } else if (res.status === "rejected" || res.status === "expired") {
           cancelQr();
@@ -304,7 +310,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         setSubmitting(true);
         try {
           const st = await authApi.verifySms(p, c, pw, captchaToken);
-          store.setAccount(st);
           onAuthenticated(st);
         } catch (err) {
           setError(formatAuthError(err, t));
@@ -331,7 +336,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         setSubmitting(true);
         try {
           const st = await authApi.loginPassword(p, pw, captchaToken);
-          store.setAccount(st);
           onAuthenticated(st);
         } catch (err) {
           setError(formatAuthError(err, t));
@@ -361,7 +365,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         setSubmitting(true);
         try {
           const st = await authApi.resetPassword(p, c, pw, captchaToken);
-          store.setAccount(st);
           onAuthenticated(st);
         } catch (err) {
           setError(formatAuthError(err, t));
@@ -382,6 +385,21 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
     setMode(next);
     setError(null);
     setInfoMsg(null);
+  };
+
+  const switchSavedAccount = async (userId: string) => {
+    const authApi = api.account;
+    if (!authApi || switchingUserId) return;
+    setSwitchingUserId(userId);
+    setError(null);
+    try {
+      const next = await authApi.switchSavedAccount(userId);
+      authenticated.current(next);
+    } catch (err) {
+      setError(formatAuthError(err, t));
+    } finally {
+      setSwitchingUserId(null);
+    }
   };
 
   return (
@@ -414,6 +432,24 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
             <IconShield size={13} />
             <span>{t("auth.inviteOnlyBadge")}</span>
           </div>
+        {account?.savedAccounts?.some((saved) => !saved.active) && (
+          <div className="auth-saved-accounts">
+            <div className="auth-saved-accounts-title">{t("auth.savedAccountsTitle")}</div>
+            {account.savedAccounts.filter((saved) => !saved.active).map((saved) => (
+              <div className="auth-saved-account-row" key={saved.userId}>
+                <span className="account-phone">{maskAccountPhone(saved.phone)}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={switchingUserId !== null || submitting}
+                  onClick={() => void switchSavedAccount(saved.userId)}
+                >
+                  {switchingUserId === saved.userId ? t("common.connecting") : t("auth.switchSavedAccount")}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         </div>
 
         <div className="segmented auth-tabs" role="tablist">

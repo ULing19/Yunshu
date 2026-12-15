@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AirhandApp : Application() {
@@ -83,6 +84,7 @@ class AirhandApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
+    private var accountSyncWatchJob: Job? = null
     private val autoSyncInFlight = AtomicBoolean(false)
 
     private val _sessions = MutableStateFlow<List<RemoteSession>>(emptyList())
@@ -121,15 +123,19 @@ class AirhandApp : Application() {
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         app.airhand.android.core.DirectNetwork.install(this)
-        settings = SettingsStore(this)
         account = AccountManager(
             this,
             onAuthRevoked = { onAccountLoggedOut() },
+            onAccountChanged = { userId -> onAccountChanged(userId) },
             deviceNameProvider = { settings.deviceName() },
         )
-        unlockVault = UnlockVault(this)
+        val activeUserId = account.state.value.userId.takeIf { account.state.value.loggedIn }
+        settings = SettingsStore(this, accountScoped = account.enabled, initialUserId = activeUserId)
+        unlockVault = UnlockVault(this, accountScoped = account.enabled, initialUserId = activeUserId)
         devices = DeviceStore(
             this,
+            accountScoped = account.enabled,
+            initialUserId = activeUserId,
             onRemoved = {
                 unlockVault.remove(it)
                 if (::backgroundTransfer.isInitialized) backgroundTransfer.refresh()
@@ -189,6 +195,7 @@ class AirhandApp : Application() {
                     val verified = account.verifySession()
                     if (verified.loggedIn) {
                         scheduleWebDavAutoSync(delayMs = 800L)
+                        startAccountSyncWatch()
                     }
                 }
             } else if (settings.value.webdavAutoSync && settings.value.webdavUrl.isNotBlank()) {
@@ -210,12 +217,24 @@ class AirhandApp : Application() {
         app.airhand.android.core.TransferNotification.refresh(this)
         scheduleWebDavAutoSync(delayMs = 400L)
         refreshWebDavPeriodicSync()
+        startAccountSyncWatch()
+    }
+
+    /** Stop the previous account's work, then switch every account-owned local store together. */
+    private fun onAccountChanged(userId: String?) {
+        onAccountLoggedOut()
+        if (::settings.isInitialized) settings.switchAccount(userId)
+        if (::devices.isInitialized) devices.switchAccount(userId)
+        if (::unlockVault.isInitialized) unlockVault.switchAccount(userId)
+        if (::ssh.isInitialized) ssh.switchAccount(userId)
     }
 
     /** 退出登录或被移出白名单后立即停止所有远程控制、被控共享、后台快传与 ScanDrop 服务 */
     fun onAccountLoggedOut() {
         autoSyncJob?.cancel()
         periodicSyncJob?.cancel()
+        accountSyncWatchJob?.cancel()
+        accountSyncWatchJob = null
         endAllSessions()
         if (::terminal.isInitialized) terminal.close()
         if (::ssh.isInitialized) ssh.closeAll()
@@ -225,6 +244,36 @@ class AirhandApp : Application() {
         controller.clearRelayToken()
         controller.setForeground(false)
         app.airhand.android.core.TransferNotification.refresh(this)
+    }
+
+    /** Keep Android and desktop clients in sync when another authenticated device changes the account repo. */
+    private fun startAccountSyncWatch() {
+        accountSyncWatchJob?.cancel()
+        if (!account.enabled || !account.isAuthenticatedLocal()) return
+        val watchedUserId = account.state.value.userId
+        if (watchedUserId.isBlank()) return
+        accountSyncWatchJob = appScope.launch {
+            var revision: String? = null
+            var profileRevisions: Map<String, String> = emptyMap()
+            while (isActive && account.state.value.userId == watchedUserId) {
+                val result = withContext(Dispatchers.IO) { account.watchRepoChange(revision) }
+                val snapshot = result.getOrElse {
+                    if (!isActive || account.state.value.userId != watchedUserId) break
+                    delay(3_000L)
+                    continue
+                }
+                if (account.state.value.userId != watchedUserId) break
+                val ownProfileId = settings.value.webdavProfileId
+                val remoteProfileChanged = snapshot.profileRevisions.any { (profileId, profileRevision) ->
+                    profileId != ownProfileId && profileRevisions[profileId] != profileRevision
+                }
+                if (revision != null && snapshot.revision != revision && remoteProfileChanged && settings.value.webdavAutoSync) {
+                    runWebDavAutoSyncNow()
+                }
+                revision = snapshot.revision
+                profileRevisions = snapshot.profileRevisions
+            }
+        }
     }
 
     private fun canCloudSync(s: Settings): Boolean =

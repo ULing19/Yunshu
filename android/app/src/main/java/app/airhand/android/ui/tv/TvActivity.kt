@@ -582,6 +582,9 @@ private fun TvSettings(onBack: () -> Unit) {
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvKey(stringResource(R.string.account_add_account), wide = true) {
+                    if (app.account.prepareAccountAddition()) onBack()
+                }
                 TvKey(stringResource(R.string.account_logout_btn), wide = true) {
                     app.account.logout()
                     onBack()

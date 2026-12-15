@@ -7,11 +7,11 @@ import {
   type RemoteProfileSummary,
   type WebDavConfig,
 } from "../lib/api";
-import { applyWebDavSyncResult, refreshWebDavPeriodicSync } from "../lib/actions";
+import { applyWebDavSyncResult, captureAccountDataScope, refreshWebDavPeriodicSync, updateAccountState } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { problemText } from "../lib/messages";
-import { exportFrontendPrefs, store, useStore } from "../lib/store";
-import { formatAuthError, validatePasswordLocal } from "./AuthGate";
+import { exportFrontendPrefs, useStore } from "../lib/store";
+import { AuthGate, formatAuthError, validatePasswordLocal } from "./AuthGate";
 import { CaptchaModal } from "./CaptchaModal";
 import { IconCheck, IconCloud, IconMonitor, IconRefresh, IconShield, IconWarn } from "./Icons";
 
@@ -60,6 +60,9 @@ export function AccountSettingsTab() {
   const [profiles, setProfiles] = useState<RemoteProfileSummary[]>([]);
   const [busySync, setBusySync] = useState<null | "sync" | "backup" | "restore">(null);
   const [syncNotice, setSyncNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [switchingAccount, setSwitchingAccount] = useState<string | null>(null);
+  const [accountSwitchNotice, setAccountSwitchNotice] = useState<string | null>(null);
+  const [addingAccount, setAddingAccount] = useState(false);
 
   // 修改 / 设置密码
   const [pwOpen, setPwOpen] = useState(false);
@@ -221,6 +224,7 @@ export function AccountSettingsTab() {
     if (!syncApi || busySync) return;
     setBusySync(kind);
     setSyncNotice(null);
+    const accountScope = captureAccountDataScope();
     try {
       const sel = {
         sourceProfile: "__all__",
@@ -237,7 +241,7 @@ export function AccountSettingsTab() {
             ? await syncApi.restore(sel, prefs)
             : await syncApi.sync(sel, prefs);
       if (kind !== "backup") {
-        await applyWebDavSyncResult(res);
+        await applyWebDavSyncResult(res, accountScope);
       }
       setProfiles(res.profiles ?? []);
       setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
@@ -303,7 +307,7 @@ export function AccountSettingsTab() {
           setPwBusy(true);
           try {
             const nextState = await authApi.resetPassword(phone, code, pw, captchaToken);
-            store.setAccount(nextState);
+            updateAccountState(nextState);
             setCurPw("");
             setNewPw("");
             setConfirmPw("");
@@ -322,7 +326,7 @@ export function AccountSettingsTab() {
     setPwBusy(true);
     try {
       const nextState = await authApi.setPassword(newPw, account?.passwordSet && curPw ? curPw : null);
-      store.setAccount(nextState);
+      updateAccountState(nextState);
       setCurPw("");
       setNewPw("");
       setConfirmPw("");
@@ -341,9 +345,23 @@ export function AccountSettingsTab() {
     setLoggingOut(true);
     try {
       const st = await authApi.logout();
-      store.setAccount(st);
+      updateAccountState(st);
     } finally {
       setLoggingOut(false);
+    }
+  };
+
+  const handleSwitchAccount = async (userId: string) => {
+    if (!authApi || switchingAccount) return;
+    setSwitchingAccount(userId);
+    setAccountSwitchNotice(null);
+    try {
+      const next = await authApi.switchSavedAccount(userId);
+      updateAccountState(next);
+    } catch (error) {
+      setAccountSwitchNotice(formatAuthError(error, t));
+    } finally {
+      setSwitchingAccount(null);
     }
   };
 
@@ -372,6 +390,9 @@ export function AccountSettingsTab() {
               </div>
             </div>
             <div className="account-hero-actions">
+              <button type="button" className="btn btn-sm" onClick={() => setAddingAccount(true)}>
+                {t("account.addAccount")}
+              </button>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -392,6 +413,30 @@ export function AccountSettingsTab() {
               </button>
             </div>
           </div>
+
+          {(account?.savedAccounts?.length ?? 0) > 1 && (
+            <div className="account-saved-list">
+              <div className="account-saved-heading">{t("account.savedAccountsTitle")}</div>
+              {account?.savedAccounts?.map((saved) => (
+                <div className="account-saved-row" key={saved.userId}>
+                  <span className="account-phone">{maskPhoneDisplay(saved.phone)}</span>
+                  {saved.active ? (
+                    <span className="account-pill-status ok">{t("account.activeAccount")}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={switchingAccount !== null}
+                      onClick={() => void handleSwitchAccount(saved.userId)}
+                    >
+                      {switchingAccount === saved.userId ? t("common.connecting") : t("account.switchAccount")}
+                    </button>
+                  )}
+                </div>
+              ))}
+              {accountSwitchNotice && <div className="inline-error">{accountSwitchNotice}</div>}
+            </div>
+          )}
 
           <div className="st-row account-meta-row">
             <div className="st-row-text">
@@ -589,6 +634,25 @@ export function AccountSettingsTab() {
             )}
           </div>
         </section>
+      )}
+
+      {addingAccount && (
+        <div className="account-add-overlay" role="dialog" aria-modal="true" aria-label={t("account.addAccount")}>
+          <button
+            type="button"
+            className="btn btn-sm account-add-close"
+            aria-label={t("common.close")}
+            onClick={() => setAddingAccount(false)}
+          >
+            ×
+          </button>
+          <AuthGate
+            onAuthenticated={(next) => {
+              updateAccountState(next);
+              setAddingAccount(false);
+            }}
+          />
+        </div>
       )}
 
       {/* 分组 2：账号单份云同步（全设备共享复用） */}

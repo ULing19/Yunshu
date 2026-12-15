@@ -22,6 +22,7 @@ import type {
   PopoutFrames,
   QrCreateResult,
   QrPollResult,
+  RepoWatchSnapshot,
   SavedDevice,
   ScanDropControlApi,
   ServerEntry,
@@ -138,6 +139,7 @@ const accountApi: AccountApi = {
   revokeSession: (sessionId: string) => invoke<SessionListResult>("auth_revoke_session", { sessionId }),
   revokeOtherSessions: () => invoke<SessionListResult>("auth_revoke_other_sessions"),
   logout: () => invoke<AccountState>("auth_logout"),
+  switchSavedAccount: (userId: string) => invoke<AccountState>("auth_switch_saved_account", { userId }),
 };
 
 /** WebDAV / 账号单文件云同步（见 src-tauri/src/webdav.rs） */
@@ -150,6 +152,10 @@ const webdavApi: WebDavApi = {
     invoke<SyncActionResult>("webdav_restore", { selection, frontend }),
   sync: (selection: SyncSelection, frontend: FrontendPrefs) =>
     invoke<SyncActionResult>("webdav_sync", { selection, frontend }),
+  pullRemote: (frontend: FrontendPrefs) =>
+    invoke<SyncActionResult>("webdav_pull_remote", { frontend }),
+  watch: (revision: string | null) =>
+    invoke<RepoWatchSnapshot>("webdav_watch", { revision }),
 };
 
 /** 托盘与控制台同源同步（见 src-tauri/src/lib.rs 的 tray_state / tray_action） */
@@ -204,8 +210,8 @@ const scandropApi: ScanDropControlApi = {
       dropTempDays: s.dropTempDays,
     });
   },
-  joinRoom: async (roomId: string, keyB64: string) => {
-    await invoke("scandrop_join_room", { roomId, keyB64 });
+  joinRoom: async (roomId: string, keyB64: string, accountRoom = false) => {
+    await invoke("scandrop_join_room", { roomId, keyB64, accountRoom });
   },
 };
 
@@ -276,12 +282,12 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<void>("switch_to_host");
   }
 
-  loadDevices() {
-    return invoke<SavedDevice[]>("devices_load");
+  loadDevices(expectedUserId?: string) {
+    return invoke<SavedDevice[]>("devices_load", { expectedUserId: expectedUserId ?? null });
   }
 
-  saveDevices(devices: SavedDevice[]) {
-    return invoke<void>("devices_save", { devices });
+  saveDevices(devices: SavedDevice[], expectedUserId?: string) {
+    return invoke<void>("devices_save", { devices, expectedUserId: expectedUserId ?? null });
   }
 
   setLanguage(lang: Lang) {

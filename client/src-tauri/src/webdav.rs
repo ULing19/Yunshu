@@ -9,7 +9,10 @@
 //! * 本地 WebDAV 凭据单独保存在当前用户配置目录（Windows 上密码经 DPAPI 加密），绝不上传到 WebDAV。
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use airhand_proto::session::QualitySettings;
@@ -19,6 +22,7 @@ use base64::engine::general_purpose::STANDARD;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::devices::{self, Device};
 
@@ -31,6 +35,25 @@ pub const MAX_BACKUP_RETENTION: u32 = 50;
 pub const DEFAULT_AUTO_SYNC_INTERVAL_MIN: u32 = 30;
 const AUTO_SYNC_ARCHIVE_COOLDOWN_MS: i64 = 60_000;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const REPO_WATCH_TIMEOUT: Duration = Duration::from_secs(35);
+
+static SYNC_ACTION_LOCK: Mutex<()> = Mutex::new(());
+static LEGACY_CONFIG_MIGRATION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoWatchSnapshot {
+    pub revision: String,
+    pub profile_revisions: BTreeMap<String, String>,
+}
+
+/// Serialize manual, startup, periodic, and realtime sync actions within this process.
+pub fn with_sync_lock<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _guard = SYNC_ACTION_LOCK
+        .lock()
+        .map_err(|_| anyhow!("cloud sync lock is unavailable"))?;
+    action()
+}
 
 fn default_true() -> bool {
     true
@@ -108,6 +131,9 @@ pub struct WebDavConfig {
     /// 云端账号同步缓存的其他设备直连地址（含 Tailscale 100.x IP，供扫描自动发现）
     #[serde(default)]
     pub cached_peer_direct_addrs: Vec<String>,
+    /// 当前账号作用域，仅驻留内存，不写入同步配置文件。
+    #[serde(skip)]
+    pub account_scope: Option<String>,
 }
 
 impl Default for WebDavConfig {
@@ -130,6 +156,7 @@ impl Default for WebDavConfig {
             last_sync_status: String::new(),
             deleted_devices: BTreeMap::new(),
             cached_peer_direct_addrs: Vec::new(),
+            account_scope: None,
         }
     }
 }
@@ -403,9 +430,23 @@ pub struct SyncActionResult {
 
 // ───────────────────────────── 本地配置持久化 ─────────────────────────────
 
-fn config_path() -> Option<PathBuf> {
+fn config_path(account_scope: Option<&str>) -> Option<PathBuf> {
     let dir = dirs::config_dir()?;
-    Some(dir.join("airhand").join("webdav.json"))
+    let dir = dir.join("airhand");
+    match account_scope {
+        Some(account_id) => Some(
+            dir.join("accounts")
+                .join(format!("webdav-{}.json", account_scope_key(account_id))),
+        ),
+        None => Some(dir.join("webdav.json")),
+    }
+}
+
+fn account_scope_key(account_id: &str) -> String {
+    Sha256::digest(account_id.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn generate_profile_id(hostname: &str) -> String {
@@ -465,11 +506,37 @@ impl StoredWebDavConfig {
 }
 
 pub fn load_config() -> WebDavConfig {
-    let mut cfg = config_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<StoredWebDavConfig>(&s).ok())
-        .map(StoredWebDavConfig::decode)
-        .unwrap_or_default();
+    let account_scope = if crate::config::auth_required() {
+        crate::account::load_session().map(|session| session.user_id)
+    } else {
+        None
+    };
+    let scoped_path = config_path(account_scope.as_deref());
+    let scoped_config_exists = scoped_path.as_ref().is_some_and(|path| path.exists());
+    let stored_config = |path: Option<PathBuf>| {
+        path.and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<StoredWebDavConfig>(&text).ok())
+            .map(StoredWebDavConfig::decode)
+    };
+    let mut cfg = match (account_scope.as_deref(), scoped_config_exists) {
+        (Some(_), true) => stored_config(scoped_path),
+        (Some(user_id), false) => {
+            let legacy = stored_config(config_path(None));
+            let can_migrate = legacy.is_some()
+                && LEGACY_CONFIG_MIGRATION_LOCK
+                    .lock()
+                    .ok()
+                    .is_some_and(|_guard| claim_legacy_webdav_owner(user_id));
+            if can_migrate {
+                migrate_legacy_config_for_account(legacy.as_ref().expect("checked above"))
+            } else {
+                WebDavConfig::default()
+            }
+        }
+        (None, _) => stored_config(config_path(None)),
+    }
+    .unwrap_or_default();
+    cfg.account_scope = account_scope;
     if cfg.remote_file.trim().is_empty() {
         cfg.remote_file = default_remote_file();
     }
@@ -490,6 +557,61 @@ pub fn load_config() -> WebDavConfig {
         let _ = save_config(&cfg);
     }
     cfg
+}
+
+/// Assign the old device-wide sync preferences to the first account that migrates them.
+/// The marker stores only a hash, and create_new prevents competing accounts from claiming it.
+fn claim_legacy_webdav_owner(user_id: &str) -> bool {
+    let Some(marker_path) = config_path(None)
+        .and_then(|path| path.parent().map(|parent| parent.join("accounts")))
+        .map(|directory| directory.join("legacy-webdav-owner"))
+    else {
+        return false;
+    };
+    claim_legacy_webdav_owner_at(&marker_path, user_id).unwrap_or(false)
+}
+
+fn claim_legacy_webdav_owner_at(marker_path: &Path, user_id: &str) -> Result<bool> {
+    let owner = account_scope_key(user_id);
+    if let Ok(existing) = std::fs::read_to_string(marker_path) {
+        return Ok(existing.trim() == owner);
+    }
+    let parent = marker_path
+        .parent()
+        .ok_or_else(|| anyhow!("legacy WebDAV migration marker path is invalid"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(marker_path) {
+        Ok(mut marker) => {
+            if let Err(error) = marker
+                .write_all(owner.as_bytes())
+                .and_then(|_| marker.sync_all())
+            {
+                let _ = std::fs::remove_file(marker_path);
+                return Err(error.into());
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(std::fs::read_to_string(marker_path)?.trim() == owner)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn migrate_legacy_config_for_account(legacy: &WebDavConfig) -> WebDavConfig {
+    let mut scoped = WebDavConfig::default();
+    scoped.auto_sync = legacy.auto_sync;
+    scoped.auto_sync_interval_min = legacy.auto_sync_interval_min;
+    scoped.sync_devices = legacy.sync_devices;
+    scoped.sync_settings = legacy.sync_settings;
+    scoped
 }
 
 pub fn cached_peer_direct_addrs() -> Vec<String> {
@@ -513,7 +635,8 @@ pub fn collect_peer_direct_addrs(doc: &SyncDocument, self_profile_id: &str) -> V
 }
 
 pub fn save_config(cfg: &WebDavConfig) -> Result<()> {
-    let path = config_path().ok_or_else(|| anyhow!("cannot resolve user config directory"))?;
+    let path = config_path(cfg.account_scope.as_deref())
+        .ok_or_else(|| anyhow!("cannot resolve user config directory"))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -703,10 +826,88 @@ fn account_repo_url() -> Result<String> {
     Ok(format!("{base}/v1/repo/{DEFAULT_REMOTE_FILE}"))
 }
 
+fn account_repo_changes_url() -> Result<String> {
+    let base = crate::config::auth_url();
+    if base.is_empty() {
+        bail!("AUTH:not_configured");
+    }
+    Ok(format!("{base}/v1/repo/changes"))
+}
+
+fn repo_watch_agent(direct: bool) -> ureq::Agent {
+    let builder = ureq::Agent::config_builder()
+        .timeout_global(Some(REPO_WATCH_TIMEOUT))
+        .http_status_as_error(false)
+        .max_redirects(0);
+    if direct {
+        builder.proxy(None).build().into()
+    } else {
+        builder.build().into()
+    }
+}
+
+fn request_repo_watch(
+    agent: &ureq::Agent,
+    url: &str,
+    token: &str,
+    revision: Option<&str>,
+) -> Result<(u16, String)> {
+    let mut request = agent
+        .get(url)
+        .header("Authorization", &format!("Bearer {token}"));
+    if let Some(revision) = revision {
+        request = request.header("If-None-Match", revision);
+    }
+    let mut response = request
+        .call()
+        .context("account sync watch request failed")?;
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, body))
+}
+
+/// Wait for a change to this authenticated account's shared sync document.
+pub fn watch_account_repo(cfg: &WebDavConfig, revision: Option<&str>) -> Result<RepoWatchSnapshot> {
+    if !account_sync_mode() {
+        bail!("AUTH:disabled");
+    }
+    let session = current_sync_session(cfg)?;
+    let url = account_repo_changes_url()?;
+    let (status, body) = match request_repo_watch(
+        &repo_watch_agent(true),
+        &url,
+        &session.access_token,
+        revision,
+    ) {
+        Ok(response) => response,
+        Err(first_error) => match request_repo_watch(
+            &repo_watch_agent(false),
+            &url,
+            &session.access_token,
+            revision,
+        ) {
+            Ok(response) => response,
+            Err(_) => return Err(first_error),
+        },
+    };
+    if status == 401 || status == 403 {
+        crate::account::clear_if_current(&session.access_token);
+        let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        return Err(anyhow!("{}", crate::account::map_api_error(status, &value)));
+    }
+    if status != 200 {
+        bail!("account sync watch returned HTTP {status}");
+    }
+    let snapshot: RepoWatchSnapshot =
+        serde_json::from_str(&body).context("account sync watch response is invalid")?;
+    ensure_sync_account(cfg)?;
+    Ok(snapshot)
+}
+
 fn resolve_sync_endpoint(cfg: &WebDavConfig) -> Result<(String, Option<String>)> {
     if account_sync_mode() {
-        let token = crate::account::current_token()
-            .ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+        let session = current_sync_session(cfg)?;
+        let token = session.access_token;
         return Ok((account_repo_url()?, Some(format!("Bearer {token}"))));
     }
     Ok((
@@ -717,11 +918,39 @@ fn resolve_sync_endpoint(cfg: &WebDavConfig) -> Result<(String, Option<String>)>
 
 fn resolve_auth_header(cfg: &WebDavConfig) -> Result<Option<String>> {
     if account_sync_mode() {
-        let token = crate::account::current_token()
-            .ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
-        return Ok(Some(format!("Bearer {token}")));
+        return Ok(Some(format!(
+            "Bearer {}",
+            current_sync_session(cfg)?.access_token
+        )));
     }
     Ok(auth_header(&cfg.username, &cfg.password))
+}
+
+fn current_sync_session(cfg: &WebDavConfig) -> Result<crate::account::AccountSession> {
+    let session = crate::account::load_session().ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+    if cfg.account_scope.as_deref() != Some(session.user_id.as_str()) {
+        bail!("AUTH:account_changed");
+    }
+    Ok(session)
+}
+
+fn ensure_sync_account(cfg: &WebDavConfig) -> Result<()> {
+    if account_sync_mode() {
+        current_sync_session(cfg)?;
+    }
+    Ok(())
+}
+
+pub fn ensure_current_account_scope(account_scope: Option<&str>) -> Result<()> {
+    if !account_sync_mode() {
+        return Ok(());
+    }
+    let current = crate::account::load_session()
+        .ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+    if account_scope != Some(current.user_id.as_str()) {
+        bail!("AUTH:account_changed");
+    }
+    Ok(())
 }
 
 fn call_with_fallback<F>(mut f: F) -> Result<(u16, String)>
@@ -1433,6 +1662,7 @@ pub fn backup_now(
     frontend: &FrontendPrefs,
 ) -> Result<SyncActionResult> {
     let prev_doc = download_doc(cfg)?;
+    ensure_sync_account(cfg)?;
     let mut doc = prev_doc.clone().unwrap_or_else(|| SyncDocument {
         schema_version: SCHEMA_VERSION,
         updated_at: 0,
@@ -1523,8 +1753,51 @@ pub fn pull_or_sync(
     frontend: &FrontendPrefs,
     upload_after_merge: bool,
 ) -> Result<SyncActionResult> {
+    pull_or_sync_mode(
+        cfg,
+        selection,
+        local_devices,
+        host_code,
+        frontend,
+        upload_after_merge,
+        upload_after_merge,
+    )
+}
+
+/// Apply newer account data from the shared document without publishing this device's profile.
+pub fn pull_remote_changes(
+    cfg: &WebDavConfig,
+    selection: &SyncSelection,
+    local_devices: &[Device],
+    host_code: Option<String>,
+    frontend: &FrontendPrefs,
+) -> Result<SyncActionResult> {
+    if !account_sync_mode() {
+        bail!("AUTH:disabled");
+    }
+    pull_or_sync_mode(
+        cfg,
+        selection,
+        local_devices,
+        host_code,
+        frontend,
+        false,
+        true,
+    )
+}
+
+fn pull_or_sync_mode(
+    cfg: &WebDavConfig,
+    selection: &SyncSelection,
+    local_devices: &[Device],
+    host_code: Option<String>,
+    frontend: &FrontendPrefs,
+    upload_after_merge: bool,
+    merge_with_local: bool,
+) -> Result<SyncActionResult> {
     let (main_url, _) = resolve_sync_endpoint(cfg)?;
     let existing_doc = download_doc_at(cfg, &main_url)?;
+    ensure_sync_account(cfg)?;
     let Some(prev_doc) = existing_doc else {
         if upload_after_merge {
             return backup_now(cfg, local_devices, host_code, frontend);
@@ -1572,7 +1845,7 @@ pub fn pull_or_sync(
             &selection.source_profile,
             &local_ssh.hosts,
             &local_ssh.deleted,
-            upload_after_merge,
+            merge_with_local,
         );
         let _ = crate::ssh::save_hosts_store(&crate::ssh::SshHostsFile {
             hosts: merged_ssh,
@@ -1585,13 +1858,13 @@ pub fn pull_or_sync(
             effective_host_code.as_deref(),
             local_devices,
             &cfg.deleted_devices,
-            upload_after_merge,
+            merge_with_local,
         ))
     } else {
         None
     };
 
-    let pull_settings = !upload_after_merge
+    let pull_settings = !merge_with_local
         || should_pull_remote_settings_on_merge(
             &source_doc,
             &selection.source_profile,
@@ -1638,6 +1911,7 @@ pub fn pull_or_sync(
         archive_and_prune(cfg, Some(&prev_doc), &mut doc, should_archive)?;
     }
 
+    ensure_sync_account(cfg)?;
     let mut updated_cfg = cfg.clone();
     updated_cfg.cached_peer_direct_addrs = collect_peer_direct_addrs(&doc, &cfg.profile_id);
     updated_cfg.last_sync_at = ts;
@@ -1654,6 +1928,8 @@ pub fn pull_or_sync(
         ok: true,
         message: if upload_after_merge {
             "sync_ok".to_string()
+        } else if merge_with_local {
+            "pull_ok".to_string()
         } else {
             "restore_ok".to_string()
         },
@@ -1670,6 +1946,61 @@ pub fn pull_or_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_webdav_config_migrates_preferences_without_identity_or_credentials() {
+        let legacy = WebDavConfig {
+            url: "https://dav.example.invalid/private".into(),
+            username: "other-account-user".into(),
+            password: "other-account-password".into(),
+            remote_file: "other-account-sync.json".into(),
+            profile_id: "other-device-profile".into(),
+            auto_sync: false,
+            auto_sync_interval_min: 17,
+            backup_retention: 12,
+            sync_devices: false,
+            sync_server: true,
+            sync_settings: false,
+            source_profile: "other-account-profile".into(),
+            last_sync_at: 1234,
+            last_sync_status: "other-account-status".into(),
+            deleted_devices: BTreeMap::from([("123456".into(), 1234)]),
+            cached_peer_direct_addrs: vec!["100.64.0.1:8123".into()],
+            account_scope: None,
+        };
+
+        let scoped = migrate_legacy_config_for_account(&legacy);
+
+        assert!(scoped.url.is_empty());
+        assert!(scoped.username.is_empty());
+        assert!(scoped.password.is_empty());
+        assert_eq!(scoped.remote_file, DEFAULT_REMOTE_FILE);
+        assert!(scoped.profile_id.is_empty());
+        assert_eq!(scoped.auto_sync, legacy.auto_sync);
+        assert_eq!(scoped.auto_sync_interval_min, legacy.auto_sync_interval_min);
+        assert_eq!(scoped.sync_devices, legacy.sync_devices);
+        assert_eq!(scoped.sync_settings, legacy.sync_settings);
+        assert!(scoped.last_sync_at == 0);
+        assert!(scoped.last_sync_status.is_empty());
+        assert!(scoped.deleted_devices.is_empty());
+        assert!(scoped.cached_peer_direct_addrs.is_empty());
+    }
+
+    #[test]
+    fn legacy_webdav_config_can_only_be_claimed_by_the_first_account() {
+        let directory = tempfile::tempdir().expect("temporary migration directory");
+        let marker_path = directory
+            .path()
+            .join("accounts")
+            .join("legacy-webdav-owner");
+
+        assert!(claim_legacy_webdav_owner_at(&marker_path, "first-account").unwrap());
+        assert!(claim_legacy_webdav_owner_at(&marker_path, "first-account").unwrap());
+        assert!(!claim_legacy_webdav_owner_at(&marker_path, "second-account").unwrap());
+
+        let stored_owner = std::fs::read_to_string(marker_path).unwrap();
+        assert_eq!(stored_owner, account_scope_key("first-account"));
+    }
 
     #[test]
     fn stored_webdav_password_survives_serialization() {

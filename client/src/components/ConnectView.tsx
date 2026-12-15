@@ -692,7 +692,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
           setImportNotice({ ok: false, text: t("qr.importInvalid") });
           return;
         }
-        await api.scandrop.joinRoom(parsed.roomId, m[1]);
+        await api.scandrop.joinRoom(parsed.roomId, m[1], parsed.accountRoom);
         setImportText("");
         setImportNotice({ ok: true, text: t("qr.importScanDropRoomOk", { room: parsed.roomId }) });
         return;

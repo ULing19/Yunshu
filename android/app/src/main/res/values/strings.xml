@@ -878,6 +878,7 @@
     <string name="qr_import_confirm">Import</string>
     <string name="qr_use_system_camera_hint">No standalone scanner app found — scan any 云枢 QR directly with your phone\'s Camera app or paste the code above</string>
     <string name="qr_invalid">Unrecognized 云枢 QR or config code</string>
+    <string name="qr_account_room_other_account">This account room is available only to devices signed in to the same account</string>
     <string name="qr_import_btn">Import QR</string>
     <string name="qr_import_title">Import QR / config code</string>
     <string name="qr_import_hint">Supports sign-in, device pairing &amp; file transfer</string>
@@ -1125,6 +1126,13 @@
     <string name="account_password_updated">Account password updated</string>
     <string name="account_logout_btn">Sign Out</string>
     <string name="account_logout_desc">Signing out stops remote control and file transfer until you sign in again</string>
+    <string name="account_add_account">Add another account</string>
+    <string name="account_add_account_desc">Keep this account on the device and sign in to another one</string>
+    <string name="account_add_failed">Could not prepare this account for switching</string>
+    <string name="account_current">Current account</string>
+    <string name="account_switched">Switched to %1$s</string>
+    <string name="auth_saved_accounts_title">Accounts on this device</string>
+    <string name="auth_switch_account">Switch</string>
     <string name="account_sessions_title">Signed-In Devices</string>
     <string name="account_sessions_desc">View all devices signed into this account and kick others offline</string>
     <string name="account_sessions_current">This device</string>

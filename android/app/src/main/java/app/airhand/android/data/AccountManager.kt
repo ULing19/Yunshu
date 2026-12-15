@@ -20,6 +20,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -31,6 +32,7 @@ import javax.crypto.spec.GCMParameterSpec
 class AccountManager(
     context: Context,
     private val onAuthRevoked: () -> Unit = {},
+    private val onAccountChanged: (String?) -> Unit = {},
     private val deviceNameProvider: () -> String = { "Android" },
 ) {
     data class AccountState(
@@ -41,6 +43,18 @@ class AccountManager(
         val phone: String = "",
         val passwordSet: Boolean = false,
         val notice: String? = null,
+        val savedAccounts: List<SavedAccount> = emptyList(),
+    )
+
+    data class SavedAccount(
+        val userId: String,
+        val phone: String,
+        val active: Boolean,
+    )
+
+    data class RepoChangeSnapshot(
+        val revision: String,
+        val profileRevisions: Map<String, String>,
     )
 
     data class QrCreateResult(
@@ -97,6 +111,7 @@ class AccountManager(
     )
 
     private val file = File(context.filesDir, "account.json")
+    private val accountsDir = File(context.filesDir, "accounts")
     private val lock = Any()
     private val verificationLock = Any()
     private val _state = MutableStateFlow(loadInitialState())
@@ -108,7 +123,7 @@ class AccountManager(
     private fun loadInitialState(): AccountState {
         if (!enabled) return AccountState(enabled = false, loggedIn = true)
         val sess = loadSession()?.takeIf { AccountValidation.recent(it.verifiedAt, it.expiresAt, System.currentTimeMillis()) }
-            ?: return AccountState(enabled = true, loggedIn = false)
+            ?: return AccountState(enabled = true, loggedIn = false, savedAccounts = readSavedAccounts(null))
         return AccountState(
             enabled = true,
             loggedIn = true,
@@ -117,6 +132,7 @@ class AccountManager(
             phone = sess.phone,
             passwordSet = sess.passwordSet,
             notice = null,
+            savedAccounts = readSavedAccounts(sess.userId),
         )
     }
 
@@ -130,6 +146,115 @@ class AccountManager(
     }?.accessToken
 
     fun hasSavedSession(): Boolean = loadSession() != null
+
+    /** Save the active login locally, then open the sign-in screen so another account can be added. */
+    fun prepareAccountAddition(): Boolean = synchronized(lock) {
+        if (!enabled) return@synchronized false
+        val current = readSessionFrom(file) ?: return@synchronized false
+        if (current.userId.isBlank() || !persistSession(current, savedSessionFile(current.userId))) {
+            return@synchronized false
+        }
+        val removed = runCatching {
+            AtomicFile(file).delete()
+            !file.exists()
+        }.getOrDefault(false)
+        if (!removed) return@synchronized false
+
+        onAccountChanged(null)
+        _state.value = AccountState(
+            enabled = true,
+            loggedIn = false,
+            savedAccounts = readSavedAccounts(null),
+        )
+        true
+    }
+
+    /** Switch to a locally saved account only after the server confirms that its token still belongs to that account. */
+    fun switchSavedAccount(userId: String): Result<AccountState> = runCatching {
+        if (!enabled) error("AUTH:disabled")
+        val cleanUserId = userId.trim()
+        if (cleanUserId.isEmpty() || cleanUserId.length > 256) error("AUTH:account_not_found")
+        val targetFile = savedSessionFile(cleanUserId)
+        val snapshot = synchronized(lock) {
+            readSessionFrom(targetFile)?.takeIf { it.userId == cleanUserId }
+                ?: readSessionFrom(file)?.takeIf { it.userId == cleanUserId }
+        } ?: error("AUTH:account_not_found")
+
+        val (code, response) = requestJson("GET", "/v1/me", bearer = snapshot.accessToken)
+        val confirmedUserId = if (code == 200) AccountValidation.identity(response) else null
+        if (code != 200 || confirmedUserId != cleanUserId) {
+            if (code == 401 || code == 403) {
+                runCatching { AtomicFile(targetFile).delete() }
+            }
+            error(if (code == 200) "AUTH:account_changed" else mapApiError(code, response))
+        }
+
+        val now = System.currentTimeMillis()
+        val verified = snapshot.copy(
+            phone = (response.opt("phone") as? String)?.takeIf { it.isNotBlank() } ?: snapshot.phone,
+            passwordSet = response.opt("password_set") as? Boolean ?: snapshot.passwordSet,
+            verifiedAt = now,
+        )
+        synchronized(lock) {
+            val latest = readSessionFrom(targetFile)
+                ?: readSessionFrom(file)?.takeIf { it.userId == cleanUserId }
+                ?: error("AUTH:account_changed")
+            if (latest.accessToken != snapshot.accessToken || latest.userId != snapshot.userId) {
+                error("AUTH:account_changed")
+            }
+            val previousUserId = readSessionFrom(file)?.userId
+            if (!persistSession(verified, targetFile) || !persistSession(verified)) error("AUTH:storage_error")
+            if (previousUserId != cleanUserId) onAccountChanged(cleanUserId)
+            _state.value = AccountState(
+                enabled = true,
+                loggedIn = true,
+                offlineGrace = false,
+                userId = verified.userId,
+                phone = verified.phone,
+                passwordSet = verified.passwordSet,
+                savedAccounts = readSavedAccounts(verified.userId),
+            )
+            _state.value
+        }
+    }
+
+    /** Long-poll account-owned sync changes. The server authenticates the bearer token and scopes the watch by user ID. */
+    fun watchRepoChange(revision: String?): Result<RepoChangeSnapshot> = runCatching {
+        val snapshot = loadSession() ?: error("AUTH:unauthorized")
+        val validRevision = revision?.takeIf { it.matches(Regex("\"[a-f0-9]{64}\"")) }
+        val (code, response) = requestJson(
+            "GET",
+            "/v1/repo/changes",
+            bearer = snapshot.accessToken,
+            headers = validRevision?.let { mapOf("If-None-Match" to it) } ?: emptyMap(),
+            readTimeoutMs = REPO_WATCH_TIMEOUT_MS,
+        )
+        if (code == 401 || code == 403) {
+            val notice = mapApiError(code, response)
+            revokeIfCurrent(snapshot.accessToken, notice)
+            error(notice)
+        }
+        if (code != 200) error(mapApiError(code, response))
+        val nextRevision = response.optString("revision", "")
+        if (!nextRevision.matches(Regex("\"[a-f0-9]{64}\""))) error("AUTH:invalid_response")
+        val profileObject = response.optJSONObject("profileRevisions") ?: JSONObject()
+        val profileRevisions = buildMap {
+            val keys = profileObject.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = profileObject.optString(key, "")
+                if (value.matches(Regex("[a-f0-9]{64}"))) put(key, value)
+            }
+        }
+        if (loadSession()?.accessToken != snapshot.accessToken) error("AUTH:account_changed")
+        RepoChangeSnapshot(nextRevision, profileRevisions)
+    }
+
+    private fun savedSessionFile(userId: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(userId.toByteArray(Charsets.UTF_8))
+        val name = digest.joinToString("") { "%02x".format(it) }
+        return File(accountsDir, "$name.json")
+    }
 
     private fun getOrCreateKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -174,15 +299,15 @@ class AccountManager(
         String(c.doFinal(ct), Charsets.UTF_8)
     }.getOrNull()
 
-    private fun loadSession(): StoredSession? = synchronized(lock) {
-        val raw = JsonFile.read(file) ?: return null
+    private fun readSessionFrom(target: File): StoredSession? {
+        val raw = JsonFile.read(target) ?: return null
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val hasSealedToken = o.has("tokenSealed")
         val value = if (hasSealedToken) openToken(o.optString("tokenSealed", "")) else o.opt("accessToken")
         val token = AccountValidation.token(value) ?: return null
         val expiresAt = o.optLong("expiresAt", 0L)
         if (expiresAt <= System.currentTimeMillis()) {
-            runCatching { AtomicFile(file).delete() }
+            runCatching { AtomicFile(target).delete() }
             return null
         }
         val session = StoredSession(
@@ -193,11 +318,20 @@ class AccountManager(
             verifiedAt = o.optLong("verifiedAt", 0L),
             expiresAt = expiresAt,
         )
-        if (!hasSealedToken && !persistSession(session)) return null
+        if (!hasSealedToken && !persistSession(session, target)) return null
         session
     }
 
-    private fun persistSession(s: StoredSession): Boolean {
+    private fun loadSession(): StoredSession? = synchronized(lock) {
+        readSessionFrom(file)?.also { session ->
+            if (session.userId.isNotBlank()) {
+                val savedFile = savedSessionFile(session.userId)
+                if (!savedFile.exists()) persistSession(session, savedFile)
+            }
+        }
+    }
+
+    private fun persistSession(s: StoredSession, target: File = file): Boolean {
         val sealed = sealToken(s.accessToken) ?: return false
         val o = JSONObject()
             .put("userId", s.userId)
@@ -206,7 +340,7 @@ class AccountManager(
             .put("verifiedAt", s.verifiedAt)
             .put("expiresAt", s.expiresAt)
         o.put("tokenSealed", sealed)
-        val atomic = AtomicFile(file)
+        val atomic = AtomicFile(target)
         val output = runCatching { atomic.startWrite() }.getOrNull() ?: return false
         return try {
             output.write(o.toString().toByteArray(Charsets.UTF_8))
@@ -219,7 +353,15 @@ class AccountManager(
     }
 
     private fun saveSession(s: StoredSession) = synchronized(lock) {
-        if (!persistSession(s)) error("AUTH:storage_error")
+        val previousUserId = readSessionFrom(file)?.userId
+        if (previousUserId != null && previousUserId != s.userId) {
+            val previous = readSessionFrom(file) ?: error("AUTH:storage_error")
+            if (!persistSession(previous, savedSessionFile(previous.userId))) error("AUTH:storage_error")
+        }
+        if (s.userId.isBlank() || !persistSession(s, savedSessionFile(s.userId)) || !persistSession(s)) {
+            error("AUTH:storage_error")
+        }
+        if (previousUserId != s.userId) onAccountChanged(s.userId)
         _state.value = AccountState(
             enabled = enabled,
             loggedIn = true,
@@ -228,11 +370,15 @@ class AccountManager(
             phone = s.phone,
             passwordSet = s.passwordSet,
             notice = null,
+            savedAccounts = readSavedAccounts(s.userId),
         )
     }
 
     private fun clearSessionLocked(notice: String?) {
+        val previous = readSessionFrom(file)
         AtomicFile(file).delete()
+        previous?.userId?.takeIf { it.isNotBlank() }?.let { runCatching { AtomicFile(savedSessionFile(it)).delete() } }
+        if (previous != null) onAccountChanged(null)
         _state.value = AccountState(
             enabled = enabled,
             loggedIn = !enabled,
@@ -241,7 +387,22 @@ class AccountManager(
             phone = "",
             passwordSet = false,
             notice = notice,
+            savedAccounts = readSavedAccounts(null),
         )
+    }
+
+    private fun readSavedAccounts(activeUserId: String?): List<SavedAccount> = synchronized(lock) {
+        val sessions = LinkedHashMap<String, StoredSession>()
+        readSessionFrom(file)?.takeIf { it.userId.isNotBlank() }?.let { sessions[it.userId] = it }
+        accountsDir.listFiles()
+            ?.asSequence()
+            ?.filter { it.isFile && it.extension == "json" }
+            ?.mapNotNull { readSessionFrom(it) }
+            ?.filter { it.userId.isNotBlank() }
+            ?.forEach { sessions.putIfAbsent(it.userId, it) }
+        sessions.values
+            .map { SavedAccount(it.userId, it.phone, it.userId == activeUserId) }
+            .sortedWith(compareByDescending<SavedAccount> { it.active }.thenBy { it.phone })
     }
 
     fun logout() {
@@ -273,6 +434,8 @@ class AccountManager(
         path: String,
         bearer: String? = null,
         body: JSONObject? = null,
+        headers: Map<String, String> = emptyMap(),
+        readTimeoutMs: Int = REQUEST_TIMEOUT_MS,
     ): Pair<Int, JSONObject> {
         require(baseUrl.isNotEmpty()) { "AUTH:not_configured" }
         val url = URL("$baseUrl$path")
@@ -291,11 +454,12 @@ class AccountManager(
             }
             conn.requestMethod = method
             conn.connectTimeout = 9_000
-            conn.readTimeout = 9_000
+            conn.readTimeout = readTimeoutMs
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("X-Airhand-Device", devNameEncoded)
             conn.setRequestProperty("X-Airhand-Platform", "android")
             bearer?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
             if (payload != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -695,6 +859,9 @@ class AccountManager(
     }
 
     companion object {
+        private const val REQUEST_TIMEOUT_MS = 9_000
+        private const val REPO_WATCH_TIMEOUT_MS = 35_000
+
         private const val KEY_ALIAS = "airhand_account_token_v1"
 
         fun validatePassword(pw: String): Boolean {

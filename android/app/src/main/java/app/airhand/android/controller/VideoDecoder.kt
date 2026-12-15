@@ -124,6 +124,8 @@ class VideoDecoder(
     private var dropDecodeCount = 0
     private var dropRenderExpiredCount = 0
     private var lastRenderedOutputNs = 0L
+    private var lastPacketNs = 0L
+    private var lastStallRecoveryNs = 0L
     private var choreographer: Choreographer? = null
     private data class FrameTiming(val receivedNs: Long, val queuedNs: Long)
     private val decoding = HashMap<Long, FrameTiming>()
@@ -263,6 +265,27 @@ class VideoDecoder(
             return
         }
         val now = System.nanoTime()
+        if (DecoderStallGuard.shouldRecover(
+                hasReadyFrame = frameReady,
+                nowNs = now,
+                lastPacketNs = lastPacketNs,
+                lastOutputNs = lastRenderedOutputNs,
+                lastRecoveryNs = lastStallRecoveryNs,
+            )
+        ) {
+            Log.w(TAG, "video decoder stopped producing frames while packets are still arriving")
+            p.ack()
+            p.recycle()
+            pending.forEach { it.ack(); it.recycle() }
+            pending.clear()
+            pendingBytes = 0
+            releaseCodec()
+            needKey = true
+            lastStallRecoveryNs = now
+            askKeyframe(force = true)
+            return
+        }
+        lastPacketNs = now
         val c = config
         val wantHdr = p.colorHdr?.isHdr10 == true
         val changed = c == null || codec == null || c.first != p.codec ||
@@ -591,6 +614,7 @@ class VideoDecoder(
         activeLowLatency = false
         awaitingPostFlushFrame = false
         lastRenderedOutputNs = 0L
+        lastPacketNs = 0L
         pendingBytes = 0
         decoding.clear()
         pendingPresent.clear()
@@ -1066,6 +1090,27 @@ internal object DecoderQueueBudget {
         val fps = targetFps.coerceAtLeast(1)
         val budgetNs = (10_000_000_000L / fps).coerceIn(320_000_000L, 500_000_000L)
         return ageNs >= budgetNs
+    }
+}
+
+/** Recover only when the session was rendering, video packets remain active, and decoder output has gone stale. */
+internal object DecoderStallGuard {
+    private const val PACKET_RECENT_NS = 500_000_000L
+    private const val OUTPUT_STALL_NS = 1_500_000_000L
+    private const val RECOVERY_COOLDOWN_NS = 5_000_000_000L
+
+    fun shouldRecover(
+        hasReadyFrame: Boolean,
+        nowNs: Long,
+        lastPacketNs: Long,
+        lastOutputNs: Long,
+        lastRecoveryNs: Long,
+    ): Boolean {
+        if (!hasReadyFrame || nowNs < lastPacketNs || nowNs < lastOutputNs) return false
+        if (lastPacketNs == 0L || lastOutputNs == 0L) return false
+        if (nowNs - lastPacketNs > PACKET_RECENT_NS) return false
+        if (nowNs - lastOutputNs < OUTPUT_STALL_NS) return false
+        return lastRecoveryNs == 0L || nowNs - lastRecoveryNs >= RECOVERY_COOLDOWN_NS
     }
 }
 

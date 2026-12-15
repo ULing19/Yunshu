@@ -226,6 +226,7 @@ fun SettingsTab(
     var loggedSessions by remember { mutableStateOf<List<AccountManager.LoggedInSession>>(emptyList()) }
     var sessionsBusy by remember { mutableStateOf(false) }
     var kickingSessionId by remember { mutableStateOf<String?>(null) }
+    var switchingAccount by remember { mutableStateOf<String?>(null) }
     val pcQrScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
@@ -586,12 +587,90 @@ fun SettingsTab(
                                     else R.string.account_status_verified,
                                 ),
                             ) {}
+                            if (account.savedAccounts.size > 1) {
+                                Text(
+                                    stringResource(R.string.auth_saved_accounts_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp),
+                                )
+                                account.savedAccounts.forEach { saved ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            saved.phone.takeIf { it.isNotBlank() }
+                                                ?.let { AccountManager.maskPhone(it) }
+                                                ?: saved.userId.take(16),
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (saved.active) {
+                                            Text(
+                                                stringResource(R.string.account_current),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        } else {
+                                            TextButton(
+                                                enabled = switchingAccount == null,
+                                                onClick = {
+                                                    scope.launch {
+                                                        switchingAccount = saved.userId
+                                                        withContext(Dispatchers.IO) {
+                                                            app.account.switchSavedAccount(saved.userId)
+                                                        }.onSuccess { next ->
+                                                            app.onAccountLoggedIn()
+                                                            snackbar.showSnackbar(
+                                                                ctx.getString(
+                                                                    R.string.account_switched,
+                                                                    AccountManager.maskPhone(next.phone),
+                                                                ),
+                                                            )
+                                                        }.onFailure { e ->
+                                                            snackbar.showSnackbar(
+                                                                AccountManager.formatError(ctx, e.message),
+                                                            )
+                                                        }
+                                                        switchingAccount = null
+                                                    }
+                                                },
+                                            ) {
+                                                Text(
+                                                    if (switchingAccount == saved.userId) {
+                                                        stringResource(R.string.connecting)
+                                                    } else {
+                                                        stringResource(R.string.auth_switch_account)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
+                            }
                             Item(
                                 Icons.Outlined.QrCodeScanner,
                                 stringResource(R.string.auth_scan_pc_qr),
                                 stringResource(R.string.auth_scan_pc_qr_desc),
                             ) {
                                 pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java))
+                            }
+                            Item(
+                                Icons.Outlined.Person,
+                                stringResource(R.string.account_add_account),
+                                stringResource(R.string.account_add_account_desc),
+                            ) {
+                                if (!app.account.prepareAccountAddition()) {
+                                    scope.launch {
+                                        snackbar.showSnackbar(ctx.getString(R.string.account_add_failed))
+                                    }
+                                }
                             }
                             Item(
                                 Icons.Outlined.Lock,

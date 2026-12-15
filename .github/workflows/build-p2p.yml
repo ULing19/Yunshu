@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.16"
+        default: "0.9.17"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -61,10 +61,16 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test account sync service logic
+        run: node --test server/auth-sync.test.mjs server/apply-auth-sync-patch.test.mjs
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.16' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.17' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -118,6 +124,14 @@ jobs:
               sys.exit(1)
           print("Locked release configuration passed validation.")
           PY
+          auth_base="${AIRHAND_AUTH_URL%/}"
+          auth_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 5 --max-time 12 "$auth_base/v1/repo/changes" || true)"
+          if [ "$auth_status" != "401" ]; then
+            echo "::error::Account sync endpoint did not return HTTP 401 to an unauthenticated request (received ${auth_status:-no response})."
+            exit 1
+          fi
+          echo "Account sync endpoint is reachable and rejects unauthenticated access."
 
   relay:
     name: Compile the relay service
@@ -416,6 +430,7 @@ jobs:
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib unlock_vault::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib account::tests::
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib legacy_webdav_config_
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib stored_webdav_password_survives_serialization
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib restores_legacy_unix_webdav_password
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib ad_hoc_permissions_go_stale_across_versions
@@ -590,6 +605,16 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.17 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - 修复多账号切换时旧账号设备与同步状态偶发混入当前账号的问题，自动同步、手动同步和账号切换使用同一账号作用域。
+          - 账号云端同步支持变更通知，并发保存会合并设备档案，降低实时同步延迟并避免旧设备覆盖其他设备的数据。
+          - 修复房间邀请与跨端快传二维码在部分客户端加载失败的问题。
+          - Android 远控画面在视频仍持续到达但解码器停滞时自动恢复，并请求关键帧，减少画面卡住后手动重连。
+          - 首次迁移旧同步偏好时保留用户选择，同时隔离 WebDAV 凭据、设备档案和账号同步状态。
+          CHANGES
+          fi
           if [ "$v" = 0.9.16 ]; then
             cat >> notes.md <<'CHANGES'
 

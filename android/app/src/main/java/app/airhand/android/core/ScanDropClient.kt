@@ -296,7 +296,8 @@ class ScanDropClient(private val app: AirhandApp) {
             accountRoomTicket = ticket
             accountRelayAllowed = credentials.optBoolean("relayAllowed", false)
             accountRoom = true
-            startRoomLocked(base, id, bytes, key.take(8), "")
+            val qrUrl = "${base}?room=$id&account=1#k=${key.trimEnd('=')}"
+            startRoomLocked(base, id, bytes, key.take(8), qrUrl)
         }
     }
     @Volatile private var activeKeyFp: String = ""
@@ -381,6 +382,15 @@ class ScanDropClient(private val app: AirhandApp) {
         } ?: return app.getString(R.string.qr_invalid)
         val roomId = invite.roomId.trim().lowercase()
         if (roomId.isEmpty()) return app.getString(R.string.qr_invalid)
+        if (invite.accountRoom) {
+            val currentKey = activeKey
+            val sameRoom = accountRoom && activeRoomId == roomId && currentKey != null &&
+                currentKey.size == keyBytes.size && currentKey.indices.fold(0) { diff, index ->
+                    diff or (currentKey[index].toInt() xor keyBytes[index].toInt())
+                } == 0
+            keyBytes.fill(0)
+            return if (sameRoom) null else app.getString(R.string.qr_account_room_other_account)
+        }
 
         // 自动将扫描到的 ScanDrop 服务地址写入本机设置（私有锁定版本除外）
         if (!BuildConfig.LOCK_SERVERS && app.settings.value.scandropUrl != baseUrl) {

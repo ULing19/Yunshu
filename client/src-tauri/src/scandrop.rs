@@ -225,6 +225,7 @@ pub struct ScanDropSnapshot {
     pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
     pub room_id: String,
+    pub account_room: bool,
     pub relay_allowed: Option<bool>,
     pub self_client_id: Option<String>,
     pub qr_url: String,
@@ -939,9 +940,10 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: r.room_id.clone(),
+            account_room: r.account_owner.is_some(),
             relay_allowed: r.relay_allowed,
             self_client_id: r.self_client_id.clone(),
-            qr_url: if r.account_owner.is_some() { String::new() } else { r.qr_url.clone() },
+            qr_url: r.qr_url.clone(),
             ws_connected: r.ws_connected,
             peer_count: r.peers.len(),
             peer_ids,
@@ -967,6 +969,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
             room_id: String::new(),
+            account_room: false,
             relay_allowed: None,
             self_client_id: None,
             qr_url: String::new(),
@@ -1177,6 +1180,55 @@ pub fn join_room_with_credentials(raw_room_id: &str, raw_key_b64: &str) -> Resul
     join_room(raw_room_id, raw_key_b64, None, None, None)
 }
 
+/// Join an account room only after the broker confirms that its credentials belong to
+/// the currently authenticated account. The room key in the QR is not sufficient to
+/// enter an account room because the WebSocket admission ticket remains server-issued.
+pub async fn join_room_from_invite(
+    raw_room_id: &str,
+    raw_key_b64: &str,
+    account_room: bool,
+) -> Result<ScanDropSnapshot> {
+    if !account_room {
+        return join_room_with_credentials(raw_room_id, raw_key_b64);
+    }
+    let room_id = raw_room_id.trim().to_ascii_lowercase();
+    if room_id.len() != 32 || !room_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("invalid account room id");
+    }
+
+    let session = crate::account::load_session().ok_or_else(|| anyhow::anyhow!("AUTH:unauthorized"))?;
+    let cfg = crate::config::try_link().ok_or_else(|| anyhow::anyhow!("account relay is not configured"))?;
+    let credentials = airhand_link::net::account_room(&cfg)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("account room authorization failed"))?;
+    let expected_room = credentials.id.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let expected_key = URL_SAFE_NO_PAD.encode(credentials.key);
+    let supplied_key = raw_key_b64.trim().trim_end_matches('=');
+    let key_matches = supplied_key.len() == expected_key.len()
+        && supplied_key
+            .bytes()
+            .zip(expected_key.bytes())
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+            == 0;
+    if room_id != expected_room || !key_matches {
+        bail!("account room belongs to a different account");
+    }
+    if crate::account::current_token().as_deref() != Some(session.access_token.as_str()) {
+        bail!("account session changed during room lookup");
+    }
+    let ticket = credentials
+        .ws_ticket
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("account room authorization ticket is missing"))?;
+    join_room(
+        &room_id,
+        &expected_key,
+        Some(&session.user_id),
+        credentials.relay_allowed,
+        Some(ticket),
+    )
+}
+
 fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>, relay_allowed: Option<bool>, ws_ticket: Option<String>) -> Result<ScanDropSnapshot> {
     let cfg = crate::config::drop_settings();
     if cfg.scandrop_url.trim().is_empty() {
@@ -1200,7 +1252,10 @@ fn join_room(raw_room_id: &str, raw_key_b64: &str, owner: Option<&str>, relay_al
     key_bytes.copy_from_slice(&decoded);
     let key_fp: String = key_b64.chars().take(8).collect();
     let host = hostname_label();
-    let (base_url, qr_url, ws_url) = build_urls(&cfg.scandrop_url, &room_id, &key_b64, &host)?;
+    let (base_url, mut qr_url, ws_url) = build_urls(&cfg.scandrop_url, &room_id, &key_b64, &host)?;
+    if owner.is_some() {
+        qr_url = format!("{base_url}?room={room_id}&account=1#k={key_b64}");
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(Notify::new());
