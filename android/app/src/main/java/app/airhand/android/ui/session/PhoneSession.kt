@@ -632,7 +632,7 @@ private fun PhoneSessionControls(
             )
         } else if (virtualKeyboard && panelAllowed && !imeVisible && !menu && editor == null) {
             VirtualControls(
-                session, os,
+                session, os, actions,
                 page = keyboardPage,
                 onPage = { keyboardPage = it },
                 onClose = ::hideKeyboard,
@@ -1955,34 +1955,39 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
     content()
 }
 
-internal data class Combo(val label: Int, val codes: List<String>)
+internal data class Combo(val label: Int, val codes: List<String>) {
+    fun keys(os: OsKind): String = codes.joinToString(" + ") {
+        VirtualKeys.label(it, shift = false, mac = os == OsKind.MAC)
+    }
+}
 
 internal fun combos(os: OsKind): List<Combo> = when (os) {
+    OsKind.ANDROID, OsKind.IOS -> emptyList()
     OsKind.MAC -> listOf(
-        Combo(R.string.vi_mac_region, listOf("MetaLeft", "ShiftLeft", "Digit4")),
+        Combo(R.string.vi_region, listOf("MetaLeft", "ShiftLeft", "Digit4")),
         Combo(R.string.vi_mac_full, listOf("MetaLeft", "ShiftLeft", "Digit3")),
         Combo(R.string.combo_cmd_tab, listOf("MetaLeft", "Tab")),
         Combo(R.string.combo_spotlight, listOf("MetaLeft", "Space")),
         Combo(R.string.combo_mission_control, listOf("ControlLeft", "ArrowUp")),
-        Combo(R.string.combo_cmd_w, listOf("MetaLeft", "KeyW")),
+        Combo(R.string.combo_close_window, listOf("MetaLeft", "KeyW")),
         Combo(R.string.combo_cmd_q, listOf("MetaLeft", "KeyQ")),
         Combo(R.string.combo_force_quit, listOf("MetaLeft", "AltLeft", "Escape")),
-        Combo(R.string.combo_lock_mac, listOf("ControlLeft", "MetaLeft", "KeyQ")),
+        Combo(R.string.combo_lock, listOf("ControlLeft", "MetaLeft", "KeyQ")),
         Combo(R.string.combo_screenshot_mac, listOf("MetaLeft", "ShiftLeft", "Digit5")),
-        Combo(R.string.combo_copy_mac, listOf("MetaLeft", "KeyC")),
-        Combo(R.string.combo_paste_mac, listOf("MetaLeft", "KeyV")),
-        Combo(R.string.combo_undo_mac, listOf("MetaLeft", "KeyZ")),
+        Combo(R.string.combo_copy, listOf("MetaLeft", "KeyC")),
+        Combo(R.string.combo_paste, listOf("MetaLeft", "KeyV")),
+        Combo(R.string.combo_undo, listOf("MetaLeft", "KeyZ")),
     )
     OsKind.LINUX -> listOf(
         Combo(R.string.combo_print_screen, listOf("PrintScreen")),
         Combo(R.string.combo_alt_tab, listOf("AltLeft", "Tab")),
-        Combo(R.string.combo_alt_f4, listOf("AltLeft", "F4")),
+        Combo(R.string.combo_close_window, listOf("AltLeft", "F4")),
         Combo(R.string.combo_copy, listOf("ControlLeft", "KeyC")),
         Combo(R.string.combo_paste, listOf("ControlLeft", "KeyV")),
         Combo(R.string.combo_undo, listOf("ControlLeft", "KeyZ")),
     )
     else -> listOf(
-        Combo(R.string.vi_win_region, listOf("MetaLeft", "ShiftLeft", "KeyS")),
+        Combo(R.string.vi_region, listOf("MetaLeft", "ShiftLeft", "KeyS")),
         Combo(R.string.vi_win_window, listOf("AltLeft", "PrintScreen")),
         Combo(R.string.vi_win_full, listOf("MetaLeft", "PrintScreen")),
         Combo(R.string.combo_ctrl_alt_del, listOf("ControlLeft", "AltLeft", "Delete")),
@@ -1993,8 +1998,8 @@ internal fun combos(os: OsKind): List<Combo> = when (os) {
         Combo(R.string.combo_win_desktop_left, listOf("ControlLeft", "MetaLeft", "ArrowLeft")),
         Combo(R.string.combo_win_desktop_right, listOf("ControlLeft", "MetaLeft", "ArrowRight")),
         Combo(R.string.combo_win_e, listOf("MetaLeft", "KeyE")),
-        Combo(R.string.combo_win_l, listOf("MetaLeft", "KeyL")),
-        Combo(R.string.combo_alt_f4, listOf("AltLeft", "F4")),
+        Combo(R.string.combo_lock, listOf("MetaLeft", "KeyL")),
+        Combo(R.string.combo_close_window, listOf("AltLeft", "F4")),
         Combo(R.string.combo_task_manager, listOf("ControlLeft", "ShiftLeft", "Escape")),
         Combo(R.string.combo_copy, listOf("ControlLeft", "KeyC")),
         Combo(R.string.combo_paste, listOf("ControlLeft", "KeyV")),
@@ -2021,10 +2026,10 @@ private fun SwapCtrlCommand(session: RemoteSession) {
 }
 
 @Composable
-private fun Shortcuts(os: OsKind, onSend: (List<String>) -> Unit) {
-    combos(os).forEach { c ->
+private fun Shortcuts(os: OsKind, shortcuts: List<Combo>, onSend: (List<String>) -> Unit) {
+    shortcuts.forEach { c ->
         Text(
-            stringResource(c.label),
+            "${stringResource(c.label)} · ${c.keys(os)}",
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier
                 .fillMaxWidth()
@@ -2551,12 +2556,14 @@ private fun KeyboardCategoryPage(
     ) { v -> onUpdate { it.copy(enableClipboardSync = v) } }
     ClipboardActions(session, onDone = onClose)
 
+    val shortcuts = remember(os) { combos(os) }
+    if (actions.isEmpty() && shortcuts.isEmpty()) return
     MenuSection(stringResource(R.string.menu_shortcuts))
     if (actions.isNotEmpty()) {
         SystemActions(actions, onSendAction)
     } else {
         if (os == OsKind.MAC) SwapCtrlCommand(session)
-        Shortcuts(os, onSendCombo)
+        Shortcuts(os, shortcuts, onSendCombo)
     }
 }
 
