@@ -319,7 +319,7 @@ class AccountManager(
             expiresAt = expiresAt,
         )
         if (!hasSealedToken && !persistSession(session, target)) return null
-        session
+        return session
     }
 
     private fun loadSession(): StoredSession? = synchronized(lock) {

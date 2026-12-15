@@ -257,11 +257,12 @@ class AirhandApp : Application() {
             var profileRevisions: Map<String, String> = emptyMap()
             while (isActive && account.state.value.userId == watchedUserId) {
                 val result = withContext(Dispatchers.IO) { account.watchRepoChange(revision) }
-                val snapshot = result.getOrElse {
+                if (result.isFailure) {
                     if (!isActive || account.state.value.userId != watchedUserId) break
                     delay(3_000L)
                     continue
                 }
+                val snapshot = result.getOrThrow()
                 if (account.state.value.userId != watchedUserId) break
                 val ownProfileId = settings.value.webdavProfileId
                 val remoteProfileChanged = snapshot.profileRevisions.any { (profileId, profileRevision) ->
