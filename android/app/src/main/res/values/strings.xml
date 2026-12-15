@@ -71,15 +71,15 @@
     <!-- Share tab -->
     <string name="share_title">Share this phone</string>
     <string name="share_intro_title">Let someone help you remotely</string>
-    <string name="share_intro_body">Once you start sharing, a device that enters this phone\'s control code and pairing code in 云枢 (the pairing code is only needed the first time) can see its screen, and operate it if Remote control is on. Only give the codes to people you trust.</string>
+    <string name="share_intro_body">After sharing starts, someone with both codes can see your screen and operate this phone if Remote control is on. Only give the codes to people you trust.</string>
     <string name="share_start">Start sharing screen</string>
     <string name="share_cancelled">Cancelled, sharing didn\'t start</string>
     <string name="share_your_code">Your control code</string>
     <string name="share_ready">Waiting for someone to connect</string>
     <string name="share_code_message">Connect to my phone with 云枢, control code: %1$s</string>
-    <string name="share_codes_message">Connect to my phone with 云枢, control code: %1$s, pairing code (only needed the first time): %2$s</string>
+    <string name="share_codes_message">Connect to my phone with 云枢, control code %1$s, pairing code %2$s</string>
     <string name="share_pairing">Pairing code</string>
-    <string name="share_pairing_desc">A device connecting for the first time also needs this code. Once paired, the control code alone is enough</string>
+    <string name="share_pairing_desc">Enter this code for first pairing and each connection from another account. Paired devices can skip it after both verify the same account.</string>
     <string name="share_pairing_locked">Pairing is paused after too many wrong codes. Pick a new pairing code to allow pairing again</string>
     <string name="share_pairing_new">New pairing code</string>
     <plurals name="share_forget_paired">
@@ -127,7 +127,7 @@
     <string name="session_safety">Safety code %1$s</string>
     <string name="pairing_title">Enter the pairing code</string>
     <string name="pairing_label">Pairing code</string>
-    <string name="pairing_hint">The 6-digit pairing code shown on the other device (in the 云枢 tray menu on a computer, under Share screen in 云枢 on a phone). It remembers this phone once paired</string>
+    <string name="pairing_hint">Enter the six digits on the other device. Different accounts need the code for each connection.</string>
     <string name="perm_battery">Run in background</string>
     <string name="perm_battery_desc">Keeps the system from stopping sharing when the screen is locked or you switch apps</string>
     <string name="a11y_guide_title">Turn on remote control</string>
@@ -693,7 +693,7 @@
     <string name="problem_server_timeout">The server didn\'t answer in time</string>
     <string name="problem_host_offline">The device is offline</string>
     <string name="problem_host_key_changed">The other device\'s identity differs from the last connection: it may have reinstalled 云枢, or someone may be impersonating it. Once you\'ve confirmed it was reinstalled, enter its current pairing code to pair again</string>
-    <string name="problem_pairing_required">First connection to this device: enter its pairing code, shown in the 云枢 tray menu on a computer or under Share screen in 云枢 on a phone</string>
+    <string name="problem_pairing_required">Enter the pairing code for this connection. Find it in the 云枢 tray menu on a computer or under Share screen on a phone.</string>
     <string name="problem_pairing_failed">Wrong pairing code, check the one shown on the other device</string>
     <string name="problem_pairing_unavailable">The other device paused pairing after too many wrong codes: ask its user to pick a new pairing code</string>
     <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update 云枢 on this phone</string>

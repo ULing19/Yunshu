@@ -630,6 +630,8 @@ export interface ServerProfile {
 export interface FrontendPrefs {
   shared?: Record<string, unknown> | null;
   desktop?: Record<string, unknown> | null;
+  pendingLocalSettings?: boolean;
+  changedSettings?: string[];
 }
 
 export interface SyncActionResult {
@@ -777,14 +779,14 @@ export interface ScanDropControlApi {
 
 /** 桌面版 WebDAV 云同步 API（由 Rust webdav.rs 实现） */
 export interface WebDavApi {
-  loadConfig(): Promise<WebDavConfig>;
-  saveConfig(config: WebDavConfig): Promise<WebDavConfig>;
-  test(config: WebDavConfig): Promise<WebDavTestResult>;
-  backup(frontend: FrontendPrefs): Promise<SyncActionResult>;
-  restore(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
-  sync(selection: SyncSelection, frontend: FrontendPrefs): Promise<SyncActionResult>;
-  pullRemote(frontend: FrontendPrefs): Promise<SyncActionResult>;
-  watch(revision: string | null): Promise<RepoWatchSnapshot>;
+  loadConfig(expectedUserId?: string): Promise<WebDavConfig>;
+  saveConfig(config: WebDavConfig, expectedUserId?: string): Promise<WebDavConfig>;
+  test(config: WebDavConfig, expectedUserId?: string): Promise<WebDavTestResult>;
+  backup(frontend: FrontendPrefs, expectedUserId?: string): Promise<SyncActionResult>;
+  restore(selection: SyncSelection, frontend: FrontendPrefs, expectedUserId?: string): Promise<SyncActionResult>;
+  sync(selection: SyncSelection, frontend: FrontendPrefs, expectedUserId?: string): Promise<SyncActionResult>;
+  pullRemote(frontend: FrontendPrefs, expectedUserId: string): Promise<SyncActionResult>;
+  watch(revision: string | null, expectedUserId: string): Promise<RepoWatchSnapshot>;
 }
 
 /** 与系统托盘同源于 Rust StatusHub 的本机状态快照（仅桌面版） */

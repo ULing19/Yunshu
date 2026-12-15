@@ -10,7 +10,7 @@ function replaceOnce(source, before, after, description) {
   return source.slice(0, first) + after + source.slice(first + before.length);
 }
 
-export function patchAuthServer(source) {
+function patchSyncRoutes(source) {
   if (source.includes(helperImport)) return source;
 
   let patched = replaceOnce(
@@ -163,6 +163,40 @@ export function patchAuthServer(source) {
         return await handleRepo(req, res, user, file);
       }`;
   return replaceOnce(patched, oldDispatch, newDispatch, "repo route");
+}
+
+function patchUnchangedWrites(source) {
+  if (source.includes("if (previousBody?.equals(nextBody))")) {
+    if (source.split("if (previousBody?.equals(nextBody))").length !== 3) {
+      throw new Error("incomplete account sync write patch");
+    }
+    return source;
+  }
+  const oldMerge = "nextBody = mergeSyncDocuments(fs.existsSync(fp) ? fs.readFileSync(fp) : null, body);";
+  if (source.split(oldMerge).length !== 3) throw new Error("expected Repo and DAV merge handlers");
+  const merge = `const previousBody = fs.existsSync(fp) ? fs.readFileSync(fp) : null;
+          nextBody = mergeSyncDocuments(previousBody, body);`;
+  const repo = source.replace(oldMerge, `${merge}
+          if (previousBody?.equals(nextBody)) {
+            return json(res, 200, { ok: true, bytes: nextBody.length, revision: repoRevision(nextBody) });
+          }`);
+  return repo.replace(oldMerge, `${merge}
+          if (previousBody?.equals(nextBody)) return text(res, 201, 'Created');`);
+}
+
+export function patchAuthServer(source) {
+  const pairingImport = "import { accountPairingLease } from './auth-sync.mjs';";
+  const paired = patchUnchangedWrites(patchSyncRoutes(source));
+  if (paired.includes(pairingImport)) return paired;
+  const withImport = replaceOnce(paired, helperImport, helperImport + "\n" + pairingImport, "pairing import");
+  const before = `function handleMe(req, res, user, currentSid) {
+  const sessions = formatSessionList(user, currentSid);
+  return json(res, 200, {`;
+  return replaceOnce(withImport, before, `function handleMe(req, res, user, currentSid) {
+  const sessions = formatSessionList(user, currentSid);
+  res.setHeader('Cache-Control', 'no-store');
+  return json(res, 200, {
+    pairing_lease: req.headers['x-yunshu-pairing'] === '1' ? accountPairingLease(user.id) : undefined,`, "authenticated account verification");
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1].replaceAll("\\", "/")}`).href) {

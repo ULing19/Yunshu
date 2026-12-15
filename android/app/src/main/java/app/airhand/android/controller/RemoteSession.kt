@@ -450,7 +450,7 @@ class RemoteSession(
                 val directTarget = directAddr
                 // The shared controller can authenticate a paired LAN peer while the
                 // broker is still connecting. Only the native controller must exist.
-                val tryLocal = !hostKey.isNullOrBlank() && pairing.isNullOrBlank()
+                val tryLocal = !hostKey.isNullOrBlank()
                 val serverProblem = if (directTarget != null || tryLocal) {
                     var waited = 0L
                     while (!closed && client.handle() == 0L && waited < FIRST_SERVER_WAIT_MS) {

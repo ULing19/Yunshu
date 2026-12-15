@@ -1,4 +1,23 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+
+// Volatile, independent of the signing keys for login, relay and room tickets.
+// Two adjacent slots keep the 60 s verification loops from racing at rollover.
+const pairingRoot = randomBytes(32);
+const pairingSlotMs = 120_000;
+
+export function accountPairingLease(userId, now = Date.now()) {
+  if (typeof userId !== "string" || !userId.trim()) throw new Error("missing account identity");
+  const slot = Math.floor(now / pairingSlotMs);
+  const key = (index) => createHmac("sha256", pairingRoot)
+    .update(JSON.stringify(["yunshu-pairing-v1", userId, index]))
+    .digest("hex");
+  return {
+    current: key(slot),
+    previous: key(slot - 1),
+    expires_at: now + pairingSlotMs,
+  };
+}
 
 const repoWatchers = new Map();
 const repoFileLocks = new Map();
@@ -29,13 +48,60 @@ function profileUpdatedAt(profile) {
 
 function validProfileId(profileId) {
   return (
-    /^[A-Za-z0-9._-]{1,128}$/.test(profileId) &&
+    // Older Android releases kept Unicode letters and digits from the device name.
+    /^[\p{L}\p{Nd}._-]{1,128}$/u.test(profileId) &&
     !["__proto__", "constructor", "prototype"].includes(profileId)
   );
 }
 
 export function repoRevision(bytes) {
   return `"${createHash("sha256").update(bytes).digest("hex")}"`;
+}
+
+// The server serializes independent field edits in commit order. A profile's
+// device timestamp never decides which account preference should win.
+const preferenceGroups = ["shared", "desktop", "android"];
+function profilePreferences(profile) {
+  const shared = { ...profile?.shared };
+  const desktop = { ...profile?.desktop };
+  const android = { ...profile?.android };
+  shared.themeMode ??= desktop.themeMode ?? android.themeMode;
+  shared.autoClipboardSync ??= android.enableClipboardSync;
+  shared.autoKeyboard ??= desktop.autoKeyboard;
+  if (shared.autoKeyboard == null && typeof android.autoShowKeyboard === "boolean") {
+    shared.autoKeyboard = !android.autoShowKeyboard ? "off" :
+      android.autoUseVirtualKeyboard ? "virtual" : "system";
+  }
+  return { shared, desktop, android };
+}
+
+function mergePreferences(target, profile, oldProfile, changed) {
+  const next = profilePreferences(profile);
+  const old = profilePreferences(oldProfile);
+  for (const group of preferenceGroups) {
+    const values = target[group];
+    for (const [key, value] of Object.entries(next[group])) {
+      if (value == null || !/^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(key) ||
+          key === "constructor" || key === "prototype") continue;
+      const modified = changed
+        ? changed.has("*") || changed.has(group + "." + key)
+        : !isDeepStrictEqual(old[group][key], value);
+      if (!Object.hasOwn(values, key) || (modified && !isDeepStrictEqual(values[key], value))) {
+        values[key] = value;
+      }
+    }
+  }
+}
+
+function storedPreferences(document) {
+  if (preferenceGroups.every((group) => isRecord(document.preferences?.[group]))) {
+    return Object.fromEntries(preferenceGroups.map(group => [group, { ...document.preferences[group] }]));
+  }
+  const preferences = { shared: {}, desktop: {}, android: {} };
+  const legacy = Object.values(document.profiles).filter(isRecord)
+    .sort((a, b) => profileUpdatedAt(a) - profileUpdatedAt(b));
+  for (const profile of legacy) mergePreferences(preferences, profile);
+  return preferences;
 }
 
 /** Merge account sync documents so a stale device cannot erase other device profiles. */
@@ -45,13 +111,40 @@ export function mergeSyncDocuments(previousBytes, incomingBytes) {
     ? parseDocument(previousBytes, "stored sync document")
     : { schemaVersion: 0, updatedAt: 0, latestProfileId: "", profiles: {}, backups: [] };
   const profiles = Object.assign(Object.create(null), previous.profiles);
+  const preferences = storedPreferences(previous);
 
-  for (const [profileId, candidate] of Object.entries(incoming.profiles)) {
-    if (!validProfileId(profileId) || !isRecord(candidate)) continue;
-    const current = profiles[profileId];
-    if (!isRecord(current) || profileUpdatedAt(candidate) >= profileUpdatedAt(current)) {
-      profiles[profileId] = candidate;
+  const entries = Object.entries(incoming.profiles);
+  for (const [profileId, candidate] of entries) {
+    if (!validProfileId(profileId) || !isRecord(candidate)) {
+      if (candidate?.changedSettings !== undefined) throw new Error("invalid account profile");
+      continue;
     }
+    const current = profiles[profileId];
+    const { changedSettings, ...profile } = candidate;
+    profile.profileId = profileId;
+    if (changedSettings !== undefined && changedSettings !== null && !Array.isArray(changedSettings)) {
+      throw new Error("invalid changed settings list");
+    }
+    const edits = Array.isArray(changedSettings) ? new Set(changedSettings) : null;
+    if (edits) {
+      if (incoming.latestProfileId !== profileId || entries.length !== 1) {
+        throw new Error("expected one local account profile");
+      }
+      mergePreferences(preferences, profile, current, edits);
+      // A reconnect or retry may send the same content with a different clock.
+      // An explicit edit can still change the account default without changing this profile.
+      if (isRecord(current) && isDeepStrictEqual({ ...profile, updatedAt: current.updatedAt }, current)
+          && isDeepStrictEqual(preferences, previous.preferences)
+          && (Number(incoming.schemaVersion) || 0) <= (Number(previous.schemaVersion) || 0)) {
+        return previousBytes;
+      }
+      // The canonical preferences are authoritative across clients with different clocks.
+      profile.updatedAt = Math.max(Date.now(), profileUpdatedAt(current) + 1);
+    } else if (isRecord(current) && profileUpdatedAt(profile) < profileUpdatedAt(current)) {
+      continue;
+    }
+    if (!edits) mergePreferences(preferences, profile, current, null);
+    profiles[profileId] = profile;
   }
 
   const latest = Object.entries(profiles).reduce(
@@ -65,12 +158,13 @@ export function mergeSyncDocuments(previousBytes, incomingBytes) {
     ...previous,
     ...incoming,
     schemaVersion: Math.max(Number(previous.schemaVersion) || 0, Number(incoming.schemaVersion) || 0),
-    updatedAt: Math.max(Number(previous.updatedAt) || 0, Number(incoming.updatedAt) || 0),
+    updatedAt: Math.max(Number(previous.updatedAt) || 0, latest.updatedAt),
     latestProfileId: latest.profileId || incoming.latestProfileId || previous.latestProfileId || "",
     profiles,
+    preferences,
     backups: Array.isArray(incoming.backups) ? incoming.backups : [],
   };
-  return Buffer.from(JSON.stringify(document, null, 2));
+  return Buffer.from(JSON.stringify(document));
 }
 
 function watcherKey(userId, fileName) {
@@ -81,14 +175,18 @@ function repoProfileRevisions(bytes) {
   if (bytes === null) return {};
   try {
     const document = parseDocument(bytes, "stored sync document");
-    return Object.fromEntries(
+    const revisions = Object.fromEntries(
       Object.entries(document.profiles)
         .filter(([profileId, profile]) => validProfileId(profileId) && isRecord(profile))
         .map(([profileId, profile]) => [
           profileId,
-          createHash("sha256").update(JSON.stringify(profile)).digest("hex"),
+          createHash("sha256").update(JSON.stringify({ ...profile, updatedAt: 0 })).digest("hex"),
         ]),
     );
+    if (isRecord(document.preferences)) {
+      revisions["#preferences"] = createHash("sha256").update(JSON.stringify(document.preferences)).digest("hex");
+    }
+    return revisions;
   } catch {
     return {};
   }
@@ -190,14 +288,14 @@ export function waitForRepoChange({
     req.removeListener("aborted", cleanup);
     res.removeListener("close", cleanup);
   };
-  const finish = () => {
+  const finish = (snapshot = currentSnapshot()) => {
     if (settled) return;
-    const snapshot = currentSnapshot();
     cleanup();
     sendRepoSnapshot(res, snapshot.revision, snapshot.profileRevisions);
   };
   const wake = () => {
-    if (currentSnapshot().revision !== initialSnapshot.revision) finish();
+    const snapshot = currentSnapshot();
+    if (snapshot.revision !== initialSnapshot.revision) finish(snapshot);
   };
   const timer = setTimeout(finish, timeoutMs);
   timer.unref?.();

@@ -30,7 +30,7 @@ use spake2::{Ed25519Group, Identity as PakeId, Password, Spake2};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tracing::{debug, info};
 
-use crate::Problem;
+use crate::{Problem, account_pairing};
 
 /// 握手的每一步最多等这么久
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -597,6 +597,8 @@ pub struct Initiator {
     /// 介绍（CBOR），`Noise_XX` 时放在第 3 条里
     intro: Vec<u8>,
     version: u16,
+    /// A successful rendezvous pins the host for the rest of this dial.
+    expected_peer: Option<PublicKey>,
 }
 
 /// 控制端：开始握手，返回第一条消息（[`HandshakeInit`] 的 CBOR，放进 `ClientMsg::Connect::init`）。
@@ -618,6 +620,7 @@ pub fn initiate(p: InitiatorParams<'_>) -> Result<(Initiator, Vec<u8>)> {
         pattern,
         pake: pake.as_ref().map(|(_, msg)| msg.clone()),
         noise: Vec::new(),
+        proof: None,
     };
     let prologue = handshake::prologue(&init);
     let mut builder = snow::Builder::new(noise(pattern)?)
@@ -638,6 +641,12 @@ pub fn initiate(p: InitiatorParams<'_>) -> Result<(Initiator, Vec<u8>)> {
     let n = hs.write_message(first, &mut msg)?;
     msg.truncate(n);
     init.noise = msg;
+    if pattern == Pattern::Known
+        && let Some(host) = p.host_key.as_ref()
+        && let Some(binding) = handshake::account_pairing_binding(&init, p.me.public(), host)
+    {
+        init.proof = account_pairing::active().and_then(|lease| lease.proof(&binding));
+    }
     let init = framing::to_vec(&init);
     anyhow::ensure!(init.len() <= MAX_MSG, "the handshake message is too large");
     Ok((
@@ -647,12 +656,17 @@ pub fn initiate(p: InitiatorParams<'_>) -> Result<(Initiator, Vec<u8>)> {
             pake: pake.map(|(s, _)| s),
             intro,
             version: p.intro.version,
+            expected_peer: None,
         },
         init,
     ))
 }
 
 impl Initiator {
+    pub(crate) fn pin_rendezvous_host(&mut self, key: PublicKey) {
+        self.expected_peer = Some(key);
+    }
+
     /// 读被控端的回答、做完握手（见 `airhand_proto::handshake`）。`recv` / `send`：控制通道收、发的两半。
     /// 失败时的错误是 [`Problem`]（对方身份变了、要配对码、配对码不对、版本不兼容……）或者普通的网络错误
     pub async fn finish<R, W>(self, recv: &mut R, send: &mut W) -> Result<Initiated>
@@ -666,6 +680,7 @@ impl Initiator {
             pake,
             intro,
             version,
+            expected_peer,
         } = self;
         let mut buf = Vec::new();
         read_step(recv, &mut buf).await?;
@@ -720,6 +735,9 @@ impl Initiator {
                 mut sealer,
             },
         ) = KeyMaterial::new(Role::Controller, &mut hs)?.split();
+        if expected_peer.is_some_and(|key| key != secured.peer) {
+            return Err(Problem::HostKeyChanged.into());
+        }
         let mut verdict = verdict.context("the host sent no verdict")?;
         opener.open(&mut verdict)?;
         let verdict: HostVerdict = framing::decode_known(&verdict)?;
@@ -734,6 +752,16 @@ impl Initiator {
             None => {}
             Some(Refusal::PairingRequired) => return Err(Problem::PairingRequired.into()),
             Some(r) => bail!("the host refused the connection ({r:?})"),
+        }
+        if pattern != Pattern::Pairing && account_pairing::required() {
+            let authenticated = pattern == Pattern::Known
+                && verdict.account_proof.as_deref().is_some_and(|proof| {
+                    account_pairing::active()
+                        .is_some_and(|lease| lease.accepts(hs.get_handshake_hash(), proof))
+                });
+            if !authenticated {
+                return Err(Problem::PairingRequired.into());
+            }
         }
         // 确认（见 airhand_proto::handshake 的"确认"）：被控端解开它才算本机进来了，重放的握手消息走不到这一步
         let mut confirm = framing::encode_with_spare(&Confirm::default(), SEAL_OVERHEAD);
@@ -779,6 +807,9 @@ pub trait Gate: Send + Sync + 'static {
     }
     /// 这个控制端配对过
     fn is_known(&self, key: &PublicKey) -> bool;
+    fn account_binding_required(&self) -> bool {
+        account_pairing::required()
+    }
 }
 
 /// 被控端为什么让这个控制端进来
@@ -928,11 +959,23 @@ where
 
     // 先校验版本，只有同一会话格式才可能被接纳。
     let compatible = intro.version == SESSION_VERSION;
+    // Use one lease snapshot for both directions. Account changes during
+    // negotiation must never mix the old controller and the new host.
+    let account_proof = init.proof.as_deref().and_then(|proof| {
+        let binding = handshake::account_pairing_binding(&init, &secured.peer, me.public())?;
+        let lease = account_pairing::active()?;
+        if !lease.accepts(&binding, proof) {
+            return None;
+        }
+        lease.proof(hs.get_handshake_hash())
+    });
     let admission = if !compatible {
         None
     } else if pattern == Pattern::Pairing {
         Some(Admission::Paired)
-    } else if p.gate.is_known(&secured.peer) {
+    } else if p.gate.is_known(&secured.peer)
+        && (!p.gate.account_binding_required() || account_proof.is_some())
+    {
         Some(Admission::Known)
     } else {
         None
@@ -956,6 +999,7 @@ where
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
+        account_proof: if refused.is_none() { account_proof } else { None },
     };
     reply.verdict = Some(sealer.seal(&framing::to_vec(&verdict))?);
     send_step(send, &reply).await?;
@@ -1374,6 +1418,7 @@ mod tests {
             pattern: Pattern::Unknown(7),
             pake: None,
             noise: vec![1, 2, 3],
+            proof: None,
         });
         let h = respond(&init, &mut hw, async { Ok(hr) }, responder(&gate)).await;
         assert!(h.is_err());

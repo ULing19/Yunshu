@@ -14,11 +14,13 @@ import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import {
   allowClose,
   applyFullscreen,
+  captureAccountDataScope,
   closeTab,
   hydrateAuthorized,
+  isCurrentAccountDataScope,
   openHostQrModal,
   reopenLast,
-  runWebDavRemotePull,
+  watchAccountSync,
   updateAccountState,
 } from "./lib/actions";
 import { api } from "./lib/api";
@@ -85,16 +87,17 @@ function Console() {
     }
 
     let active = true;
+    const scope = captureAccountDataScope();
     setAccountStatusUnavailable(false);
     void api.account
       .state()
       .then((next) => {
-        if (!active) return;
+        if (!active || !isCurrentAccountDataScope(scope)) return;
         updateAccountState(next);
         if (!next.enabled) hydrateAuthorized();
       })
       .catch(() => {
-        if (!active) return;
+        if (!active || !isCurrentAccountDataScope(scope)) return;
         updateAccountState(null, { endSessions: false, hydrate: false });
         setAccountStatusUnavailable(true);
       });
@@ -192,45 +195,7 @@ function Console() {
     const dav = api.kind === "desktop" ? api.webdav : undefined;
     if (!dav || !account?.loggedIn || !account.userId) return;
 
-    let active = true;
-    let revision: string | null = null;
-    let profileRevisions: Record<string, string> = {};
-    const pause = (milliseconds: number) =>
-      new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
-
-    const watchAccount = async () => {
-      while (active) {
-        try {
-          const snapshot = await dav.watch(revision);
-          if (!active) return;
-          const config = await dav.loadConfig();
-
-          const remoteProfileChanged = Object.entries(snapshot.profileRevisions).some(
-            ([profileId, profileRevision]) =>
-              profileId !== config.profileId &&
-              profileRevisions[profileId] !== profileRevision,
-          );
-          if (revision !== null && snapshot.revision !== revision && remoteProfileChanged) {
-            if (!(await runWebDavRemotePull(account.userId))) {
-              await pause(2500);
-              continue;
-            }
-          }
-
-          revision = snapshot.revision;
-          profileRevisions = snapshot.profileRevisions;
-        } catch (error) {
-          if (!active) return;
-          console.warn("Account sync watch failed", error);
-          await pause(3000);
-        }
-      }
-    };
-
-    void watchAccount();
-    return () => {
-      active = false;
-    };
+    return watchAccountSync(dav, account.userId);
   }, [account?.loggedIn, account?.userId]);
 
   // 退出沉浸模式（包括关掉了全屏中的会话、切到了别的页面）时，窗口也退出全屏
@@ -244,7 +209,7 @@ function Console() {
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
-      <ScanDropRuntime active={api.kind === "desktop" && !!account?.enabled && !!account.loggedIn} />
+      <ScanDropRuntime key={account?.userId} active={api.kind === "desktop" && !!account?.enabled && !!account.loggedIn} />
       {!immersive && <TitleBar />}
       <main className="main">
         {authChecking ? (
@@ -276,7 +241,7 @@ function Console() {
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (
-          <DesktopWorkspace />
+          <DesktopWorkspace key={account?.userId} />
         )}
       </main>
       <ConfirmDialog />

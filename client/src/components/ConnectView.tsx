@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, toProblem, type DiscoveredHost, type PowerAction, type SavedDevice } from "../lib/api";
-import { cancelConnection, fmtCode, forgetDevice, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup } from "../lib/actions";
+import { cancelConnection, fmtCode, forgetDevice, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup, toggleHostPreference } from "../lib/actions";
 import { canConnectOffline, deviceOs as osKey, deviceTitle, isSixDigitCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { errorText, problemText, sessionStateText } from "../lib/messages";
@@ -482,7 +482,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
   const [importNotice, setImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const connectMode = draft?.mode ?? (store.get().skipRelayOnboarding ? "direct" : "relay");
   const directAddr = draft?.directAddr ?? "";
-  const setDirectAddr = (value: string) => store.patchDraft({ directAddr: value, pairing: "", error: null });
+  const setDirectAddr = (value: string) => store.patchDraft({ directAddr: value, directHostKey: undefined, pairing: "", error: null });
   const setConnectMode = (mode: Draft["mode"]) => {
     if (mode === connectMode) return;
     store.patchDraft({ mode, pairing: "", error: null });
@@ -535,7 +535,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
   const pairingProblem = error && PAIRING_PROBLEMS.has(error.kind);
   const showPairing = pairingProblem || pairing.length > 0;
   const pairingReady = /^\d{6}$/.test(pairing);
-  const serverRequired = connectMode === "relay" && (!canConnectOffline(known) || !!pairing);
+  const serverRequired = connectMode === "relay" && !canConnectOffline(known);
   const canStart = !busy && (connectMode === "direct" ? directReady : ready)
     && (!serverRequired || online) && (!showPairing || pairingReady);
 
@@ -587,10 +587,12 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
   const connectDirectHost = (targetAddr: string, hostKey?: string) => {
     const addr = formatDirectEndpoint(targetAddr);
     if (!addr || busy) return;
+    const sameTarget = addr === formatDirectEndpoint(directAddr)
+      && (!hostKey || !draft.directHostKey || hostKey === draft.directHostKey);
     void openSession(addr, presetSettings(preset, codec), {
-      pairing: !hostKey && pairingReady ? pairing : null,
+      pairing: sameTarget && pairingReady ? pairing : null,
       viewOnly,
-      ...(hostKey ? { hostKey } : {}),
+      hostKey: hostKey ?? (sameTarget ? draft.directHostKey : undefined),
     });
   };
 
@@ -1292,7 +1294,7 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                   type="checkbox"
                   className="switch switch-sm"
                   checked={tray.lockOnEnd}
-                  onChange={() => void api.tray?.action("lock_on_end")}
+                  onChange={() => void toggleHostPreference("lock_on_end")}
                 />
               </div>
             )}
@@ -1306,7 +1308,7 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                   type="checkbox"
                   className="switch switch-sm"
                   checked={tray.preventSleep}
-                  onChange={() => void api.tray?.action("prevent_sleep")}
+                  onChange={() => void toggleHostPreference("prevent_sleep")}
                 />
               </div>
             )}

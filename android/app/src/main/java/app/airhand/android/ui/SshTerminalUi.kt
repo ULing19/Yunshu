@@ -607,6 +607,7 @@ class SshTerminalManager(private val app: AirhandApp) {
     }
 
     /** Load this account's SSH profile store and encrypted credentials. */
+    @Synchronized
     fun switchAccount(userId: String?) {
         if (!accountScoped || userId == accountId) return
         closeAll()
@@ -700,8 +701,9 @@ class SshTerminalManager(private val app: AirhandApp) {
         syncedSnapshotHosts to HashMap(deletedHosts)
 
     /** 供账号 / WebDAV 同步写回合并后的 SSH 主机（不触发自动同步回环） */
+    @Synchronized
     fun replaceFromSync(merged: List<SshHostProfile>, mergedDeleted: Map<String, Long>) {
-        val localHosts = hosts.toList()
+        val localHosts = syncedSnapshotHosts
         val withLocalCredentials = merged.map { remote ->
             val local = localHosts.firstOrNull {
                 it.id == remote.id && it.endpointKey() == remote.endpointKey()
@@ -715,16 +717,20 @@ class SshTerminalManager(private val app: AirhandApp) {
         deletedHosts.clear()
         deletedHosts.putAll(mergedDeleted)
         withLocalCredentials.forEach { deletedHosts.remove(it.id) }
-        val persisted = persistHosts(withLocalCredentials)
-        if (!persisted) return
+        check(persistHosts(withLocalCredentials)) { "SSH profile storage failed" }
+        val written = syncedSnapshotHosts
+        val owner = prefs
         localHosts.filter { local ->
             withLocalCredentials.none {
                 it.id == local.id && it.endpointKey() == local.endpointKey()
             }
         }.forEach { SshCredentialVault.delete(prefs, it) }
         scope.launch(Dispatchers.Main) {
-            hosts.clear()
-            hosts.addAll(withLocalCredentials)
+            synchronized(this@SshTerminalManager) {
+                if (prefs !== owner || syncedSnapshotHosts !== written) return@synchronized
+                hosts.clear()
+                hosts.addAll(written)
+            }
         }
     }
 
@@ -1130,15 +1136,16 @@ class SshTerminalManager(private val app: AirhandApp) {
     private fun persistHosts(list: List<SshHostProfile> = hosts.toList()): Boolean {
         val clean = list.sortedByDescending { it.effectiveTs() }.take(100)
         if (!clean.all { SshCredentialVault.store(prefs, it) }) return false
-        syncedSnapshotHosts = clean
         val arr = JSONArray()
         for (h in clean) arr.put(h.toJson())
         val delObj = JSONObject()
         deletedHosts.entries.sortedByDescending { it.value }.take(200).forEach { (k, v) -> delObj.put(k, v) }
-        return prefs.edit()
+        val saved = prefs.edit()
             .putString("hosts", arr.toString())
             .putString("deleted_hosts", delObj.toString())
             .commit()
+        if (saved) syncedSnapshotHosts = clean
+        return saved
     }
 }
 

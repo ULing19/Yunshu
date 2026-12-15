@@ -8,6 +8,7 @@ import android.util.AtomicFile
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.core.DirectNetwork
+import app.airhand.android.core.Native
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,7 +32,6 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class AccountManager(
     context: Context,
-    private val onAuthRevoked: () -> Unit = {},
     private val onAccountChanged: (String?) -> Unit = {},
     private val deviceNameProvider: () -> String = { "Android" },
 ) {
@@ -114,6 +114,9 @@ class AccountManager(
     private val accountsDir = File(context.filesDir, "accounts")
     private val lock = Any()
     private val verificationLock = Any()
+    @Volatile private var activeSession: StoredSession? = null
+    @Volatile internal var syncScope = Any()
+        private set
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<AccountState> = _state.asStateFlow()
 
@@ -124,6 +127,7 @@ class AccountManager(
         if (!enabled) return AccountState(enabled = false, loggedIn = true)
         val sess = loadSession()?.takeIf { AccountValidation.recent(it.verifiedAt, it.expiresAt, System.currentTimeMillis()) }
             ?: return AccountState(enabled = true, loggedIn = false, savedAccounts = readSavedAccounts(null))
+        activeSession = sess
         return AccountState(
             enabled = true,
             loggedIn = true,
@@ -141,9 +145,27 @@ class AccountManager(
         return _state.value.loggedIn && currentToken() != null
     }
 
-    fun currentToken(): String? = loadSession()?.takeIf {
+    // Controller and device-store callbacks can hold their own locks. Do not
+    // re-enter the account lock or Android Keystore from those callbacks.
+    fun currentToken(): String? = activeSession?.takeIf {
         AccountValidation.recent(it.verifiedAt, it.expiresAt, System.currentTimeMillis())
     }?.accessToken
+
+    internal fun <T> withSyncScope(scope: Any, action: () -> T): T = synchronized(lock) {
+        if (enabled && (scope !== syncScope || !isAuthenticatedLocal())) error("AUTH:account_changed")
+        action()
+    }
+
+    private fun changeScope(userId: String?) {
+        activeSession = null
+        syncScope = Any()
+        if (enabled) Native.setAccountLease(null, 0L)
+        onAccountChanged(userId)
+    }
+
+    private fun installLease(response: JSONObject, session: StoredSession) {
+        Native.setAccountLease(response.optJSONObject("pairing_lease")?.toString(), session.expiresAt)
+    }
 
     fun hasSavedSession(): Boolean = loadSession() != null
 
@@ -160,7 +182,7 @@ class AccountManager(
         }.getOrDefault(false)
         if (!removed) return@synchronized false
 
-        onAccountChanged(null)
+        changeScope(null)
         _state.value = AccountState(
             enabled = true,
             loggedIn = false,
@@ -175,6 +197,7 @@ class AccountManager(
         val cleanUserId = userId.trim()
         if (cleanUserId.isEmpty() || cleanUserId.length > 256) error("AUTH:account_not_found")
         val targetFile = savedSessionFile(cleanUserId)
+        val originalScope = syncScope
         val snapshot = synchronized(lock) {
             readSessionFrom(targetFile)?.takeIf { it.userId == cleanUserId }
                 ?: readSessionFrom(file)?.takeIf { it.userId == cleanUserId }
@@ -184,7 +207,12 @@ class AccountManager(
         val confirmedUserId = if (code == 200) AccountValidation.identity(response) else null
         if (code != 200 || confirmedUserId != cleanUserId) {
             if (code == 401 || code == 403) {
-                runCatching { AtomicFile(targetFile).delete() }
+                synchronized(lock) {
+                    if (readSessionFrom(targetFile)?.accessToken == snapshot.accessToken) {
+                        runCatching { AtomicFile(targetFile).delete() }
+                        _state.value = _state.value.copy(savedAccounts = readSavedAccounts(_state.value.userId))
+                    }
+                }
             }
             error(if (code == 200) "AUTH:account_changed" else mapApiError(code, response))
         }
@@ -196,24 +224,15 @@ class AccountManager(
             verifiedAt = now,
         )
         synchronized(lock) {
+            if (originalScope !== syncScope) error("AUTH:account_changed")
             val latest = readSessionFrom(targetFile)
                 ?: readSessionFrom(file)?.takeIf { it.userId == cleanUserId }
                 ?: error("AUTH:account_changed")
             if (latest.accessToken != snapshot.accessToken || latest.userId != snapshot.userId) {
                 error("AUTH:account_changed")
             }
-            val previousUserId = readSessionFrom(file)?.userId
-            if (!persistSession(verified, targetFile) || !persistSession(verified)) error("AUTH:storage_error")
-            if (previousUserId != cleanUserId) onAccountChanged(cleanUserId)
-            _state.value = AccountState(
-                enabled = true,
-                loggedIn = true,
-                offlineGrace = false,
-                userId = verified.userId,
-                phone = verified.phone,
-                passwordSet = verified.passwordSet,
-                savedAccounts = readSavedAccounts(verified.userId),
-            )
+            saveSession(verified)
+            installLease(response, verified)
             _state.value
         }
     }
@@ -221,7 +240,7 @@ class AccountManager(
     /** Long-poll account-owned sync changes. The server authenticates the bearer token and scopes the watch by user ID. */
     fun watchRepoChange(revision: String?): Result<RepoChangeSnapshot> = runCatching {
         val snapshot = loadSession() ?: error("AUTH:unauthorized")
-        val validRevision = revision?.takeIf { it.matches(Regex("\"[a-f0-9]{64}\"")) }
+        val validRevision = AccountValidation.repoRevision(revision)
         val (code, response) = requestJson(
             "GET",
             "/v1/repo/changes",
@@ -235,8 +254,8 @@ class AccountManager(
             error(notice)
         }
         if (code != 200) error(mapApiError(code, response))
-        val nextRevision = response.optString("revision", "")
-        if (!nextRevision.matches(Regex("\"[a-f0-9]{64}\""))) error("AUTH:invalid_response")
+        val nextRevision = AccountValidation.repoRevision(response.optString("revision", ""))
+            ?: error("AUTH:invalid_response")
         val profileObject = response.optJSONObject("profileRevisions") ?: JSONObject()
         val profileRevisions = buildMap {
             val keys = profileObject.keys()
@@ -361,7 +380,10 @@ class AccountManager(
         if (s.userId.isBlank() || !persistSession(s, savedSessionFile(s.userId)) || !persistSession(s)) {
             error("AUTH:storage_error")
         }
-        if (previousUserId != s.userId) onAccountChanged(s.userId)
+        if (activeSession?.accessToken != s.accessToken || activeSession?.userId != s.userId) {
+            changeScope(s.userId)
+        }
+        activeSession = s
         _state.value = AccountState(
             enabled = enabled,
             loggedIn = true,
@@ -378,7 +400,7 @@ class AccountManager(
         val previous = readSessionFrom(file)
         AtomicFile(file).delete()
         previous?.userId?.takeIf { it.isNotBlank() }?.let { runCatching { AtomicFile(savedSessionFile(it)).delete() } }
-        if (previous != null) onAccountChanged(null)
+        changeScope(null)
         _state.value = AccountState(
             enabled = enabled,
             loggedIn = !enabled,
@@ -418,7 +440,6 @@ class AccountManager(
                 }
             }.apply { isDaemon = true; start() }
         }
-        onAuthRevoked()
     }
 
     internal fun revokeIfCurrent(token: String, notice: String) {
@@ -426,7 +447,6 @@ class AccountManager(
             if (loadSession()?.accessToken != token) return
             clearSessionLocked(notice)
         }
-        onAuthRevoked()
     }
 
     private fun requestJson(
@@ -459,6 +479,9 @@ class AccountManager(
             conn.setRequestProperty("X-Airhand-Device", devNameEncoded)
             conn.setRequestProperty("X-Airhand-Platform", "android")
             bearer?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            if (method == "GET" && path == "/v1/me" && bearer != null) {
+                conn.setRequestProperty("X-Yunshu-Pairing", "1")
+            }
             headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
             if (payload != null) {
                 conn.doOutput = true
@@ -814,13 +837,11 @@ class AccountManager(
         val response = snapshot?.let {
             runCatching { requestJson("GET", "/v1/me", bearer = it.accessToken) }.getOrNull()
         }
-        var revoked = false
         val result = synchronized(lock) {
             val current = loadSession()
             if (current == null) {
                 if (_state.value.loggedIn) {
                     clearSessionLocked("AUTH:unauthorized")
-                    revoked = true
                 }
             } else if (current.accessToken == snapshot?.accessToken) {
                 val now = System.currentTimeMillis()
@@ -835,13 +856,16 @@ class AccountManager(
                             passwordSet = body.opt("password_set") as? Boolean ?: current.passwordSet,
                             verifiedAt = now,
                         )
-                        if (runCatching { saveSession(updated) }.isSuccess) null else "AUTH:storage_error"
+                        if (runCatching {
+                            saveSession(updated)
+                            installLease(body, updated)
+                        }.isSuccess) null else "AUTH:storage_error"
                     }
                     code == 200 && body.opt("disabled") == true -> "AUTH:user_disabled"
                     code == 200 -> "AUTH:invalid_response"
                     code == null || code == 408 || code == 429 || code in 500..599 -> {
                         if (AccountValidation.recent(current.verifiedAt, current.expiresAt, now)) {
-                            _state.value = AccountState(true, true, true, current.userId, current.phone, current.passwordSet)
+                            _state.value = _state.value.copy(offlineGrace = true)
                             null
                         } else "AUTH:network_error"
                     }
@@ -849,12 +873,10 @@ class AccountManager(
                 }
                 if (failure != null) {
                     clearSessionLocked(failure)
-                    revoked = true
                 }
             }
             _state.value
         }
-        if (revoked) onAuthRevoked()
         result
     }
 

@@ -459,18 +459,18 @@ fn load_hosts_store_unlocked_for_scope(scope: Option<&str>) -> SshHostsFile {
     store
 }
 
-fn load_hosts_store_for_scope(scope: Option<&str>) -> SshHostsFile {
+pub(crate) fn load_hosts_store_for_scope(scope: Option<&str>) -> SshHostsFile {
     let _g = HOSTS_IO_LOCK.lock().ok();
     load_hosts_store_unlocked_for_scope(scope)
 }
 
-pub fn load_hosts_store() -> SshHostsFile {
-    load_hosts_store_for_scope(active_account_scope().as_deref())
-}
-
-pub fn save_hosts_store(store: &SshHostsFile) -> anyhow::Result<()> {
-    let _g = HOSTS_IO_LOCK.lock().ok();
-    save_hosts_store_locked_for_scope(store, active_account_scope().as_deref())
+pub(crate) fn update_hosts_for_sync(
+    scope: Option<&str>,
+    merge: impl FnOnce(&SshHostsFile) -> SshHostsFile,
+) -> anyhow::Result<()> {
+    let _guard = HOSTS_IO_LOCK.lock().map_err(|_| anyhow::anyhow!("SSH host store unavailable"))?;
+    let local = load_hosts_store_unlocked_for_scope(scope);
+    save_hosts_store_locked_for_scope(&merge(&local), scope)
 }
 
 mod credential_store {

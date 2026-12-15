@@ -4,13 +4,19 @@ import {
   api,
   toProblem,
   type LoggedInSession,
-  type RemoteProfileSummary,
   type WebDavConfig,
 } from "../lib/api";
-import { applyWebDavSyncResult, captureAccountDataScope, refreshWebDavPeriodicSync, updateAccountState } from "../lib/actions";
+import {
+  captureAccountDataScope,
+  isCurrentAccountDataScope,
+  refreshWebDavPeriodicSync,
+  runCloudSync,
+  scheduleWebDavAutoSync,
+  updateAccountState,
+} from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { problemText } from "../lib/messages";
-import { exportFrontendPrefs, useStore } from "../lib/store";
+import { useStore } from "../lib/store";
 import { AuthGate, formatAuthError, validatePasswordLocal } from "./AuthGate";
 import { CaptchaModal } from "./CaptchaModal";
 import { IconCheck, IconCloud, IconMonitor, IconRefresh, IconShield, IconWarn } from "./Icons";
@@ -55,7 +61,10 @@ export function AccountSettingsTab() {
   const syncApi = api.webdav;
 
   const [cfg, setCfg] = useState<WebDavConfig>(DEFAULT_ACCOUNT_SYNC);
-  const [profiles, setProfiles] = useState<RemoteProfileSummary[]>([]);
+  const sync = useStore((s) => s.accountSync);
+  const profiles = sync?.profiles ?? [];
+  const [configReady, setConfigReady] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [busySync, setBusySync] = useState<null | "sync" | "backup" | "restore">(null);
   const [syncNotice, setSyncNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [switchingAccount, setSwitchingAccount] = useState<string | null>(null);
@@ -84,9 +93,11 @@ export function AccountSettingsTab() {
 
   const loadSessions = async () => {
     if (!authApi || !account?.loggedIn) return;
+    const scope = captureAccountDataScope();
     setSessionsLoading(true);
     try {
       const res = await authApi.sessions();
+      if (!isCurrentAccountDataScope(scope)) return;
       setSessions(res.sessions ?? []);
     } catch (e) {
       setSessionsNotice({ ok: false, text: formatAuthError(e, t) });
@@ -98,7 +109,7 @@ export function AccountSettingsTab() {
   useEffect(() => {
     if (!authApi || !account?.loggedIn) return;
     void loadSessions();
-  }, [authApi, account?.loggedIn]);
+  }, [authApi, account?.loggedIn, account?.userId]);
 
   const handleKickSession = async (sessionId: string) => {
     if (!authApi || kickingId) return;
@@ -150,12 +161,13 @@ export function AccountSettingsTab() {
   };
 
   useEffect(() => {
-    if (!syncApi) return;
+    if (!syncApi || !account?.loggedIn) return;
+    const scope = captureAccountDataScope();
     let alive = true;
     void syncApi
-      .loadConfig()
+      .loadConfig(account.userId)
       .then((c) => {
-        if (!alive) return;
+        if (!alive || !isCurrentAccountDataScope(scope)) return;
         setCfg({
           ...c,
           remoteFile: "airhand-sync.json",
@@ -163,12 +175,15 @@ export function AccountSettingsTab() {
           backupRetention: 1,
           syncServer: false,
         });
+        setConfigReady(true);
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (alive && isCurrentAccountDataScope(scope)) setSyncNotice({ ok: false, text: problemText(toProblem(error)) });
+      });
     return () => {
       alive = false;
     };
-  }, [syncApi]);
+  }, [syncApi, account?.loggedIn, account?.userId]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -177,6 +192,8 @@ export function AccountSettingsTab() {
   }, [cooldown]);
 
   const patchSync = (p: Partial<WebDavConfig>) => {
+    if (!syncApi || !account?.loggedIn || !configReady || savingConfig) return;
+    const scope = captureAccountDataScope();
     const next: WebDavConfig = {
       ...cfg,
       ...p,
@@ -186,42 +203,32 @@ export function AccountSettingsTab() {
       syncServer: false,
     };
     setCfg(next);
-    if (syncApi) {
-      void syncApi
-        .saveConfig(next)
-        .then((saved) => {
-          setCfg(saved);
-          void refreshWebDavPeriodicSync(saved);
-        })
-        .catch(() => {});
-    }
+    setSavingConfig(true);
+    setSyncNotice(null);
+    void syncApi.saveConfig(next, account.userId)
+      .then((saved) => {
+        if (!isCurrentAccountDataScope(scope)) return;
+        setCfg(saved);
+        void refreshWebDavPeriodicSync(saved);
+        scheduleWebDavAutoSync(0);
+      })
+      .catch((error) => {
+        if (!isCurrentAccountDataScope(scope)) return;
+        setCfg(cfg);
+        setSyncNotice({ ok: false, text: problemText(toProblem(error)) });
+      })
+      .finally(() => setSavingConfig(false));
   };
 
+  const syncDisabled = !configReady || savingConfig || busySync !== null || (!cfg.syncDevices && !cfg.syncSettings);
   const runSyncAction = async (kind: "sync" | "backup" | "restore") => {
-    if (!syncApi || busySync) return;
+    if (!syncApi || syncDisabled || !account?.loggedIn) return;
     setBusySync(kind);
     setSyncNotice(null);
     const accountScope = captureAccountDataScope();
     try {
-      const sel = {
-        sourceProfile: "__all__",
-        syncDevices: cfg.syncDevices,
-        syncServer: false,
-        syncSettings: cfg.syncSettings,
-        backupFile: null,
-      };
-      const prefs = exportFrontendPrefs();
-      const res =
-        kind === "backup"
-          ? await syncApi.backup(prefs)
-          : kind === "restore"
-            ? await syncApi.restore(sel, prefs)
-            : await syncApi.sync(sel, prefs);
-      if (kind !== "backup") {
-        await applyWebDavSyncResult(res, accountScope);
-      }
-      setProfiles(res.profiles ?? []);
-      setCfg((prev) => ({ ...prev, lastSyncAt: res.syncedAt, lastSyncStatus: "ok" }));
+      if (!(await runCloudSync(kind, accountScope))) return;
+      if (!isCurrentAccountDataScope(accountScope)) return;
       setSyncNotice({
         ok: true,
         text:
@@ -650,7 +657,7 @@ export function AccountSettingsTab() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={busySync !== null}
+                disabled={syncDisabled}
                 onClick={() => void runSyncAction("sync")}
               >
                 <IconRefresh size={13} />
@@ -667,6 +674,7 @@ export function AccountSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={cfg.syncDevices}
+                disabled={!configReady || savingConfig || busySync !== null}
                 onChange={(e) => patchSync({ syncDevices: e.target.checked })}
               />
             </div>
@@ -680,20 +688,23 @@ export function AccountSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={cfg.syncSettings}
+                disabled={!configReady || savingConfig || busySync !== null}
                 onChange={(e) => patchSync({ syncSettings: e.target.checked })}
               />
             </div>
 
             <div className="st-row st-row-col account-sync-footer">
               <div className="account-sync-foot-bar">
-                <span className="account-sync-time">
-                  {t("account.sync.lastSync", { time: formatSyncTime(cfg.lastSyncAt) })}
+                <span className="account-sync-time" role="status">
+                  {sync?.retrying && (cfg.syncDevices || cfg.syncSettings)
+                    ? t("account.sync.retrying")
+                    : t("account.sync.lastSync", { time: formatSyncTime(sync?.syncedAt || cfg.lastSyncAt) })}
                 </span>
                 <div className="account-sync-secondary-btns">
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={busySync !== null}
+                    disabled={syncDisabled}
                     onClick={() => void runSyncAction("backup")}
                   >
                     {busySync === "backup" ? t("account.sync.working") : t("account.sync.uploadOverwrite")}
@@ -701,7 +712,7 @@ export function AccountSettingsTab() {
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={busySync !== null}
+                    disabled={syncDisabled}
                     onClick={() => void runSyncAction("restore")}
                   >
                     {busySync === "restore" ? t("account.sync.working") : t("account.sync.restoreCloud")}

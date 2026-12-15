@@ -25,6 +25,7 @@ import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.UnlockVault
 import app.airhand.android.data.WebDavSync
 import app.airhand.android.host.HostService
+import app.airhand.android.host.HostState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 
 class AirhandApp : Application() {
     lateinit var settings: SettingsStore
@@ -85,8 +85,9 @@ class AirhandApp : Application() {
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
     private var accountSyncWatchJob: Job? = null
-    private val autoSyncInFlight = AtomicBoolean(false)
-    private val autoSyncPending = AtomicBoolean(false)
+    private var sessionPollJob: Job? = null
+    @Volatile private var inForeground = false
+    private val scheduleLock = Any()
 
     private val _sessions = MutableStateFlow<List<RemoteSession>>(emptyList())
 
@@ -123,10 +124,10 @@ class AirhandApp : Application() {
         CrashLog.install(this)
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
+        if (BuildConfig.AUTH_URL.isNotBlank()) Native.setAccountLease(null, 0L)
         app.airhand.android.core.DirectNetwork.install(this)
         account = AccountManager(
             this,
-            onAuthRevoked = { onAccountLoggedOut() },
             onAccountChanged = { userId -> onAccountChanged(userId) },
             deviceNameProvider = { settings.deviceName() },
         )
@@ -164,41 +165,25 @@ class AirhandApp : Application() {
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
 
-        var sessionPollJob: Job? = null
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
+                inForeground = true
                 if (account.isAuthenticatedLocal()) {
                     controller.setForeground(true)
                     backgroundTransfer.setForeground(true)
-                    if (account.enabled) {
-                        sessionPollJob?.cancel()
-                        sessionPollJob = appScope.launch {
-                            while (true) {
-                                if (!account.isAuthenticatedLocal()) break
-                                if (account.verifySession().loggedIn) scandrop.refreshAccountRoom()
-                                delay(60_000L)
-                            }
-                        }
-                    }
                 }
+                startAccountVerification()
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                sessionPollJob?.cancel()
-                sessionPollJob = null
+                inForeground = false
                 controller.setForeground(false)
                 backgroundTransfer.setForeground(false)
             }
         })
         if (account.isAuthenticatedLocal()) {
             if (account.enabled) {
-                appScope.launch {
-                    val verified = account.verifySession()
-                    if (verified.loggedIn) {
-                        scheduleWebDavAutoSync(delayMs = 800L)
-                        startAccountSyncWatch()
-                    }
-                }
+                startAccountSyncWatch()
             } else if (settings.value.webdavAutoSync && settings.value.webdavUrl.isNotBlank()) {
                 scheduleWebDavAutoSync(delayMs = 1500L)
             }
@@ -208,15 +193,30 @@ class AirhandApp : Application() {
         }
     }
 
+    private fun startAccountVerification() {
+        if (!account.enabled || !account.state.value.loggedIn) return
+        sessionPollJob?.cancel()
+        val scope = account.syncScope
+        sessionPollJob = appScope.launch {
+            while (isActive && account.syncScope === scope) {
+                if (inForeground || HostState.value.running || sessions.value.isNotEmpty()) {
+                    val verified = account.verifySession()
+                    if (!isActive || account.syncScope !== scope || !verified.loggedIn) break
+                    if (!verified.offlineGrace) scandrop.refreshAccountRoom()
+                }
+                delay(60_000L)
+            }
+        }
+    }
+
     /** 私有版登录成功后立即激活所有服务并拉取云端统一配置 */
     fun onAccountLoggedIn() {
-        appScope.launch { scandrop.refreshAccountRoom() }
+        startAccountVerification()
         controller.setForeground(true)
         controller.restart()
         backgroundTransfer.setForeground(true)
         backgroundTransfer.refresh()
         app.airhand.android.core.TransferNotification.refresh(this)
-        scheduleWebDavAutoSync(delayMs = 400L)
         refreshWebDavPeriodicSync()
         startAccountSyncWatch()
     }
@@ -231,12 +231,14 @@ class AirhandApp : Application() {
     }
 
     /** 退出登录或被移出白名单后立即停止所有远程控制、被控共享、后台快传与 ScanDrop 服务 */
-    fun onAccountLoggedOut() {
-        autoSyncJob?.cancel()
+    private fun onAccountLoggedOut() {
+        sessionPollJob?.cancel()
+        synchronized(scheduleLock) {
+            autoSyncJob?.cancel()
+        }
         periodicSyncJob?.cancel()
         accountSyncWatchJob?.cancel()
         accountSyncWatchJob = null
-        autoSyncPending.set(false)
         endAllSessions()
         if (::terminal.isInitialized) terminal.close()
         if (::ssh.isInitialized) ssh.closeAll()
@@ -252,26 +254,28 @@ class AirhandApp : Application() {
     private fun startAccountSyncWatch() {
         accountSyncWatchJob?.cancel()
         if (!account.enabled || !account.isAuthenticatedLocal()) return
-        val watchedUserId = account.state.value.userId
-        if (watchedUserId.isBlank()) return
+        val scope = account.syncScope
         accountSyncWatchJob = appScope.launch {
             var revision: String? = null
             var profileRevisions: Map<String, String> = emptyMap()
-            while (isActive && account.state.value.userId == watchedUserId) {
-                val result = withContext(Dispatchers.IO) { account.watchRepoChange(revision) }
+            while (isActive && account.syncScope === scope) {
+                val result = account.watchRepoChange(revision)
+                if (!isActive || account.syncScope !== scope) break
                 if (result.isFailure) {
-                    if (!isActive || account.state.value.userId != watchedUserId) break
                     delay(3_000L)
                     continue
                 }
                 val snapshot = result.getOrThrow()
-                if (account.state.value.userId != watchedUserId) break
                 val ownProfileId = settings.value.webdavProfileId
-                val remoteProfileChanged = snapshot.profileRevisions.any { (profileId, profileRevision) ->
-                    profileId != ownProfileId && profileRevisions[profileId] != profileRevision
+                val remoteChanged = (snapshot.profileRevisions.keys + profileRevisions.keys).any { id ->
+                    id != ownProfileId && profileRevisions[id] != snapshot.profileRevisions[id]
                 }
-                if (revision != null && snapshot.revision != revision && remoteProfileChanged) {
-                    runWebDavAutoSyncNow()
+                val initial = revision == null
+                if (initial || (snapshot.revision != revision && remoteChanged && snapshot.revision != "\"missing\"")) {
+                    if (!runWebDavAutoSyncNow(scope, upload = initial)) {
+                        delay(3_000L)
+                        continue
+                    }
                 }
                 revision = snapshot.revision
                 profileRevisions = snapshot.profileRevisions
@@ -290,47 +294,51 @@ class AirhandApp : Application() {
         val s = settings.value
         if (!canCloudSync(s) || s.webdavAutoSyncIntervalMin <= 0) return
         val intervalMs = s.webdavAutoSyncIntervalMin.coerceAtLeast(1) * 60_000L
+        val scope = account.syncScope
         periodicSyncJob = appScope.launch {
-            while (isActive) {
+            while (isActive && account.syncScope === scope) {
                 delay(intervalMs)
-                runWebDavAutoSyncNow()
+                runWebDavAutoSyncNow(scope)
             }
         }
     }
 
-    private fun runWebDavAutoSyncNow(pushLocalSettings: Boolean = false) {
+    private fun runWebDavAutoSyncNow(scope: Any, upload: Boolean = true): Boolean {
         val cur = settings.value
-        if (!canCloudSync(cur)) return
-        if (!autoSyncInFlight.compareAndSet(false, true)) {
-            autoSyncPending.set(true)
-            return
-        }
-        try {
-            WebDavSync.pullOrSync(
-                app = this@AirhandApp,
-                selection = WebDavSync.Selection(
-                    sourceProfile = if (account.enabled) WebDavSync.SOURCE_ALL else cur.webdavSourceProfile,
-                    syncDevices = cur.webdavSyncDevices,
-                    syncServer = if (account.enabled || BuildConfig.LOCK_SERVERS) false else cur.webdavSyncServer,
-                    syncSettings = cur.webdavSyncSettings,
-                ),
-                uploadAfterMerge = true,
-                pushLocalSettings = pushLocalSettings,
-            )
-        } finally {
-            autoSyncInFlight.set(false)
-            if (autoSyncPending.getAndSet(false)) scheduleWebDavAutoSync(delayMs = 250L)
-        }
+        if (account.syncScope !== scope || !canCloudSync(cur)) return false
+        if (account.enabled && !cur.webdavSyncDevices && !cur.webdavSyncSettings) return true
+        val result = WebDavSync.pullOrSync(
+            app = this,
+            selection = WebDavSync.Selection(
+                sourceProfile = if (account.enabled) WebDavSync.SOURCE_ALL else cur.webdavSourceProfile,
+                syncDevices = cur.webdavSyncDevices,
+                syncServer = !account.enabled && !BuildConfig.LOCK_SERVERS && cur.webdavSyncServer,
+                syncSettings = cur.webdavSyncSettings,
+            ),
+            uploadAfterMerge = upload || (cur.webdavSyncSettings && cur.pendingSettings.isNotEmpty()),
+            pushLocalSettings = cur.pendingSettings.isNotEmpty(),
+            mergeWithLocal = true,
+            scope = scope,
+        )
+        return result.isSuccess
     }
 
-    /** 开启自动同步后，在启动或配置/设备列表变更时防抖合并同步 */
-    fun scheduleWebDavAutoSync(delayMs: Long = 3500L, pushLocalSettings: Boolean = false) {
-        val s = settings.value
-        if (!canCloudSync(s)) return
-        autoSyncJob?.cancel()
-        autoSyncJob = appScope.launch {
-            delay(delayMs)
-            runWebDavAutoSyncNow(pushLocalSettings = pushLocalSettings)
+    /** Debounce local changes while retaining any pending preference edit through retries. */
+    fun scheduleWebDavAutoSync(delayMs: Long = if (account.enabled) 600L else 3500L) {
+        val scope = account.syncScope
+        if (!canCloudSync(settings.value)) return
+        synchronized(scheduleLock) {
+            if (scope !== account.syncScope) return
+            autoSyncJob?.cancel()
+            autoSyncJob = appScope.launch {
+                delay(delayMs)
+                var retryMs = 3_000L
+                while (isActive && account.syncScope === scope && canCloudSync(settings.value)) {
+                    if (runWebDavAutoSyncNow(scope) || !account.enabled) break
+                    delay(retryMs)
+                    retryMs = (retryMs * 2).coerceAtMost(60_000L)
+                }
+            }
         }
     }
 
@@ -531,7 +539,10 @@ class AirhandApp : Application() {
 
     fun updateSettings(skipAutoSync: Boolean, f: (Settings) -> Settings) {
         val old = settings.value
-        settings.update(f)
+        settings.update { current ->
+            val edited = f(current)
+            if (skipAutoSync || !canCloudSync(current)) edited else WebDavSync.trackSettingsEdits(current, edited)
+        }
         val now = settings.value
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
@@ -557,13 +568,16 @@ class AirhandApp : Application() {
         ) {
             refreshWebDavPeriodicSync()
         }
-        if (!skipAutoSync && old != now && canCloudSync(now)) {
+        if (account.enabled && ((!old.webdavSyncSettings && now.webdavSyncSettings) ||
+                (!old.webdavSyncDevices && now.webdavSyncDevices))) {
+            scheduleWebDavAutoSync(delayMs = 0)
+        } else if (!skipAutoSync && old != now && canCloudSync(now)) {
             // 仅更新时间/缓存字段变更不重复触发同步；本地修改设置后以本地新值为准推送，绝不用云端旧设置回滚
             val onlySyncMeta = old.copy(
                 webdavLastSyncAt = now.webdavLastSyncAt,
                 cachedPeerDirectAddrs = now.cachedPeerDirectAddrs,
             ) == now
-            if (!onlySyncMeta) scheduleWebDavAutoSync(pushLocalSettings = true)
+            if (!onlySyncMeta) scheduleWebDavAutoSync()
         }
     }
 

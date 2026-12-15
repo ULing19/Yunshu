@@ -15,7 +15,6 @@ import type {
   Backend,
   CaptchaChallenge,
   CaptchaVerifyResult,
-  FrontendPrefs,
   HostShareInfo,
   NativeFileDropEvent,
   ParsedInvite,
@@ -33,7 +32,6 @@ import type {
   SyncActionResult,
   TrayApi,
   TraySnapshot,
-  SyncSelection,
   UpdateStatus,
   UnlockOptions,
   Updates,
@@ -144,18 +142,18 @@ const accountApi: AccountApi = {
 
 /** WebDAV / 账号单文件云同步（见 src-tauri/src/webdav.rs） */
 const webdavApi: WebDavApi = {
-  loadConfig: () => invoke<WebDavConfig>("webdav_load_config"),
-  saveConfig: (config: WebDavConfig) => invoke<WebDavConfig>("webdav_save_config", { config }),
-  test: (config: WebDavConfig) => invoke<WebDavTestResult>("webdav_test", { config }),
-  backup: (frontend: FrontendPrefs) => invoke<SyncActionResult>("webdav_backup", { frontend }),
-  restore: (selection: SyncSelection, frontend: FrontendPrefs) =>
-    invoke<SyncActionResult>("webdav_restore", { selection, frontend }),
-  sync: (selection: SyncSelection, frontend: FrontendPrefs) =>
-    invoke<SyncActionResult>("webdav_sync", { selection, frontend }),
-  pullRemote: (frontend: FrontendPrefs) =>
-    invoke<SyncActionResult>("webdav_pull_remote", { frontend }),
-  watch: (revision: string | null) =>
-    invoke<RepoWatchSnapshot>("webdav_watch", { revision }),
+  loadConfig: (expectedUserId) => invoke<WebDavConfig>("webdav_load_config", { expectedUserId }),
+  saveConfig: (config, expectedUserId) => invoke<WebDavConfig>("webdav_save_config", { config, expectedUserId }),
+  test: (config, expectedUserId) => invoke<WebDavTestResult>("webdav_test", { config, expectedUserId }),
+  backup: (frontend, expectedUserId) => invoke<SyncActionResult>("webdav_backup", { frontend, expectedUserId }),
+  restore: (selection, frontend, expectedUserId) =>
+    invoke<SyncActionResult>("webdav_restore", { selection, frontend, expectedUserId }),
+  sync: (selection, frontend, expectedUserId) =>
+    invoke<SyncActionResult>("webdav_sync", { selection, frontend, expectedUserId }),
+  pullRemote: (frontend, expectedUserId) =>
+    invoke<SyncActionResult>("webdav_pull_remote", { frontend, expectedUserId }),
+  watch: (revision, expectedUserId) =>
+    invoke<RepoWatchSnapshot>("webdav_watch", { revision, expectedUserId }),
 };
 
 /** 托盘与控制台同源同步（见 src-tauri/src/lib.rs 的 tray_state / tray_action） */

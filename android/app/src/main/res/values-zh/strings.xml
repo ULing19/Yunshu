@@ -71,15 +71,15 @@
     <!-- 共享本机 -->
     <string name="share_title">共享本机</string>
     <string name="share_intro_title">让别人远程协助这台手机</string>
-    <string name="share_intro_body">开始共享后，对方在云枢里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台手机的屏幕；开启“远程操作”后还能帮你操作。只把这两个码告诉信任的人。</string>
+    <string name="share_intro_body">开始共享后，对方输入控制码和配对码即可观看屏幕。开启“远程操作”后，对方还能操作这台手机。请只把这两个码告诉信任的人。</string>
     <string name="share_start">开始共享屏幕</string>
     <string name="share_cancelled">已取消，没有开始共享</string>
     <string name="share_your_code">本机控制码</string>
     <string name="share_ready">等待对方连接</string>
     <string name="share_code_message">用云枢连接我的手机，控制码：%1$s</string>
-    <string name="share_codes_message">用云枢连接我的手机，控制码：%1$s，配对码（只在第一次连接时要）：%2$s</string>
+    <string name="share_codes_message">用云枢连接我的手机，控制码 %1$s，配对码 %2$s</string>
     <string name="share_pairing">配对码</string>
-    <string name="share_pairing_desc">第一次连接本机的设备还要输入这个配对码，配对之后只用控制码就能连</string>
+    <string name="share_pairing_desc">首次配对和跨账号连接都需要配对码。已配对设备验证为同一账号后可免输。</string>
     <string name="share_pairing_locked">有人多次输错配对码，配对已暂停。换一个配对码就恢复</string>
     <string name="share_pairing_new">换一个配对码</string>
     <plurals name="share_forget_paired">
@@ -124,7 +124,7 @@
     <string name="session_safety">安全码 %1$s</string>
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_hint">对方显示的 6 位配对码（电脑在云枢托盘菜单里，手机在云枢的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
+    <string name="pairing_hint">请输入对方显示的 6 位配对码。不同账号每次连接都需输入。</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
@@ -687,7 +687,7 @@
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
     <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了云枢，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
-    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的云枢托盘菜单里，手机在对方云枢的“共享本机”页</string>
+    <string name="problem_pairing_required">本次连接需要配对码。请在对方电脑的云枢托盘菜单或手机的“共享本机”页查看。</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的云枢</string>

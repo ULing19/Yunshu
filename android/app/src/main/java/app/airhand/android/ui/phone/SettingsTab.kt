@@ -214,18 +214,19 @@ fun SettingsTab(
     val update by app.updater.state.collectAsState()
     var category by remember { mutableStateOf<SettingsCategory?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
-    var webdavBusy by remember { mutableStateOf(false) }
-    var webdavProfiles by remember { mutableStateOf<List<WebDavSync.ProfileSummary>>(emptyList()) }
-    var webdavBackups by remember { mutableStateOf<List<WebDavSync.BackupEntry>>(emptyList()) }
-    var webdavSelectedBackup by remember { mutableStateOf<String?>(null) }
-    var webdavExpanded by remember { mutableStateOf(false) }
+    val syncScope = app.account.syncScope
+    var webdavBusy by remember(syncScope) { mutableStateOf(false) }
+    var webdavProfiles by remember(syncScope) { mutableStateOf<List<WebDavSync.ProfileSummary>>(emptyList()) }
+    var webdavBackups by remember(syncScope) { mutableStateOf<List<WebDavSync.BackupEntry>>(emptyList()) }
+    var webdavSelectedBackup by remember(syncScope) { mutableStateOf<String?>(null) }
+    var webdavExpanded by remember(syncScope) { mutableStateOf(false) }
     var proVideoExpanded by remember { mutableStateOf(false) }
     var proTouchExpanded by remember { mutableStateOf(false) }
-    var showChangePassword by remember { mutableStateOf(false) }
-    var showLogoutConfirm by remember { mutableStateOf(false) }
-    var loggedSessions by remember { mutableStateOf<List<AccountManager.LoggedInSession>>(emptyList()) }
-    var sessionsBusy by remember { mutableStateOf(false) }
-    var kickingSessionId by remember { mutableStateOf<String?>(null) }
+    var showChangePassword by remember(syncScope) { mutableStateOf(false) }
+    var showLogoutConfirm by remember(syncScope) { mutableStateOf(false) }
+    var loggedSessions by remember(syncScope) { mutableStateOf<List<AccountManager.LoggedInSession>>(emptyList()) }
+    var sessionsBusy by remember(syncScope) { mutableStateOf(false) }
+    var kickingSessionId by remember(syncScope) { mutableStateOf<String?>(null) }
     var switchingAccount by remember { mutableStateOf<String?>(null) }
     val pcQrScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
@@ -240,7 +241,7 @@ fun SettingsTab(
         if (err != null) scope.launch { snackbar.showSnackbar(err) }
     }
     BackHandler(enabled = category != null) { category = null }
-    LaunchedEffect(category, webdavExpanded) {
+    LaunchedEffect(category, webdavExpanded, syncScope) {
         if (category == SettingsCategory.TRANSFER_SYNC && accountMode && account.loggedIn) {
             sessionsBusy = true
             withContext(Dispatchers.IO) { app.account.listSessions() }
@@ -865,7 +866,8 @@ fun SettingsTab(
                                 webdavBusy = true
                                 scope.launch {
                                     val sel = WebDavSync.Selection(WebDavSync.SOURCE_ALL, s.webdavSyncDevices, false, s.webdavSyncSettings)
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true, scope = syncScope) }
+                                    if (app.account.syncScope !== syncScope) return@launch
                                     webdavBusy = false
                                     res.onSuccess { r ->
                                         webdavProfiles = r.profiles
@@ -882,7 +884,8 @@ fun SettingsTab(
                             Item(Icons.Outlined.CloudUpload, stringResource(R.string.account_sync_upload_overwrite), enabled = !webdavBusy) {
                                 webdavBusy = true
                                 scope.launch {
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.backup(app) }
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.backup(app, syncScope) }
+                                    if (app.account.syncScope !== syncScope) return@launch
                                     webdavBusy = false
                                     res.onSuccess { r ->
                                         webdavProfiles = r.profiles
@@ -904,7 +907,8 @@ fun SettingsTab(
                                 webdavBusy = true
                                 scope.launch {
                                     val sel = WebDavSync.Selection(WebDavSync.SOURCE_ALL, s.webdavSyncDevices, false, s.webdavSyncSettings)
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
+                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false, scope = syncScope) }
+                                    if (app.account.syncScope !== syncScope) return@launch
                                     webdavBusy = false
                                     res.onSuccess { r ->
                                         webdavProfiles = r.profiles

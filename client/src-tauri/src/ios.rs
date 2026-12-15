@@ -152,6 +152,9 @@ async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
 
 #[tauri::mobile_entry_point]
 pub fn run() {
+    if config::auth_required() {
+        airhand_link::account_pairing::require_account();
+    }
     // Link the shared Swift host ABI into Tauri's single Rust static library.
     debug_assert_eq!(airhand_ios::ah_protocol_version(), airhand_proto::SIGNAL_VERSION as i32);
     std::hint::black_box(airhand_ios::ah_host_start as *const ());

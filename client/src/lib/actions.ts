@@ -1,5 +1,5 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
-import { api, toProblem, type AccountState, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type WebDavConfig } from "./api";
+import { api, toProblem, type AccountState, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type WebDavApi, type WebDavConfig } from "./api";
 import * as devices from "./devices";
 import { setLang, t } from "./i18n";
 import { OS } from "./platform";
@@ -7,7 +7,7 @@ import { presetSettings } from "./presets";
 import { formatDeviceInvite } from "./qrInvite";
 import { RemoteSession } from "./session";
 import { sshStore } from "./sshClient";
-import { applyFrontendPrefs, emptyDraft, exportFrontendPrefs, store } from "./store";
+import { acknowledgePreferences, applyFrontendPrefs, emptyDraft, exportFrontendPrefs, notePreferenceChange, preferenceSnapshot, store } from "./store";
 
 export { fmtCode } from "./devices";
 
@@ -22,8 +22,6 @@ export function updateAccountState(
   const identityChanged = previousUserId !== nextUserId;
 
   if (identityChanged) resetAccountScopedData();
-  store.setAccount(next);
-  if (identityChanged) sshStore.setAccountScope(nextUserId);
 
   const endSessions = options.endSessions ?? (identityChanged || !!(next?.enabled && !next.loggedIn));
   if (endSessions) {
@@ -31,19 +29,30 @@ export function updateAccountState(
     for (const session of [...store.get().sessions]) store.remove(session.id);
   }
 
+  store.setAccount(next);
+  if (identityChanged) sshStore.setAccountScope(nextUserId);
   if (identityChanged && next?.loggedIn && options.hydrate !== false) hydrateAuthorized();
   return identityChanged;
 }
 
 /** Load account-authorized application state after login or an account switch. */
 export function hydrateAuthorized() {
+  const scope = captureAccountDataScope();
+  store.onPreferencesChanged(() => scheduleWebDavAutoSync(600));
   void api.appInfo().then((info) => {
+    if (!isCurrentAccountDataScope(scope)) return;
     store.setApp(info);
     setLang(info.lang);
+  }).catch(() => {});
+  void api.serverStatus().then((status) => {
+    if (isCurrentAccountDataScope(scope)) store.setServer(status);
+  }).catch(() => {});
+  void api.tray?.state().then((tray) => {
+    if (isCurrentAccountDataScope(scope)) store.setTray(tray);
+  }).catch(() => {});
+  void loadDevices().then(() => {
+    if (isCurrentAccountDataScope(scope)) void runWebDavAutoSync(true);
   });
-  void api.serverStatus().then(store.setServer);
-  void api.tray?.state().then(store.setTray);
-  void loadDevices().then(() => runWebDavAutoSync(true));
 }
 
 /** 新建连接标签里正在连的会话（关掉这个标签就放弃） */
@@ -65,7 +74,19 @@ export function captureAccountDataScope(): AccountDataScope {
   return { revision: accountDataRevision, userId: activeAccountUserId() };
 }
 
-function isCurrentAccountDataScope(scope: AccountDataScope): boolean {
+export async function saveNativePreference(operation: Promise<void> | undefined, field: string) {
+  if (!operation) return;
+  const scope = captureAccountDataScope();
+  await operation;
+  if (isCurrentAccountDataScope(scope)) notePreferenceChange("desktop." + field);
+}
+
+export function toggleHostPreference(action: "lock_on_end" | "prevent_sleep" | "pause_awdl") {
+  const fields = { lock_on_end: "lockOnEnd", prevent_sleep: "preventSleep", pause_awdl: "pauseAwdl" };
+  return saveNativePreference(api.tray?.action(action), fields[action]);
+}
+
+export function isCurrentAccountDataScope(scope: AccountDataScope): boolean {
   return scope.revision === accountDataRevision && scope.userId === activeAccountUserId();
 }
 
@@ -102,7 +123,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   store.setNavPage("remote");
   store.patchDraft({
     mode: direct ? "direct" : "relay",
-    ...(direct ? { directAddr: target } : { digits: target.split("") }),
+    ...(direct ? { directAddr: target, directHostKey: opts.hostKey ?? undefined } : { digits: target.split("") }),
     pairing: opts.pairing ?? "",
     viewOnly: !!opts.viewOnly,
     busy: true,
@@ -250,8 +271,17 @@ function saveDevices() {
       if (!isCurrentAccountDataScope(scope)) return;
       if (!dirty) return;
       dirty = false;
-      await api.saveDevices(store.get().devices, scope.userId ?? undefined).catch((e) => console.warn("can't save the devices", e));
+      await api.saveDevices(store.get().devices, scope.userId ?? undefined);
       if (isCurrentAccountDataScope(scope)) scheduleWebDavAutoSync();
+    } catch (error) {
+      console.warn("can't save the devices", error);
+      if (isCurrentAccountDataScope(scope)) {
+        dirty = true;
+        clearTimeout(saveRetry);
+        saveRetry = window.setTimeout(() => {
+          if (dirty && isCurrentAccountDataScope(scope)) saveDevices();
+        }, 3000);
+      }
     } finally {
       unsaved--;
     }
@@ -260,72 +290,51 @@ function saveDevices() {
 
 // ── WebDAV 自动同步与结果应用 ──
 
-let suppressAutoSync = false;
+let saveRetry: number | undefined;
 let autoSyncTimer: number | undefined;
 let periodicSyncTimer: number | undefined;
-let autoSyncInFlight = false;
-let queuedRemotePullScope: AccountDataScope | null = null;
-let queuedAutoSyncScope: AccountDataScope | null = null;
+let retryDelay = 3000;
+let syncQueue: Promise<unknown> = Promise.resolve();
 
 export function resetAccountScopedData() {
   accountDataRevision++;
   dirty = false;
+  clearTimeout(saveRetry);
   clearTimeout(autoSyncTimer);
-  autoSyncTimer = undefined;
   clearInterval(periodicSyncTimer);
-  periodicSyncTimer = undefined;
-  queuedRemotePullScope = null;
-  queuedAutoSyncScope = null;
+  saveRetry = autoSyncTimer = periodicSyncTimer = undefined;
+  retryDelay = 3000;
+  syncQueue = Promise.resolve();
   store.setDevices([], false);
 }
 
-function drainQueuedRemotePull() {
-  if (autoSyncInFlight) return;
-  const pullScope = queuedRemotePullScope;
-  if (pullScope) {
-    queuedRemotePullScope = null;
-    if (isCurrentAccountDataScope(pullScope)) {
-      void runWebDavRemotePull(pullScope.userId ?? undefined, pullScope);
-      return;
-    }
-  }
-  const autoSyncScope = queuedAutoSyncScope;
-  queuedAutoSyncScope = null;
-  if (autoSyncScope && isCurrentAccountDataScope(autoSyncScope)) {
-    void runWebDavAutoSync();
-  }
-}
-
-/** 把 WebDAV 恢复/同步返回的设备、服务器与前端偏好立即反映到界面与状态里 */
+/** A late response must not undo an edit made while the request was in flight. */
 export async function applyWebDavSyncResult(
   res: SyncActionResult,
   scope: AccountDataScope = captureAccountDataScope(),
+  prefsRevision = preferenceSnapshot().revision,
+  localDevices = store.get().devices,
 ): Promise<void> {
   if (!isCurrentAccountDataScope(scope)) return;
-  suppressAutoSync = true;
-  try {
-    if (res.appliedDevices) {
-      if (!isCurrentAccountDataScope(scope)) return;
-      store.setDevices(devices.dedupDevices(res.appliedDevices), store.get().devicesSaved);
-      void sshStore.syncFromBackend();
+  if (res.appliedDevices && localDevices === store.get().devices && !dirty) {
+    store.setDevices(devices.dedupDevices(res.appliedDevices), store.get().devicesSaved);
+    void sshStore.syncFromBackend();
+  }
+  if (preferenceSnapshot().revision === prefsRevision && (res.appliedShared || res.appliedDesktop)) {
+    applyFrontendPrefs(res.appliedShared, res.appliedDesktop);
+  }
+  if (scope.userId) {
+    store.setAccountSync({ syncedAt: res.syncedAt, profiles: res.profiles ?? [], retrying: false });
+  }
+  if (res.appliedServer || res.appliedDesktop) {
+    const info = await api.appInfo().catch(() => null);
+    if (info && isCurrentAccountDataScope(scope)) {
+      store.setApp(info);
+      setLang(info.lang);
     }
-    if (res.appliedShared || res.appliedDesktop) {
-      if (!isCurrentAccountDataScope(scope)) return;
-      applyFrontendPrefs(res.appliedShared, res.appliedDesktop);
-    }
-    if (res.appliedServer || res.appliedDesktop) {
-      const info = await api.appInfo().catch(() => null);
-      if (info && isCurrentAccountDataScope(scope)) {
-        store.setApp(info);
-        setLang(info.lang);
-      }
-    }
-  } finally {
-    suppressAutoSync = false;
   }
 }
 
-/** 按当前配置刷新周期定时同步定时器（分钟数 <= 0 或关闭自动同步时停用） */
 export async function refreshWebDavPeriodicSync(cfg?: WebDavConfig): Promise<void> {
   clearInterval(periodicSyncTimer);
   periodicSyncTimer = undefined;
@@ -335,97 +344,162 @@ export async function refreshWebDavPeriodicSync(cfg?: WebDavConfig): Promise<voi
   try {
     const st = store.get();
     const accountMode = !!(st.app?.authRequired || st.account?.enabled);
-    if (accountMode && !st.account?.loggedIn) return;
-    const c = cfg ?? (await dav.loadConfig());
+    if (accountMode && !scope.userId) return;
+    const c = cfg ?? (await dav.loadConfig(scope.userId ?? undefined));
     if (!isCurrentAccountDataScope(scope)) return;
     if ((!accountMode && (!c.autoSync || !c.url.trim())) || c.autoSyncIntervalMin <= 0) return;
     const ms = Math.max(60_000, c.autoSyncIntervalMin * 60_000);
+    clearInterval(periodicSyncTimer);
     periodicSyncTimer = window.setInterval(() => {
-      void runWebDavAutoSync();
+      if (isCurrentAccountDataScope(scope)) void runWebDavAutoSync();
     }, ms);
   } catch {
-    // 读配置失败时不启动定时器
+    // A later successful sync also starts the periodic fallback.
   }
 }
 
-/** 延迟触发一次云同步 */
-export function scheduleWebDavAutoSync(delayMs = 2500) {
-  if (!api.webdav || suppressAutoSync) return;
+export function scheduleWebDavAutoSync(delayMs = activeAccountUserId() ? 600 : 2500) {
+  if (!api.webdav) return;
+  const scope = captureAccountDataScope();
   clearTimeout(autoSyncTimer);
   autoSyncTimer = window.setTimeout(() => {
     autoSyncTimer = undefined;
-    void runWebDavAutoSync();
+    if (isCurrentAccountDataScope(scope)) void runWebDavAutoSync();
   }, delayMs);
 }
 
-/** 启动时或定时/变更防抖后执行一次静默云同步 */
+type SyncOperation = "auto" | "sync" | "backup" | "restore" | "pull";
+
+/** Serialize manual, automatic and watch operations. Only finished pulls advance the watch. */
+export function runCloudSync(kind: SyncOperation, scope: AccountDataScope): Promise<boolean> {
+  const run = syncQueue.then(async () => {
+    const dav = api.webdav;
+    if (!dav || !isCurrentAccountDataScope(scope)) return false;
+    const userId = scope.userId ?? undefined;
+    const state = store.get();
+    const accountMode = !!(state.app?.authRequired || state.account?.enabled);
+    if ((accountMode || kind === "pull") && !userId) return false;
+    await saving;
+    if (!isCurrentAccountDataScope(scope)) return false;
+    if (dirty) throw new Error("Failed to save local devices");
+    const cfg = await dav.loadConfig(userId);
+    if (!isCurrentAccountDataScope(scope)) return false;
+    if (kind === "auto" && !accountMode && (!cfg.autoSync || !cfg.url.trim())) return false;
+    if (kind === "auto" && periodicSyncTimer === undefined) void refreshWebDavPeriodicSync(cfg);
+    if (accountMode && !cfg.syncDevices && !cfg.syncSettings) return true;
+
+    const selection = {
+      sourceProfile: accountMode ? "__all__" : cfg.sourceProfile || "__all__",
+      syncDevices: cfg.syncDevices,
+      syncServer: !accountMode && !store.get().app?.addressesLocked && cfg.syncServer,
+      syncSettings: cfg.syncSettings,
+    };
+    const prefsRevision = preferenceSnapshot().revision;
+    const localDevices = store.get().devices;
+    const prefs = exportFrontendPrefs();
+    let result: SyncActionResult;
+    if (kind === "backup") result = await dav.backup(prefs, userId);
+    else if (kind === "restore") result = await dav.restore(selection, prefs, userId);
+    else if (kind === "pull") {
+      if (!userId) return false;
+      result = await dav.pullRemote(prefs, userId);
+    } else result = await dav.sync(selection, prefs, userId);
+    if (!isCurrentAccountDataScope(scope)) return false;
+    if (!result.ok) throw new Error(result.message);
+    await applyWebDavSyncResult(result, scope, prefsRevision, localDevices);
+    const uploaded = kind !== "pull" || result.message === "sync_ok" || result.message === "backup_ok";
+    if (cfg.syncSettings && isCurrentAccountDataScope(scope) && uploaded) {
+      acknowledgePreferences(prefsRevision, kind === "restore" ? result : undefined);
+    }
+    return isCurrentAccountDataScope(scope);
+  });
+  syncQueue = run.catch(() => false);
+  return run;
+}
+
 export async function runWebDavAutoSync(initPeriodic = false): Promise<void> {
-  const dav = api.webdav;
-  if (!dav || suppressAutoSync) return;
   const scope = captureAccountDataScope();
-  if (autoSyncInFlight) {
-    queuedAutoSyncScope = scope;
-    return;
-  }
-  const st = store.get();
-  const accountMode = !!(st.app?.authRequired || st.account?.enabled);
-  if (accountMode && !st.account?.loggedIn) return;
-  autoSyncInFlight = true;
+  if (initPeriodic) void refreshWebDavPeriodicSync();
   try {
-    const cfg = await dav.loadConfig();
+    if (await runCloudSync("auto", scope)) retryDelay = 3000;
+  } catch (error) {
     if (!isCurrentAccountDataScope(scope)) return;
-    if (initPeriodic) void refreshWebDavPeriodicSync(cfg);
-    if (!accountMode && (!cfg.autoSync || !cfg.url.trim())) return;
-    const locked = !!store.get().app?.addressesLocked || accountMode;
-    const res = await dav.sync(
-      {
-        sourceProfile: accountMode ? "__all__" : cfg.sourceProfile || "__all__",
-        syncDevices: cfg.syncDevices,
-        syncServer: locked ? false : cfg.syncServer,
-        syncSettings: cfg.syncSettings,
-      },
-      exportFrontendPrefs(),
-    );
-    await applyWebDavSyncResult(res, scope);
-  } catch (e) {
-    console.warn("Cloud auto-sync failed", e);
-  } finally {
-    autoSyncInFlight = false;
-    drainQueuedRemotePull();
+    console.warn("Cloud auto-sync failed", error);
+    if (!scope.userId) return;
+    const sync = store.get().accountSync;
+    store.setAccountSync({ syncedAt: sync?.syncedAt ?? 0, profiles: sync?.profiles ?? [], retrying: true });
+    if (autoSyncTimer === undefined) {
+      scheduleWebDavAutoSync(retryDelay);
+      retryDelay = Math.min(60_000, retryDelay * 2);
+    }
   }
 }
 
-/** Apply a realtime account update without uploading the local profile back to the server. */
-export async function runWebDavRemotePull(
-  expectedUserId?: string,
-  expectedScope?: AccountDataScope,
-): Promise<boolean> {
-  const dav = api.webdav;
-  if (!dav || suppressAutoSync) return false;
-  const scope = expectedScope ?? captureAccountDataScope();
-  if (!isCurrentAccountDataScope(scope)) return false;
-  if (expectedUserId && scope.userId !== expectedUserId) return false;
-  if (autoSyncInFlight) {
-    queuedRemotePullScope = scope;
-    return true;
-  }
-  const state = store.get();
-  const accountMode = !!(state.app?.authRequired || state.account?.enabled);
-  if (!accountMode || !state.account?.loggedIn) return false;
-
-  autoSyncInFlight = true;
+async function runWebDavRemotePull(scope: AccountDataScope): Promise<boolean> {
   try {
-    const result = await dav.pullRemote(exportFrontendPrefs());
-    if (!isCurrentAccountDataScope(scope)) return false;
-    await applyWebDavSyncResult(result, scope);
-    return true;
+    return await runCloudSync("pull", scope);
   } catch (error) {
-    console.warn("Cloud realtime pull failed", error);
+    if (isCurrentAccountDataScope(scope)) console.warn("Cloud realtime pull failed", error);
     return false;
-  } finally {
-    autoSyncInFlight = false;
-    drainQueuedRemotePull();
   }
+}
+
+function remoteProfilesChanged(
+  previous: Record<string, string>,
+  next: Record<string, string>,
+  localId: string,
+): boolean {
+  return [...Object.keys(previous), ...Object.keys(next)].some(
+    (id) => id !== localId && previous[id] !== next[id],
+  );
+}
+
+export function watchAccountSync(dav: WebDavApi, userId: string) {
+  let active = true;
+  const scope = captureAccountDataScope();
+  const current = () => active && isCurrentAccountDataScope(scope);
+  let retryDelay = 2500;
+  let revision: string | null = null;
+  let profileRevisions: Record<string, string> = {};
+  const pause = (milliseconds: number) =>
+    new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+
+  const watchAccount = async () => {
+    while (current()) {
+      try {
+        const snapshot = await dav.watch(revision, userId);
+        if (!current()) return;
+        if (revision === snapshot.revision) continue;
+        const config = await dav.loadConfig(userId);
+        if (!current()) return;
+
+        const remoteProfileChanged = remoteProfilesChanged(profileRevisions, snapshot.profileRevisions, config.profileId);
+        if (snapshot.revision !== '"missing"' && remoteProfileChanged && (config.syncDevices || config.syncSettings)) {
+          if (!(await runWebDavRemotePull(scope))) {
+            if (!current()) return;
+            await pause(retryDelay);
+            retryDelay = Math.min(retryDelay * 2, 60000);
+            continue;
+          }
+        }
+
+        if (!current()) return;
+        retryDelay = 2500;
+        revision = snapshot.revision;
+        profileRevisions = snapshot.profileRevisions;
+      } catch (error) {
+        if (!current()) return;
+        console.warn("Account sync watch failed", error);
+        await pause(retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 60000);
+      }
+    }
+  };
+
+  void watchAccount();
+  return () => {
+    active = false;
+  };
 }
 
 function setDevices(list: SavedDevice[]) {
@@ -474,9 +548,10 @@ const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r
 /** 弹出本机一码双联配对二维码（自动附带 ScanDrop 房间与密钥，手机端扫一次同时配对远控并连入文件快传） */
 export async function openHostQrModal(): Promise<boolean> {
   if (!api.hostShareInfo) return false;
+  const scope = captureAccountDataScope();
   try {
     const info: HostShareInfo = await api.hostShareInfo();
-    if (!info.code) return false;
+    if (!info.code || !isCurrentAccountDataScope(scope)) return false;
     const locked = !!store.get().app?.addressesLocked;
     const hasDrop = !!(info.sdRoom && info.sdKey);
     const uri = formatDeviceInvite({

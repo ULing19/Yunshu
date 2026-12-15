@@ -53,11 +53,16 @@ export function broadcastThemeToNative(mode: ThemeMode): void {
 }
 
 /** 初始化主题并监听系统深浅色切换及跨窗口（ScanDrop 浮窗）storage / Tauri 事件变更 */
-export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: ThemeMode) => void): () => void {
+export function initThemeSync(
+  getMode: () => ThemeMode,
+  onExternalMode?: (mode: ThemeMode) => void,
+  loadStoredMode: () => ThemeMode = loadThemeMode,
+  receiveOnly = false,
+): () => void {
   const initial = getMode();
   applyThemeDom(initial);
   const injected = typeof window !== "undefined" ? window.__AIRHAND_THEME__ : undefined;
-  if (initial !== injected) {
+  if (!receiveOnly && initial !== injected) {
     if (typeof window !== "undefined") window.__AIRHAND_THEME__ = initial;
     broadcastThemeToNative(initial);
   }
@@ -70,8 +75,8 @@ export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: 
   mq?.addEventListener?.("change", onMediaChange);
 
   const onStorage = (ev: StorageEvent) => {
-    if (ev.key === THEME_STORAGE_KEY) {
-      const next = loadThemeMode();
+    if (!receiveOnly && ev.key === THEME_STORAGE_KEY) {
+      const next = loadStoredMode();
       if (next === getMode()) return;
       applyThemeDom(next);
       onExternalMode?.(next);
@@ -83,7 +88,7 @@ export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: 
 
   let unlistenTauri: (() => void) | null = null;
   let disposed = false;
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+  if (receiveOnly && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
         listen<string>("theme-changed", (ev) => {
@@ -91,11 +96,6 @@ export function initThemeSync(getMode: () => ThemeMode, onExternalMode?: (mode: 
           const next = THEME_MODES.find((m) => m === ev.payload);
           if (!next) return;
           if (next === getMode() && document.documentElement.dataset.themeMode === next) return;
-          try {
-            globalThis.localStorage?.setItem(THEME_STORAGE_KEY, next);
-          } catch {
-            // ignore
-          }
           window.__AIRHAND_THEME__ = next;
           applyThemeDom(next);
           onExternalMode?.(next);

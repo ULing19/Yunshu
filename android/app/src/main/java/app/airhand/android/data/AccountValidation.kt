@@ -4,6 +4,9 @@ import org.json.JSONObject
 
 internal object AccountValidation {
     private const val OFFLINE_GRACE_MS = 7L * 24 * 60 * 60 * 1000
+    private val repoTag = Regex("\"(?:missing|[a-f0-9]{64})\"")
+
+    fun repoRevision(value: String?): String? = value?.takeIf { repoTag.matches(it) }
 
     fun token(value: Any?): String? = (value as? String)?.takeIf { s ->
         s.length in 1..8192 && s.all { it.code in 33..126 }

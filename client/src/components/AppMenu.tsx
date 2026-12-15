@@ -18,6 +18,8 @@ import {
 import {
   applyWebDavSyncResult,
   captureAccountDataScope,
+  saveNativePreference,
+  toggleHostPreference,
   focusActive,
   openHostQrModal,
   refreshWebDavPeriodicSync,
@@ -164,7 +166,7 @@ export function LangSwitch() {
   const lang = useLang();
   const choose = (l: Lang) => {
     setLang(l);
-    void api.setLanguage(l);
+    void saveNativePreference(api.setLanguage(l), "language");
   };
   return (
     <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
@@ -679,7 +681,7 @@ export function HostSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={tray.lockOnEnd}
-                onChange={() => runTray("lock_on_end")}
+                onChange={() => void toggleHostPreference("lock_on_end")}
               />
             </div>
           )}
@@ -693,7 +695,7 @@ export function HostSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={tray.preventSleep}
-                onChange={() => runTray("prevent_sleep")}
+                onChange={() => void toggleHostPreference("prevent_sleep")}
               />
             </div>
           )}
@@ -707,7 +709,7 @@ export function HostSettingsTab() {
                 type="checkbox"
                 className="switch"
                 checked={tray.pauseAwdl}
-                onChange={() => runTray("pause_awdl")}
+                onChange={() => void toggleHostPreference("pause_awdl")}
               />
             </div>
           )}
@@ -956,7 +958,7 @@ export function SyncSettingsTab() {
   const account = useStore((s) => s.account);
   const locked = !!app?.addressesLocked;
   if (app?.authRequired || account?.enabled) {
-    return <AccountSettingsTab />;
+    return <AccountSettingsTab key={account?.userId} />;
   }
   return (
     <div className="st-stack">
@@ -1640,7 +1642,7 @@ export function UpdateSettingsTab() {
                   type="button"
                   className={u.channel === c ? "active" : ""}
                   aria-pressed={u.channel === c}
-                  onClick={() => void updates.setChannel(c)}
+                  onClick={() => void saveNativePreference(updates.setChannel(c), "updateChannel")}
                 >
                   {t(`update.channel.${c}` as const)}
                 </button>
@@ -1660,7 +1662,7 @@ export function UpdateSettingsTab() {
             type="checkbox"
             className="switch"
             checked={u.autoCheck}
-            onChange={(e) => void updates.setAutoCheck(e.target.checked)}
+            onChange={(e) => void saveNativePreference(updates.setAutoCheck(e.target.checked), "checkUpdates")}
           />
         </div>
       </div>

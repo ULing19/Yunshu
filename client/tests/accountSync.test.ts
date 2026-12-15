@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { test } from "node:test";
+import vm from "node:vm";
+
+// Exercise the real store, account transitions and sync queue without a native WebView.
+function harness(storage = new Map<string, string>()) {
+  const config = { profileId: "pc", syncSettings: true, syncDevices: true, autoSyncIntervalMin: 0 };
+  const ok = { ok: true, message: "sync_ok", syncedAt: 1, profiles: [] };
+  const dav: any = { loadConfig: async () => config, sync: async () => ok };
+  const timers: (() => void)[] = [];
+  const context: any = {
+    console: { warn() {} },
+    document: { hidden: false },
+    window: { setTimeout: (callback: () => void) => timers.push(callback) },
+    clearTimeout, clearInterval,
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    },
+    DEFAULT_PRESET: "balanced", ENHANCE_LEVELS: ["off", "low"], SCROLL_STYLES: ["auto"],
+    THEME_MODES: ["auto", "light", "dark"], THEME_STORAGE_KEY: "airhand.theme",
+    applyThemeDom() {}, broadcastThemeToNative() {}, loadThemeMode: () => "auto",
+    api: { webdav: dav, appInfo: async () => ({ lang: "zh" }) },
+    devices: { dedupDevices: (list: unknown[]) => list },
+    sshStore: { setAccountScope() {}, syncFromBackend() {} },
+    setLang() {},
+  };
+  const source = ["store.ts", "actions.ts"].map(file =>
+    fs.readFileSync(new URL("../src/lib/" + file, import.meta.url), "utf8")
+      .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "")
+      .replace(/^export \{ .* \} from .*;\r?\n/gm, "")
+  ).join("\n");
+  const bindings = ["store", "updateAccountState", "captureAccountDataScope", "runCloudSync",
+    "exportFrontendPrefs", "watchAccountSync"];
+  vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") +
+    "\nObject.assign(globalThis, {" + bindings.join(",") + "});", context);
+  const login = (userId: string) =>
+    context.updateAccountState({ enabled: true, loggedIn: true, userId }, { hydrate: false });
+  const run = (kind: string) => context.runCloudSync(kind, context.captureAccountDataScope());
+  const edits = () => Array.from(context.exportFrontendPrefs().changedSettings);
+  return { login, run, edits, store: context.store, watch: context.watchAccountSync, config, dav, ok, timers };
+}
+
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("legacy preferences migrate once, pending edits stay with their owner across switches and restart", () => {
+  const storage = new Map([["airhand.theme", "dark"], ["airhand.localCursor", "0"]]);
+  const h = harness(storage);
+  h.login("A");
+  assert.equal(h.store.get().themeMode, "dark");
+  assert.equal(h.store.get().localCursor, false);
+  h.store.setAutoKeyboard("virtual");
+  h.store.setDevices([{ code: "111111" }], true);
+  h.login("B");
+  assert.equal(h.store.get().devices.length, 0);
+  assert.equal(h.store.get().themeMode, "auto");
+  assert.equal(h.store.get().autoKeyboard, "off");
+  assert.equal(h.store.get().localCursor, true);
+  assert.deepEqual(h.edits(), []);
+  h.store.setThemeMode("light");
+  h.login("A");
+  assert.equal(h.store.get().autoKeyboard, "virtual");
+  assert.deepEqual(h.edits(), ["shared.autoKeyboard", "desktop.autoKeyboard"]);
+  const restarted = harness(storage);
+  restarted.login("B");
+  assert.equal(restarted.store.get().themeMode, "light");
+  assert.deepEqual(restarted.edits(), ["shared.themeMode", "desktop.themeMode"]);
+});
+
+test("A to B to A discards a late response even when the user ID matches again", async () => {
+  const h = harness();
+  h.login("A");
+  let resolve: (value: unknown) => void;
+  h.dav.sync = () => new Promise(done => { resolve = done; });
+  const pending = h.run("auto");
+  await tick();
+  h.login("B");
+  h.login("A");
+  resolve!({ ...h.ok, appliedDevices: [{ code: "222222" }], appliedShared: { localCursor: false } });
+  assert.equal(await pending, false);
+  assert.equal(h.store.get().localCursor, true);
+  assert.equal(h.store.get().devices.length, 0);
+  assert.equal(h.store.get().accountSync, null);
+});
+
+test("serial auto and manual uploads keep edits made while the first upload is in flight", async () => {
+  const h = harness();
+  h.login("A");
+  h.store.setLocalCursor(false);
+  const sent: boolean[] = [];
+  let resume: () => void;
+  h.dav.sync = async (_: unknown, prefs: any) => {
+    sent.push(prefs.shared.localCursor);
+    if (sent.length === 1) await new Promise<void>(resolve => { resume = resolve; });
+    assert.deepEqual(h.edits(), ["shared.localCursor"]);
+    return { ...h.ok, appliedShared: { localCursor: prefs.shared.localCursor } };
+  };
+  const auto = h.run("auto");
+  await tick();
+  h.store.setLocalCursor(true);
+  const manual = h.run("sync");
+  assert.deepEqual(sent, [false]);
+  resume!();
+  await Promise.all([auto, manual]);
+  assert.deepEqual(sent, [false, true]);
+  assert.equal(h.store.get().localCursor, true);
+  assert.deepEqual(h.edits(), []);
+});
+
+test("disabled and partial sync retain pending settings and remote changes never echo", async () => {
+  const h = harness();
+  h.login("A");
+  h.store.setAutoClipboardSync(false);
+  h.store.setLocalCursor(false);
+  h.config.syncSettings = false;
+  await h.run("sync");
+  assert.equal(h.edits().length, 2);
+  h.config.syncSettings = true;
+  h.store.onPreferencesChanged(() => assert.fail("remote settings scheduled another upload"));
+  h.dav.restore = async () => ({ ...h.ok, appliedShared: { localCursor: true }, appliedDesktop: { themeMode: "dark" } });
+  await h.run("restore");
+  assert.equal(h.store.get().themeMode, "dark");
+  assert.equal(h.store.get().localCursor, true);
+  assert.deepEqual(h.edits(), ["shared.autoClipboardSync"]);
+  h.dav.pullRemote = async () => ({ ...h.ok, message: "pull_ok" });
+  await h.run("pull");
+  assert.deepEqual(h.edits(), ["shared.autoClipboardSync"]);
+  await h.run("sync");
+  assert.deepEqual(h.edits(), []);
+});
+
+test("watches retry failed pulls at the previous revision and notice remote deletions and canonical edits", async () => {
+  const h = harness();
+  h.login("A");
+  const seen: (string | null)[] = [];
+  const snapshots = [
+    { revision: "1", profileRevisions: { pc: "a" } },
+    { revision: "2", profileRevisions: { pc: "a", phone: "b" } },
+    { revision: "2", profileRevisions: { pc: "a", phone: "b" } },
+    { revision: "3", profileRevisions: { pc: "a" } },
+    { revision: "4", profileRevisions: { pc: "a", "#preferences": "c" } },
+    { revision: '"missing"', profileRevisions: {} },
+  ];
+  h.dav.watch = async (revision: string | null) => {
+    seen.push(revision);
+    return snapshots.shift() ?? new Promise(() => {});
+  };
+  let pulls = 0;
+  h.dav.pullRemote = async () => {
+    if (++pulls === 1) throw new Error("transient connection failure");
+    return { ...h.ok, message: "pull_ok" };
+  };
+  const stop = h.watch(h.dav, "A");
+  await tick();
+  assert.deepEqual(seen, [null, "1"]);
+  h.timers.shift()!();
+  await tick();
+  stop();
+  assert.deepEqual(seen, [null, "1", "1", "2", "3", "4", '"missing"']);
+  assert.equal(pulls, 4);
+});

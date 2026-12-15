@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { patchAuthServer } from "./apply-auth-sync-patch.mjs";
+import { accountPairingLease } from "./auth-sync.mjs";
 
 const source = `import { promisify } from 'node:util';
+
+function handleMe(req, res, user, currentSid) {
+  const sessions = formatSessionList(user, currentSid);
+  return json(res, 200, {
+    id: user.id,
+  });
+}
 
 async function handleRepo(req, res, user, fileName) {
   const fp = safeRepoFile(user.id, fileName || 'airhand-sync.json');
@@ -64,12 +72,27 @@ test("patches only once and wires the authenticated change route", () => {
   assert.match(patched, /auth-sync\.mjs/);
   assert.match(patched, /p === '\/v1\/repo\/changes'/);
   assert.match(patched, /mergeSyncDocuments\(/);
+  assert.equal(patched.split("if (previousBody?.equals(nextBody))").length, 3);
+  assert.match(patched, /if \(previousBody\?\.equals\(nextBody\)\) return text\(res, 201, 'Created'\)/);
   assert.equal((patched.match(/return withRepoFileLock\(user\.id, base, async/g) || []).length, 4);
   assert.match(patched, /base === 'airhand-sync.json'\) notifyRepoChanged\(user\.id, base\)/);
   assert.match(patched, /invalid sync document/);
+  assert.match(patched, /pairing_lease: req.headers\['x-yunshu-pairing'\] === '1' \? accountPairingLease\(user.id\) : undefined/);
   assert.match(patched, /sync document too large/);
   assert.match(patched, /auth-sync\.mjs/);
   assert.equal(patchAuthServer(patched), patched);
+});
+
+test("pairing credentials are account scoped, rotate and overlap for one slot", () => {
+  const now = 120_000 * 50;
+  const alice = accountPairingLease("alice", now);
+  assert.match(alice.current, /^[a-f0-9]{64}$/);
+  assert.equal(alice.expires_at, now + 120_000);
+  assert.equal(alice.current, accountPairingLease("alice", now + 61_000).current);
+  assert.equal(alice.current, accountPairingLease("alice", now + 120_000).previous);
+  assert.notEqual(alice.current, accountPairingLease("alice", now + 240_000).previous);
+  assert.notEqual(alice.current, accountPairingLease("bob", now).current);
+  assert.throws(() => accountPairingLease("", now));
 });
 
 test("rejects an unexpected upstream service layout without changing source", () => {

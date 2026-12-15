@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use airhand_link::account_pairing::{self, AccountLease};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -499,6 +500,24 @@ fn write_session(session: &AccountSession) -> Result<()> {
     write_session_file(&active_path, session)
 }
 
+// Only the authenticated /v1/me response can install a lease. Keep it out
+// of AccountSession, saved accounts and the WebView's AccountState.
+fn save_verified_session(session: &AccountSession, response: &Value) -> Result<()> {
+    write_session(session)?;
+    let lease = response.get("pairing_lease")
+        .and_then(|value| serde_json::from_value::<AccountLease>(value.clone()).ok())
+        .map(|lease| lease.limit_to(session.expires_at));
+    account_pairing::set_active(lease);
+    Ok(())
+}
+
+fn save_new_login(session: &AccountSession) -> Result<()> {
+    account_pairing::set_active(None);
+    write_session(session)?;
+    crate::ACCOUNT_VERIFY_NOW.notify_one();
+    Ok(())
+}
+
 fn write_session_file(path: &std::path::Path, session: &AccountSession) -> Result<()> {
     let stored =
         StoredAccountSession::encode(session).map_err(|_| anyhow!("AUTH:storage_error:encode"))?;
@@ -579,7 +598,8 @@ fn replace_session_file(temporary: &std::path::Path, destination: &std::path::Pa
 }
 
 fn remove_session() {
-    let active_session = read_session();
+    account_pairing::set_active(None);
+    let active_user_id = active_session_user_id_from_disk();
     let removed_active = match session_path() {
         Some(path) => match std::fs::remove_file(&path) {
             Ok(()) => true,
@@ -588,9 +608,6 @@ fn remove_session() {
         },
         None => true,
     };
-    let active_user_id = active_session
-        .map(|session| session.user_id)
-        .or_else(active_session_user_id_from_disk);
     if removed_active && let Some(user_id) = active_user_id {
         if let Some(path) = saved_session_path(&user_id) {
             remove_session_file(&path);
@@ -710,7 +727,7 @@ pub fn switch_saved_account(user_id: &str) -> Result<AccountState> {
     if latest.access_token != snapshot.access_token || latest.user_id != snapshot.user_id {
         bail!("AUTH:account_changed");
     }
-    write_session(&verified)?;
+    save_verified_session(&verified, &value)?;
     Ok(AccountState::from_session(&verified, false))
 }
 
@@ -765,6 +782,9 @@ pub(crate) fn request_json(
                     .header("X-Airhand-Platform", platform_hdr);
                 if let Some(tok) = bearer {
                     r = r.header("Authorization", &format!("Bearer {tok}"));
+                    if path == "/v1/me" {
+                        r = r.header("X-Yunshu-Pairing", "1");
+                    }
                 }
                 r.call()?
             }
@@ -894,7 +914,7 @@ fn parse_and_store_session(val: &Value) -> Result<AccountState> {
     let session = parse_session(val, now_ms())?;
     let mut login = SESSION_LOCK.lock().unwrap();
     login.reset();
-    write_session(&session)?;
+    save_new_login(&session)?;
     Ok(AccountState::from_session(&session, false))
 }
 
@@ -1171,7 +1191,7 @@ pub fn qr_poll(qr_id: &str) -> Result<QrPollResult> {
         "approved" => {
             login.reset();
             let session = parse_session(&val, now_ms())?;
-            write_session(&session)?;
+            save_new_login(&session)?;
             Some(AccountState::from_session(&session, false))
         }
         "rejected" | "expired" => {
@@ -1243,7 +1263,7 @@ pub fn verify_session() -> AccountState {
     let notice = match result {
         Ok((200, val)) => {
             if apply_verification(&mut session, &val, now) {
-                if write_session(&session).is_ok() {
+                if save_verified_session(&session, &val).is_ok() {
                     return AccountState::from_session(&session, false);
                 }
                 "AUTH:storage_error".to_string()

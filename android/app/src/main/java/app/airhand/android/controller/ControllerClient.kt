@@ -113,6 +113,9 @@ class ControllerClient(
     /** Clear the controller's in-memory relay credential as soon as account access ends. */
     fun clearRelayToken() = synchronized(lock) {
         if (handle != 0L) Native.ctlSetRelayToken(handle, null)
+        foreground = false
+        main.removeCallbacks(stopLater)
+        stopLocked()
     }
 
     private fun startLocked() {
@@ -157,6 +160,7 @@ class ControllerClient(
     private fun pump(h: Long) {
         while (handle == h) {
             val text = Native.ctlPollEvent(h, 500) ?: continue
+            if (handle != h) break
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
                 "server" -> if (handle == h) _server.value = ServerState.parse(e.getJSONObject("state"))

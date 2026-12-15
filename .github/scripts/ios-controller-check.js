@@ -160,14 +160,15 @@ async function testController() {
   await progress("ssh");
 
   controllerStage = "CONTROLLER_WEBDAV";
-  const dav = {...await api.webdav.loadConfig(), url: fixture.dav, username: "fixture-user", password: "disposable-dav-password", remoteFile: "sync.json", backupRetention: 1, autoSync: false};
-  await api.webdav.saveConfig(dav);
-  const savedDav = await api.webdav.loadConfig();
+  const dav = {...await api.webdav.loadConfig(expectedUserId), url: fixture.dav, username: "fixture-user", password: "disposable-dav-password", remoteFile: "sync.json", backupRetention: 1, autoSync: false};
+  await api.webdav.saveConfig(dav, expectedUserId);
+  const savedDav = await api.webdav.loadConfig(expectedUserId);
   if (savedDav.username !== dav.username || savedDav.password !== dav.password) throw new Error("WebDAV credentials did not survive saving");
-  const backup = await api.webdav.backup({shared: {appleTest: "round trip"}});
-  const found = await api.webdav.test(dav);
+  const backup = await api.webdav.backup({shared: {appleTest: "round trip"}}, expectedUserId);
+  const found = await api.webdav.test(dav, expectedUserId);
   if (!backup.ok || !found.profiles.some(p => p.platform === "ios")) throw new Error("WebDAV profile readback");
-  const restored = await api.webdav.restore({sourceProfile: backup.profiles[0].profileId, syncServer: false, syncSettings: true, syncDevices: true}, {});
+  const sourceProfile = fixture.authMode ? "__all__" : backup.profiles[0].profileId;
+  const restored = await api.webdav.restore({sourceProfile, syncServer: false, syncSettings: true, syncDevices: true}, {}, expectedUserId);
   if (!restored.ok || restored.appliedShared?.appleTest !== "round trip") throw new Error("WebDAV restore");
 
   await progress("dav");

@@ -251,6 +251,8 @@ data class Settings(
     val webdavSyncSettings: Boolean = true,
     val webdavSourceProfile: String = WebDavSync.SOURCE_ALL,
     val webdavLastSyncAt: Long = 0L,
+    val pendingSettings: Set<String> = emptySet(),
+    val settingsRevision: Long = 0L,
     /** 账号云同步缓存的其他设备直连地址（含 Tailscale 100.x IP:port，供无 Root Android 扫描发现） */
     val cachedPeerDirectAddrs: List<String> = emptyList(),
     /** 账号云同步缓存的桌面端 Tailscale 在线节点清单（JSON 字符串），供无 Root Android 完整扫描 Tailscale SSH 主机 */
@@ -334,6 +336,8 @@ data class Settings(
         .put("webdavSyncSettings", webdavSyncSettings)
         .put("webdavSourceProfile", webdavSourceProfile)
         .put("webdavLastSyncAt", webdavLastSyncAt)
+        .put("pendingSettings", JSONArray(pendingSettings.toList()))
+        .put("settingsRevision", settingsRevision)
         .put("cachedPeerDirectAddrs", JSONArray(cachedPeerDirectAddrs))
         .put("cachedTailscalePeersJson", cachedTailscalePeersJson)
 
@@ -439,10 +443,14 @@ data class Settings(
                 webdavSyncSettings = o.optBoolean("webdavSyncSettings", d.webdavSyncSettings),
                 webdavSourceProfile = if (BuildConfig.AUTH_URL.isNotBlank()) WebDavSync.SOURCE_ALL else o.optString("webdavSourceProfile", d.webdavSourceProfile).ifBlank { d.webdavSourceProfile },
                 webdavLastSyncAt = o.optLong("webdavLastSyncAt", 0L),
-                cachedPeerDirectAddrs = o.optJSONArray("cachedPeerDirectAddrs")?.let { arr ->
+                settingsRevision = o.optLong("settingsRevision", 0L),
+                pendingSettings = o.optJSONArray("pendingSettings")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").takeIf { it.isNotBlank() } }.toSet()
+                } ?: emptySet(),
+                cachedPeerDirectAddrs = o.optJSONArray("cachedPeerDirectAddrs")?.takeIf { o.optBoolean("webdavSyncDevices", true) }?.let { arr ->
                     (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").trim().takeIf { it.isNotEmpty() } }
                 } ?: emptyList(),
-                cachedTailscalePeersJson = o.optString("cachedTailscalePeersJson", ""),
+                cachedTailscalePeersJson = if (o.optBoolean("webdavSyncDevices", true)) o.optString("cachedTailscalePeersJson", "") else "",
             )
         }
     }
@@ -487,6 +495,9 @@ class SettingsStore(
     @Synchronized
     fun update(f: (Settings) -> Settings) {
         var next = f(_flow.value)
+        if (!next.webdavSyncDevices) {
+            next = next.copy(cachedPeerDirectAddrs = emptyList(), cachedTailscalePeersJson = "")
+        }
         if (BuildConfig.LOCK_SERVERS) {
             next = next.copy(
                 server = BuildConfig.DEFAULT_SERVER,

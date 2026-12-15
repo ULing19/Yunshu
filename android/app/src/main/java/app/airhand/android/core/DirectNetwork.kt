@@ -16,6 +16,24 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.SocketFactory
 
+internal data class PhysicalRoute(
+    val handle: Long,
+    val score: Int,
+    val captive: Boolean,
+    val cellular: Boolean,
+)
+
+internal fun choosePhysicalRoute(routes: Collection<PhysicalRoute>, current: Long?): Long? {
+    val best = routes.minWithOrNull(
+        compareBy<PhysicalRoute> { it.captive }.thenByDescending { it.score }.thenBy { it.handle },
+    ) ?: return null
+    val active = routes.firstOrNull { it.handle == current } ?: return best.handle
+    // A change in VALIDATED alone is worth 15. Prefer a working local network
+    // over cellular even where the system's internet check is unavailable.
+    if (active.captive != best.captive || active.cellular != best.cellular) return best.handle
+    return if (best.score - active.score >= 20) best.handle else active.handle
+}
+
 /**
  * 底层物理网络直连选路器（Android）：
  *
@@ -42,7 +60,7 @@ object DirectNetwork {
         val manager = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return
         cm = manager
-        refreshSnapshot(manager, notify = false, onPhysicalChanged = null)
+        refreshSnapshot(manager)
 
         val req = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -55,17 +73,17 @@ object DirectNetwork {
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         manager.getNetworkCapabilities(network)?.let { candidates[network] = it }
-                        recompute(manager, onPhysicalChanged)
+                        recompute(onPhysicalChanged)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                         candidates[network] = caps
-                        recompute(manager, onPhysicalChanged)
+                        recompute(onPhysicalChanged)
                     }
 
                     override fun onLost(network: Network) {
                         candidates.remove(network)
-                        recompute(manager, onPhysicalChanged)
+                        recompute(onPhysicalChanged)
                     }
                 },
             )
@@ -74,11 +92,8 @@ object DirectNetwork {
         }
     }
 
-    private fun refreshSnapshot(
-        manager: ConnectivityManager,
-        notify: Boolean,
-        onPhysicalChanged: (() -> Unit)?,
-    ) {
+    @Synchronized
+    private fun refreshSnapshot(manager: ConnectivityManager) {
         runCatching {
             @Suppress("DEPRECATION")
             for (net in manager.allNetworks) {
@@ -88,7 +103,7 @@ object DirectNetwork {
                 }
             }
         }
-        recompute(manager, if (notify) onPhysicalChanged else null)
+        recompute(null)
     }
 
     private fun isUsablePhysical(caps: NetworkCapabilities): Boolean {
@@ -114,44 +129,31 @@ object DirectNetwork {
         return s
     }
 
-    private fun recompute(manager: ConnectivityManager, onPhysicalChanged: (() -> Unit)?) {
-        var chosen: Network? = null
-        var bestScore = -1
-        for ((net, caps) in candidates.entries) {
-            val fresh = runCatching { manager.getNetworkCapabilities(net) }.getOrNull() ?: caps
-            if (!isUsablePhysical(fresh)) continue
-            val sc = score(fresh)
-            if (sc > bestScore) {
-                bestScore = sc
-                chosen = net
-            }
+    @Synchronized
+    private fun recompute(onPhysicalChanged: (() -> Unit)?) {
+        val routes = candidates.mapNotNull { (network, caps) ->
+            if (!isUsablePhysical(caps)) return@mapNotNull null
+            network to PhysicalRoute(
+                network.networkHandle,
+                score(caps),
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            )
         }
         val prevHandle = bestNetwork?.networkHandle ?: 0L
-        val nextHandle = chosen?.networkHandle ?: 0L
-        bestNetwork = chosen
+        val nextHandle = choosePhysicalRoute(routes.map { it.second }, prevHandle) ?: 0L
+        if (prevHandle == nextHandle) return
+        bestNetwork = routes.firstOrNull { it.second.handle == nextHandle }?.first
         runCatching { Native.setPhysicalNetwork(nextHandle) }
-        if (prevHandle != nextHandle) {
-            Log.i(TAG, "Android physical direct network handle: $prevHandle -> $nextHandle")
-            if (prevHandle != 0L && nextHandle != 0L) {
-                onPhysicalChanged?.invoke()
-            }
-        }
+        Log.i(TAG, "Android physical direct network handle: $prevHandle -> $nextHandle")
+        if (prevHandle != 0L && nextHandle != 0L) onPhysicalChanged?.invoke()
     }
 
     /** 当前最优非 VPN 物理网络（若未知则实时回查一次） */
     fun current(): Network? {
         bestNetwork?.let { return it }
-        val manager = cm ?: return null
-        return runCatching {
-            @Suppress("DEPRECATION")
-            manager.allNetworks
-                .mapNotNull { n -> manager.getNetworkCapabilities(n)?.takeIf(::isUsablePhysical)?.let { n to score(it) } }
-                .maxByOrNull { it.second }
-                ?.first
-        }.getOrNull()?.also {
-            bestNetwork = it
-            runCatching { Native.setPhysicalNetwork(it.networkHandle) }
-        }
+        refreshSnapshot(cm ?: return null)
+        return bestNetwork
     }
 
     private fun isFakeIp(addr: InetAddress): Boolean {

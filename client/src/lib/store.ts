@@ -9,6 +9,7 @@ import type {
   FrontendPrefs,
   Problem,
   QualitySettings,
+  RemoteProfileSummary,
   SavedDevice,
   ServerState,
   TraySnapshot,
@@ -36,6 +37,7 @@ export interface Draft {
   digits: string[];
   mode?: "relay" | "direct" | "ssh";
   directAddr: string;
+  directHostKey?: string;
   viewOnly: boolean;
   preset: PresetId;
   /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
@@ -91,6 +93,7 @@ interface State {
   app: AppInfo | null;
   /** 私有版账号登录状态（null 表示仍在启动加载中） */
   account: AccountState | null;
+  accountSync: { syncedAt: number; profiles: RemoteProfileSummary[]; retrying: boolean } | null;
   /** 托盘同源状态（桌面版由 App 统一订阅，供标题栏、主页本机卡片与设置中心共享） */
   tray: TraySnapshot | null;
   /** 左侧主导航当前页面（仅在非远程会话视图时生效） */
@@ -134,10 +137,89 @@ const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const MUTE_HOST_AUDIO_KEY = "airhand.muteHostAudio";
 const AUTO_CLIPBOARD_SYNC_KEY = "airhand.autoClipboardSync";
 const SKIP_RELAY_ONBOARDING_KEY = "airhand.skipRelayOnboarding";
+const PREF_KEYS = [AUTO_KEYBOARD_KEY, ENHANCE_KEY, LOCAL_CURSOR_KEY, SCROLL_STYLE_KEY,
+  MUTE_HOST_AUDIO_KEY, AUTO_CLIPBOARD_SYNC_KEY, THEME_STORAGE_KEY];
+const PENDING_PREFS_KEY = "airhand.pendingPreferences";
+let preferenceScope = "";
+let onPreferencesChanged: (() => void) | undefined;
+let applyingPreferences = false;
+let preferenceRevision = 0;
+let pendingPreferences = new Set<string>();
+
+function scopedKey(key: string) {
+  return preferenceScope && key !== SKIP_RELAY_ONBOARDING_KEY ? preferenceScope + key : key;
+}
+
+function readLocal(key: string) {
+  try {
+    return globalThis.localStorage?.getItem(scopedKey(key));
+  } catch {
+    return null;
+  }
+}
+
+function switchPreferences(account: AccountState | null) {
+  const user = account?.loggedIn ? account.userId : "";
+  preferenceScope = account?.enabled ? `airhand.account.${encodeURIComponent(user)}.` : "";
+  if (user) {
+    try {
+      const storage = globalThis.localStorage;
+      const owner = "airhand.legacyPreferencesOwner";
+      if (!storage.getItem(owner)) storage.setItem(owner, preferenceScope);
+      if (storage.getItem(owner) === preferenceScope) {
+        for (const key of PREF_KEYS) {
+          const old = storage.getItem(key);
+          if (old !== null && readLocal(key) == null) storage.setItem(scopedKey(key), old);
+        }
+        storage.setItem(owner, "migrated");
+      }
+    } catch {
+      // Storage is optional. Never fall back to another account's values.
+    }
+  }
+  preferenceRevision++;
+  const pending = user ? readLocal(PENDING_PREFS_KEY) : null;
+  pendingPreferences = new Set(pending === "1" ? ["*"] : pending?.split(",").filter((key) => key && key !== "0"));
+  const prefs = loadPreferences();
+  applyThemeDom(prefs.themeMode);
+  broadcastThemeToNative(prefs.themeMode);
+  return prefs;
+}
+
+export function notePreferenceChange(...fields: string[]) {
+  if (applyingPreferences) return;
+  preferenceRevision++;
+  if (state.account?.loggedIn) {
+    for (const field of fields) pendingPreferences.add(field);
+    saveLocal(PENDING_PREFS_KEY, [...pendingPreferences].join(","));
+  }
+  onPreferencesChanged?.();
+}
+
+export function preferenceSnapshot() {
+  return { revision: preferenceRevision, pending: pendingPreferences.size > 0 };
+}
+
+export function acknowledgePreferences(
+  revision: number,
+  restored?: { appliedShared?: Record<string, unknown> | null; appliedDesktop?: Record<string, unknown> | null },
+) {
+  if (revision !== preferenceRevision || !pendingPreferences.size) return;
+  if (restored) {
+    for (const field of pendingPreferences) {
+      const [section, key] = field.split(".");
+      const values = section === "shared" ? restored.appliedShared : restored.appliedDesktop;
+      if (key && values?.[key] != null) pendingPreferences.delete(field);
+    }
+  } else {
+    pendingPreferences.clear();
+  }
+  saveLocal(PENDING_PREFS_KEY, [...pendingPreferences].join(",") || "0");
+}
 
 function loadAutoKeyboard(): AutoKeyboard {
   try {
-    const saved = globalThis.localStorage?.getItem(AUTO_KEYBOARD_KEY);
+    const saved = readLocal(AUTO_KEYBOARD_KEY);
     return saved === "system" || saved === "virtual" ? saved : "off";
   } catch {
     return "off";
@@ -147,7 +229,7 @@ function loadAutoKeyboard(): AutoKeyboard {
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
   try {
-    const v = globalThis.localStorage?.getItem(ENHANCE_KEY);
+    const v = readLocal(ENHANCE_KEY);
     return ENHANCE_LEVELS.find((l) => l === v) ?? "off";
   } catch {
     return "off";
@@ -157,7 +239,7 @@ export function loadEnhance(): EnhanceLevel {
 /** 本地光标的设置（读不到就是打开） */
 export function loadLocalCursor(): boolean {
   try {
-    return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
+    return readLocal(LOCAL_CURSOR_KEY) !== "0";
   } catch {
     return true;
   }
@@ -166,7 +248,7 @@ export function loadLocalCursor(): boolean {
 /** 滚屏方式的设置（读不到就是自动滚动） */
 export function loadScrollStyle(): ScrollStyle {
   try {
-    const v = globalThis.localStorage?.getItem(SCROLL_STYLE_KEY);
+    const v = readLocal(SCROLL_STYLE_KEY);
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
   } catch {
     return "auto";
@@ -176,7 +258,7 @@ export function loadScrollStyle(): ScrollStyle {
 /** 静音被控端本机扬声器的默认开关（读不到就是关闭） */
 export function loadMuteHostAudio(): boolean {
   try {
-    return globalThis.localStorage?.getItem(MUTE_HOST_AUDIO_KEY) === "1";
+    return readLocal(MUTE_HOST_AUDIO_KEY) === "1";
   } catch {
     return false;
   }
@@ -185,7 +267,7 @@ export function loadMuteHostAudio(): boolean {
 /** 自动同步剪贴板的默认开关（读不到就是开启，保持向后兼容同时支持关闭） */
 export function loadAutoClipboardSync(): boolean {
   try {
-    return globalThis.localStorage?.getItem(AUTO_CLIPBOARD_SYNC_KEY) !== "0";
+    return readLocal(AUTO_CLIPBOARD_SYNC_KEY) !== "0";
   } catch {
     return true;
   }
@@ -202,10 +284,23 @@ export function loadSkipRelayOnboarding(): boolean {
 /** 记下这台电脑的显示偏好 */
 function saveLocal(key: string, value: string) {
   try {
-    globalThis.localStorage?.setItem(key, value);
+    globalThis.localStorage?.setItem(scopedKey(key), value);
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
   }
+}
+
+function loadPreferences() {
+  const saved = readLocal(THEME_STORAGE_KEY);
+  return {
+    enhance: loadEnhance(),
+    localCursor: loadLocalCursor(),
+    autoKeyboard: loadAutoKeyboard(),
+    scrollStyle: loadScrollStyle(),
+    themeMode: preferenceScope ? THEME_MODES.find((mode) => mode === saved) ?? "auto" : loadThemeMode(),
+    muteHostAudio: loadMuteHostAudio(),
+    autoClipboardSync: loadAutoClipboardSync(),
+  };
 }
 
 export const emptyDraft = (): Draft => ({
@@ -231,6 +326,7 @@ let state: State = {
   serverProblem: null,
   app: null,
   account: null,
+  accountSync: null,
   tray: null,
   navPage: "remote",
   settingsSection: "general",
@@ -239,13 +335,7 @@ let state: State = {
   update: null,
   decoders: ["h264"],
   immersive: false,
-  enhance: loadEnhance(),
-  localCursor: loadLocalCursor(),
-  autoKeyboard: loadAutoKeyboard(),
-  scrollStyle: loadScrollStyle(),
-  themeMode: loadThemeMode(),
-  muteHostAudio: loadMuteHostAudio(),
-  autoClipboardSync: loadAutoClipboardSync(),
+  ...loadPreferences(),
   skipRelayOnboarding: loadSkipRelayOnboarding(),
 };
 
@@ -304,7 +394,16 @@ export const store = {
     for (const s of state.sessions) s.hostOnline(code);
   },
   setApp: (app: AppInfo) => set({ app }),
-  setAccount: (account: AccountState | null) => set({ account }),
+  setAccount: (account: AccountState | null) => {
+    const changed = state.account?.userId !== account?.userId || state.account?.loggedIn !== account?.loggedIn;
+    if (!changed) return set({ account });
+    set({
+      account, accountSync: null, ...switchPreferences(account),
+      recent: [], draft: emptyDraft(), qrModal: null, confirm: null,
+    });
+  },
+  setAccountSync: (accountSync: State["accountSync"]) => set({ accountSync }),
+  onPreferencesChanged: (callback: () => void) => { onPreferencesChanged = callback; },
   setTray: (tray: TraySnapshot | null) => set({ tray }),
   setNavPage: (navPage: NavPage) => set({ navPage, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
   setSettingsSection: (settingsSection: SettingsSection) =>
@@ -339,6 +438,7 @@ export const store = {
     if (enhance === state.enhance) return;
     saveLocal(ENHANCE_KEY, enhance);
     set({ enhance });
+    notePreferenceChange("desktop.enhance");
     for (const s of state.sessions) s.refreshLayout();
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
@@ -346,18 +446,21 @@ export const store = {
     if (localCursor === state.localCursor) return;
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
+    notePreferenceChange("shared.localCursor");
     for (const s of state.sessions) s.refreshCursor();
   },
   setAutoKeyboard: (autoKeyboard: AutoKeyboard) => {
     if (autoKeyboard === state.autoKeyboard) return;
     saveLocal(AUTO_KEYBOARD_KEY, autoKeyboard);
     set({ autoKeyboard });
+    notePreferenceChange("shared.autoKeyboard", "desktop.autoKeyboard");
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
+    notePreferenceChange("desktop.scrollStyle");
   },
   /** 外观主题：自动 / 浅色 / 深色，立即更新 DOM、localStorage 与原生跨窗口广播（来自外部同步事件时传 broadcast=false 防止回环） */
   setThemeMode: (themeMode: ThemeMode, broadcast = true) => {
@@ -365,6 +468,7 @@ export const store = {
     saveLocal(THEME_STORAGE_KEY, themeMode);
     applyThemeDom(themeMode);
     if (changed) set({ themeMode });
+    if (broadcast && changed) notePreferenceChange("shared.themeMode", "desktop.themeMode");
     if (broadcast && changed) broadcastThemeToNative(themeMode);
   },
   /** 静音被控端本机扬声器（仅控制端播放）：记下来供新会话复用 */
@@ -372,12 +476,14 @@ export const store = {
     if (muteHostAudio === state.muteHostAudio) return;
     saveLocal(MUTE_HOST_AUDIO_KEY, muteHostAudio ? "1" : "0");
     set({ muteHostAudio });
+    notePreferenceChange("shared.muteHostAudio");
   },
   /** 自动双向同步剪贴板：记下来并立即同步到当前已打开的所有会话 */
   setAutoClipboardSync: (autoClipboardSync: boolean) => {
     if (autoClipboardSync === state.autoClipboardSync) return;
     saveLocal(AUTO_CLIPBOARD_SYNC_KEY, autoClipboardSync ? "1" : "0");
     set({ autoClipboardSync });
+    notePreferenceChange("shared.autoClipboardSync");
     for (const s of state.sessions) s.applyAutoClipboardSync(autoClipboardSync);
   },
   /** 跳过中转服务器配置引导，直接进入局域网 / Tailscale 直连工作台 */
@@ -465,6 +571,8 @@ export function exportFrontendPrefs(): FrontendPrefs {
       localCursor: state.localCursor,
       muteHostAudio: state.muteHostAudio,
       autoClipboardSync: state.autoClipboardSync,
+      autoKeyboard: state.autoKeyboard,
+      themeMode: state.themeMode,
     },
     desktop: {
       autoKeyboard: state.autoKeyboard,
@@ -472,11 +580,30 @@ export function exportFrontendPrefs(): FrontendPrefs {
       scrollStyle: state.scrollStyle,
       themeMode: state.themeMode,
     },
+    pendingLocalSettings: pendingPreferences.size > 0,
+    changedSettings: [...pendingPreferences],
   };
+}
+
+export function loadScopedThemeMode(): ThemeMode {
+  const saved = readLocal(THEME_STORAGE_KEY);
+  return preferenceScope ? THEME_MODES.find((mode) => mode === saved) ?? "auto" : loadThemeMode();
 }
 
 /** 将 WebDAV 恢复/同步得到的偏好应用到本机 */
 export function applyFrontendPrefs(
+  shared?: Record<string, unknown> | null,
+  desktop?: Record<string, unknown> | null,
+) {
+  applyingPreferences = true;
+  try {
+    applyPreferences(shared, desktop);
+  } finally {
+    applyingPreferences = false;
+  }
+}
+
+function applyPreferences(
   shared?: Record<string, unknown> | null,
   desktop?: Record<string, unknown> | null,
 ) {

@@ -88,7 +88,8 @@ object WebDavSync {
     )
 
     fun generateProfileId(deviceName: String): String {
-        val clean = deviceName.filter { it.isLetterOrDigit() }.take(16).lowercase().ifEmpty { "device" }
+        val clean = deviceName.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+            .take(16).lowercase().ifEmpty { "device" }
         val bytes = ByteArray(3).also { SecureRandom().nextBytes(it) }
         val suffix = bytes.joinToString("") { "%02x".format(it) }
         return "android-$clean-$suffix"
@@ -224,11 +225,11 @@ object WebDavSync {
     private fun <T> withDirectFallback(block: (Boolean) -> T): T =
         try {
             block(true)
-        } catch (first: Exception) {
+        } catch (first: java.io.IOException) {
             if (!accountSyncMode()) throw first
             try {
                 block(false)
-            } catch (_: Exception) {
+            } catch (_: java.io.IOException) {
                 throw first
             }
         }
@@ -282,8 +283,7 @@ object WebDavSync {
         }
     }
 
-    private fun downloadDocAt(s: Settings, fileUrl: String): JSONObject? {
-        val auth = resolveAuthHeader(s)
+    private fun downloadDocAt(auth: String?, fileUrl: String): JSONObject? {
         return withDirectFallback { direct ->
             val conn = openConn(fileUrl, "GET", auth, direct)
             try {
@@ -299,9 +299,8 @@ object WebDavSync {
         }
     }
 
-    private fun uploadDocAt(s: Settings, fileUrl: String, doc: JSONObject) {
-        val payload = doc.toString(2).toByteArray(Charsets.UTF_8)
-        val auth = resolveAuthHeader(s)
+    private fun uploadDocAt(auth: String?, fileUrl: String, doc: JSONObject) {
+        val payload = doc.toString().toByteArray(Charsets.UTF_8)
 
         fun doPut(): Pair<Int, String> = withDirectFallback { direct ->
             val conn = openConn(fileUrl, "PUT", auth, direct)
@@ -339,9 +338,8 @@ object WebDavSync {
         }
     }
 
-    private fun deleteRemoteUrl(s: Settings, fileUrl: String) {
+    private fun deleteRemoteUrl(auth: String?, fileUrl: String) {
         runCatching {
-            val auth = resolveAuthHeader(s)
             val conn = openConn(fileUrl, "DELETE", auth, direct = true)
             try {
                 conn.responseCode
@@ -354,14 +352,24 @@ object WebDavSync {
     /** 覆盖主文件前按 `webdavBackupRetention` 留存上一版快照并自动删除超额最旧副本（私有账号版严格只留唯一一份） */
     private fun archiveAndPrune(
         s: Settings,
+        auth: String?,
         mainUrl: String,
         prevDoc: JSONObject?,
         nextDoc: JSONObject,
         createSnapshot: Boolean,
     ): List<BackupEntry> {
         if (accountSyncMode()) {
-            nextDoc.put("backups", JSONArray())
-            uploadDocAt(s, mainUrl, nextDoc)
+            // The account service merges device profiles under a per-account lock.
+            // Never echo stale copies of other devices back to the server.
+            val profileId = nextDoc.getString("latestProfileId")
+            val local = nextDoc.getJSONObject("profiles").getJSONObject(profileId)
+            val patch = JSONObject()
+                .put("schemaVersion", SCHEMA_VERSION)
+                .put("latestProfileId", profileId)
+                .put("updatedAt", nextDoc.getLong("updatedAt"))
+                .put("profiles", JSONObject().put(profileId, local))
+                .put("backups", JSONArray())
+            uploadDocAt(auth, mainUrl, patch)
             return emptyList()
         }
         val keepHistory = (s.webdavBackupRetention.coerceIn(MIN_BACKUP_RETENTION, MAX_BACKUP_RETENTION) - 1).coerceAtLeast(0)
@@ -378,7 +386,7 @@ object WebDavSync {
                     fileName = backupSnapshotFilename(mainUrl, maxOf(System.currentTimeMillis(), snapTs + 1L))
                 }
                 val snapUrl = siblingFileUrl(mainUrl, fileName)
-                uploadDocAt(s, snapUrl, snapDoc)
+                uploadDocAt(auth, snapUrl, snapDoc)
 
                 val latestId = prevDoc.optString("latestProfileId", "")
                 var latestProf = prevProfiles.optJSONObject(latestId)
@@ -414,14 +422,14 @@ object WebDavSync {
         while (sorted.size > keepHistory) {
             val expired = sorted.removeAt(sorted.lastIndex)
             runCatching { siblingFileUrl(mainUrl, expired.fileName) }.getOrNull()?.let {
-                deleteRemoteUrl(s, it)
+                deleteRemoteUrl(auth, it)
             }
         }
 
         val arr = JSONArray()
         sorted.forEach { arr.put(it.toJson()) }
         nextDoc.put("backups", arr)
-        uploadDocAt(s, mainUrl, nextDoc)
+        uploadDocAt(auth, mainUrl, nextDoc)
         return sorted
     }
 
@@ -446,27 +454,7 @@ object WebDavSync {
         return out.sortedByDescending { it.updatedAt }
     }
 
-    fun buildLocalProfile(
-        profileId: String,
-        deviceName: String,
-        hostCode: String?,
-        s: Settings,
-        localDevices: List<SavedDevice>,
-        deletedDevices: Map<String, Long>,
-        nowMs: Long = System.currentTimeMillis(),
-        sshHosts: List<SshHostProfile> = emptyList(),
-        deletedSshHosts: Map<String, Long> = emptyMap(),
-    ): JSONObject {
-        val serverObj = if (BuildConfig.LOCK_SERVERS) {
-            null
-        } else {
-            JSONObject()
-                .put("server", s.server)
-                .put("fingerprint", s.fingerprint)
-                .put("trustedServer", s.trustedServer)
-                .put("trustedFp", s.trustedFp)
-        }
-
+    private fun preferenceSections(s: Settings): Map<String, JSONObject> {
         val sharedObj = JSONObject()
             .put("preset", s.preset)
             .put("codec", s.codec)
@@ -478,6 +466,13 @@ object WebDavSync {
             .put("autoPrivacy", s.autoPrivacy)
             .put("showStats", s.showStats)
             .put("localCursor", s.localCursor)
+            .put("autoClipboardSync", s.enableClipboardSync)
+            .put("themeMode", s.themeMode.id)
+            .put("autoKeyboard", when {
+                !s.autoShowKeyboard -> "off"
+                s.autoUseVirtualKeyboard -> "virtual"
+                else -> "system"
+            })
 
         val androidObj = JSONObject()
             .put("touchMode", s.touchMode.id)
@@ -510,6 +505,67 @@ object WebDavSync {
             .put("updateChannel", s.updateChannel.id)
             .put("checkUpdates", s.checkUpdates)
             .put("themeMode", s.themeMode.id)
+        return mapOf("shared" to sharedObj, "android" to androidObj)
+    }
+
+    internal fun trackSettingsEdits(before: Settings, after: Settings): Settings {
+        if (before == after) return after
+        val previous = preferenceSections(before)
+        val changed = mutableSetOf<String>()
+        for ((group, values) in preferenceSections(after)) {
+            val old = previous.getValue(group)
+            for (key in values.keys()) {
+                if (values.opt(key)?.toString() != old.opt(key)?.toString()) changed.add("$group.$key")
+            }
+        }
+        if (changed.isEmpty()) return after
+        return after.copy(
+            pendingSettings = before.pendingSettings + changed,
+            settingsRevision = before.settingsRevision + 1,
+        )
+    }
+
+    internal fun prepareAccountUpload(local: JSONObject, previous: JSONObject?, s: Settings, backup: Boolean) {
+        fun preserve(vararg fields: String) {
+            for (field in fields) {
+                if (previous != null && previous.has(field)) local.put(field, previous.get(field))
+                else local.remove(field)
+            }
+        }
+        if (!s.webdavSyncDevices) {
+            preserve("hostCode", "devices", "deletedDevices", "directAddrs", "tailscalePeers", "sshHosts", "deletedSshHosts")
+        }
+        if (!s.webdavSyncSettings) preserve("shared", "android", "desktop")
+        preserve("server")
+        val edits = when {
+            !s.webdavSyncSettings -> emptyList()
+            backup -> listOf("*")
+            else -> s.pendingSettings.toList()
+        }
+        local.put("changedSettings", JSONArray(edits))
+    }
+
+    fun buildLocalProfile(
+        profileId: String,
+        deviceName: String,
+        hostCode: String?,
+        s: Settings,
+        localDevices: List<SavedDevice>,
+        deletedDevices: Map<String, Long>,
+        nowMs: Long = System.currentTimeMillis(),
+        sshHosts: List<SshHostProfile> = emptyList(),
+        deletedSshHosts: Map<String, Long> = emptyMap(),
+    ): JSONObject {
+        val serverObj = if (BuildConfig.LOCK_SERVERS) {
+            null
+        } else {
+            JSONObject()
+                .put("server", s.server)
+                .put("fingerprint", s.fingerprint)
+                .put("trustedServer", s.trustedServer)
+                .put("trustedFp", s.trustedFp)
+        }
+        val preferences = preferenceSections(s)
 
         val devArr = JSONArray()
         for (d in localDevices) {
@@ -538,7 +594,7 @@ object WebDavSync {
         val sshDelObj = JSONObject()
         deletedSshHosts.forEach { (k, v) -> sshDelObj.put(k, v) }
 
-        val localDirectAddrs = collectLocalDirectAddrs()
+        val localDirectAddrs = if (s.webdavSyncDevices) collectLocalDirectAddrs() else emptyList()
 
         return JSONObject()
             .put("profileId", profileId)
@@ -548,8 +604,8 @@ object WebDavSync {
             .put("hostOs", "Android ${Build.VERSION.RELEASE ?: ""}".trim())
             .put("updatedAt", nowMs)
             .apply { if (serverObj != null) put("server", serverObj) }
-            .put("shared", sharedObj)
-            .put("android", androidObj)
+            .put("shared", preferences.getValue("shared"))
+            .put("android", preferences.getValue("android"))
             .put("devices", devArr)
             .put("deletedDevices", delObj)
             .put("directAddrs", JSONArray(localDirectAddrs))
@@ -887,6 +943,8 @@ object WebDavSync {
         current: Settings,
         doc: JSONObject,
         selection: Selection,
+        pending: Set<String> = emptySet(),
+        restore: Boolean = false,
     ): Settings {
         val profilesObj = doc.optJSONObject("profiles") ?: return current
         fun pickProfile(): JSONObject? {
@@ -946,7 +1004,17 @@ object WebDavSync {
         }
 
         if (selection.syncSettings) {
-            val shared = primary?.optJSONObject("shared") ?: pickLatestWith("shared")
+            val canonical = doc.optJSONObject("preferences")?.takeIf { selection.sourceProfile == SOURCE_ALL }
+            fun section(group: String, legacy: JSONObject?): JSONObject? {
+                val values = canonical?.optJSONObject(group) ?: legacy ?: return null
+                if (pending.isEmpty()) return values
+                return JSONObject().apply {
+                    for (key in values.keys()) {
+                        if ("$group.$key" !in pending) put(key, values.get(key))
+                    }
+                }
+            }
+            val shared = section("shared", primary?.optJSONObject("shared") ?: pickLatestWith("shared"))
             if (shared != null) {
                 next = next.copy(
                     preset = shared.optString("preset", next.preset).ifBlank { next.preset },
@@ -961,8 +1029,8 @@ object WebDavSync {
                     localCursor = shared.optBoolean("localCursor", next.localCursor),
                 )
             }
-            val android = primary?.optJSONObject("android")
-                ?: if (selection.sourceProfile == SOURCE_ALL) pickLatestWith("android") else null
+            val android = section("android", primary?.optJSONObject("android")
+                ?: if (selection.sourceProfile == SOURCE_ALL) pickLatestWith("android") else null)
             if (android != null) {
                 val remapsArr = android.optJSONArray("keyRemaps")
                 val remaps = if (remapsArr != null) {
@@ -1006,55 +1074,52 @@ object WebDavSync {
                     themeMode = ThemeMode.of(android.optStringOrNull("themeMode") ?: next.themeMode.id),
                 )
             }
+            // Prefer cross-platform fields over platform-specific legacy aliases.
+            val legacyDesktop = if (canonical == null) primary?.optJSONObject("desktop") else null
+            val theme = shared?.optStringOrNull("themeMode") ?: legacyDesktop?.optStringOrNull("themeMode")
+            val keyboard = shared?.optStringOrNull("autoKeyboard") ?: legacyDesktop?.optStringOrNull("autoKeyboard")
+            next = next.copy(
+                themeMode = if ("shared.themeMode" in pending) current.themeMode else ThemeMode.of(theme ?: next.themeMode.id),
+                enableClipboardSync = if ("shared.autoClipboardSync" in pending) current.enableClipboardSync
+                    else shared?.optBoolean("autoClipboardSync", next.enableClipboardSync) ?: next.enableClipboardSync,
+            )
+            if ("shared.autoKeyboard" in pending) {
+                next = next.copy(autoShowKeyboard = current.autoShowKeyboard, autoUseVirtualKeyboard = current.autoUseVirtualKeyboard)
+            } else if (keyboard in listOf("off", "virtual", "system")) {
+                next = next.copy(
+                    autoShowKeyboard = keyboard != "off",
+                    autoUseVirtualKeyboard = if (keyboard == "off") next.autoUseVirtualKeyboard else keyboard == "virtual",
+                )
+            }
+            if (restore && current.pendingSettings.isNotEmpty()) {
+                // A partial backup only supersedes the keys it actually supplied.
+                val remaining = current.pendingSettings.filterTo(mutableSetOf()) { field ->
+                    val key = field.substringAfter('.')
+                    val values = if (field.startsWith("shared.")) shared else android
+                    val supplied = when (field) {
+                        "shared.themeMode", "android.themeMode" -> theme != null || android?.has("themeMode") == true
+                        "shared.autoClipboardSync", "android.enableClipboardSync" ->
+                            shared?.has("autoClipboardSync") == true || android?.has("enableClipboardSync") == true
+                        "shared.autoKeyboard", "android.autoShowKeyboard", "android.autoUseVirtualKeyboard" ->
+                            keyboard in listOf("off", "virtual", "system") || android?.has("autoShowKeyboard") == true
+                        else -> values?.has(key) == true && !values.isNull(key)
+                    }
+                    !supplied
+                }
+                next = next.copy(pendingSettings = remaining)
+            }
         }
         return next
     }
 
-    /** 备份本机档案到 WebDAV（不覆盖其它设备档案，并按 `webdavBackupRetention` 留存与清理历史份） */
-    fun backup(app: AirhandApp): Result<SyncResult> = runCatching {
-        val pid = ensureProfileId(app)
-        val s = app.settings.value
-        val mainUrl = resolveMainUrl(s)
-        val prevDoc = downloadDocAt(s, mainUrl)
-        val doc = prevDoc?.let { JSONObject(it.toString()) } ?: JSONObject()
-        val profiles = doc.optJSONObject("profiles") ?: JSONObject().also { doc.put("profiles", it) }
-        val now = System.currentTimeMillis()
-        val hostCode = HostState.flow.value.code?.takeIf { isValidCode(it) }
-            ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
-            ?: profiles.optJSONObject(pid)?.optStringOrNull("hostCode")?.takeIf { isValidCode(it) }
-        val (sshHosts, deletedSshHosts) = app.ssh.snapshotForSync()
-        val localProf = buildLocalProfile(
-            profileId = pid,
-            deviceName = app.settings.deviceName(),
-            hostCode = hostCode,
-            s = s,
-            localDevices = app.devices.flow.value,
-            deletedDevices = app.devices.deletedMap(),
-            sshHosts = sshHosts,
-            deletedSshHosts = deletedSshHosts,
-            nowMs = now,
-        )
-        profiles.put(pid, localProf)
-        doc.put("schemaVersion", SCHEMA_VERSION)
-        doc.put("updatedAt", now)
-        doc.put("latestProfileId", pid)
-        val backups = archiveAndPrune(s, mainUrl, prevDoc, doc, createSnapshot = true)
-        val peerDirects = collectPeerDirectAddrs(doc, pid)
-        val tsPeersJson = collectTailscalePeersJson(doc)
-        app.settings.update {
-            it.copy(
-                webdavLastSyncAt = now,
-                cachedPeerDirectAddrs = peerDirects,
-                cachedTailscalePeersJson = tsPeersJson.ifEmpty { it.cachedTailscalePeersJson },
-            )
-        }
-        SyncResult(
-            ok = true,
-            message = "backup_ok",
-            syncedAt = now,
-            profiles = listProfiles(doc, pid),
-            backups = backups,
-        )
+    /** Capture the account before queueing. Network I/O never holds the session lock. */
+    fun backup(app: AirhandApp, scope: Any = app.account.syncScope): Result<SyncResult> =
+        sync(app, scope, selection = null, upload = true, merge = false, pushLocalSettings = true)
+
+    internal fun acknowledgeSettings(current: Settings, snapshot: Settings, applied: Boolean): Settings {
+        if (!applied || !snapshot.webdavSyncSettings || !current.webdavSyncSettings ||
+            current.settingsRevision != snapshot.settingsRevision) return current
+        return current.copy(pendingSettings = emptySet())
     }
 
     /**
@@ -1100,114 +1165,147 @@ object WebDavSync {
         return updatedAt > localLastSyncAt
     }
 
-    /** 恢复（支持最新或指定历史备份快照）或智能合并同步 */
+    /** Explicit restore replaces local data. A live notification only merges remote changes. */
     fun pullOrSync(
         app: AirhandApp,
         selection: Selection,
         uploadAfterMerge: Boolean,
         pushLocalSettings: Boolean = false,
+        mergeWithLocal: Boolean = uploadAfterMerge,
+        scope: Any = app.account.syncScope,
+    ): Result<SyncResult> = sync(app, scope, selection, uploadAfterMerge, mergeWithLocal, pushLocalSettings)
+
+    private fun sync(
+        app: AirhandApp,
+        scope: Any,
+        selection: Selection?,
+        upload: Boolean,
+        merge: Boolean,
+        pushLocalSettings: Boolean,
     ): Result<SyncResult> = runCatching {
-        val pid = ensureProfileId(app)
-        val s = app.settings.value
-        val mainUrl = resolveMainUrl(s)
-        val prevDoc = downloadDocAt(s, mainUrl)
-        if (prevDoc == null) {
-            if (uploadAfterMerge) return backup(app)
-            error(if (accountSyncMode()) "no cloud backup found for this account yet" else "no backup found on WebDAV server")
-        }
-
-        val snapName = if (accountSyncMode()) null else selection.backupFile?.trim()?.takeIf { it.isNotEmpty() }
-        val sourceDoc = if (!uploadAfterMerge && snapName != null) {
-            val snapUrl = siblingFileUrl(mainUrl, snapName)
-            downloadDocAt(s, snapUrl) ?: error("selected backup snapshot not found on WebDAV")
-        } else {
-            prevDoc
-        }
-
-        val now = System.currentTimeMillis()
-        val hostCode = HostState.flow.value.code?.takeIf { isValidCode(it) }
-            ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
-            ?: sourceDoc.optJSONObject("profiles")?.optJSONObject(pid)?.optStringOrNull("hostCode")
-                ?.takeIf { isValidCode(it) }
-        var appliedCount: Int? = null
-        if (selection.syncDevices) {
-            val merged = selectDevices(
-                doc = sourceDoc,
-                sourceProfile = selection.sourceProfile,
-                selfProfileId = pid,
-                selfHostCode = hostCode,
-                localDevices = app.devices.flow.value,
-                localDeleted = app.devices.deletedMap(),
-                mergeWithLocal = uploadAfterMerge,
-                nowMs = now,
-            )
-            app.devices.replaceAll(merged)
-            val (localSsh, localSshDel) = app.ssh.snapshotForSync()
-            val (mergedSsh, mergedSshDel) = selectSshHosts(
-                doc = sourceDoc,
-                sourceProfile = selection.sourceProfile,
-                localHosts = localSsh,
-                localDeleted = localSshDel,
-                mergeWithLocal = uploadAfterMerge,
-            )
-            app.ssh.replaceFromSync(mergedSsh, mergedSshDel)
-            appliedCount = merged.size
-        }
-        val shouldApplySettings = if (!uploadAfterMerge) {
-            selection.syncServer || selection.syncSettings
-        } else if (pushLocalSettings) {
-            false
-        } else {
-            (selection.syncServer || selection.syncSettings) &&
-                shouldPullRemoteSettingsOnMerge(sourceDoc, selection, pid, s.webdavLastSyncAt)
-        }
-        if (shouldApplySettings) {
-            app.updateSettings(skipAutoSync = true) { cur ->
-                applySettingsFromDoc(cur, sourceDoc, selection)
+        synchronized(scope) {
+            val (pid, settings, auth) = app.account.withSyncScope(scope) {
+                val profileId = ensureProfileId(app)
+                val current = app.settings.value
+                if (accountSyncMode() && selection != null) {
+                    check(selection.syncDevices == current.webdavSyncDevices &&
+                        selection.syncSettings == current.webdavSyncSettings && !selection.syncServer) {
+                        "sync settings changed"
+                    }
+                }
+                Triple(profileId, current, resolveAuthHeader(current))
             }
-        }
-        var doc = JSONObject(prevDoc.toString())
-        var backups = listBackups(prevDoc)
-        if (uploadAfterMerge) {
-            val profiles = doc.optJSONObject("profiles") ?: JSONObject().also { doc.put("profiles", it) }
-            val latest = app.settings.value
-            val (sshHosts, deletedSshHosts) = app.ssh.snapshotForSync()
-            val localProf = buildLocalProfile(
-                profileId = pid,
-                deviceName = app.settings.deviceName(),
-                hostCode = hostCode,
-                s = latest,
-                localDevices = app.devices.flow.value,
-                deletedDevices = app.devices.deletedMap(),
-                sshHosts = sshHosts,
-                deletedSshHosts = deletedSshHosts,
-                nowMs = now,
+            val mainUrl = resolveMainUrl(settings)
+            val prevDoc = downloadDocAt(auth, mainUrl)
+            if (prevDoc == null && !upload) {
+                error(if (accountSyncMode()) "no cloud backup found for this account yet" else "no backup found on WebDAV server")
+            }
+            val snapName = selection?.backupFile?.trim()?.takeIf { !accountSyncMode() && !upload && it.isNotEmpty() }
+            val sourceDoc = if (snapName != null) {
+                downloadDocAt(auth, siblingFileUrl(mainUrl, snapName))
+                    ?: error("selected backup snapshot not found on WebDAV")
+            } else {
+                prevDoc
+            }
+            val now = System.currentTimeMillis()
+            val doc = prevDoc?.let { JSONObject(it.toString()) } ?: JSONObject()
+            var appliedCount: Int? = null
+            val latest = app.account.withSyncScope(scope) {
+                val active = app.settings.value
+                check(settings.webdavSyncDevices == active.webdavSyncDevices &&
+                    settings.webdavSyncSettings == active.webdavSyncSettings) { "sync settings changed" }
+                val hostCode = HostState.flow.value.code?.takeIf { isValidCode(it) }
+                    ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
+                    ?: sourceDoc?.optJSONObject("profiles")?.optJSONObject(pid)?.optStringOrNull("hostCode")
+                        ?.takeIf { isValidCode(it) }
+                if (sourceDoc != null && selection != null) {
+                    if (selection.syncDevices) {
+                        val merged = selectDevices(
+                            sourceDoc, selection.sourceProfile, pid, hostCode,
+                            app.devices.flow.value, app.devices.deletedMap(), merge, now,
+                        )
+                        val (localSsh, localSshDel) = app.ssh.snapshotForSync()
+                        val (mergedSsh, mergedSshDel) = selectSshHosts(
+                            sourceDoc, selection.sourceProfile, localSsh, localSshDel, merge,
+                        )
+                        app.ssh.replaceFromSync(mergedSsh, mergedSshDel)
+                        app.devices.replaceAll(merged)
+                        appliedCount = merged.size
+                    }
+                    val preserveLocal = pushLocalSettings || active.pendingSettings.isNotEmpty() || active != settings
+                    val applySettings = !merge || accountSyncMode() || (!preserveLocal &&
+                        shouldPullRemoteSettingsOnMerge(sourceDoc, selection, pid, settings.webdavLastSyncAt))
+                    if (applySettings && (selection.syncServer || selection.syncSettings)) {
+                        app.updateSettings(skipAutoSync = true) { cur ->
+                            val restore = !merge && cur.settingsRevision == settings.settingsRevision
+                            val pending = if (restore) emptySet() else cur.pendingSettings
+                            applySettingsFromDoc(cur, sourceDoc, selection, pending, restore)
+                        }
+                    }
+                }
+                val current = app.settings.value
+                if (upload) {
+                    val profiles = doc.optJSONObject("profiles") ?: JSONObject().also { doc.put("profiles", it) }
+                    val (sshHosts, deletedSshHosts) = app.ssh.snapshotForSync()
+                    val localProf = buildLocalProfile(
+                        profileId = pid,
+                        deviceName = app.settings.deviceName(),
+                        hostCode = hostCode,
+                        s = current,
+                        localDevices = app.devices.flow.value,
+                        deletedDevices = app.devices.deletedMap(),
+                        sshHosts = sshHosts,
+                        deletedSshHosts = deletedSshHosts,
+                        nowMs = now,
+                    )
+                    if (accountSyncMode()) {
+                        prepareAccountUpload(localProf, profiles.optJSONObject(pid), current, backup = selection == null)
+                    }
+                    profiles.put(pid, localProf)
+                    doc.put("schemaVersion", SCHEMA_VERSION)
+                    doc.put("updatedAt", now)
+                    doc.put("latestProfileId", pid)
+                }
+                current
+            }
+            val backups = if (upload) {
+                app.account.withSyncScope(scope) {
+                    val active = app.settings.value
+                    check(active.webdavSyncDevices == latest.webdavSyncDevices &&
+                        active.webdavSyncSettings == latest.webdavSyncSettings) { "sync settings changed" }
+                    check(resolveAuthHeader(latest) == auth)
+                }
+                val prevUpdated = prevDoc?.optLong("updatedAt", 0L) ?: 0L
+                val archive = selection == null || (prevUpdated > 0L && now - prevUpdated >= AUTO_SYNC_ARCHIVE_COOLDOWN_MS)
+                archiveAndPrune(latest, auth, mainUrl, prevDoc, doc, createSnapshot = archive)
+            } else {
+                listBackups(doc)
+            }
+            val peerDirects = if (latest.webdavSyncDevices) collectPeerDirectAddrs(doc, pid) else emptyList()
+            val tsPeersJson = if (latest.webdavSyncDevices) collectTailscalePeersJson(doc) else ""
+            app.account.withSyncScope(scope) {
+                app.settings.update {
+                    val written = upload && (selection == null || selection.syncSettings)
+                    acknowledgeSettings(it, latest, written).copy(
+                        webdavLastSyncAt = now,
+                        cachedPeerDirectAddrs = peerDirects,
+                        cachedTailscalePeersJson = tsPeersJson,
+                    )
+                }
+            }
+            SyncResult(
+                ok = true,
+                message = when {
+                    selection == null -> "backup_ok"
+                    merge -> "sync_ok"
+                    else -> "restore_ok"
+                },
+                syncedAt = now,
+                profiles = listProfiles(doc, pid),
+                backups = if (accountSyncMode()) emptyList() else backups,
+                appliedDevices = appliedCount,
             )
-            profiles.put(pid, localProf)
-            doc.put("schemaVersion", SCHEMA_VERSION)
-            doc.put("updatedAt", now)
-            doc.put("latestProfileId", pid)
-            val prevUpdated = prevDoc.optLong("updatedAt", 0L)
-            val shouldArchive = prevUpdated > 0L && (now - prevUpdated) >= AUTO_SYNC_ARCHIVE_COOLDOWN_MS
-            backups = archiveAndPrune(latest, mainUrl, prevDoc, doc, createSnapshot = shouldArchive)
         }
-        val peerDirects = collectPeerDirectAddrs(doc, pid)
-        val tsPeersJson = collectTailscalePeersJson(doc)
-        app.settings.update {
-            it.copy(
-                webdavLastSyncAt = now,
-                cachedPeerDirectAddrs = peerDirects,
-                cachedTailscalePeersJson = tsPeersJson.ifEmpty { it.cachedTailscalePeersJson },
-            )
-        }
-        SyncResult(
-            ok = true,
-            message = if (uploadAfterMerge) "sync_ok" else "restore_ok",
-            syncedAt = now,
-            profiles = listProfiles(doc, pid),
-            backups = if (accountSyncMode()) emptyList() else backups,
-            appliedDevices = appliedCount,
-        )
     }.onFailure {
         Log.w(TAG, "WebDAV sync failed: $it")
     }
