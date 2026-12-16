@@ -42,7 +42,7 @@ import type {
 } from "../api";
 import { IOS } from "../ios";
 import { ConsoleLink } from "../console";
-import type { Lang } from "../i18n";
+import type { Lang, LanguageChange } from "../i18n";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
@@ -289,11 +289,11 @@ class DesktopConsole extends ConsoleLink implements Backend {
   }
 
   setLanguage(lang: Lang) {
-    return invoke<void>("set_language", { lang });
+    return invoke<LanguageChange>("set_language", { lang });
   }
 
-  onLangChanged(cb: (lang: Lang) => void) {
-    return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
+  onLangChanged(cb: (change: LanguageChange) => void) {
+    return unlistenLater(listen<LanguageChange>("lang-changed", (e) => cb(e.payload)));
   }
 
   readonly saveServer = (server: string, serverFp: string) =>

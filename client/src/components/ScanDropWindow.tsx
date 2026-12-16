@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { setLang, useT, type Lang } from "../lib/i18n";
+import { applyNativeLang, useT, type LanguageChange } from "../lib/i18n";
 import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
 import { fmtBytes } from "../lib/remoteTools";
@@ -772,7 +772,7 @@ export function ScanDropWindow() {
   };
 
   useEffect(() => {
-    const unlistenLang = listen<Lang>("lang-changed", (ev) => setLang(ev.payload));
+    const unlistenLang = listen<LanguageChange>("lang-changed", (ev) => applyNativeLang(ev.payload));
     let initialized = false;
     const unsubscribe = subscribeDrop((next, state) => {
       setLoad(state);

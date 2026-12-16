@@ -5,7 +5,7 @@
 // * 没有被控端模式、托盘和窗口；"我的设备"不保存。
 import type { AppInfo, Backend, Command, ConnectOptions, Problem, SavedDevice, SessionEvent, SessionInfo } from "../api";
 import { ConsoleLink, type MediaView } from "../console";
-import { getLang } from "../i18n";
+import { getLang, nextWebLanguageChange, type Lang } from "../i18n";
 
 /** 一个会话的剪贴板同步 */
 interface Clip {
@@ -225,7 +225,9 @@ class WebConsole extends ConsoleLink implements Backend {
 
   // 网页版没有被控端模式、托盘和窗口
   async switchToHost() {}
-  async setLanguage() {}
+  async setLanguage(lang: Lang) {
+    return nextWebLanguageChange(lang);
+  }
   onLangChanged() {
     return () => {};
   }

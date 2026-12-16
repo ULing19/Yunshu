@@ -15,7 +15,7 @@ import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
-import type { Lang } from "./i18n";
+import type { Lang, LanguageChange } from "./i18n";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -899,9 +899,9 @@ export interface Backend {
   /** 切换到被控端（只有桌面版） */
   switchToHost(): Promise<void>;
   /** 切换界面语言（桌面版同时作用于托盘菜单） */
-  setLanguage(lang: Lang): Promise<void>;
+  setLanguage(lang: Lang): Promise<LanguageChange>;
   /** 语言被切换（包括在托盘菜单里切换） */
-  onLangChanged(cb: (lang: Lang) => void): () => void;
+  onLangChanged(cb: (change: LanguageChange) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */

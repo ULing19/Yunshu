@@ -6048,3 +6048,99 @@ html[data-os="win"] .settings-modal {
   .uu-workbench .uu-connect-panel .uu-panel-head { flex-wrap: wrap; }
   .uu-workbench .uu-connect-panel .nt-known { display: block; margin-left: 0; }
 }
+
+/* iOS follows the Android phone layout with a bottom tab bar at every size. */
+.os-ios .titlebar.is-workbench {
+  display: none;
+}
+.os-ios .ws-shell {
+  flex-direction: column;
+}
+.os-ios .ws-stage {
+  order: 0;
+}
+.os-ios .ws-sidebar {
+  order: 1;
+  flex: 0 0 auto;
+  width: 100%;
+  gap: 0;
+  padding: 4px 8px;
+  align-items: stretch;
+  border-right: 0;
+  border-top: 1px solid var(--line);
+  overflow: visible;
+}
+.os-ios .ws-sidebar .ws-brand,
+.os-ios .ws-sidebar-foot,
+.os-ios .ws-nav-title,
+.os-ios .ws-nav-label {
+  display: none;
+}
+.os-ios .ws-nav-group {
+  flex-direction: row;
+  width: 100%;
+  justify-content: space-around;
+  gap: 4px;
+}
+.os-ios .ws-nav-item {
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: center;
+  width: auto;
+  min-width: 0;
+  min-height: 54px;
+  height: auto;
+  gap: 4px;
+  padding: 4px 2px;
+  border-radius: 14px;
+  font-size: 11px;
+}
+.os-ios .ws-nav-item.active {
+  color: var(--accent);
+  background: transparent;
+}
+.os-ios .ws-nav-icon {
+  width: 54px;
+  max-width: 100%;
+  height: 32px;
+  border-radius: 999px;
+  transition: background-color 0.14s var(--ease-out);
+}
+.os-ios .ws-nav-item.active .ws-nav-icon {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.os-ios .ws-nav-icon svg {
+  width: 21px;
+  height: 21px;
+}
+.os-ios .ws-nav-short {
+  display: block;
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 14px;
+}
+.os-ios .ws-nav-count {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  padding-inline: 5px;
+}
+.os-ios .ws-page {
+  padding: 16px clamp(14px, 4vw, 24px) 22px;
+  overscroll-behavior-y: contain;
+}
+.os-ios .ws-page-inner {
+  gap: 16px;
+}
+.os-ios .ws-page-inner:has(.uu-workbench.two-col) {
+  max-width: 720px;
+}
+.os-ios .uu-workbench.two-col {
+  grid-template-columns: minmax(0, 1fr);
+}
+.os-ios .uu-workbench .recent-list {
+  grid-template-columns: minmax(0, 1fr);
+}

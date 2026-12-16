@@ -4,6 +4,7 @@ import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { deviceTitle } from "../lib/devices";
 import { useT } from "../lib/i18n";
+import { IOS } from "../lib/ios";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
 import { serverStatus, store, useStore, type NavPage, type SettingsSection } from "../lib/store";
@@ -16,6 +17,7 @@ import {
   UpdateSettingsTab,
 } from "./AppMenu";
 import { ConnectView, MyDevices } from "./ConnectView";
+import { IosScreenShare } from "./IosScreenShare";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
 import { useSshStore } from "../lib/sshClient";
 import {
@@ -23,6 +25,7 @@ import {
   IconCloud,
   IconDrop,
   IconGrid,
+  IconMonitor,
   IconQr,
   IconSearch,
   IconServer,
@@ -80,6 +83,12 @@ export function DesktopWorkspace() {
       label: t("nav.drop"),
       icon: <IconDrop size={17} />,
       show: hasDrop,
+    },
+    {
+      id: "share",
+      label: t("nav.share"),
+      icon: <IconMonitor size={17} />,
+      show: IOS,
     },
     {
       id: "settings",
@@ -179,6 +188,7 @@ export function DesktopWorkspace() {
         {activePage === "remote" && <RemotePage />}
         {activePage === "devices" && <DevicesPage />}
         {activePage === "drop" && <DropPage />}
+        {activePage === "share" && <SharePage />}
         {activePage === "settings" && <SettingsPage />}
       </div>
     </div>
@@ -275,6 +285,15 @@ function DevicesPage() {
       }
     >
       <MyDevices onOpen={openDevice} onViewOnly={openDeviceViewOnly} onShare={shareDevice} disabled={busy} />
+    </PageShell>
+  );
+}
+
+function SharePage() {
+  const t = useT();
+  return (
+    <PageShell title={t("nav.share")}>
+      <IosScreenShare />
     </PageShell>
   );
 }

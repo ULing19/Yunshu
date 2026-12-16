@@ -64,7 +64,8 @@ mod winsvc;
 use std::path::PathBuf;
 use std::sync::Mutex;
 #[cfg(not(target_os = "ios"))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(target_os = "ios"))]
 use std::time::Duration;
 
@@ -98,6 +99,9 @@ const CONSOLE: &str = "main";
 /// Keep account transitions, device persistence, and sync result application in one identity scope.
 static ACCOUNT_SYNC_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ACCOUNT_VERIFY_NOW: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static LANGUAGE_SAVE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static LANGUAGE_PREFERENCE_REVISION: AtomicU64 = AtomicU64::new(0);
+static LANGUAGE_EVENT_REVISION: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(not(target_os = "ios"))]
 /// 正在退出（或卸载）：关掉控制台时不再切回被控端（见 [`on_console_destroyed`]）
@@ -424,35 +428,78 @@ fn console_title() -> String {
 
 /// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。
 fn set_lang(app: &AppHandle, lang: Lang) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = set_user_lang(&app, lang).await {
+            warn!("can't save the UI language: {error}");
+        }
+    });
+}
+
+async fn set_user_lang(app: &AppHandle, lang: Lang) -> Result<LanguageChange, Problem> {
+    let _save_guard = LANGUAGE_SAVE_GATE.lock().await;
     let state = app.state::<AppState>();
+    LANGUAGE_PREFERENCE_REVISION.fetch_add(1, Ordering::AcqRel);
+    let change = set_lang_state(app, &state, lang);
+    save_language_async(&state, lang).await?;
+    Ok(change)
+}
+
+async fn set_synced_lang(
+    app: &AppHandle,
+    lang: Lang,
+    expected_revision: u64,
+) -> Result<(), Problem> {
+    let _save_guard = LANGUAGE_SAVE_GATE.lock().await;
+    if LANGUAGE_PREFERENCE_REVISION.load(Ordering::Acquire) != expected_revision {
+        return Ok(());
+    }
+    let state = app.state::<AppState>();
+    set_lang_state(app, &state, lang);
+    save_language_async(&state, lang).await
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LanguageChange {
+    lang: Lang,
+    revision: u64,
+}
+
+fn set_lang_state(app: &AppHandle, state: &AppState, lang: Lang) -> LanguageChange {
     if i18n::set(lang) {
         info!(?lang, "switching UI language");
     }
-    // 选的和现在的一样也记下：可能只是碰巧和系统语言一样，用户选的是它
-    save_language(&state, lang);
-    #[cfg(target_os = "ios")]
-    let _ = app.emit_to(CONSOLE, "lang-changed", lang);
+    let change = LanguageChange {
+        lang,
+        revision: LANGUAGE_EVENT_REVISION.fetch_add(1, Ordering::AcqRel) + 1,
+    };
+    #[cfg(not(target_os = "ios"))]
+    if let Some(window) = app.get_webview_window(CONSOLE) {
+        let _ = window.set_title(&console_title());
+    }
+    let _ = app.emit_to(CONSOLE, "lang-changed", change);
+    let _ = app.emit_to(scandrop::WINDOW_LABEL, "lang-changed", change);
     // 总是通知状态循环刷新托盘菜单：勾选项被点击时系统会自动翻转勾选状态，需要重建菜单恢复
     state.hub.send_modify(|_| {});
+    change
 }
 
-/// 把选的界面语言记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
-/// （它也换成这个语言：它写进配置文件的说明按这个语言写）
-fn save_language(state: &AppState, lang: Lang) {
+async fn save_language_async(state: &AppState, lang: Lang) -> Result<(), Problem> {
     #[cfg(windows)]
     if state.service_mode {
         if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
             link.send(winsvc::ipc::ToAgent::SetLanguage { lang });
         }
-        return;
+        return Ok(());
     }
     #[cfg(not(windows))]
     let _ = state;
-    std::thread::spawn(move || {
-        if let Err(e) = config::save_language(lang) {
-            warn!("can't save the UI language: {e:#}");
-        }
-    });
+
+    let result = tauri::async_runtime::spawn_blocking(move || config::save_language(lang))
+        .await
+        .map_err(|error| Problem::failed(error.to_string()))?;
+    result.map_err(|error| Problem::failed(format!("{error:#}")))
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -1587,8 +1634,11 @@ async fn set_theme_mode(app: AppHandle, window: tauri::WebviewWindow, mode: Stri
 }
 
 #[tauri::command]
-fn set_language(app: AppHandle, lang: Lang) {
-    set_lang(&app, lang);
+async fn set_language(
+    app: AppHandle,
+    lang: Lang,
+) -> Result<LanguageChange, Problem> {
+    set_user_lang(&app, lang).await
 }
 
 /// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
@@ -2181,6 +2231,7 @@ async fn apply_webdav_result(
     state: &tauri::State<'_, AppState>,
     res: &webdav::SyncActionResult,
     account_user_id: Option<&str>,
+    language_revision: u64,
 ) -> Result<(), Problem> {
     if let Some(devs) = &res.applied_devices {
         devices_save_inner(state.clone(), devs.clone(), account_user_id.map(str::to_owned)).await?;
@@ -2234,7 +2285,7 @@ async fn apply_webdav_result(
                 _ => None,
             };
             if let Some(l) = lang {
-                set_lang(app, l);
+                set_synced_lang(app, l, language_revision).await?;
             }
         }
         #[cfg(not(target_os = "ios"))]
@@ -2271,6 +2322,7 @@ async fn webdav_restore(
     frontend: webdav::FrontendPrefs,
     expected_user_id: Option<String>,
 ) -> Result<webdav::SyncActionResult, Problem> {
+    let language_revision = LANGUAGE_PREFERENCE_REVISION.load(Ordering::Acquire);
     let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     let cfg = sync_config_for(expected_user_id.as_deref())?;
     let host_code = current_host_code_str(&state);
@@ -2294,7 +2346,14 @@ async fn webdav_restore(
     })?;
     webdav::ensure_current_account_scope(account_scope.as_deref())
         .map_err(|error| Problem::failed(format!("{error:#}")))?;
-    apply_webdav_result(&app, &state, &res, account_scope.as_deref()).await?;
+    apply_webdav_result(
+        &app,
+        &state,
+        &res,
+        account_scope.as_deref(),
+        language_revision,
+    )
+    .await?;
     Ok(res)
 }
 
@@ -2306,6 +2365,7 @@ async fn webdav_sync(
     frontend: webdav::FrontendPrefs,
     expected_user_id: Option<String>,
 ) -> Result<webdav::SyncActionResult, Problem> {
+    let language_revision = LANGUAGE_PREFERENCE_REVISION.load(Ordering::Acquire);
     let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     let cfg = sync_config_for(expected_user_id.as_deref())?;
     let host_code = current_host_code_str(&state);
@@ -2329,7 +2389,14 @@ async fn webdav_sync(
     })?;
     webdav::ensure_current_account_scope(account_scope.as_deref())
         .map_err(|error| Problem::failed(format!("{error:#}")))?;
-    apply_webdav_result(&app, &state, &res, account_scope.as_deref()).await?;
+    apply_webdav_result(
+        &app,
+        &state,
+        &res,
+        account_scope.as_deref(),
+        language_revision,
+    )
+    .await?;
     Ok(res)
 }
 
@@ -2340,6 +2407,7 @@ async fn webdav_pull_remote(
     frontend: webdav::FrontendPrefs,
     expected_user_id: Option<String>,
 ) -> Result<webdav::SyncActionResult, Problem> {
+    let language_revision = LANGUAGE_PREFERENCE_REVISION.load(Ordering::Acquire);
     let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
     let cfg = sync_config_for(expected_user_id.as_deref())?;
     let host_code = current_host_code_str(&state);
@@ -2370,7 +2438,14 @@ async fn webdav_pull_remote(
     })?;
     webdav::ensure_current_account_scope(account_scope.as_deref())
         .map_err(|error| Problem::failed(format!("{error:#}")))?;
-    apply_webdav_result(&app, &state, &res, account_scope.as_deref()).await?;
+    apply_webdav_result(
+        &app,
+        &state,
+        &res,
+        account_scope.as_deref(),
+        language_revision,
+    )
+    .await?;
     Ok(res)
 }
 
@@ -2686,10 +2761,9 @@ pub fn run() {
                 login_item_startup(hub.clone());
             }
 
-            // 状态（或界面语言）变化 → 刷新托盘 / 通知控制台
+            // 状态变化时刷新托盘；语言事件在更新语言状态时直接发送
             let mut rx = hub.subscribe();
             tauri::async_runtime::spawn(async move {
-                let mut lang = None;
                 let mut update = None;
                 let mut last_tray: Option<TraySnapshot> = None;
                 loop {
@@ -2709,14 +2783,6 @@ pub fn run() {
                         if controllers_changed {
                             scandrop::notify_records_changed();
                         }
-                    }
-                    let cur = i18n::current();
-                    if lang.replace(cur) != Some(cur) {
-                        if let Some(w) = handle.get_webview_window(CONSOLE) {
-                            let _ = w.set_title(&console_title());
-                        }
-                        let _ = handle.emit_to(CONSOLE, "lang-changed", cur);
-                        let _ = handle.emit_to(scandrop::WINDOW_LABEL, "lang-changed", cur);
                     }
                     if update.as_ref() != Some(&st.update) {
                         let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);

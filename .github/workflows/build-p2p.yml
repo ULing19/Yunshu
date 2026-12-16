@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.19"
+        default: "0.9.20"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.19' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.20' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -608,6 +608,15 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.20 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - iOS 工作台改为与 Android 一致的五项底部导航，远控、设备、快传、屏幕共享和设置入口更容易查找。
+          - iOS 连接与设备页面采用单列移动布局，屏幕共享移入独立页面，窄屏导航和控制码输入区适配小屏。
+          - 修复启动信息、托盘语言事件或账号同步晚到时覆盖用户当前语言的问题。
+          - 设置页、托盘和云端同步串行保存语言偏好，避免快速切换后重启恢复成旧语言。
+          CHANGES
+          fi
           if [ "$v" = 0.9.19 ]; then
             cat >> notes.md <<'CHANGES'
 

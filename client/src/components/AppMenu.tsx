@@ -25,7 +25,7 @@ import {
   refreshWebDavPeriodicSync,
   requestToHost,
 } from "../lib/actions";
-import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
+import { acknowledgeLangChoice, chooseLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { formatScanDropServerInvite, formatWebDavInvite, parseAnyInvite } from "../lib/qrInvite";
@@ -162,11 +162,20 @@ const LANGS: { id: Lang; label: string }[] = [
   { id: "en", label: "EN" },
 ];
 
+let languageSaveQueue: Promise<void> = Promise.resolve();
+
 export function LangSwitch() {
   const lang = useLang();
   const choose = (l: Lang) => {
-    setLang(l);
-    void saveNativePreference(api.setLanguage(l), "language");
+    const selectionId = chooseLang(l);
+    const save = languageSaveQueue.catch(() => {}).then(async () => {
+      const result = await saveNativePreference(api.setLanguage(l), "language");
+      if (result) acknowledgeLangChoice(selectionId, result);
+    });
+    languageSaveQueue = save.then(() => {}, () => {});
+    void save.catch((error) => {
+      console.warn("Could not save the interface language", error);
+    });
   };
   return (
     <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">

@@ -1,7 +1,7 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
 import { api, toProblem, type AccountState, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type WebDavApi, type WebDavConfig } from "./api";
 import * as devices from "./devices";
-import { setLang, t } from "./i18n";
+import { getLangRevision, setLangIfUnchanged, t } from "./i18n";
 import { OS } from "./platform";
 import { presetSettings } from "./presets";
 import { formatDeviceInvite } from "./qrInvite";
@@ -38,11 +38,12 @@ export function updateAccountState(
 /** Load account-authorized application state after login or an account switch. */
 export function hydrateAuthorized() {
   const scope = captureAccountDataScope();
+  const langRevision = getLangRevision();
   store.onPreferencesChanged(() => scheduleWebDavAutoSync(600));
   void api.appInfo().then((info) => {
     if (!isCurrentAccountDataScope(scope)) return;
     store.setApp(info);
-    setLang(info.lang);
+    setLangIfUnchanged(info.lang, langRevision);
   }).catch(() => {});
   void api.serverStatus().then((status) => {
     if (isCurrentAccountDataScope(scope)) store.setServer(status);
@@ -74,11 +75,12 @@ export function captureAccountDataScope(): AccountDataScope {
   return { revision: accountDataRevision, userId: activeAccountUserId() };
 }
 
-export async function saveNativePreference(operation: Promise<void> | undefined, field: string) {
-  if (!operation) return;
+export async function saveNativePreference<T>(operation: Promise<T> | undefined, field: string): Promise<T | undefined> {
+  if (!operation) return undefined;
   const scope = captureAccountDataScope();
-  await operation;
+  const result = await operation;
   if (isCurrentAccountDataScope(scope)) notePreferenceChange("desktop." + field);
+  return result;
 }
 
 export function toggleHostPreference(action: "lock_on_end" | "prevent_sleep" | "pause_awdl") {
@@ -330,7 +332,6 @@ export async function applyWebDavSyncResult(
     const info = await api.appInfo().catch(() => null);
     if (info && isCurrentAccountDataScope(scope)) {
       store.setApp(info);
-      setLang(info.lang);
     }
   }
 }

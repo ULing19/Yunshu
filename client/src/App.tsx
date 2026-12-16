@@ -25,7 +25,7 @@ import {
 } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
-import { setLang, useLang, useT } from "./lib/i18n";
+import { applyNativeLang, useLang, useT } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
 import { store, syncVisibility, useStore } from "./lib/store";
 
@@ -108,7 +108,7 @@ function Console() {
   }, [accountStatusRetry]);
 
   useEffect(() => {
-    const unLang = api.onLangChanged(setLang);
+    const unLang = api.onLangChanged(applyNativeLang);
     const unAuth = api.account?.onChanged((next) => {
       updateAccountState(next);
       setAccountStatusUnavailable(false);

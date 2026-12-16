@@ -1,7 +1,20 @@
 // 界面文案：中英文词条一致、语言识别规则与 Rust 端相同（src-tauri/src/i18n.rs）
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getLang, langFromTag, setLang, t, type MsgKey } from "../src/lib/i18n.ts";
+import {
+  acknowledgeLangChoice,
+  applyNativeLang,
+  chooseLang,
+  getLang,
+  getLangRevision,
+  getNativeLangRevision,
+  langFromTag,
+  nextWebLanguageChange,
+  setLang,
+  setLangIfUnchanged,
+  t,
+  type MsgKey,
+} from "../src/lib/i18n.ts";
 import zh from "../src/locales/zh.ts";
 
 test("语言标签：中文用中文，其它一律英文", () => {
@@ -10,6 +23,46 @@ test("语言标签：中文用中文，其它一律英文", () => {
   }
   for (const tag of ["en", "en-US", "fr-FR", "ja", "zhx", "", undefined, null]) {
     assert.equal(langFromTag(tag), "en", String(tag));
+  }
+});
+
+test("迟到的应用信息不会覆盖用户刚选的界面语言", () => {
+  const before = getLang();
+  const requestRevision = getLangRevision();
+  try {
+    setLang("zh");
+    assert.equal(setLangIfUnchanged("en", requestRevision), false);
+    assert.equal(getLang(), "zh");
+  } finally {
+    setLang(before);
+  }
+});
+
+test("网页语言保存确认使用递增版本号", () => {
+  const first = nextWebLanguageChange("zh");
+  const second = nextWebLanguageChange("en");
+  assert.equal(first.lang, "zh");
+  assert.equal(second.lang, "en");
+  assert.equal(second.revision, first.revision + 1);
+});
+
+test("迟到的原生语言事件不会把用户刚选的中文切回英文", () => {
+  const before = getLang();
+  const baselineRevision = getNativeLangRevision();
+  const selectionId = chooseLang("zh");
+  try {
+    assert.equal(applyNativeLang({ lang: "en", revision: baselineRevision }), false);
+    assert.equal(getLang(), "zh");
+
+    const acknowledgedRevision = baselineRevision + 1;
+    acknowledgeLangChoice(selectionId, { lang: "zh", revision: acknowledgedRevision });
+    assert.equal(applyNativeLang({ lang: "en", revision: baselineRevision }), false);
+    assert.equal(applyNativeLang({ lang: "zh", revision: acknowledgedRevision }), true);
+    assert.equal(getLang(), "zh");
+  } finally {
+    const restoreId = chooseLang(before);
+    acknowledgeLangChoice(restoreId, { lang: before, revision: baselineRevision + 2 });
+    setLang(before);
   }
 });
 

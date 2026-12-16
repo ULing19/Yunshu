@@ -44,7 +44,6 @@ import { netBadgeStyle, SshHostEditorModal, SshQuickConnectPanel, useIsDarkTheme
 import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, type SshHostProfile } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 import { IOS } from "../lib/ios";
-import { IosScreenShare } from "./IosScreenShare";
 
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
 
@@ -692,7 +691,6 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
         )}
       </section>
       {showHostPanel && <ThisPcPanel onShowQr={() => void openHostQr()} />}
-      {IOS && <IosScreenShare />}
       <RecentDevices />
     </div>
   );
