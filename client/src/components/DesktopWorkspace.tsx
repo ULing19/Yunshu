@@ -5,6 +5,7 @@ import { bestCodec } from "../lib/codec";
 import { deviceTitle } from "../lib/devices";
 import { useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
+import { PhoneSessionList } from "./PhoneSessionControls";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
 import { serverStatus, store, useStore, type NavPage, type SettingsSection } from "../lib/store";
@@ -185,6 +186,7 @@ export function DesktopWorkspace() {
       </aside>
 
       <div className="ws-stage">
+        {IOS && <PhoneSessionList />}
         {activePage === "remote" && <RemotePage />}
         {activePage === "devices" && <DevicesPage />}
         {activePage === "drop" && <DropPage />}

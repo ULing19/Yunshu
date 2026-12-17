@@ -1,4 +1,5 @@
 import { VirtualKeyboard, VirtualPointer, type PointerMode } from "./VirtualInput";
+import { PhoneNavigation, PhoneSessionControls, type SessionMenu } from "./PhoneSessionControls";
 import { IOS } from "../lib/ios";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
@@ -115,8 +116,6 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "privacy" | "sessions" | "hud";
-
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
@@ -182,17 +181,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const immersive = useStore((st) => st.immersive);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
-  const [menu, setMenu] = useState<Menu>(null);
+  const [menu, setMenu] = useState<SessionMenu>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmPower, setConfirmPower] = useState<PowerAction | null>(null);
   const [unlockSid, setUnlockSid] = useState<number | null>(null);
   const [powerOpen, setPowerOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
   const autoKeyboard = useStore(st => st.autoKeyboard);
-  const [keyboard, setKeyboard] = useState<"manual" | Exclude<AutoKeyboard, "off"> | null>(null);
+  const [keyboard, setKeyboard] = useState<{ mode: Exclude<AutoKeyboard, "off">; automatic: boolean } | null>(null);
   const keyboardOpen = keyboard !== null;
-  const [pointerMode, setPointerMode] = useState<PointerMode>("touch");
-  const previousMode = useRef<Exclude<PointerMode, "mouse">>("touch");
+  const isDesktopHost = s.hostPlatform !== "android" && s.hostPlatform !== "ios";
+  const initialMode = IOS && isDesktopHost ? "trackpad" : "touch";
+  const [pointerMode, setPointerMode] = useState<PointerMode>(initialMode);
+  const previousMode = useRef<Exclude<PointerMode, "mouse">>(initialMode);
   const [mouseCollapsed, setMouseCollapsed] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
@@ -202,7 +203,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [nativeDropPaths, setNativeDropPaths] = useState<string[]>([]);
   const live = s.state === "live";
   // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
-  const [inputText, setInputText] = useState("");
   const [pairing, setPairing] = useState("");
   const needsPairing =
     s.state === "closed" &&
@@ -211,13 +211,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "pairingUnavailable" ||
       s.closedReason?.kind === "hostKeyChanged");
   const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
+  const revealed = useToolbarReveal(!IOS && immersive, toolbarRef);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
     setMenu(null);
     s.focus();
   }, [s]);
-  const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+  const toggleMenu = (m: SessionMenu) => setMenu((cur) => (cur === m ? null : m));
   const allowInput = live && s.sid !== null && !s.viewOnly && s.hostPlatform !== "ios";
   const chooseMode = (next: PointerMode) => {
     if (pointerMode !== "mouse") previousMode.current = pointerMode;
@@ -228,28 +228,40 @@ export function SessionView({ s }: { s: RemoteSession }) {
     setPointerMode(next === "mouse" && pointerMode === "mouse" ? previousMode.current : next);
     s.focus();
   };
-  const toggleKeyboard = () => {
+  const toggleKeyboard = (ime = false) => {
     setMenu(null);
     setRailOpen(false);
-    setKeyboard(current => current ? null : "manual");
+    setKeyboard(current => current ? null : { mode: ime ? "system" : "virtual", automatic: false });
     if (keyboardOpen) s.focus();
   };
+  const toggleViewOnly = () => {
+    const next = !s.viewOnly;
+    s.setViewOnly(next);
+    setToast(t(next ? "viewOnly.on" : "viewOnly.off"));
+  };
+  const openExplorer = () => { setMenu(null); setExplorerOpen(true); };
+  const openTerminal = () => { setMenu(null); setTerminalOpen({ open: true }); };
+  const unlock = () => { setMenu(null); setUnlockSid(s.sid); };
+  const power = () => { setMenu(null); setPowerOpen(true); };
   useLayoutEffect(() => {
     setKeyboard(null);
-    setPointerMode("touch");
-    previousMode.current = "touch";
+    setPointerMode(initialMode);
+    previousMode.current = initialMode;
     setMouseCollapsed(false);
-    setInputText("");
+    setPowerOpen(false);
+    setConfirmPower(null);
+    setUnlockSid(null);
     setExplorerOpen(false);
     setTerminalOpen({ open: false });
     setMenu(null);
     setRailOpen(false);
-  }, [s, s.sid, allowInput]);
+  }, [s, s.sid, allowInput, initialMode]);
 
   const supportsTextFocus = s.hostPlatform === "windows" || s.hostPlatform === "mac";
-  const inputCovered = explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null || menu !== null;
+  const dialogOpen = explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null;
+  const inputCovered = dialogOpen || menu !== null;
   useEffect(() => {
-    const closeAutomatic = () => setKeyboard(current => current === "manual" ? current : null);
+    const closeAutomatic = () => setKeyboard(current => current?.automatic ? null : current);
     if (!allowInput || !supportsTextFocus || autoKeyboard === "off") {
       closeAutomatic();
       return;
@@ -264,7 +276,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       const app = store.get();
       if (s.state !== "live" || s.viewOnly || s.pointerLocked || inputCovered || railOpen ||
           app.settingsTab || app.confirm || app.qrModal || document.hidden || !document.hasFocus()) return;
-      setKeyboard(current => current ?? autoKeyboard);
+      setKeyboard(current => current ?? { mode: autoKeyboard, automatic: true });
     });
   }, [s, s.sid, allowInput, supportsTextFocus, autoKeyboard, inputCovered, railOpen]);
 
@@ -347,7 +359,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   };
 
   const st = s.stats;
-  const isDesktopHost = s.hostPlatform !== "android" && s.hostPlatform !== "ios";
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
 
   const runPower = async (action: PowerAction) => {
@@ -384,10 +395,378 @@ export function SessionView({ s }: { s: RemoteSession }) {
       : st.pathKind === "p2p" || st.direct ? t("session.pathP2p") : t("session.relayed");
 
 
+  // The same session actions render in a desktop popover or an iOS sheet.
+  function renderPanel() {
+    switch (menu) {
+      case "sessions":
+        return <SessionSwitcher current={s} onClose={closeMenu} />;
+      case "hud":
+        if (!live) return null;
+        return (
+          <Dropdown onClose={closeMenu} className="audio-menu">
+            {IOS && <div className="dd-foot">
+              <strong>{title} · {fmtCode(s.code)}</strong>
+              {s.safety && <><p>{t("session.safety", { code: s.safety })}</p>
+                <span className="muted small">{t("session.safetyHint")}</span></>}
+            </div>}
+            <div className="dd-foot" style={{ fontFamily: "monospace", fontSize: 12, lineHeight: 1.6 }}>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("hud.title")}</div>
+              <div>
+                {t("hud.link")}:{" "}
+                {pathLabel} · {rtt != null ? `${rtt} ms` : "— ms"}
+                {st.nic ? ` · ${st.nic}` : ""}
+                {st.hostNic ? ` → ${st.hostNic}` : ""}
+              </div>
+              <div>
+                {t("hud.bitrate")}: {fmtKbps(st.kbps)} / {fmtKbps(st.targetKbps ?? s.settings.bitrateKbps)}
+                {st.encoderKbps != null ? ` (enc ${fmtKbps(st.encoderKbps)})` : ""}
+              </div>
+              <div>
+                {t("hud.fps")}: {st.fps.toFixed(1)} / {st.targetFps ?? s.settings.fps}
+                {st.hostFps != null ? ` (host ${st.hostFps.toFixed(1)})` : ""}
+              </div>
+              <div>
+                {t("hud.drops")}: cap {st.dropCapture} · net {st.dropNet}
+              </div>
+              {st.stages && (
+                <>
+                  <div className="dd-sep" />
+                  <div>
+                    cap: {st.stages.captureMs.p50.toFixed(1)} / {st.stages.captureMs.p95.toFixed(1)} ms
+                  </div>
+                  <div>
+                    enc: {st.stages.encodeMs.p50.toFixed(1)} / {st.stages.encodeMs.p95.toFixed(1)} ms
+                  </div>
+                  <div>
+                    snd: {st.stages.sendMs.p50.toFixed(1)} / {st.stages.sendMs.p95.toFixed(1)} ms
+                  </div>
+                  {st.stages.netMs && (
+                    <div>
+                      net: {st.stages.netMs.p50.toFixed(1)} / {st.stages.netMs.p95.toFixed(1)} ms
+                    </div>
+                  )}
+                  <div>dec: {st.decodeMs.toFixed(1)} ms</div>
+                </>
+              )}
+              {st.tunProxy && (
+                <>
+                  <div className="dd-sep" />
+                  <div style={{ color: "var(--warn, #e5a00d)", fontWeight: 600 }}>
+                    {t("hud.tunWarn", {
+                      tun: st.tunProxy.tunNic,
+                      nic: st.tunProxy.bypassNic ?? "—",
+                    })}
+                  </div>
+                  <div className="muted small">
+                    {st.tunProxy.directRules.join(" · ")}
+                  </div>
+                </>
+              )}
+            </div>
+          </Dropdown>
+        );
+      case "display":
+        return (
+          <Dropdown onClose={closeMenu} className="display-menu">
+            {s.displays.map((d) => {
+              const popped = s.isPopped(d.index);
+              const canPop = !IOS && s.canPopOut(d.index);
+              return (
+                <div key={d.index} className="dd-row">
+                  <button
+                    className={`dd-item ${(showingAll ? s.shown.includes(d.index) : d.index === s.currentDisplay) ? "active" : ""}`}
+                    onClick={() => {
+                      // 点一个显示器：只看它；它在单独的窗口里时切到那个窗口
+                      if (popped) {
+                        setMenu(null);
+                        s.focusPopout(d.index);
+                        return;
+                      }
+                      s.selectDisplay(d.index);
+                      closeMenu();
+                    }}
+                  >
+                    <span>
+                      {t("session.display", { n: d.index + 1 })}
+                      {d.primary ? t("session.primary") : ""}
+                      {popped && <span className="muted small block">{t("session.inWindow")}</span>}
+                    </span>
+                    <span className="muted small">
+                      {d.width}×{d.height}
+                    </span>
+                  </button>
+                  {(popped || canPop) && (
+                    // 放到单独的窗口里 / 放回来（要在点击里开窗口：浏览器只在用户操作里让开）
+                    <button
+                      className="dd-icon"
+                      title={popped ? t("session.popIn") : t("session.popOut")}
+                      onClick={() => {
+                        if (popped) {
+                          s.dockDisplay(d.index);
+                          closeMenu();
+                        } else {
+                          setMenu(null);
+                          if (!s.popOut(d.index)) setToast(t("session.popOutFailed"));
+                        }
+                      }}
+                    >
+                      {popped ? <IconPopIn size={16} /> : <IconPopOut size={16} />}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {s.canShowAll && (
+              <>
+                <div className="dd-sep" />
+                <label className="dd-item toggle">
+                  <span>
+                    {t("session.showAll")}
+                    <span className="muted small block">{t("session.showAllHint")}</span>
+                    {s.displays.length > s.maxStreams && (
+                      <span className="muted small block">{t("session.showAllLimit", { n: s.maxStreams })}</span>
+                    )}
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    checked={s.allDisplays}
+                    onChange={(e) => {
+                      s.setAllDisplays(e.target.checked);
+                      s.focus();
+                    }}
+                  />
+                </label>
+                {!IOS && <div className="dd-foot muted small">{t("session.popOutHint")}</div>}
+              </>
+            )}
+            {s.extendState != null && <ExtendDisplaySection s={s} />}
+          </Dropdown>
+        );
+      case "quality":
+        return <QualityPanel s={s} onClose={closeMenu} />;
+      case "scale":
+        return <ScaleMenu s={s} onClose={closeMenu} />;
+      case "keys":
+        if (!allowInput) return null;
+        return (
+          <Dropdown onClose={closeMenu}>
+            {supportsTextFocus && <div className="vi-auto">
+              <span>{t("virtual.autoKeyboard")}</span>
+              <div role="group" aria-label={t("virtual.autoKeyboard")}>
+                {(["off", "system", "virtual"] as const).map(mode =>
+                  <button type="button" key={mode} aria-pressed={autoKeyboard === mode}
+                    onClick={() => store.setAutoKeyboard(mode)}>
+                    {t(mode === "off" ? "virtual.autoOff" : mode === "system" ? "virtual.ime" : "virtual.keyboard")}
+                  </button>)}
+              </div>
+            </div>}
+            {s.hostActions.length > 0
+              ? // 手机：系统操作（返回、主页……），对方列出了哪些就显示哪些
+                s.hostActions.map((a) => (
+                  <button
+                    key={a}
+                    className="dd-item"
+                    disabled={!live || s.viewOnly}
+                    onClick={() => {
+                      s.sendSystem(a);
+                      closeMenu();
+                      s.focus();
+                    }}
+                  >
+                    {t(`action.${a}` as const)}
+                  </button>
+                ))
+              : combosFor(s.hostPlatform, s.hostOs).map((c) => (
+                  <button
+                    key={c.label}
+                    className="dd-item"
+                    onClick={() => {
+                      s.sendCombo(c.keys);
+                      closeMenu();
+                      s.focus();
+                    }}
+                  >
+                    {t(c.label)}
+                  </button>
+                ))}
+            {s.hostPlatform === "mac" && (
+              <>
+                <div className="dd-sep" />
+                <label className="dd-item toggle">
+                  <span>{t("session.swapCtrlCommand")}</span>
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    checked={s.swapCtrlCommand}
+                    onChange={(e) => {
+                      s.setSwapCtrlCommand(e.target.checked);
+                      closeMenu();
+                      s.focus();
+                    }}
+                  />
+                </label>
+              </>
+            )}
+          </Dropdown>
+        );
+      case "clipboard":
+        if (s.viewOnly) return null;
+        return (
+          <Dropdown onClose={closeMenu}>
+            {IOS && <label className="dd-item">{t("session.offerFiles")}
+              <input hidden type="file" multiple onChange={(e) => {
+                const files = LocalFiles.fromFiles(e.currentTarget.files);
+                if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
+                e.currentTarget.value = "";
+                closeMenu();
+              }} />
+            </label>}
+            <label className="dd-item toggle">
+              <span>
+                {t("session.clipSync")}
+                <span className="muted small block">
+                  {t(api.kind === "web" ? "session.clipSyncHintWeb" : "session.clipSyncHint")}
+                </span>
+                <span className="muted small block">
+                  {t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={s.clipboardSync}
+                onChange={(e) => s.setClipboardSync(e.target.checked)}
+              />
+            </label>
+            <button
+              className="dd-item"
+              onClick={() => {
+                closeMenu();
+                void typeClipboard();
+              }}
+            >
+              <span>
+                {t("session.clipType")}
+                <span className="muted small block">{t("session.clipTypeHint")}</span>
+              </span>
+            </button>
+            {api.scandrop && (
+              <>
+                <div className="dd-sep" />
+                <button
+                  className="dd-item"
+                  onClick={() => {
+                    closeMenu();
+                    void api.scandrop?.openWindow().catch((e) => setToast(errorText(e)));
+                  }}
+                >
+                  <span>
+                    {t("session.openScanDrop")}
+                    <span className="muted small block">{t("session.openScanDropHint")}</span>
+                  </span>
+                </button>
+              </>
+            )}
+          </Dropdown>
+        );
+      case "audio":
+        return (
+          <Dropdown onClose={closeMenu} className="audio-menu">
+            <label className="dd-item toggle">
+              <span>
+                {t("session.playSound")}
+                <span className="muted small block">{audioHint(s)}</span>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={s.audioEnabled}
+                onChange={(e) => s.setAudioEnabled(e.target.checked)}
+              />
+            </label>
+            <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
+              <span>
+                {t("session.muteHostAudio")}
+                <span className="muted small block">{t("session.muteHostAudioHint")}</span>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={s.muteHostAudio}
+                disabled={!s.audioEnabled}
+                onChange={(e) => s.setMuteHostAudio(e.target.checked)}
+              />
+            </label>
+            <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
+              <span>
+                {t("session.avSync")}
+                <span className="muted small block">{t("session.avSyncHint")}</span>
+                <span className="muted small block">{syncHint(s)}</span>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={s.avSync}
+                disabled={!s.audioEnabled}
+                onChange={(e) => s.setAvSync(e.target.checked)}
+              />
+            </label>
+            {s.micState !== null && s.micState !== "unsupported" && (
+              <>
+                <div className="dd-sep" />
+                <label className="dd-item toggle">
+                  <span>
+                    {t("mic.send")}
+                    <span className="muted small block">{micHint(s)}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    checked={s.micEnabled}
+                    onChange={(e) => s.setMicEnabled(e.target.checked)}
+                  />
+                </label>
+              </>
+            )}
+          </Dropdown>
+        );
+      case "privacy":
+        if (s.privacyState === null) return null;
+        return (
+          <Dropdown onClose={closeMenu} className="audio-menu">
+            <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
+              <span>
+                {t("privacy.toggle")}
+                <span className="muted small block">{privacyHint(s)}</span>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={privacyActive(s)}
+                disabled={!privacyUsable(s)}
+                onChange={(e) => s.setPrivacy(e.target.checked)}
+              />
+            </label>
+            {privacyUsable(s) && (
+              <>
+                <div className="dd-sep" />
+                <div className="dd-foot muted small">{t("privacy.note")}</div>
+              </>
+            )}
+          </Dropdown>
+        );
+      case "mouse":
+        return <MouseMenu s={s} onClose={closeMenu} />;
+      default:
+        return null;
+    }
+  }
+
   return (
-    <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
+    <div className={`session-view ${IOS ? "phone-session" : immersive ? "immersive" : ""}`}>
+      {!IOS && immersive && <div className="hot-edge" />}
+      {!IOS && <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
         <div className="addr">
           {immersive && multi ? (
@@ -402,7 +781,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <span className="host">{title}</span>
                 <IconChevron size={14} />
               </button>
-              {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
+              {menu === "sessions" && renderPanel()}
             </div>
           ) : (
             <div className="addr-title">
@@ -449,64 +828,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <span className="muted">{sessionStateText(s)}</span>
               )}
             </button>
-            {menu === "hud" && live && (
-              <Dropdown onClose={closeMenu} className="audio-menu">
-                <div className="dd-foot" style={{ fontFamily: "monospace", fontSize: 12, lineHeight: 1.6 }}>
-                  <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("hud.title")}</div>
-                  <div>
-                    {t("hud.link")}:{" "}
-                    {pathLabel} · {rtt != null ? `${rtt} ms` : "— ms"}
-                    {st.nic ? ` · ${st.nic}` : ""}
-                    {st.hostNic ? ` → ${st.hostNic}` : ""}
-                  </div>
-                  <div>
-                    {t("hud.bitrate")}: {fmtKbps(st.kbps)} / {fmtKbps(st.targetKbps ?? s.settings.bitrateKbps)}
-                    {st.encoderKbps != null ? ` (enc ${fmtKbps(st.encoderKbps)})` : ""}
-                  </div>
-                  <div>
-                    {t("hud.fps")}: {st.fps.toFixed(1)} / {st.targetFps ?? s.settings.fps}
-                    {st.hostFps != null ? ` (host ${st.hostFps.toFixed(1)})` : ""}
-                  </div>
-                  <div>
-                    {t("hud.drops")}: cap {st.dropCapture} · net {st.dropNet}
-                  </div>
-                  {st.stages && (
-                    <>
-                      <div className="dd-sep" />
-                      <div>
-                        cap: {st.stages.captureMs.p50.toFixed(1)} / {st.stages.captureMs.p95.toFixed(1)} ms
-                      </div>
-                      <div>
-                        enc: {st.stages.encodeMs.p50.toFixed(1)} / {st.stages.encodeMs.p95.toFixed(1)} ms
-                      </div>
-                      <div>
-                        snd: {st.stages.sendMs.p50.toFixed(1)} / {st.stages.sendMs.p95.toFixed(1)} ms
-                      </div>
-                      {st.stages.netMs && (
-                        <div>
-                          net: {st.stages.netMs.p50.toFixed(1)} / {st.stages.netMs.p95.toFixed(1)} ms
-                        </div>
-                      )}
-                      <div>dec: {st.decodeMs.toFixed(1)} ms</div>
-                    </>
-                  )}
-                  {st.tunProxy && (
-                    <>
-                      <div className="dd-sep" />
-                      <div style={{ color: "var(--warn, #e5a00d)", fontWeight: 600 }}>
-                        {t("hud.tunWarn", {
-                          tun: st.tunProxy.tunNic,
-                          nic: st.tunProxy.bypassNic ?? "—",
-                        })}
-                      </div>
-                      <div className="muted small">
-                        {st.tunProxy.directRules.join(" · ")}
-                      </div>
-                    </>
-                  )}
-                </div>
-              </Dropdown>
-            )}
+            {menu === "hud" && renderPanel()}
           </div>
           {s.encoder && live && (
             <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
@@ -527,7 +849,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {allowInput && <div className="vi-launch">
           <button type="button" title={t("virtual.keyboard")} aria-label={t("virtual.keyboard")}
             aria-pressed={keyboardOpen} className={"tb-btn" + (keyboardOpen ? " on" : "")}
-            onClick={toggleKeyboard}>
+            onClick={() => toggleKeyboard()}>
             <IconKeyboard size={18} /><span>{t("virtual.keyboard")}</span>
           </button>
           <div className="vi-modes" role="group" aria-label={t("virtual.mode")}>
@@ -563,83 +885,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 {s.extendState === "failed" && <span className="tb-dot warn" />}
                 <IconChevron size={14} />
               </button>
-              {menu === "display" && (
-                <Dropdown onClose={closeMenu} className="display-menu">
-                  {s.displays.map((d) => {
-                    const popped = s.isPopped(d.index);
-                    const canPop = !IOS && s.canPopOut(d.index);
-                    return (
-                      <div key={d.index} className="dd-row">
-                        <button
-                          className={`dd-item ${(showingAll ? s.shown.includes(d.index) : d.index === s.currentDisplay) ? "active" : ""}`}
-                          onClick={() => {
-                            // 点一个显示器：只看它；它在单独的窗口里时切到那个窗口
-                            if (popped) {
-                              setMenu(null);
-                              s.focusPopout(d.index);
-                              return;
-                            }
-                            s.selectDisplay(d.index);
-                            closeMenu();
-                          }}
-                        >
-                          <span>
-                            {t("session.display", { n: d.index + 1 })}
-                            {d.primary ? t("session.primary") : ""}
-                            {popped && <span className="muted small block">{t("session.inWindow")}</span>}
-                          </span>
-                          <span className="muted small">
-                            {d.width}×{d.height}
-                          </span>
-                        </button>
-                        {(popped || canPop) && (
-                          // 放到单独的窗口里 / 放回来（要在点击里开窗口：浏览器只在用户操作里让开）
-                          <button
-                            className="dd-icon"
-                            title={popped ? t("session.popIn") : t("session.popOut")}
-                            onClick={() => {
-                              if (popped) {
-                                s.dockDisplay(d.index);
-                                closeMenu();
-                              } else {
-                                setMenu(null);
-                                if (!s.popOut(d.index)) setToast(t("session.popOutFailed"));
-                              }
-                            }}
-                          >
-                            {popped ? <IconPopIn size={16} /> : <IconPopOut size={16} />}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {s.canShowAll && (
-                    <>
-                      <div className="dd-sep" />
-                      <label className="dd-item toggle">
-                        <span>
-                          {t("session.showAll")}
-                          <span className="muted small block">{t("session.showAllHint")}</span>
-                          {s.displays.length > s.maxStreams && (
-                            <span className="muted small block">{t("session.showAllLimit", { n: s.maxStreams })}</span>
-                          )}
-                        </span>
-                        <input
-                          type="checkbox"
-                          className="switch"
-                          checked={s.allDisplays}
-                          onChange={(e) => {
-                            s.setAllDisplays(e.target.checked);
-                            s.focus();
-                          }}
-                        />
-                      </label>
-                      <div className="dd-foot muted small">{t("session.popOutHint")}</div>
-                    </>
-                  )}
-                  {s.extendState != null && <ExtendDisplaySection s={s} />}
-                </Dropdown>
-              )}
+              {menu === "display" && renderPanel()}
             </div>
           )}
 
@@ -649,7 +895,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <IconSliders size={17} />
               <span>{t("session.quality")}</span>
             </button>
-            {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
+            {menu === "quality" && renderPanel()}
           </div>
 
           <div className="menu-anchor">
@@ -660,82 +906,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
             >
               <IconFit size={17} />
             </button>
-            {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
+            {menu === "scale" && renderPanel()}
           </div>
           <span className="tb-sep" />
           <div className="menu-anchor">
             <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} disabled={!allowInput} onClick={() => toggleMenu("keys")}>
               <IconBolt size={17} />
             </button>
-            {menu === "keys" && (
-              <Dropdown onClose={closeMenu}>
-                {supportsTextFocus && <div className="vi-auto">
-                  <span>{t("virtual.autoKeyboard")}</span>
-                  <div role="group" aria-label={t("virtual.autoKeyboard")}>
-                    {(["off", "system", "virtual"] as const).map(mode =>
-                      <button type="button" key={mode} aria-pressed={autoKeyboard === mode}
-                        onClick={() => store.setAutoKeyboard(mode)}>
-                        {t(mode === "off" ? "virtual.autoOff" : mode === "system" ? "virtual.ime" : "virtual.keyboard")}
-                      </button>)}
-                  </div>
-                </div>}
-                {IOS && <form className="dd-item ios-text-entry" onSubmit={(e) => {
-                  e.preventDefault();
-                  if (inputText) { s.sendText(inputText); setInputText(""); closeMenu(); }
-                }}>
-                  <input aria-label={t("session.typeText")} placeholder={t("session.typeText")} value={inputText}
-                    onChange={(e) => setInputText(e.target.value)} />
-                  <button type="submit" disabled={!inputText}>{t("session.sendText")}</button>
-                </form>}
-                {s.hostActions.length > 0
-                  ? // 手机：系统操作（返回、主页……），对方列出了哪些就显示哪些
-                    s.hostActions.map((a) => (
-                      <button
-                        key={a}
-                        className="dd-item"
-                        disabled={!live || s.viewOnly}
-                        onClick={() => {
-                          s.sendSystem(a);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      >
-                        {t(`action.${a}` as const)}
-                      </button>
-                    ))
-                  : combosFor(s.hostPlatform, s.hostOs).map((c) => (
-                      <button
-                        key={c.label}
-                        className="dd-item"
-                        onClick={() => {
-                          s.sendCombo(c.keys);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      >
-                        {t(c.label)}
-                      </button>
-                    ))}
-                {s.hostPlatform === "mac" && (
-                  <>
-                    <div className="dd-sep" />
-                    <label className="dd-item toggle">
-                      <span>{t("session.swapCtrlCommand")}</span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={s.swapCtrlCommand}
-                        onChange={(e) => {
-                          s.setSwapCtrlCommand(e.target.checked);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      />
-                    </label>
-                  </>
-                )}
-              </Dropdown>
-            )}
+            {menu === "keys" && renderPanel()}
           </div>
 
           <div className="menu-anchor">
@@ -748,64 +926,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <IconClipboard size={17} />
               {s.clipboardSync && <span className="tb-dot" />}
             </button>
-            {menu === "clipboard" && !s.viewOnly && (
-              <Dropdown onClose={closeMenu}>
-                {IOS && <label className="dd-item">{t("session.offerFiles")}
-                  <input hidden type="file" multiple onChange={(e) => {
-                    const files = LocalFiles.fromFiles(e.currentTarget.files);
-                    if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
-                    e.currentTarget.value = "";
-                    closeMenu();
-                  }} />
-                </label>}
-                <label className="dd-item toggle">
-                  <span>
-                    {t("session.clipSync")}
-                    <span className="muted small block">
-                      {t(api.kind === "web" ? "session.clipSyncHintWeb" : "session.clipSyncHint")}
-                    </span>
-                    <span className="muted small block">
-                      {t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}
-                    </span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={s.clipboardSync}
-                    onChange={(e) => s.setClipboardSync(e.target.checked)}
-                  />
-                </label>
-                <button
-                  className="dd-item"
-                  onClick={() => {
-                    closeMenu();
-                    void typeClipboard();
-                  }}
-                >
-                  <span>
-                    {t("session.clipType")}
-                    <span className="muted small block">{t("session.clipTypeHint")}</span>
-                  </span>
-                </button>
-                {api.scandrop && (
-                  <>
-                    <div className="dd-sep" />
-                    <button
-                      className="dd-item"
-                      onClick={() => {
-                        closeMenu();
-                        void api.scandrop?.openWindow().catch((e) => setToast(errorText(e)));
-                      }}
-                    >
-                      <span>
-                        {t("session.openScanDrop")}
-                        <span className="muted small block">{t("session.openScanDropHint")}</span>
-                      </span>
-                    </button>
-                  </>
-                )}
-              </Dropdown>
-            )}
+            {menu === "clipboard" && renderPanel()}
           </div>
           <div className="menu-anchor">
             <button
@@ -820,66 +941,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 ((s.audioEnabled && (s.avSync || s.muteHostAudio)) || s.micLive) && <span className="tb-dot" />
               )}
             </button>
-            {menu === "audio" && (
-              <Dropdown onClose={closeMenu} className="audio-menu">
-                <label className="dd-item toggle">
-                  <span>
-                    {t("session.playSound")}
-                    <span className="muted small block">{audioHint(s)}</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={s.audioEnabled}
-                    onChange={(e) => s.setAudioEnabled(e.target.checked)}
-                  />
-                </label>
-                <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
-                  <span>
-                    {t("session.muteHostAudio")}
-                    <span className="muted small block">{t("session.muteHostAudioHint")}</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={s.muteHostAudio}
-                    disabled={!s.audioEnabled}
-                    onChange={(e) => s.setMuteHostAudio(e.target.checked)}
-                  />
-                </label>
-                <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
-                  <span>
-                    {t("session.avSync")}
-                    <span className="muted small block">{t("session.avSyncHint")}</span>
-                    <span className="muted small block">{syncHint(s)}</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={s.avSync}
-                    disabled={!s.audioEnabled}
-                    onChange={(e) => s.setAvSync(e.target.checked)}
-                  />
-                </label>
-                {s.micState !== null && s.micState !== "unsupported" && (
-                  <>
-                    <div className="dd-sep" />
-                    <label className="dd-item toggle">
-                      <span>
-                        {t("mic.send")}
-                        <span className="muted small block">{micHint(s)}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={s.micEnabled}
-                        onChange={(e) => s.setMicEnabled(e.target.checked)}
-                      />
-                    </label>
-                  </>
-                )}
-              </Dropdown>
-            )}
+            {menu === "audio" && renderPanel()}
           </div>
           {s.privacyState !== null && (
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
@@ -896,29 +958,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   s.privacyState === "on" && <span className="tb-dot" />
                 )}
               </button>
-              {menu === "privacy" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
-                    <span>
-                      {t("privacy.toggle")}
-                      <span className="muted small block">{privacyHint(s)}</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
-                      checked={privacyActive(s)}
-                      disabled={!privacyUsable(s)}
-                      onChange={(e) => s.setPrivacy(e.target.checked)}
-                    />
-                  </label>
-                  {privacyUsable(s) && (
-                    <>
-                      <div className="dd-sep" />
-                      <div className="dd-foot muted small">{t("privacy.note")}</div>
-                    </>
-                  )}
-                </Dropdown>
-              )}
+              {menu === "privacy" && renderPanel()}
             </div>
           )}
           {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
@@ -931,7 +971,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               >
                 <MouseIcon size={17} />
               </button>
-              {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
+              {menu === "mouse" && renderPanel()}
             </div>
           )}
           {live && !s.viewOnly && isDesktopHost && (
@@ -939,20 +979,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <button
                 className="tb-btn icon"
                 title={t("explorer.title")}
-                onClick={() => {
-                  setMenu(null);
-                  setExplorerOpen(true);
-                }}
+                onClick={openExplorer}
               >
                 <IconFolder size={17} />
               </button>
               <button
                 className="tb-btn icon"
                 title={t("terminal.title")}
-                onClick={() => {
-                  setMenu(null);
-                  setTerminalOpen({ open: true });
-                }}
+                onClick={openTerminal}
               >
                 <IconTerminal size={17} />
               </button>
@@ -961,22 +995,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <button
             className={`tb-btn icon ${s.viewOnly ? "on" : ""}`}
             title={s.viewOnly ? t("viewOnly.on") : t("viewOnly.toggle")}
-            onClick={() => {
-              const next = !s.viewOnly;
-              s.setViewOnly(next);
-              setToast(t(next ? "viewOnly.on" : "viewOnly.off"));
-            }}
+            onClick={toggleViewOnly}
           >
             <IconEye size={17} />
             {s.viewOnly && <span className="tb-dot" />}
           </button>
           {live && s.hostLocked !== null && api.unlockVault && !s.viewOnly && (
             <button className="tb-btn icon" title={t("unlock.title")} aria-label={t("unlock.title")}
-              onClick={() => { setMenu(null); setUnlockSid(s.sid); }}><IconKey size={17} /></button>
+              onClick={unlock}><IconKey size={17} /></button>
           )}
           {live && s.supportsPower && !s.viewOnly && (
             <button className="tb-btn icon" title={t("power.menu")} aria-label={t("power.menu")} disabled={powerBusy}
-              onClick={() => { setMenu(null); setPowerOpen(true); }}><IconPower size={17} /></button>
+              onClick={power}><IconPower size={17} /></button>
           )}
           <span className="tb-sep" />
           <button
@@ -991,7 +1021,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <IconClose size={17} />
           </button>
         </div>
-      </header>
+      </header>}
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}
@@ -1020,7 +1050,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           }
         }}
       >
-        <CanvasHost s={s} interactive={s.state === "live" && !s.viewOnly} />
+        <CanvasHost s={s} interactive={IOS ? allowInput : live && !s.viewOnly} />
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {s.state !== "live" && (
@@ -1081,6 +1111,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </div>
                 {s.closedReason && <div className="muted small">{problemText(s.closedReason)}</div>}
                 {s.retries > 0 && <div className="muted small">{t("session.attempt", { n: s.retries })}</div>}
+                {IOS && <button className="ghost-btn" onClick={() => closeTab(s.id)}>{t("confirm.cancel")}</button>}
               </div>
             )}
           </div>
@@ -1155,9 +1186,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
           session={s} sid={s.sid} mode={pointerMode}
           paused={keyboardOpen || inputCovered}
           collapsed={mouseCollapsed} onCollapse={setMouseCollapsed} />}
+        {IOS && live && <PhoneSessionControls
+          s={s} title={title} path={pathLabel} menu={menu} setMenu={setMenu} closeMenu={closeMenu}
+          hidden={keyboardOpen || dialogOpen}
+          allowInput={allowInput} mode={pointerMode} chooseMode={chooseMode} keyboard={toggleKeyboard}
+          toggleViewOnly={toggleViewOnly} openExplorer={openExplorer} openTerminal={openTerminal}
+          unlock={unlock} power={power} powerBusy={powerBusy}>
+          {renderPanel()}
+        </PhoneSessionControls>}
       </div>
+      {IOS && allowInput && !keyboardOpen && <PhoneNavigation s={s} covered={inputCovered} />}
       {allowInput && keyboardOpen && s.sid !== null && <VirtualKeyboard key={s.id + "-" + s.sid}
-        session={s} sid={s.sid} startWithIme={keyboard === "system"} onClose={toggleKeyboard}
+        session={s} sid={s.sid} startWithIme={keyboard.mode === "system"} onClose={() => toggleKeyboard()}
         combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />}
     </div>
   );
@@ -1461,6 +1501,7 @@ function ExtendDisplaySection({ s }: { s: RemoteSession }) {
 }
 
 function Dropdown({ children, onClose, className = "" }: { children: ReactNode; onClose: () => void; className?: string }) {
+  if (IOS) return <div className={`dropdown ${className}`}>{children}</div>;
   return (
     <Popover className={`dropdown ${className}`} onClose={onClose}>
       {children}

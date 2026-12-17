@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { api, toProblem } from "./lib/api";
 import { openSession } from "./lib/actions";
+import { t } from "./lib/i18n";
 import { store } from "./lib/store";
 import { saveDownload } from "./lib/download";
 import fixture from "./ios-fixture.json";
@@ -17,6 +18,43 @@ async function until(check, label) {
 }
 
 let controllerStage = "CONTROLLER_INITIALIZE";
+
+// Exercise the shipping iOS session controls in WKWebView before sending test input.
+async function checkSessionControls() {
+  const visible = selector => until(() => {
+    const element = document.querySelector(selector);
+    const bounds = element?.getBoundingClientRect();
+    return bounds?.width && bounds.height && element;
+  }, "session controls");
+  const orb = await visible(".phone-session .phone-orb");
+  if (document.querySelector(".titlebar, .toolbar")) throw new Error("desktop session chrome");
+  orb.click();
+  const more = await visible(`.phone-pill button[aria-label="${t("session.moreControls")}"]`);
+  more.click();
+  const modes = await visible(".phone-modes");
+  if (modes.children.length !== 3) throw new Error("input modes");
+  const quality = Array.from(document.querySelectorAll(".phone-actions button"))
+    .find(button => button.textContent === t("session.quality"));
+  quality.click();
+  await visible(".phone-sheet .quality-panel .uu-liq-bar");
+  document.querySelector(".phone-sheet header button:last-child").click();
+  (await visible(".phone-orb")).click();
+  const keyboard = await visible(`.phone-pill button[aria-label="${t("virtual.keyboard")}"]`);
+  keyboard.click();
+  await visible(".vi-keys");
+  const functions = Array.from(document.querySelectorAll(".vi-tabs button"))
+    .find(button => button.textContent === t("virtual.functions"));
+  functions.click();
+  await visible('.vi-key[data-code="F12"]');
+  await visible('.vi-key[data-code="PrintScreen"]');
+  document.querySelector(".vi-input-mode button:last-child").click();
+  await visible(".vi-text textarea");
+  document.querySelector(".vi-input-mode button:first-child").click();
+  await visible('.vi-key[data-code="F1"]');
+  document.querySelector(".vi-close").click();
+  await visible(".phone-orb");
+}
+
 const sessionFailures = new Map([
   "accountRequired", "directRequired", "codeNotFound", "hostOffline", "hostBusy",
   "pairingRequired", "pairingFailed", "pairingUnavailable", "serverTimeout",
@@ -209,6 +247,9 @@ async function testController() {
   controllerStage = "CONTROLLER_DIRECT_PATH";
   await until(() => session.stats.direct && session.state === "live", "direct media path");
   await progress("direct-path");
+  controllerStage = "CONTROLLER_SESSION_UI";
+  await checkSessionControls();
+  await progress("session-ui");
   controllerStage = "CONTROLLER_INPUT";
   session.sendText(`Yunshu ${fixture.authMode ? "account" : "public"} input round trip`);
 }

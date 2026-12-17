@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.20"
+        default: "0.9.21"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.20' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.21' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -608,6 +608,15 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.21 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - iPhone 和 iPad 连上设备后直接显示远程画面。可拖动的悬浮球会吸附到左右边缘，点开就能操作虚拟键盘、虚拟鼠标、声音和文件。
+          - 会话菜单提供触控板、触屏和虚拟鼠标三种模式。控制电脑默认使用触控板，控制安卓设备默认使用触屏，支持的系统导航键显示在底部。
+          - 竖屏从底部打开操作面板，横屏在右侧打开。画质、显示器、快捷键、系统输入法、仅观看和连接详情都有独立入口。
+          - 可以暂时挂起连接并从工作台返回。断开连接前会二次确认，减少误触。
+          CHANGES
+          fi
           if [ "$v" = 0.9.20 ]; then
             cat >> notes.md <<'CHANGES'
 

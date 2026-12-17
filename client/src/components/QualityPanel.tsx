@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Codec, QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { IOS } from "../lib/ios";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, codecHint, presetSettings } from "../lib/presets";
@@ -93,15 +94,8 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
       size: `${s.encoder.width}×${s.encoder.height}`,
     });
 
-  return (
-    <Popover className="quality-panel" onClose={onClose}>
-      <div className="qp-head pop-title">
-        {t("quality.title")}
-        <button type="button" className="qp-close" onClick={onClose} aria-label={t("common.close")}>
-          <IconClose size={16} />
-        </button>
-      </div>
-
+  const controls = (
+    <>
       <div className="qp-body">
         <QualityPicker
           key={s.sid}
@@ -217,6 +211,19 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           {encoderLine}
         </div>
       )}
+    </>
+  );
+
+  if (IOS) return <div className="quality-panel">{controls}</div>;
+  return (
+    <Popover className="quality-panel" onClose={onClose}>
+      <div className="qp-head pop-title">
+        {t("quality.title")}
+        <button type="button" className="qp-close" onClick={onClose} aria-label={t("common.close")}>
+          <IconClose size={16} />
+        </button>
+      </div>
+      {controls}
     </Popover>
   );
 }

@@ -222,6 +222,13 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     setDragLocked(false);
   }
 
+  // Opening a sheet pauses gestures. Only changing modes should renegotiate the remote cursor.
+  useLayoutEffect(() => {
+    if (mouse) return;
+    session.setVirtualCursor(sid, true);
+    return () => session.setVirtualCursor(sid, false);
+  }, [session, sid, mouse]);
+
   useLayoutEffect(() => {
     if (paused) {
       setOptionsOpen(false);
@@ -241,8 +248,6 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
       observer.observe(session.screen);
       observer.observe(body);
       host?.addEventListener("scroll", syncPosition);
-    } else if (!mouse) {
-      session.setVirtualCursor(sid, true);
     }
     window.addEventListener("blur", cancel);
     document.addEventListener("visibilitychange", cancel);
@@ -253,13 +258,12 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
       document.removeEventListener("visibilitychange", cancel);
       cancel();
       pad.travel = undefined;
-      if (!mouse) session.setVirtualCursor(sid, false);
       if (body) {
         session.screen.style.translate = "";
         pan.current = { x: 0, y: 0 };
       }
     };
-  }, [session, sid, pad, mouse, paused, collapsed]);
+  }, [session, sid, pad, paused, collapsed]);
 
   useLayoutEffect(() => {
     if (optionsOpen) position();

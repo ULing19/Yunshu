@@ -26,6 +26,7 @@ import {
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { applyNativeLang, useLang, useT } from "./lib/i18n";
+import { IOS } from "./lib/ios";
 import { markPlatform } from "./lib/platform";
 import { store, syncVisibility, useStore } from "./lib/store";
 
@@ -210,7 +211,7 @@ function Console() {
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
       <ScanDropRuntime key={account?.userId} active={api.kind === "desktop" && !!account?.enabled && !!account.loggedIn} />
-      {!immersive && <TitleBar />}
+      {!immersive && !IOS && <TitleBar />}
       <main className="main">
         {authChecking ? (
           <div className="auth-gate">

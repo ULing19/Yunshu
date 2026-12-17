@@ -5937,12 +5937,8 @@ html[data-os="win"] .settings-modal {
   max-width: 100%;
   min-height: 0;
 }
-.os-ios .tb-right { min-width: 0; max-width: 100%; flex-wrap: wrap; }
 .os-ios input:not([type=checkbox]), .os-ios textarea { font-size: 16px; }
 .os-ios .remote-screen { touch-action: none; }
-.os-ios .toolbar { flex-wrap: wrap; height: auto; }
-.os-ios .ios-text-entry { gap: .5rem; }
-.os-ios .ios-text-entry input { min-width: 0; flex: 1; }
 
 .ios-share-panel { min-width: 0; }
 .ios-share-copy { margin: 0; }

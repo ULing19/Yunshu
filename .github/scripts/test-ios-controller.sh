@@ -26,7 +26,7 @@ report_controller_result() {
     failed:CONTROLLER_SSH_PROBE|failed:CONTROLLER_SSH_CONNECT|failed:CONTROLLER_SSH_INTERACTIVE|\
     failed:CONTROLLER_SSH_EXEC|failed:CONTROLLER_SFTP|failed:CONTROLLER_WEBDAV|\
     failed:CONTROLLER_SERVER_CONFIG|failed:CONTROLLER_SESSION|failed:CONTROLLER_PUBLIC_DENIAL|failed:CONTROLLER_FRAME_DECODE|\
-    failed:CONTROLLER_DIRECT_PATH|failed:CONTROLLER_INPUT|failed:SESSION_ACCOUNT_REQUIRED|\
+    failed:CONTROLLER_DIRECT_PATH|failed:CONTROLLER_SESSION_UI|failed:CONTROLLER_INPUT|failed:SESSION_ACCOUNT_REQUIRED|\
     failed:SESSION_DIRECT_REQUIRED|failed:SESSION_CODE_NOT_FOUND|failed:SESSION_HOST_OFFLINE|\
     failed:SESSION_HOST_BUSY|failed:SESSION_PAIRING_REQUIRED|failed:SESSION_PAIRING_FAILED|\
     failed:SESSION_PAIRING_UNAVAILABLE|failed:SESSION_SERVER_TIMEOUT|failed:SESSION_SERVER_UNREACHABLE|\
@@ -350,6 +350,7 @@ PY
     echo 'Public build received accountRequired before device lookup'
   fi
   test -f "$container/Documents/step-direct-path.txt"
+  test -f "$container/Documents/step-session-ui.txt"
   cmp "$fixture/sftp-root/transfer" "$container/Documents/sftp.txt"
   # Input is delivered asynchronously, independently of the result file.
   for _ in {1..40}; do
