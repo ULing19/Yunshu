@@ -67,7 +67,7 @@ import { ViewScroll } from "./scroll-style";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
-export type ScaleMode = "fit" | "native";
+export type ScaleMode = "fit" | "fill" | "native";
 export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
 /** 本地放大的倍率（原始大小的几倍，显示方式菜单里列的几档）：只放大控制端已收到的画面，不改变被控端的分辨率 */
 export const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
@@ -339,6 +339,7 @@ export class RemoteSession {
 
   // 布局
   private hostEl: HTMLElement | null = null;
+  private phoneViewport = false;
   private resizeObs: ResizeObserver | null = null;
   private resizing = false;
   private resizeSettleTimer: number | undefined;
@@ -1046,8 +1047,9 @@ export class RemoteSession {
 
   // ───────────────────────── 布局 ─────────────────────────
 
-  attach(host: HTMLElement) {
+  attach(host: HTMLElement, phoneViewport = false) {
     this.detach();
+    this.phoneViewport = phoneViewport;
     this.hostEl = host;
     host.appendChild(this.screen);
     this.scroller.attach(host);
@@ -1084,6 +1086,7 @@ export class RemoteSession {
     this.scroller.detach();
     if (this.hostEl && this.screen.parentElement === this.hostEl) this.hostEl.removeChild(this.screen);
     this.hostEl = null;
+    this.phoneViewport = false;
   }
 
   setScaleMode(m: ScaleMode, zoom = 1) {
@@ -1173,14 +1176,15 @@ export class RemoteSession {
           void api.frame.fitAndroidScreen(ratio, host).catch(() => {});
         }
       }
-      const size = area ? fitSize(fw, fh, area.w, area.h) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom), exact: zoom === 1 };
+      const mode = this.phoneViewport && this.scaleMode !== "native" ? this.scaleMode : "snap";
+      const size = area ? fitSize(fw, fh, area.w, area.h, mode) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom), exact: zoom === 1 };
       tiles = [{ x: 0, y: 0, w: size.w, h: size.h }];
       box = size;
       // 1:1 显示，或者画面增强时 canvas 就是显示的大小（Worker 按同样的算法放大好了）：不能再让浏览器插值
       snap = size.exact || renderPlan(fw, fh, area, enhance).enhance;
       this.sendLayout(m, area, enhance);
     } else if (main.length > 1) {
-      const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom);
+      const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom, this.fillScreen);
       tiles = placed.tiles;
       box = placed;
     }
@@ -1202,7 +1206,7 @@ export class RemoteSession {
       if (main.length > 1) {
         // 这一路的画面还没到：先按它的显示器的宽高比
         const { w: fw, h: fh } = this.frameSize(i);
-        size = fitSize(fw, fh, tile.w, tile.h);
+        size = fitSize(fw, fh, tile.w, tile.h, this.phoneViewport ? "fit" : "snap");
         this.sendLayout(i, area ? { w: tile.w, h: tile.h } : null, enhance);
       }
       st.left = `${(tile.x + Math.floor((tile.w - size.w) / 2)) / dpr}px`;
@@ -1281,7 +1285,11 @@ export class RemoteSession {
 
   /** 原始大小（可滚动）显示 */
   private get nativeScale() {
-    return this.scaleMode === "native" && this.interactive;
+    return this.scaleMode === "native" && (this.interactive || this.phoneViewport);
+  }
+
+  private get fillScreen() {
+    return this.phoneViewport && this.scaleMode === "fill";
   }
 
   /** 现在显示几路画面：对方说的（显示器的序号都对得上、都有 canvas 时），至少一路 */
@@ -1397,9 +1405,9 @@ export class RemoteSession {
     const main = ds.map((_, k) => k).filter((k) => !this.homeOf(ds[k]));
     const infos = main.map((k) => this.displays[ds[k]]);
     if (vp && !this.nativeScale && infos.length === 1) {
-      limits[main[0]] = viewMaxShort(infos[0].width, infos[0].height, vp.w, vp.h);
+      limits[main[0]] = viewMaxShort(infos[0].width, infos[0].height, vp.w, vp.h, this.fillScreen);
     } else if (vp && !this.nativeScale && infos.length > 1) {
-      const { tiles } = layoutTiles(placeDisplays(infos), vp);
+      const { tiles } = layoutTiles(placeDisplays(infos), vp, 1, this.fillScreen);
       infos.forEach((d, j) => (limits[main[j]] = viewMaxShort(d.width, d.height, tiles[j].w, tiles[j].h)));
     }
     ds.forEach((display, k) => {

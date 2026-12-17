@@ -306,7 +306,9 @@
   background: rgb(41 55 80 / 58%);
 }
 .vi-tools button:is(:hover, :active, [aria-expanded="true"]) { background: #315da6; }
+.vi-restore-area { position: absolute; inset: 0; pointer-events: none; }
 .vi-restore {
+  pointer-events: auto;
   position: absolute;
   left: clamp(6px, var(--vi-left), 100% - 50px);
   top: clamp(6px, var(--vi-top), 100% - 50px);

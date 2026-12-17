@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MIN_VIEW_SHORT, aspectWindowSize, fitSize, stricter, targetSize, viewMaxShort } from "../src/lib/fit.ts";
 
+test("手机完整显示和铺满屏幕都保持比例，铺满时按可见区域放大倍率请求分辨率", () => {
+  assert.deepEqual(fitSize(1920, 1080, 852, 393, "fit"), { w: 699, h: 393, exact: false });
+  assert.deepEqual(fitSize(1920, 1080, 852, 393, "fill"), { w: 852, h: 479, exact: false });
+  assert.deepEqual(fitSize(1920, 1080, 393, 852, "fill"), { w: 1515, h: 852, exact: false });
+  assert.deepEqual(fitSize(1600, 1000, 1632, 1020, "fit"), { w: 1632, h: 1020, exact: false });
+  assert.equal(viewMaxShort(1920, 1080, 852, 393, true), 479);
+  assert.equal(viewMaxShort(1920, 1080, 393, 852, true), 852);
+});
+
 test("Android portrait and landscape windows retain the full frame after subtracting controls", () => {
   assert.deepEqual(aspectWindowSize(0.5, 1800, 1000, 100, 100), { width: 550, height: 1000 });
   assert.deepEqual(aspectWindowSize(2, 1800, 1000, 100, 100), { width: 1800, height: 950 });

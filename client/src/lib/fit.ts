@@ -36,9 +36,9 @@ export function targetSize(w: number, h: number, maxShort: number): [number, num
  * 对方的屏幕 `w`×`h`（物理像素）完整显示在 `vw`×`vh`（设备像素）的区域里，需要请求的短边上限。
  * 不用缩小时返回 0（不限）。被控端按它算出的宽高四舍五入之后也不会超出显示区域。
  */
-export function viewMaxShort(w: number, h: number, vw: number, vh: number): number {
+export function viewMaxShort(w: number, h: number, vw: number, vh: number, fill = false): number {
   if (!(w > 0 && h > 0 && vw > 0 && vh > 0)) return 0;
-  const s = Math.min(vw / w, vh / h);
+  const s = fill ? Math.max(vw / w, vh / h) : Math.min(vw / w, vh / h);
   if (s >= 1) return 0;
   return Math.max(MIN_VIEW_SHORT, Math.floor(Math.min(w, h) * s + 1e-6));
 }
@@ -62,8 +62,14 @@ export function stricter(a: number, b: number): number {
  * 画面 `fw`×`fh` 在 `vw`×`vh` 的区域里显示多大（都是设备像素）：
  * 和区域差不多大（放大不到 SNAP）时 1:1（`exact`），否则等比缩放到正好放下。
  */
-export function fitSize(fw: number, fh: number, vw: number, vh: number): { w: number; h: number; exact: boolean } {
-  const s = Math.min(vw / fw, vh / fh);
+export function fitSize(
+  fw: number, fh: number, vw: number, vh: number, mode: "snap" | "fit" | "fill" = "snap",
+): { w: number; h: number; exact: boolean } {
+  const s = mode === "fill" ? Math.max(vw / fw, vh / fh) : Math.min(vw / fw, vh / fh);
+  // Phone viewports have no resizable window border. Use every available pixel even near 1:1.
+  if (mode !== "snap") {
+    return { w: Math.max(1, Math.round(fw * s)), h: Math.max(1, Math.round(fh * s)), exact: s === 1 };
+  }
   if (s >= 1 && s < SNAP) return { w: fw, h: fh, exact: true };
   return { w: Math.max(1, Math.floor(fw * s)), h: Math.max(1, Math.floor(fh * s)), exact: false };
 }

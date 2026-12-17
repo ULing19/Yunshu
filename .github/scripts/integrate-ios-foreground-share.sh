@@ -4,7 +4,8 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 project="$repo/client/src-tauri/gen/apple"
 sources="$project/Sources/YunshuHost"
 mkdir -p "$sources" "$project/YunshuCoreHeaders"
-cp "$repo/ios/Shared/"*.swift "$repo/client/src-tauri/ios/ForegroundShare.swift" "$sources/"
+cp "$repo/ios/Shared/"*.swift "$repo/client/src-tauri/ios/ForegroundShare.swift" \
+  "$repo/client/src-tauri/ios/SessionDisplay.swift" "$sources/"
 cp "$repo/ios/native/include/airhand.h" "$project/YunshuCoreHeaders/"
 # The existing Swift C ABI is part of Tauri's Rust archive in this target.
 cat > "$project/YunshuCoreHeaders/module.modulemap" <<'MODULE'

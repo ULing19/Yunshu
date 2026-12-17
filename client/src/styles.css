@@ -5923,14 +5923,20 @@ html[data-os="win"] .settings-modal {
   backdrop-filter: none;
 }
 
+.os-ios {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - (100dvh - var(--ios-height, 100dvh))));
+  --safe-left: env(safe-area-inset-left, 0px);
+}
 .os-ios #root {
   height: var(--ios-height, 100dvh);
   box-sizing: border-box;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 .os-ios .modal-backdrop {
-  inset: env(safe-area-inset-top) env(safe-area-inset-right) auto env(safe-area-inset-left);
-  height: calc(var(--ios-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  inset: var(--safe-top) var(--safe-right) auto var(--safe-left);
+  height: calc(var(--ios-height, 100dvh) - var(--safe-top) - var(--safe-bottom));
 }
 .os-ios .modal-backdrop > [role="dialog"] {
   max-height: 100%;

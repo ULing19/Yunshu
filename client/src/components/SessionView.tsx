@@ -1,5 +1,5 @@
 import { VirtualKeyboard, VirtualPointer, type PointerMode } from "./VirtualInput";
-import { PhoneNavigation, PhoneSessionControls, type SessionMenu } from "./PhoneSessionControls";
+import { PhoneNavigation, PhoneSessionControls, PhoneViewportMap, type SessionMenu } from "./PhoneSessionControls";
 import { IOS } from "../lib/ios";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
@@ -49,20 +49,21 @@ import { RemoteTerminalModal } from "./RemoteTerminalModal";
 import { targetFromSession } from "../lib/remoteTools";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
-export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
+export function CanvasHost({ s, interactive, phone = false }: { s: RemoteSession; interactive: boolean; phone?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const scrollStyle = useStore((st) => st.scrollStyle);
   useLayoutEffect(() => {
     const el = ref.current!;
-    s.attach(el);
+    s.attach(el, phone);
     s.setInteractive(interactive);
     if (interactive) s.focus();
     return () => {
       s.setInteractive(false);
       s.detach();
     };
-  }, [s, interactive]);
-  const native = interactive && s.scaleMode === "native";
+  }, [s, interactive, phone]);
+  const native = (interactive || phone) && s.scaleMode === "native";
+  if (phone) return <div ref={ref} className={`canvas-host phone-canvas ${native ? "native" : ""}`} />;
   // 自动滚动、边缘滚动时不显示滚动条（见 scroll-style.ts）
   return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }
@@ -202,6 +203,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [dropping, setDropping] = useState(false);
   const [nativeDropPaths, setNativeDropPaths] = useState<string[]>([]);
   const live = s.state === "live";
+  useLayoutEffect(() => {
+    if (!IOS) return;
+    void api.setWindowFullscreen(true).catch(console.warn);
+    return () => { void api.setWindowFullscreen(false).catch(console.warn); };
+  }, []);
   // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
   const [pairing, setPairing] = useState("");
   const needsPairing =
@@ -1050,7 +1056,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           }
         }}
       >
-        <CanvasHost s={s} interactive={IOS ? allowInput : live && !s.viewOnly} />
+        <CanvasHost s={s} interactive={IOS ? allowInput : live && !s.viewOnly} phone={IOS} />
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {s.state !== "live" && (
@@ -1186,9 +1192,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
           session={s} sid={s.sid} mode={pointerMode}
           paused={keyboardOpen || inputCovered}
           collapsed={mouseCollapsed} onCollapse={setMouseCollapsed} />}
+        {IOS && live && s.scaleMode !== "fit" && <PhoneViewportMap s={s}
+          hidden={keyboardOpen || inputCovered || (pointerMode === "mouse" && !mouseCollapsed)} />}
         {IOS && live && <PhoneSessionControls
           s={s} title={title} path={pathLabel} menu={menu} setMenu={setMenu} closeMenu={closeMenu}
-          hidden={keyboardOpen || dialogOpen}
+          hidden={keyboardOpen || dialogOpen} showToast={setToast}
           allowInput={allowInput} mode={pointerMode} chooseMode={chooseMode} keyboard={toggleKeyboard}
           toggleViewOnly={toggleViewOnly} openExplorer={openExplorer} openTerminal={openTerminal}
           unlock={unlock} power={power} powerBusy={powerBusy}>
@@ -1263,7 +1271,7 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
           {t("scale.followAndroid")}
         </button>
       )}
-      {SCALE_MODES.map((m) => (
+      {(IOS ? ["fit", "fill", "native"] as const : SCALE_MODES).map((m) => (
         <button
           key={m}
           className={`dd-item ${s.scaleMode === m && (m === "fit" || s.zoom === 1) ? "active" : ""}`}
@@ -1273,7 +1281,7 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
             onClose();
           }}
         >
-          {t(`scale.${m}`)}
+          {t(IOS && m === "fit" ? "scale.fitScreen" : `scale.${m}`)}
         </button>
       ))}
       <div className="dd-sep" />
@@ -1290,22 +1298,24 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
           {t("scale.zoomPercent", { percent: zoom * 100 })}
         </button>
       ))}
-      <div className="dd-sep" />
-      <div className="dd-title pop-title">{t("scale.scrollStyle")}</div>
-      {SCROLL_STYLES.map((m) => (
-        <button
-          key={m}
-          className={`dd-item ${scrollStyle === m ? "active" : ""}`}
-          disabled={zoomed}
-          title={zoomed ? t("scale.zoomScrollbar") : undefined}
-          onClick={() => {
-            store.setScrollStyle(m);
-            onClose();
-          }}
-        >
-          {t(`scroll.${m}`)}
-        </button>
-      ))}
+      {!IOS && <>
+        <div className="dd-sep" />
+        <div className="dd-title pop-title">{t("scale.scrollStyle")}</div>
+        {SCROLL_STYLES.map((m) => (
+          <button
+            key={m}
+            className={`dd-item ${scrollStyle === m ? "active" : ""}`}
+            disabled={zoomed}
+            title={zoomed ? t("scale.zoomScrollbar") : undefined}
+            onClick={() => {
+              store.setScrollStyle(m);
+              onClose();
+            }}
+          >
+            {t(`scroll.${m}`)}
+          </button>
+        ))}
+      </>}
     </Dropdown>
   );
 }

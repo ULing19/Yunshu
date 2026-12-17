@@ -149,6 +149,12 @@ export const IconShieldOff = (p: P) =>
 export const IconExpand = (p: P) => base(p, <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 export const IconShrink = (p: P) => base(p, <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />);
 export const IconPower = (p: P) => base(p, <path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0" />);
+export const IconRotatePhone = (p: P) => base(p, <>
+  <rect x="7.5" y="3.5" width="9" height="17" rx="2" transform="rotate(-42 12 12)" />
+  <path d="M15 2a8 8 0 0 1 7 7m0 0V5m0 4h-4M9 22a8 8 0 0 1-7-7m0 0v4m0-4h4" />
+</>);
+export const IconDisconnect = (p: P) => base(p,
+  <path d="m9 6 2-2a6 6 0 0 1 9 8l-2 2M6 10l-2 2a6 6 0 0 0 9 8l2-2M2 2l20 20" />);
 export const IconKey = (p: P) => base(p, <path d="M14 3.5a5.5 5.5 0 1 1-3.8 9.5L7 16.2V19H4v2H2.5v-4l6.6-6.6A5.5 5.5 0 0 1 14 3.5ZM15.5 7.5h.01" />);
 export const IconRefresh = (p: P) =>
   base(p, <path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" />);

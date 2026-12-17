@@ -339,9 +339,9 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
 
   if (paused) return null;
   if (mouse && collapsed) {
-    return <CollapsedMouse position={dockPosition.current ?? shell.current}
+    return <div className="vi-restore-area"><CollapsedMouse position={dockPosition.current ?? shell.current}
       onMove={next => { dockPosition.current = next; }}
-      onExpand={() => onCollapse(false)} />;
+      onExpand={() => onCollapse(false)} /></div>;
   }
   return (
     <div className="vi-surface" ref={surface}

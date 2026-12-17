@@ -902,7 +902,7 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<LanguageChange>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (change: LanguageChange) => void): () => void;
-  /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
+  /** 让窗口全屏，iOS 在会话期间隐藏状态栏并自动隐藏主屏幕指示条 */
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */
   onWindowFullscreenExit(cb: () => void): () => void;

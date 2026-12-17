@@ -2,9 +2,35 @@ use super::*;
 use std::io::Write;
 
 unsafe extern "C" {
+    fn yunshu_ios_set_fullscreen(controller: *mut std::ffi::c_void, enabled: i32) -> i32;
+    fn yunshu_ios_rotate_session(controller: *mut std::ffi::c_void);
     fn yunshu_ios_foreground_share_start(server: *const std::ffi::c_char, fingerprint: *const std::ffi::c_char) -> i32;
     fn yunshu_ios_foreground_share_stop();
     fn yunshu_ios_foreground_share_state(buffer: *mut u8, capacity: usize) -> i32;
+}
+
+#[tauri::command]
+async fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .with_webview(move |view| {
+            // The controller is borrowed for the duration of this main-thread callback.
+            let applied = unsafe { yunshu_ios_set_fullscreen(view.view_controller(), i32::from(on)) };
+            let _ = send.send(applied);
+        })
+        .map_err(|error| error.to_string())?;
+    if matches!(receive.await, Ok(1)) {
+        Ok(())
+    } else {
+        Err("iOS could not update session display preferences".into())
+    }
+}
+
+#[tauri::command]
+fn ios_rotate_session(window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .with_webview(|view| unsafe { yunshu_ios_rotate_session(view.view_controller()) })
+        .map_err(|error| error.to_string())
 }
 
 fn on_main_thread<T: Send + 'static>(app: AppHandle, operation: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -241,6 +267,8 @@ pub fn run() {
             ssh::ssh_save_host,
             ssh::ssh_delete_host,
             ssh::ssh_import_hosts,
+            set_fullscreen,
+            ios_rotate_session,
             ios_share_start,
             ios_share_stop,
             ios_share_state,

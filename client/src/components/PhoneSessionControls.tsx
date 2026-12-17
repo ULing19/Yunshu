@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { closeTab } from "../lib/actions";
 import { api } from "../lib/api";
 import { useT, type MsgKey } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
-  IconArrowRight, IconBolt, IconChevron, IconClipboard, IconClose, IconEye, IconFit, IconFolder,
+  IconArrowRight, IconBolt, IconChevron, IconClipboard, IconClose, IconDisconnect, IconEye, IconFileText, IconFit, IconFolder,
   IconGrid, IconHeadphones, IconInfo, IconKey, IconKeyboard, IconMonitor, IconMouse, IconPencil,
-  IconPointer, IconPower, IconShield, IconShrink, IconSliders, IconTerminal,
+  IconPointer, IconPower, IconRotatePhone, IconShield, IconShrink, IconSliders, IconTerminal,
   IconVolume, IconVolumeOff,
 } from "./Icons";
 import { Logo } from "./Logo";
@@ -23,6 +24,7 @@ const pageTitles = {
   audio: "session.sound",
   privacy: "session.privacy",
   mouse: "session.externalMouse",
+  input: "virtual.mode",
   sessions: "session.switchSession",
   hud: "session.connectionInfo",
   disconnect: "session.disconnect",
@@ -51,10 +53,72 @@ function ResumeButton({ s }: { s: RemoteSession }) {
   </button>;
 }
 
-type Drag = { id: number; x: number; y: number; width: number; height: number; left: number; top: number };
+type Drag = { id: number; x: number; y: number; bounds: DOMRect };
 const unit = (n: number) => Math.max(0, Math.min(1, n));
 
 const navigation = ["back", "home", "recents"] as const;
+
+// Pan locally with a dedicated target. A drag here never enters the remote input stream.
+export function PhoneViewportMap({ s, hidden }: { s: RemoteSession; hidden: boolean }) {
+  const t = useT();
+  const map = useRef<HTMLButtonElement>(null);
+  const focus = useRef({ x: .5, y: .5 });
+
+  function update() {
+    const host = s.screen.parentElement;
+    const el = map.current;
+    if (!host || !el) return;
+    const width = s.screen.offsetWidth, height = s.screen.offsetHeight;
+    el.hidden = width <= host.clientWidth && height <= host.clientHeight;
+    if (el.hidden) return;
+    const x = Math.max(0, width - host.clientWidth), y = Math.max(0, height - host.clientHeight);
+    host.scrollLeft = focus.current.x * x;
+    host.scrollTop = focus.current.y * y;
+    el.style.aspectRatio = String(Math.max(.65, Math.min(2, width / height)));
+    el.style.setProperty("--view-w", Math.min(1, host.clientWidth / width) * 100 + "%");
+    el.style.setProperty("--view-h", Math.min(1, host.clientHeight / height) * 100 + "%");
+    el.style.setProperty("--view-x", (focus.current.x * x / width) * 100 + "%");
+    el.style.setProperty("--view-y", (focus.current.y * y / height) * 100 + "%");
+  }
+
+  useLayoutEffect(() => {
+    const host = s.screen.parentElement;
+    if (hidden || !host) return;
+    const observer = new ResizeObserver(update);
+    observer.observe(host);
+    observer.observe(s.screen);
+    update();
+    return () => observer.disconnect();
+  }, [s, hidden, s.scaleMode, s.zoom]);
+
+  function pan(e: PointerEvent<HTMLButtonElement>) {
+    const host = s.screen.parentElement;
+    if (!host || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const axis = (at: number, size: number, visible: number) =>
+      visible >= size ? .5 : unit((at * size - visible / 2) / (size - visible));
+    focus.current = {
+      x: axis((e.clientX - r.left) / r.width, s.screen.offsetWidth, host.clientWidth),
+      y: axis((e.clientY - r.top) / r.height, s.screen.offsetHeight, host.clientHeight),
+    };
+    update();
+  }
+
+  if (hidden) return null;
+  return <button className="phone-viewport" ref={map} aria-label={t("scale.pan")}
+    onPointerDown={e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      pan(e);
+    }} onPointerMove={pan}
+    onClick={e => {
+      if (e.detail === 0) {
+        focus.current = { x: .5, y: .5 };
+        update();
+      }
+    }} />;
+}
 
 export function PhoneNavigation({ s, covered }: { s: RemoteSession; covered: boolean }) {
   const t = useT();
@@ -66,64 +130,113 @@ export function PhoneNavigation({ s, covered }: { s: RemoteSession; covered: boo
 }
 
 // Relative position keeps the handle reachable after rotation and viewport changes.
-function PhoneHandle({ open, onToggle, children }: {
+function PhoneHandle({ open, hidden, setMenu, closeMenu, children }: {
   open: boolean;
-  onToggle: () => void;
+  hidden: boolean;
+  setMenu: (menu: SessionMenu) => void;
+  closeMenu: () => void;
   children: ReactNode;
 }) {
   const t = useT();
   const [position, setPosition] = useState({ left: 1, top: 0.35 });
-  const [dragging, setDragging] = useState(false);
+  const [drag, setDrag] = useState<typeof position | null>(null);
+  const [docked, setDocked] = useState(false);
+  const [pressed, setPressed] = useState(false);
   const area = useRef<HTMLDivElement>(null);
   const contact = useRef<Drag | null>(null);
   const moved = useRef(false);
   const onLeft = position.left < 0.5;
 
-  function start(e: PointerEvent<HTMLButtonElement>) {
+  useEffect(() => {
+    if (hidden || open) setDocked(false);
+    if (hidden || pressed) return;
+    const timer = window.setTimeout(open ? closeMenu : () => setDocked(true), open ? 4800 : 3500);
+    return () => clearTimeout(timer);
+  }, [hidden, open, pressed, closeMenu]);
+
+  useLayoutEffect(() => {
+    const el = area.current!;
+    let width = el.clientWidth, height = el.clientHeight;
+    const reset = () => {
+      contact.current = null;
+      moved.current = true;
+      setDrag(null);
+      setPressed(false);
+      if (open) closeMenu();
+    };
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width && el.clientHeight === height) return;
+      width = el.clientWidth;
+      height = el.clientHeight;
+      reset();
+    });
+    observer.observe(el);
+    window.addEventListener("blur", reset);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("blur", reset);
+    };
+  }, [open, closeMenu]);
+
+  function start(e: PointerEvent<HTMLDivElement>) {
     if (e.button !== 0 || !e.isPrimary || contact.current || !area.current) return;
     moved.current = false;
-    if (open) return;
-    const button = e.currentTarget;
-    button.setPointerCapture(e.pointerId);
+    setPressed(true);
+    // Capture on the button until a drag starts, so a tap still clicks its original action.
+    const target = (e.target as Element).closest("button") ?? e.currentTarget;
+    target.setPointerCapture(e.pointerId);
     contact.current = {
-      id: e.pointerId, x: e.clientX, y: e.clientY, ...position,
-      width: Math.max(1, area.current.clientWidth - button.offsetWidth),
-      height: Math.max(1, area.current.clientHeight - button.offsetHeight),
+      id: e.pointerId, x: e.clientX, y: e.clientY, bounds: area.current.getBoundingClientRect(),
     };
   }
-  function move(e: PointerEvent<HTMLButtonElement>) {
+  function dragPoint(e: PointerEvent<HTMLDivElement>, bounds: DOMRect) {
+    return {
+      left: unit((e.clientX - bounds.left - 23) / Math.max(1, bounds.width - 46)),
+      top: unit((e.clientY - bounds.top - 23) / Math.max(1, bounds.height - 46)),
+    };
+  }
+  function move(e: PointerEvent<HTMLDivElement>) {
     const start = contact.current;
     if (start?.id !== e.pointerId) return;
-    const dx = e.clientX - start.x, dy = e.clientY - start.y;
-    if (!moved.current && Math.hypot(dx, dy) < 5) return;
-    moved.current = true;
-    setDragging(true);
-    setPosition({ left: unit(start.left + dx / start.width), top: unit(start.top + dy / start.height) });
+    if (!moved.current) {
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 5) return;
+      moved.current = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (open) setMenu(null);
+      setDocked(false);
+    }
+    setDrag(dragPoint(e, start.bounds));
   }
-  function finish(e: PointerEvent<HTMLButtonElement>) {
+  function finish(e: PointerEvent<HTMLDivElement>) {
     if (contact.current?.id !== e.pointerId) return;
+    if (e.type === "lostpointercapture" && moved.current && e.target !== e.currentTarget) return;
+    if (moved.current && e.type === "pointerup") {
+      const point = dragPoint(e, contact.current.bounds);
+      setPosition({ left: Math.round(point.left), top: point.top });
+    }
     contact.current = null;
     if (e.type !== "pointerup") moved.current = true;
-    setDragging(false);
-    setPosition(p => ({ ...p, left: Math.round(p.left) }));
+    setPressed(false);
+    setDrag(null);
   }
 
-  return <div ref={area} className="phone-handle-area" data-left={onLeft} data-open={open} data-dragging={dragging}>
-    {open && <div className="phone-dismiss" onClick={onToggle} />}
-    <div className="phone-pill" style={{
-      top: `calc(${position.top} * (100% - var(--handle)))`,
-      left: open ? undefined : `calc(${position.left} * (100% - var(--handle)))`,
-    }}>
-      <button type="button" className="phone-orb" aria-label={t("session.quickControls")} aria-expanded={open}
+  const at = drag ?? position;
+  return <div hidden={hidden}>
+    {open && <div className="phone-dismiss" onClick={closeMenu} />}
+    <div ref={area} className="phone-handle-area" data-left={onLeft} data-open={open}
+      data-docked={docked && !open && !drag} data-dragging={!!drag}>
+      <div className="phone-pill" style={{ "--x": at.left, "--y": at.top } as CSSProperties}
         onPointerDown={start} onPointerMove={move} onPointerUp={finish}
         onPointerCancel={finish} onLostPointerCapture={finish}
-        onClick={e => {
-          if (!moved.current || e.detail === 0) onToggle();
-          moved.current = false;
+        onClickCapture={e => {
+          if (moved.current && e.detail !== 0) e.stopPropagation();
         }}>
-        {open ? <IconClose size={20} /> : <Logo size={30} />}
-      </button>
-      {open && children}
+        <button type="button" className="phone-orb" aria-label={t("session.quickControls")} aria-expanded={open}
+          onClick={() => open ? closeMenu() : setMenu("quick")}>
+          <Logo size={open ? 34 : 32} />
+        </button>
+        {open && children}
+      </div>
     </div>
   </div>;
 }
@@ -136,6 +249,7 @@ type Props = {
   hidden: boolean;
   setMenu: (menu: SessionMenu) => void;
   closeMenu: () => void;
+  showToast: (text: string) => void;
   allowInput: boolean;
   mode: PointerMode;
   chooseMode: (mode: PointerMode) => void;
@@ -150,23 +264,41 @@ type Props = {
 };
 
 export function PhoneSessionControls({
-  s, title, path, menu, hidden, setMenu, closeMenu, allowInput, mode, chooseMode, keyboard,
+  s, title, path, menu, hidden, setMenu, closeMenu, showToast, allowInput, mode, chooseMode, keyboard,
   toggleViewOnly, openExplorer, openTerminal, unlock, power, powerBusy, children,
 }: Props) {
   const t = useT();
   const multi = useStore(st => st.sessions.length > 1);
   const sheet = useRef<HTMLElement>(null);
+  const rotation = useRef<number | undefined>(undefined);
+  const swipe = useRef<{ id: number; y: number } | null>(null);
   const mouseOn = mode === "mouse";
   const mouseLabel = t(mouseOn ? "virtual.exitMouse" : "virtual.mouse");
   const desktop = s.hostPlatform !== "android" && s.hostPlatform !== "ios";
   const audioLabel = t(s.audioEnabled ? "session.mute" : "session.unmute");
   const audioIcon = s.audioEnabled ? <IconVolume /> : <IconVolumeOff />;
+  const toggleAudio = () => s.setAudioEnabled(!s.audioEnabled);
 
-  useEffect(() => {
-    if (menu !== "quick") return;
-    const timer = window.setTimeout(closeMenu, 4800);
-    return () => clearTimeout(timer);
-  }, [menu, closeMenu]);
+  useEffect(() => () => window.clearTimeout(rotation.current), []);
+
+  function rotate() {
+    closeMenu();
+    const orientation = window.matchMedia("(orientation: portrait)");
+    const before = orientation.matches;
+    window.clearTimeout(rotation.current);
+    if (api.kind === "desktop") void invoke("ios_rotate_session").catch(console.warn);
+    rotation.current = window.setTimeout(() => {
+      if (orientation.matches === before) showToast(t("session.rotateHint"));
+    }, 1200);
+  }
+
+  function finishSwipe(e: PointerEvent<HTMLDivElement>) {
+    const start = swipe.current;
+    if (start?.id !== e.pointerId) return;
+    swipe.current = null;
+    sheet.current?.style.removeProperty("translate");
+    if (e.type === "pointerup" && e.clientY - start.y > 50) closeMenu();
+  }
 
   useLayoutEffect(() => {
     if (!menu) return;
@@ -192,26 +324,33 @@ export function PhoneSessionControls({
     {s.viewOnly && !hidden && !menu && <span className="phone-view-only">
       <IconEye size={15} />{t("viewOnly.enter")}
     </span>}
-    <div hidden={hidden || (menu !== null && menu !== "quick")}>
-      <PhoneHandle open={menu === "quick"} onToggle={() => menu ? closeMenu() : setMenu("quick")}>
-        {allowInput && <>
-          <button aria-label={t("virtual.keyboard")} onClick={() => keyboard(false)}><IconKeyboard /></button>
-          <button aria-label={mouseLabel} aria-pressed={mouseOn} onClick={() => chooseMode("mouse")}><IconMouse /></button>
-        </>}
-        <button aria-label={audioLabel} aria-pressed={s.audioEnabled} onClick={() => {
-          s.setAudioEnabled(!s.audioEnabled);
-        }}>{audioIcon}</button>
-        {allowInput && <button aria-label={t("session.filesAndClipboard")} onClick={() => setMenu("clipboard")}>
-          <IconClipboard />
-        </button>}
-        <button aria-label={t("session.moreControls")} onClick={() => setMenu("main")}><IconSliders /></button>
-      </PhoneHandle>
-    </div>
+    <PhoneHandle open={menu === "quick"} hidden={hidden || (menu !== null && menu !== "quick")}
+      setMenu={setMenu} closeMenu={closeMenu}>
+      {allowInput && <>
+        <button aria-label={t("virtual.keyboard")} onClick={() => keyboard(false)}><IconKeyboard /></button>
+        <button aria-label={mouseLabel} aria-pressed={mouseOn} onClick={() => chooseMode("mouse")}><IconMouse /></button>
+      </>}
+      <button aria-label={audioLabel} aria-pressed={s.audioEnabled} onClick={toggleAudio}>{audioIcon}</button>
+      {allowInput && <button aria-label={t("session.filesAndClipboard")} onClick={() => setMenu("clipboard")}>
+        <IconFileText />
+      </button>}
+      <button aria-label={t("session.moreControls")} onClick={() => setMenu("main")}><IconSliders /></button>
+    </PhoneHandle>
     {menu && menu !== "quick" && <div className="phone-scrim" onClick={e => {
       if (e.target === e.currentTarget) closeMenu();
     }}>
       <section className="phone-sheet" role="dialog" aria-modal="true" aria-label={t(pageTitles[menu])}
         ref={sheet} tabIndex={-1} data-page={menu}>
+        <div className="phone-grip" aria-hidden="true" onPointerDown={e => {
+          if (!e.isPrimary || e.button !== 0) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          swipe.current = { id: e.pointerId, y: e.clientY };
+        }} onPointerMove={e => {
+          const start = swipe.current;
+          if (start?.id === e.pointerId && sheet.current) {
+            sheet.current.style.translate = `0 ${Math.max(0, e.clientY - start.y)}px`;
+          }
+        }} onPointerUp={finishSwipe} onPointerCancel={finishSwipe} onLostPointerCapture={finishSwipe} />
         <header>
           {menu === "main" ? <button className="phone-peer" onClick={() => setMenu("hud")}
             aria-label={t("session.connectionInfo")}>
@@ -231,29 +370,30 @@ export function PhoneSessionControls({
         </header>
         <div className="phone-page" key={menu}>
           {menu === "main" ? <>
-            {allowInput && <div className="phone-modes" role="group" aria-label={t("virtual.mode")}>
-              <button aria-pressed={mode === "trackpad"} onClick={() => chooseMode("trackpad")}>{t("virtual.trackpad")}</button>
-              <button aria-pressed={mode === "touch"} onClick={() => chooseMode("touch")}>{t("virtual.touch")}</button>
-              <button aria-pressed={mouseOn} onClick={() => chooseMode("mouse")}>{mouseLabel}</button>
-            </div>}
-            <div className="phone-actions">
+            <div className="phone-actions phone-primary">
               {allowInput && <>
                 <button onClick={() => keyboard(false)}><IconKeyboard />{t("virtual.keyboard")}</button>
+                <button aria-pressed={mouseOn} onClick={() => chooseMode("mouse")}><IconMouse />{mouseLabel}</button>
                 <button onClick={() => keyboard(true)}><IconPencil />{t("virtual.ime")}</button>
-                <button onClick={() => setMenu("keys")}><IconBolt />{t("virtual.shortcuts")}</button>
               </>}
+              <button aria-pressed={s.audioEnabled} onClick={toggleAudio}>{audioIcon}{audioLabel}</button>
+              <button onClick={rotate}><IconRotatePhone />{t("session.rotate")}</button>
+              <button className="phone-danger" onClick={() => setMenu("disconnect")}><IconDisconnect />{t("session.disconnect")}</button>
+            </div>
+            <div className="phone-actions">
               <button onClick={() => setMenu("quality")}><IconSliders />{t("session.quality")}</button>
+              {allowInput && <button onClick={() => setMenu("clipboard")}><IconClipboard />{t("session.filesAndClipboard")}</button>}
+              {allowInput && <button onClick={() => setMenu("input")}><IconPointer />{t("virtual.mode")}</button>}
               <button onClick={() => setMenu("scale")}><IconFit />{t("scale.title")}</button>
               <button onClick={() => setMenu("audio")}><IconHeadphones />{t("session.sound")}</button>
-              {allowInput && <button onClick={() => setMenu("clipboard")}><IconClipboard />{t("session.filesAndClipboard")}</button>}
+              {allowInput && <button onClick={() => setMenu("keys")}><IconBolt />{t("virtual.shortcuts")}</button>}
+              <button onClick={store.newTab}><IconShrink />{t("session.suspend")}</button>
               {allowInput && desktop && <>
                 <button onClick={openExplorer}><IconFolder />{t("explorer.title")}</button>
                 <button onClick={openTerminal}><IconTerminal />{t("terminal.title")}</button>
               </>}
               {(s.displays.length > 1 || s.extendState !== null) &&
                 <button onClick={() => setMenu("display")}><IconMonitor />{t("session.switchDisplay")}</button>}
-              {allowInput && desktop &&
-                <button onClick={() => setMenu("mouse")}><IconPointer />{t("session.externalMouse")}</button>}
               {s.hostPlatform !== "ios" && <button aria-pressed={s.viewOnly} onClick={toggleViewOnly}>
                 <IconEye />{t("viewOnly.enter")}
               </button>}
@@ -263,16 +403,20 @@ export function PhoneSessionControls({
               {allowInput && s.supportsPower && <button disabled={powerBusy} onClick={power}><IconPower />{t("power.menu")}</button>}
               {multi && <button onClick={() => setMenu("sessions")}><IconGrid />{t("session.switchSession")}</button>}
             </div>
+          </> : menu === "input" && allowInput ? <>
+            <div className="phone-modes" role="group" aria-label={t("virtual.mode")}>
+              <button aria-pressed={mode === "trackpad"} onClick={() => chooseMode("trackpad")}>{t("virtual.trackpad")}</button>
+              <button aria-pressed={mode === "touch"} onClick={() => chooseMode("touch")}>{t("virtual.touch")}</button>
+              <button aria-pressed={mouseOn} onClick={() => chooseMode("mouse")}>{mouseLabel}</button>
+            </div>
+            {desktop && <button className="dd-item" onClick={() => setMenu("mouse")}>
+              <IconMouse />{t("session.externalMouse")}<IconArrowRight />
+            </button>}
           </> : menu === "disconnect" ? <p>{t("session.disconnectPrompt", { name: title })}</p> : children}
         </div>
-        {(menu === "main" || menu === "disconnect") && <footer>
-          {menu === "main" ? <>
-            <button onClick={store.newTab}><IconShrink />{t("session.suspend")}</button>
-            <button className="phone-danger" onClick={() => setMenu("disconnect")}>{t("session.disconnect")}</button>
-          </> : <>
-            <button onClick={closeMenu}>{t("confirm.cancel")}</button>
-            <button className="phone-danger" onClick={() => closeTab(s.id)}>{t("session.disconnect")}</button>
-          </>}
+        {menu === "disconnect" && <footer>
+          <button onClick={closeMenu}>{t("confirm.cancel")}</button>
+          <button className="phone-danger" onClick={() => closeTab(s.id)}>{t("session.disconnect")}</button>
         </footer>}
       </section>
     </div>}

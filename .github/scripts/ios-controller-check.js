@@ -28,14 +28,38 @@ async function checkSessionControls() {
   }, "session controls");
   const orb = await visible(".phone-session .phone-orb");
   if (document.querySelector(".titlebar, .toolbar")) throw new Error("desktop session chrome");
+  await api.setWindowFullscreen(true);
+  await until(() => {
+    const host = document.querySelector(".phone-canvas")?.getBoundingClientRect();
+    const nav = document.querySelector(".phone-nav")?.clientHeight ?? 0;
+    return host && host.x === 0 && host.y === 0 && Math.abs(host.width - innerWidth) <= 1 &&
+      Math.abs(host.height + nav - (visualViewport?.height ?? innerHeight)) <= 1;
+  }, "edge-to-edge session");
   orb.click();
   const more = await visible(`.phone-pill button[aria-label="${t("session.moreControls")}"]`);
+  await until(() => {
+    const actions = [...document.querySelectorAll(".phone-pill button")]
+      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    return actions.length === 6 && actions[0].getAttribute("aria-label") === t("virtual.keyboard") &&
+      actions[1].getAttribute("aria-label") === t("virtual.mouse") && actions[4] === more && actions[5] === orb;
+  }, "right-docked shortcut order");
   more.click();
+  const action = key => [...document.querySelectorAll(".phone-actions button")]
+    .find(button => button.textContent === t(key));
+  await visible(".phone-primary");
+  action("virtual.mode").click();
   const modes = await visible(".phone-modes");
   if (modes.children.length !== 3) throw new Error("input modes");
-  const quality = Array.from(document.querySelectorAll(".phone-actions button"))
-    .find(button => button.textContent === t("session.quality"));
-  quality.click();
+  document.querySelector(".phone-back").click();
+  await visible(".phone-primary");
+  action("scale.title").click();
+  await visible(".phone-sheet .scale-menu");
+  if (![...document.querySelectorAll(".scale-menu button")].some(button => button.textContent === t("scale.fill"))) {
+    throw new Error("phone display modes");
+  }
+  document.querySelector(".phone-back").click();
+  await visible(".phone-primary");
+  action("session.quality").click();
   await visible(".phone-sheet .quality-panel .uu-liq-bar");
   document.querySelector(".phone-sheet header button:last-child").click();
   (await visible(".phone-orb")).click();

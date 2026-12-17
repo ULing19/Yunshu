@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.21"
+        default: "0.9.22"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.21' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.22' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -608,6 +608,15 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.22 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - iPhone 和 iPad 远控画面延伸至屏幕边缘，会话期间隐藏状态栏并请求自动隐藏底部指示条。键盘、悬浮球和虚拟鼠标避开安全区。
+          - 默认等比完整显示桌面。在「显示方式」选择「铺满屏幕」后，可拖动左下角取景框查看边缘。菜单支持切换横竖屏。
+          - 悬浮快捷栏采用与 Android 相同的图标顺序，左右吸附时只移动品牌图标。拖动、轻点图标或点击空白处均可收起，闲置后自动缩至侧边。
+          - 更多操作改为可下滑收起的底部面板。首屏提供虚拟键盘、鼠标、系统输入法、声音、旋转和断开确认，触控板与触屏可在「操作模式」中切换。
+          CHANGES
+          fi
           if [ "$v" = 0.9.21 ]; then
             cat >> notes.md <<'CHANGES'
 
