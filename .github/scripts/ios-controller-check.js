@@ -76,6 +76,21 @@ async function checkSessionControls() {
   document.querySelector(".vi-input-mode button:first-child").click();
   await visible('.vi-key[data-code="F1"]');
   document.querySelector(".vi-close").click();
+  (await visible(".phone-orb")).click();
+  (await visible(`.phone-pill button[aria-label="${t("virtual.mouse")}"]`)).click();
+  (await visible(".vi-tools button")).click();
+  const restore = await visible(".vi-restore");
+  // Put the minimized mouse over the normal right-hand dock. Both must be tappable.
+  restore.style.setProperty("--vi-left", "100%");
+  restore.style.setProperty("--vi-top", "35%");
+  await until(() => [orb, restore].every(button => {
+    const r = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  }), "overlapping floating controls");
+  restore.click();
+  await visible(".vi-mouse-device");
+  orb.click();
+  (await visible(`.phone-pill button[aria-label="${t("virtual.exitMouse")}"]`)).click();
   await visible(".phone-orb");
 }
 

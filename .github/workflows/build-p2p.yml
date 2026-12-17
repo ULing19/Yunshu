@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.22"
+        default: "0.9.23"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.22' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.23' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -608,6 +608,15 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.23 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - iPhone 和 iPad 远控会话使用全屏画布，默认完整显示桌面。在「显示方式」选择「铺满屏幕」，可用取景框平移查看边缘。
+          - 悬浮快捷栏和底部操作面板与 Android 对齐。轻点悬浮球即可使用键盘、鼠标、声音和文件，拖动可换边停靠。
+          - 悬浮球自动避让虚拟鼠标的按键和收起后的入口。将入口拖到左下角时，取景框会自动换边。
+          - 虚拟键盘与系统输入法可双向切换。键盘包含 F1 至 F12、截图键和系统快捷键。
+          CHANGES
+          fi
           if [ "$v" = 0.9.22 ]; then
             cat >> notes.md <<'CHANGES'
 
@@ -757,7 +766,11 @@ jobs:
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
-            gh release create "$TAG" --target "${RELEASE_SHA:-$GITHUB_SHA}" --draft --title "云枢 $TAG" \
+            target=(--target "${RELEASE_SHA:-$GITHUB_SHA}")
+            if [ "$GITHUB_REF" = "refs/tags/$TAG" ] && [ -z "$REUSE_RUN_ID" ]; then
+              target=(--verify-tag)
+            fi
+            gh release create "$TAG" "${target[@]}" --draft --title "云枢 $TAG" \
               --notes-file notes.md "${pre[@]}"
           else
             gh release edit "$TAG" --title "云枢 $TAG" --notes-file notes.md

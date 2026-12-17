@@ -129,6 +129,32 @@ export function PhoneNavigation({ s, covered }: { s: RemoteSession; covered: boo
   </nav>;
 }
 
+// Reserve enough room for both the 46px orb (10px inset) and the 54px edge handle.
+// Keep the user's dock position separate so it returns when the mouse moves away.
+function placeHandle(area: HTMLElement, left: boolean, preferred: number, controls: Element[], map: HTMLElement | null) {
+  const bounds = area.getBoundingClientRect();
+  const height = 54, width = 56, gap = 8;
+  const travel = bounds.height - height;
+  if (travel <= 0) return;
+  const rects = controls.map(control => control.getBoundingClientRect());
+  if (map && !map.hidden) {
+    // The minimized mouse can be parked in the map's normal bottom-left corner.
+    const inset = 12;
+    const occupied = rects.some(r => r.left < bounds.left + inset + map.offsetWidth + gap &&
+      r.bottom > bounds.bottom - inset - map.offsetHeight - gap);
+    map.classList.toggle("on-right", occupied);
+    rects.push(map.getBoundingClientRect());
+  }
+  const blocked = rects.filter(r => left ? r.left < bounds.left + width + gap : r.right > bounds.right - width - gap)
+    .map(r => ({ above: r.top - bounds.top - height - gap, below: r.bottom - bounds.top + gap }));
+  const desired = preferred * travel;
+  const candidates = [desired, ...blocked.flatMap(r => [r.above, r.below])];
+  const top = candidates.filter(y => y >= 0 && y <= travel && blocked.every(r => y <= r.above || y >= r.below))
+    .sort((a, b) => Math.abs(a - desired) - Math.abs(b - desired))[0];
+  if (top === undefined || top === desired) area.style.removeProperty("--free-y");
+  else area.style.setProperty("--free-y", String(top / travel));
+}
+
 // Relative position keeps the handle reachable after rotation and viewport changes.
 function PhoneHandle({ open, hidden, setMenu, closeMenu, children }: {
   open: boolean;
@@ -146,6 +172,45 @@ function PhoneHandle({ open, hidden, setMenu, closeMenu, children }: {
   const contact = useRef<Drag | null>(null);
   const moved = useRef(false);
   const onLeft = position.left < 0.5;
+
+  useLayoutEffect(() => {
+    if (hidden || open || pressed) return;
+    const el = area.current!;
+    const stage = el.closest(".stage")!;
+    let controls: Element[] = [];
+    let map: HTMLElement | null = null;
+    const update = () => placeHandle(el, onLeft, position.top, controls, map);
+    const sizes = new ResizeObserver(update);
+    const moves = new MutationObserver(update);
+    const refresh = () => {
+      childrenChanged.disconnect();
+      childrenChanged.observe(stage, { childList: true });
+      sizes.disconnect();
+      moves.disconnect();
+      sizes.observe(el);
+      // React reuses the same wrapper when the mouse collapses and expands again.
+      const surface = stage.querySelector(".vi-surface, .vi-restore-area");
+      if (surface) childrenChanged.observe(surface, { childList: true });
+      map = stage.querySelector(".phone-viewport");
+      if (map) moves.observe(map, { attributes: true, attributeFilter: ["style", "hidden"] });
+      controls = Array.from(stage.querySelectorAll(".vi-hotspot, .vi-floating-mouse, .vi-tools, .vi-mouse-extra, .vi-restore"));
+      for (const control of controls) {
+        sizes.observe(control);
+        if (control.matches(".vi-floating-mouse, .vi-mouse-extra, .vi-restore")) {
+          moves.observe(control, { attributes: true, attributeFilter: ["style"] });
+        }
+      }
+      update();
+    };
+    // Only watch local controls. Video frames and cursor updates need no layout work.
+    const childrenChanged = new MutationObserver(refresh);
+    refresh();
+    return () => {
+      childrenChanged.disconnect();
+      moves.disconnect();
+      sizes.disconnect();
+    };
+  }, [hidden, open, pressed, onLeft, position.top]);
 
   useEffect(() => {
     if (hidden || open) setDocked(false);
