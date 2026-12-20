@@ -171,7 +171,7 @@ struct ConnectView: View {
     }
 
     private var remoteDevices: [SavedDevice] {
-        let currentCode = app.hostLive?.code.map { String($0) }
+        let currentCode = app.sharing ? app.hostLive?.code.map { String($0) } : nil
         let localCode = currentCode ?? SavedHostCode.load().map { String($0.code) }
         return DeviceStore.excludingLocal(app.devices.list, code: localCode, hostKey: IdentityStore.publicKey)
     }

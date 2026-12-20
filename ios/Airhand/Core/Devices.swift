@@ -31,13 +31,12 @@ final class DeviceStore {
     }
 
     static func excludingLocal(_ devices: [SavedDevice], code: String?, hostKey: String?) -> [SavedDevice] {
-        let localCode = code.map { String($0.filter(\.isNumber)) } ?? ""
+        let localCode = code.flatMap(Code.parse)
         let localKey = hostKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        guard !localCode.isEmpty || !localKey.isEmpty else { return devices }
+        guard localCode != nil || !localKey.isEmpty else { return devices }
 
         return devices.filter { device in
-            let deviceCode = String(device.code.filter(\.isNumber))
-            let sameCode = !localCode.isEmpty && deviceCode == localCode
+            let sameCode = localCode != nil && Code.parse(device.code) == localCode
             let deviceKey = device.hostKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let sameKey = !localKey.isEmpty && deviceKey == localKey
             return !sameCode && !sameKey

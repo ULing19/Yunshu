@@ -482,7 +482,7 @@ jobs:
           cd ios
           xcodegen generate --spec project.yml
           xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGNING_ALLOWED=NO test
+            -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGN_IDENTITY=- test
       - name: Archive Release for iPhone and package unsigned IPA
         env:
           AIRHAND_SERVER: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.apple_service_defaults) && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}

@@ -1,156 +1,62 @@
 import Foundation
-import Observation
 import Security
 
-enum UnlockMethod: String, CaseIterable, Codable, Identifiable {
+enum UnlockMethod: String, Codable, Sendable {
     case automatic = "auto"
     case pin
     case password
-
-    var id: String { rawValue }
 }
 
-struct UnlockPreferences: Codable, Equatable {
+struct UnlockPreferences: Codable, Equatable, Sendable {
     var method: UnlockMethod
     var autoUnlock: Bool
     var submit: Bool
 }
 
-struct UnlockCredential: Codable, Equatable {
+struct UnlockCredential: Codable, Equatable, Sendable {
     var hostKey: String
     var secret: String
     var preferences: UnlockPreferences
 }
 
 /// Keeps the remote computer's unlock secret in this device's non-synchronizing Keychain.
-@Observable
-final class UnlockVault {
-    private(set) var revision = 0
+actor UnlockVault {
+    private let service: String
 
-    @ObservationIgnored private let service = "app.airhand.ios.remote-unlock.v1"
-    @ObservationIgnored private let keychainQueue = DispatchQueue(label: "app.airhand.unlock-keychain", qos: .userInitiated)
-    @ObservationIgnored private let cacheLock = NSLock()
-    @ObservationIgnored private var loadedAccounts = Set<String>()
-    @ObservationIgnored private var cachedCredentials: [String: UnlockCredential] = [:]
-
-    func isLoaded(code: String) -> Bool {
-        guard let account = Self.account(code) else { return false }
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return loadedAccounts.contains(account)
+    init(service: String = "app.airhand.ios.remote-unlock.v1") {
+        self.service = service
     }
 
-    func cachedCredential(code: String, hostKey: String) -> UnlockCredential? {
-        guard let account = Self.account(code), Self.validHostKey(hostKey) else { return nil }
-        _ = revision
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        guard loadedAccounts.contains(account),
-              let credential = cachedCredentials[account],
-              credential.hostKey.caseInsensitiveCompare(hostKey) == .orderedSame else { return nil }
+    // Read on demand. Only the options are retained by the UI.
+    func load(code: String, hostKey: String) -> UnlockCredential? {
+        guard let account = Code.parse(code), Self.validHostKey(hostKey) else { return nil }
+        let (status, data) = Self.readItem(service: service, account: account)
+        guard status == errSecSuccess, let data,
+              let credential = try? JSONDecoder().decode(UnlockCredential.self, from: data),
+              credential.hostKey == hostKey.lowercased() else { return nil }
         return credential
     }
 
-    func hasCredential(code: String, hostKey: String?) -> Bool {
-        guard let hostKey else { return false }
-        return cachedCredential(code: code, hostKey: hostKey) != nil
-    }
-
-    func load(code: String, hostKey: String) async -> UnlockCredential? {
-        guard let account = Self.account(code), Self.validHostKey(hostKey) else { return nil }
-        if isLoaded(code: code) { return cachedCredential(code: code, hostKey: hostKey) }
-
-        return await withCheckedContinuation { continuation in
-            keychainQueue.async {
-                let (status, data) = Self.readItem(service: self.service, account: account)
-                let credential = data.flatMap { try? JSONDecoder().decode(UnlockCredential.self, from: $0) }
-                DispatchQueue.main.async {
-                    if status == errSecSuccess || status == errSecItemNotFound {
-                        self.cacheLock.lock()
-                        self.loadedAccounts.insert(account)
-                        if let credential {
-                            self.cachedCredentials[account] = credential
-                        } else {
-                            self.cachedCredentials.removeValue(forKey: account)
-                        }
-                        self.cacheLock.unlock()
-                        self.revision &+= 1
-                    }
-                    let matched = credential.flatMap {
-                        $0.hostKey.caseInsensitiveCompare(hostKey) == .orderedSame ? $0 : nil
-                    }
-                    continuation.resume(returning: matched)
-                }
-            }
-        }
-    }
-
-    func save(code: String, hostKey: String, secret: String, preferences: UnlockPreferences) async -> Bool {
-        guard let account = Self.account(code), Self.validHostKey(hostKey),
-              !secret.isEmpty, secret.utf8.count <= 256,
-              !secret.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
-
-        let credential = UnlockCredential(hostKey: hostKey.lowercased(), secret: secret, preferences: preferences)
+    func save(code: String, hostKey: String, secret: String, preferences: UnlockPreferences) -> Bool {
+        guard let account = Code.parse(code), Self.validHostKey(hostKey) else { return false }
+        let value = secret.isEmpty ? load(code: code, hostKey: hostKey)?.secret : secret
+        guard let value, !value.isEmpty, value.utf8.count <= 256,
+              !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
+        let credential = UnlockCredential(hostKey: hostKey.lowercased(), secret: value, preferences: preferences)
         guard let data = try? JSONEncoder().encode(credential) else { return false }
-        return await withCheckedContinuation { continuation in
-            keychainQueue.async {
-                let saved = Self.writeItem(service: self.service, account: account, data: data)
-                DispatchQueue.main.async {
-                    if saved {
-                        self.cacheLock.lock()
-                        self.loadedAccounts.insert(account)
-                        self.cachedCredentials[account] = credential
-                        self.cacheLock.unlock()
-                        self.revision &+= 1
-                    }
-                    continuation.resume(returning: saved)
-                }
-            }
-        }
+        return Self.writeItem(service: service, account: account, data: data)
     }
 
-    func updatePreferences(code: String, hostKey: String, preferences: UnlockPreferences) async -> Bool {
-        guard let existing = await load(code: code, hostKey: hostKey) else { return false }
-        return await save(code: code, hostKey: hostKey, secret: existing.secret, preferences: preferences)
+    func remove(code: String) -> Bool {
+        guard let account = Code.parse(code) else { return false }
+        let status = SecItemDelete(Self.baseQuery(service: service, account: account) as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    func remove(code: String) async -> Bool {
-        guard let account = Self.account(code) else { return false }
-        return await withCheckedContinuation { continuation in
-            keychainQueue.async {
-                let status = Self.deleteItem(service: self.service, account: account)
-                let removed = status == errSecSuccess || status == errSecItemNotFound
-                DispatchQueue.main.async {
-                    if removed {
-                        self.cacheLock.lock()
-                        self.loadedAccounts.insert(account)
-                        self.cachedCredentials.removeValue(forKey: account)
-                        self.cacheLock.unlock()
-                        self.revision &+= 1
-                    }
-                    continuation.resume(returning: removed)
-                }
-            }
-        }
-    }
-
-    func clear() async -> Bool {
-        return await withCheckedContinuation { continuation in
-            keychainQueue.async {
-                let status = Self.deleteAllItems(service: self.service)
-                let removed = status == errSecSuccess || status == errSecItemNotFound
-                DispatchQueue.main.async {
-                    if removed {
-                        self.cacheLock.lock()
-                        self.loadedAccounts.removeAll()
-                        self.cachedCredentials.removeAll()
-                        self.cacheLock.unlock()
-                        self.revision &+= 1
-                    }
-                    continuation.resume(returning: removed)
-                }
-            }
-        }
+    func clear() -> Bool {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     private static func baseQuery(service: String, account: String) -> [String: Any] {
@@ -180,22 +86,6 @@ final class UnlockVault {
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-
-    private static func deleteItem(service: String, account: String) -> OSStatus {
-        SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
-    }
-
-    private static func deleteAllItems(service: String) -> OSStatus {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-        ]
-        return SecItemDelete(query as CFDictionary)
-    }
-
-    private static func account(_ code: String) -> String? {
-        Code.parse(code)
     }
 
     private static func validHostKey(_ key: String) -> Bool {

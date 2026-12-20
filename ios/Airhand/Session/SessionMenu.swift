@@ -93,16 +93,20 @@ struct SessionMenu: View {
                 }
             }
             if computer {
-                if session.hostLocked == true {
+                if session.canConfigureUnlock && session.hostLocked == true {
                     tile("lock.open", session.unlockBusy ? L.t("unlock_sending") : L.t(session.hasSavedUnlock ? "unlock_now" : "unlock_setup"),
                          dim: session.unlockBusy) {
-                        Task {
-                            if !(await session.unlockNow()) { unlockSettingsOpen = true }
+                        guard !session.unlockBusy else { return }
+                        if session.hasSavedUnlock {
+                            Task { if !(await session.unlockNow()) { unlockSettingsOpen = true } }
+                        } else {
+                            unlockSettingsOpen = true
                         }
                     }
-                    if session.hasSavedUnlock && !session.unlockBusy {
-                        tile("gearshape", L.t("unlock_settings")) { unlockSettingsOpen = true }
-                    }
+                    .disabled(session.unlockBusy)
+                }
+                if session.canConfigureUnlock && (session.hasSavedUnlock || session.hostLocked == false) {
+                    tile("gearshape", L.t("unlock_settings")) { unlockSettingsOpen = true }
                 }
                 tile(ui.effectiveMode == "touch" ? "hand.point.up.left" : "rectangle.and.hand.point.up.left",
                      ui.effectiveMode == "touch" ? L.t("mode_touch") : L.t("mode_trackpad")) {
@@ -715,6 +719,7 @@ private struct RemoteUnlockSheet: View {
     @State private var hasCredential = false
     @State private var error: String?
     @State private var saving = false
+    @State private var loading = true
 
     var body: some View {
         NavigationStack {
@@ -755,11 +760,13 @@ private struct RemoteUnlockSheet: View {
                 }
 
                 Section {
-                    Button(hasCredential ? L.t("unlock_save_settings") : L.t("unlock_save_and_unlock"), action: saveAndUnlock)
+                    Button(L.t("unlock_save_settings")) { save(unlock: false) }
                         .disabled(saving || (secret.isEmpty && !hasCredential))
+                    if session.hostLocked == true {
+                        Button(L.t(secret.isEmpty ? "unlock_now" : "unlock_save_and_unlock")) { save(unlock: true) }
+                            .disabled(saving || session.unlockBusy || (secret.isEmpty && !hasCredential))
+                    }
                     if hasCredential {
-                        Button(L.t("unlock_now"), action: unlockSaved)
-                            .disabled(saving || session.unlockBusy)
                         Button(L.t("unlock_forget"), role: .destructive, action: forget)
                     }
                 }
@@ -773,53 +780,40 @@ private struct RemoteUnlockSheet: View {
                     Button(L.t("close")) { dismiss() }
                 }
             }
-            .onAppear {
-                Task {
-                    let preferences = await session.loadUnlockPreferences()
-                    hasCredential = preferences != nil
-                    if let preferences {
-                        method = preferences.method
-                        autoUnlock = preferences.autoUnlock
-                        submit = preferences.submit
-                    } else if session.os == .mac {
-                        method = .password
-                    }
-                }
+            .disabled(loading || saving || !session.canConfigureUnlock)
+            .onChange(of: session.unlockPeer) { _, _ in dismiss() }
+            .task {
+                let preferences = await session.loadUnlockPreferences()
+                hasCredential = preferences != nil
+                method = session.os == .mac ? .password : preferences?.method ?? .automatic
+                autoUnlock = preferences?.autoUnlock ?? false
+                submit = preferences?.submit ?? true
+                loading = false
             }
         }
         .preferredColorScheme(.dark)
     }
 
-    private func saveAndUnlock() {
+    private func save(unlock: Bool) {
         guard !saving else { return }
         saving = true
         error = nil
+        let peer = session.unlockPeer
         Task {
-            let saved: Bool
-            if secret.isEmpty {
-                saved = await session.updateUnlockPreferences(method: method, autoUnlock: autoUnlock, submit: submit)
-            } else {
-                saved = await session.saveUnlock(secret: secret, method: method, autoUnlock: autoUnlock, submit: submit)
-            }
-            guard saved else {
+            defer { saving = false }
+            guard await session.saveUnlock(secret: secret, method: method, autoUnlock: autoUnlock, submit: submit) else {
                 error = L.t("unlock_save_failed")
-                saving = false
                 return
             }
             hasCredential = true
             secret = ""
-            await unlockSaved()
+            guard peer == session.unlockPeer else { return }
+            if unlock, !(await session.unlockNow()) {
+                error = L.t("unlock_unavailable")
+                return
+            }
+            dismiss()
         }
-    }
-
-    private func unlockSaved() async {
-        guard await session.unlockNow() else {
-            error = L.t("unlock_unavailable")
-            saving = false
-            return
-        }
-        dismiss()
-        saving = false
     }
 
     private func forget() {

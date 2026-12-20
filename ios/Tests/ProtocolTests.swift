@@ -111,7 +111,10 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testConnectOptions() {
-        let o = Self.fixture.obj("connectOptions")!
+        var o = Self.fixture.obj("connectOptions")!
+        // The standalone Swift controller connects to existing displays only.
+        XCTAssertTrue(same(o.obj("extend") ?? [:], ["width": 1920, "height": 1200, "hz": 60, "hidpi": false] as JSON))
+        o.removeValue(forKey: "extend")
         let s = o.obj("settings")!
         let q = Quality(fps: s.int("fps")!, kbps: s.int("bitrateKbps")!, maxShort: s.int("maxShort")!, adaptive: s.bool("adaptive"),
                         codec: Codec.fromWire(s.str("codec"))!)
@@ -141,9 +144,10 @@ final class ProtocolTests: XCTestCase {
         let sameKey = SavedDevice(code: "731205", name: "This iPhone via LAN", hostKey: " aabb ")
         let remote = SavedDevice(code: "123456", name: "Office PC", hostKey: "bbcc")
 
-        let visible = DeviceStore.excludingLocal([local, sameCode, sameKey, remote], code: "482913", hostKey: "aabb")
+        let devices = [local, sameCode, sameKey, remote]
+        let visible = DeviceStore.excludingLocal(devices, code: "482913", hostKey: "aabb")
         XCTAssertEqual(visible.map(\.code), [remote.code])
-        XCTAssertEqual([local, sameCode, sameKey, remote].count, 4)
+        XCTAssertEqual(DeviceStore.excludingLocal(devices, code: nil, hostKey: "AABB"), [sameCode, remote])
         XCTAssertEqual(DeviceStore.excludingLocal([remote], code: nil, hostKey: nil), [remote])
     }
 
@@ -159,7 +163,7 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testUnlockVaultBindsSavedCredentialToHostIdentity() async {
-        let vault = UnlockVault()
+        let vault = UnlockVault(service: "app.airhand.tests.\(UUID().uuidString)")
         let code = "482913"
         let hostKey = String(repeating: "ab", count: 32)
         _ = await vault.remove(code: code)
@@ -171,7 +175,8 @@ final class ProtocolTests: XCTestCase {
         let mismatched = await vault.load(code: code, hostKey: String(repeating: "cd", count: 32))
         XCTAssertEqual(credential?.preferences, preferences)
         XCTAssertNil(mismatched)
-        XCTAssertTrue(vault.hasCredential(code: code, hostKey: hostKey))
+        let invalid = await vault.save(code: code, hostKey: "bad", secret: "invalid", preferences: preferences)
+        XCTAssertFalse(invalid)
 
         let removed = await vault.remove(code: code)
         let remaining = await vault.load(code: code, hostKey: hostKey)
