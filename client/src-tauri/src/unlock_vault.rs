@@ -1,4 +1,4 @@
-use airhand_link::console::{UnlockCredential, UnlockOptions, UnlockVaultRequest};
+use airhand_link::console::{UnlockCredential, UnlockOptions, UnlockVault, UnlockVaultRequest};
 use airhand_proto::session::{UnlockMethod, UnlockSecret};
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
@@ -10,10 +10,18 @@ pub async fn saved_device_unlock(
     change: bool,
     password: Option<UnlockSecret>,
     options: Option<UnlockOptions>,
+    expected_user_id: Option<String>,
 ) -> Result<Option<UnlockOptions>, String> {
+    let _guard = crate::ACCOUNT_SYNC_GATE.lock().await;
     tokio::task::spawn_blocking(move || {
+        let owner = current_owner()?;
+        ensure!(owner == expected_user_id, "account changed");
+        let devices = match &owner {
+            Some(id) => crate::devices::load_for_account(id),
+            None => crate::devices::load(),
+        };
         let host_key = host_key.to_ascii_lowercase();
-        let allowed = crate::devices::load().iter().any(|device| {
+        let allowed = devices.iter().any(|device| {
             device.code == code
                 && device
                     .host_key
@@ -33,26 +41,35 @@ pub async fn saved_device_unlock(
             (true, None) => UnlockVaultRequest::Forget,
             (false, _) => UnlockVaultRequest::Read,
         };
-        access(&host_key, request).map(|value| value.map(|credential| credential.options))
+        access(owner.as_deref(), &host_key, request).map(|value| value.map(|credential| credential.options))
     })
     .await
     .map_err(|_| "credential store unavailable".to_owned())?
     .map_err(|error| error.to_string())
 }
 
-pub fn access(host_key: &str, request: UnlockVaultRequest) -> Result<Option<UnlockCredential>> {
-    ensure!(crate::account::is_authenticated_local(), "login required");
-    ensure!(
-        airhand_link::secure::unhex32(host_key).is_some(),
-        "invalid authenticated host key"
-    );
-    let owner = if crate::config::auth_required() {
-        crate::account::load_session()
-            .ok_or_else(|| anyhow::anyhow!("login required"))?
-            .user_id
-    } else {
-        "local".to_owned()
-    };
+fn current_owner() -> Result<Option<String>> {
+    if !crate::config::auth_required() {
+        return Ok(None);
+    }
+    let session = crate::account::current_session().ok_or_else(|| anyhow::anyhow!("login required"))?;
+    Ok(Some(session.user_id))
+}
+
+// Pin the account to the console that established the authenticated session.
+pub fn for_console() -> Option<UnlockVault> {
+    let owner = current_owner().ok()?;
+    Some(std::sync::Arc::new(move |host_key, request| {
+        ensure!(current_owner()? == owner, "account changed");
+        let value = access(owner.as_deref(), host_key, request)?;
+        ensure!(current_owner()? == owner, "account changed");
+        Ok(value)
+    }))
+}
+
+fn access(owner: Option<&str>, host_key: &str, request: UnlockVaultRequest) -> Result<Option<UnlockCredential>> {
+    ensure!(airhand_link::secure::unhex32(host_key).is_some(), "invalid authenticated host key");
+    let owner = owner.unwrap_or("local");
     let key = format!(
         "Yunshu/RemoteUnlock/{:x}/{host_key}",
         Sha256::digest(owner.as_bytes())
@@ -208,7 +225,34 @@ fn platform(key: &str, request: Operation) -> Result<Option<UnlockSecret>> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "ios")]
+fn platform(key: &str, request: Operation) -> Result<Option<UnlockSecret>> {
+    use security_framework::passwords::{
+        PasswordOptions, delete_generic_password_options, generic_password, set_generic_password_options,
+    };
+    const ITEM_NOT_FOUND: i32 = -25300;
+    let mut options = PasswordOptions::new_generic_password("app.airhand.client.remote-unlock", key);
+    options.use_protected_keychain();
+    options.set_access_synchronized(Some(false));
+    match request {
+        Operation::Read => match generic_password(options) {
+            Ok(bytes) => Ok(Some(UnlockSecret(String::from_utf8(bytes)?))),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(error) => Err(error.into()),
+        },
+        Operation::Save(secret) => {
+            set_generic_password_options(secret.0.as_bytes(), options)?;
+            Ok(None)
+        }
+        Operation::Forget => match delete_generic_password_options(options) {
+            Ok(_) => Ok(None),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(error) => Err(error.into()),
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn platform(key: &str, request: Operation) -> Result<Option<UnlockSecret>> {
     use security_framework::passwords::{
         delete_generic_password, get_generic_password, set_generic_password,

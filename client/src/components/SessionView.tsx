@@ -1006,7 +1006,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <IconEye size={17} />
             {s.viewOnly && <span className="tb-dot" />}
           </button>
-          {live && s.hostLocked !== null && api.unlockVault && !s.viewOnly && (
+          {s.canConfigureUnlock && (
             <button className="tb-btn icon" title={t("unlock.title")} aria-label={t("unlock.title")}
               onClick={unlock}><IconKey size={17} /></button>
           )}
@@ -1178,10 +1178,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
             }}
           />
         )}
-        {unlockSid !== null && unlockSid === s.sid && live && !s.viewOnly && api.unlockVault && (
+        {unlockSid !== null && unlockSid === s.sid && s.canConfigureUnlock && (
           <DeviceUnlockDialog key={unlockSid} device={title} windows={s.hostPlatform === "windows"} load={() => api.unlockVault!.configured(unlockSid)}
-            unlockNow={s.hostLocked ? () => api.unlockVault!.submit(unlockSid, true) : undefined}
-            save={(password, options) => s.configureUnlock(password, options)} close={() => { setUnlockSid(null); s.focus(); }} />
+            unlockNow={s.hostLocked ? () => s.requestUnlock(unlockSid) : undefined} unlockBusy={s.unlockBusy}
+            save={(password, options) => s.configureUnlock(password, options, unlockSid)} close={() => { setUnlockSid(null); s.focus(); }} />
         )}
         {powerOpen && live && s.supportsPower && !s.viewOnly && (
           <DevicePowerDialog device={title} action={confirmPower} choose={triggerPower} send={action => void runPower(action)}

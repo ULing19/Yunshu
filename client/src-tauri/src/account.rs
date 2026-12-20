@@ -669,17 +669,29 @@ pub fn clear_if_current(token: &str) {
     }
 }
 
+pub fn current_session() -> Option<AccountSession> {
+    load_session().filter(|s| offline_valid(s, now_ms()))
+}
+
 pub fn current_token() -> Option<String> {
-    load_session()
-        .filter(|s| offline_valid(s, now_ms()))
-        .map(|s| s.access_token)
+    current_session().map(|s| s.access_token)
+}
+
+#[cfg(target_os = "ios")]
+pub fn broadcast_expiry() -> Option<f64> {
+    if !crate::config::auth_required() {
+        return Some(f64::MAX);
+    }
+    let session = current_session()?;
+    let deadline = session.expires_at.min(session.verified_at.saturating_add(OFFLINE_GRACE_MS));
+    Some(deadline as f64 / 1000.0)
 }
 
 pub fn is_authenticated_local() -> bool {
     if !crate::config::auth_required() {
         return true;
     }
-    load_session().is_some_and(|s| offline_valid(&s, now_ms()))
+    current_session().is_some()
 }
 
 pub fn load_state() -> AccountState {

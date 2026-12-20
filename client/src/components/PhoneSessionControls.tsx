@@ -378,6 +378,17 @@ export function PhoneSessionControls({
     return () => window.removeEventListener("keydown", escape);
   }, [menu, closeMenu, setMenu]);
 
+  async function unlockComputer() {
+    const sid = s.sid;
+    if (sid === null || s.unlockBusy) return;
+    try {
+      if (await s.requestUnlock(sid)) return;
+    } catch {
+      showToast(t("unlock.unavailable"));
+    }
+    if (sid === s.sid && s.canConfigureUnlock && s.hostLocked) unlock();
+  }
+
   const stats = s.stats;
   const connection = [
     path, stats.rttMs != null && Math.round(stats.rttMs) + " ms",
@@ -386,6 +397,12 @@ export function PhoneSessionControls({
   ].filter(Boolean).join(" · ");
 
   return <>
+    {!hidden && !menu && s.canConfigureUnlock && s.hostLocked && !s.notice && <div className="phone-unlock">
+      <button type="button" disabled={s.unlockBusy} onClick={unlockComputer}>
+        <IconKey size={17} />{t(s.unlockBusy ? "unlock.sending" : "unlock.computer")}
+      </button>
+      <button type="button" aria-label={t("unlock.title")} onClick={unlock}><IconSliders size={17} /></button>
+    </div>}
     {s.viewOnly && !hidden && !menu && <span className="phone-view-only">
       <IconEye size={15} />{t("viewOnly.enter")}
     </span>}
@@ -463,7 +480,7 @@ export function PhoneSessionControls({
                 <IconEye />{t("viewOnly.enter")}
               </button>}
               {s.privacyState !== null && <button onClick={() => setMenu("privacy")}><IconShield />{t("session.privacy")}</button>}
-              {allowInput && api.unlockVault && s.hostLocked !== null &&
+              {allowInput && s.canConfigureUnlock &&
                 <button onClick={unlock}><IconKey />{t("unlock.title")}</button>}
               {allowInput && s.supportsPower && <button disabled={powerBusy} onClick={power}><IconPower />{t("power.menu")}</button>}
               {multi && <button onClick={() => setMenu("sessions")}><IconGrid />{t("session.switchSession")}</button>}

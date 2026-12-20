@@ -173,7 +173,12 @@ function Console() {
     document.addEventListener("fullscreenchange", onFullscreenChange);
     const onVisibilityChange = () => {
       syncVisibility();
-      if (!document.hidden && store.get().account?.loggedIn) void readIosShareState().catch(() => {});
+      if (!IOS || document.hidden) return;
+      const { account, sessions } = store.get();
+      if (!account || (account.enabled && !account.loggedIn)) return;
+      void readIosShareState().catch(() => {});
+      if (sessions.length) api.resumeConsole?.();
+      for (const session of sessions) session.resumeFromBackground();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);

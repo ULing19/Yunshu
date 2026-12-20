@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.23"
+        default: "0.9.24"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.23' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.24' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -516,14 +516,25 @@ jobs:
           test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = "云枢"
           plutil -extract NSLocalNetworkUsageDescription raw "$app/Info.plist"
           test ! -e "$app/embedded.mobileprovision" && test ! -d "$app/_CodeSignature"
-          # Some Apple linkers attach an ad-hoc Mach-O signature even with Xcode signing disabled.
-          if signature=$(codesign -dv --verbose=2 "$app/$exe" 2>&1); then
-            grep -q '^Signature=adhoc$' <<< "$signature"
-            codesign --remove-signature "$app/$exe"
-            (cd "$RUNNER_TEMP/device" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/$ipa.new.zip" Payload)
-            mv "$ipa.new.zip" "$ipa"
-          fi
-          if codesign -dv "$app/$exe" 2>/dev/null; then exit 1; fi
+          extension="$app/PlugIns/YunshuBroadcast.appex"
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$extension/Info.plist")" = com.apple.broadcast-services-upload
+          test "$(plutil -extract AirhandAppGroup raw "$extension/Info.plist")" = "$(plutil -extract AirhandAppGroup raw "$app/Info.plist")"
+          test "$(plutil -extract CFBundleIdentifier raw "$extension/Info.plist")" = "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist").broadcast"
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            test "$(plutil -extract "$key" raw "$extension/Info.plist")" = "$(plutil -extract "$key" raw "$app/Info.plist")"
+          done
+          for bundle in "$extension" "$app"; do
+            executable="$bundle/$(plutil -extract CFBundleExecutable raw "$bundle/Info.plist")"
+            lipo "$executable" -verify_arch arm64
+            test ! -e "$bundle/embedded.mobileprovision" && test ! -d "$bundle/_CodeSignature"
+            if signature=$(codesign -dv --verbose=2 "$executable" 2>&1); then
+              grep -q '^Signature=adhoc$' <<< "$signature"
+              codesign --remove-signature "$executable"
+            fi
+            if codesign -dv "$executable" 2>/dev/null; then exit 1; fi
+          done
+          (cd "$RUNNER_TEMP/device" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/$ipa.new.zip" Payload)
+          mv "$ipa.new.zip" "$ipa"
       - uses: actions/upload-artifact@v7
         with:
           name: ios
@@ -614,6 +625,16 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.24 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - iPhone 和 iPad 的设备列表、最近连接和局域网发现会按控制码或公钥隐藏本机。首次安装也可直接查看云端设备。
+          - Windows 或 Mac 锁屏时，画面上会出现「解锁电脑」。首次可保存并解锁，之后可一键使用本机钥匙串里的凭据。修复切换账号后从设备列表设置解锁失败的问题。
+          - iOS 控制端短暂切换应用时降低帧率，返回后刷新画面并恢复等待中的连接。系统仍可能挂起长时间处于后台的应用。
+          - iPhone 和 iPad 远控使用全屏画布。轻点悬浮球可打开键盘、鼠标、声音和文件，在更多操作里切换触控板、触屏和虚拟鼠标。键盘包含 F1 到 F12、截图键和系统输入法切换。
+          - 共享 iPhone 或 iPad 时可使用系统屏幕广播。请同时签名主应用和 YunshuBroadcast.appex，并给两者配置同一个 App Group（默认 group.app.airhand.client）。仅有前台共享权限时，切出云枢会停止共享。
+          CHANGES
+          fi
           if [ "$v" = 0.9.23 ]; then
             cat >> notes.md <<'CHANGES'
 

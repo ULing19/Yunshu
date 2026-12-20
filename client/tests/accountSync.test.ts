@@ -188,6 +188,20 @@ test("watches retry failed pulls at the previous revision and notice remote dele
   assert.equal(pulls, 4);
 });
 
+test("iOS shows peers before first share and retries a failed initial identity read", async () => {
+  const h = harness(new Map(), true);
+  h.login("A");
+  h.context.invoke = async () => { throw new Error("busy"); };
+  await assert.rejects(h.context.readIosShareState(), /busy/);
+  assert.equal(h.store.get().iosHost, undefined);
+  h.context.invoke = async () => ({ localCode: null, localHostKey: null, code: null });
+  h.timers.shift()!();
+  await tick();
+  assert.equal(h.store.get().iosHost, null);
+  h.context.invoke = async () => ({ localCode: "123456", localHostKey: "abc" });
+  await h.context.readIosShareState();
+  assert.equal(h.store.get().iosHost.code, "123456");
+});
 
 test("iOS keeps only the newest local identity in the active account", async () => {
   const h = harness(new Map(), true);

@@ -111,7 +111,7 @@ pub enum WsMessage {
     Close,
 }
 
-pub type UnlockVault = fn(&str, UnlockVaultRequest) -> Result<Option<UnlockCredential>>;
+pub type UnlockVault = Arc<dyn Fn(&str, UnlockVaultRequest) -> Result<Option<UnlockCredential>> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -772,7 +772,7 @@ impl Console {
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
             Call::UnlockSaved { sid, .. } | Call::UnlockConfigured { sid } | Call::ConfigureUnlock { sid, .. } => {
-                let Some(vault) = self.unlock_vault else { self.out.reply(req.id, Err(Problem::failed("credential vault unavailable"))); return; };
+                let Some(vault) = self.unlock_vault.clone() else { self.out.reply(req.id, Err(Problem::failed("credential vault unavailable"))); return; };
                 let Some(key) = self.svc.session_host_key(sid) else { self.out.reply(req.id,Err(Problem::NoSession)); return; };
                 let action = req.call;
                 let svc = self.svc.clone(); let out = self.out.clone();
@@ -783,7 +783,12 @@ impl Console {
                         Call::ConfigureUnlock { .. } => UnlockVaultRequest::Forget,
                         _ => UnlockVaultRequest::Read,
                     };
+                    let expected_key = key.clone();
                     let value = tokio::task::spawn_blocking(move || vault(&key, op)).await;
+                    if svc.session_host_key(sid).as_deref() != Some(expected_key.as_str()) {
+                        out.reply(req.id, Err(Problem::NoSession));
+                        return;
+                    }
                     let result = match value {
                         Ok(Ok(value)) => match (unlock, value) {
                             (Some(manual), Some(credential)) if manual || credential.options.auto_unlock => {

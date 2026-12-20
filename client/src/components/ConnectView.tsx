@@ -1004,6 +1004,7 @@ export function MyDevices({
   const t = useT();
   const devices = useRemoteDevices();
   const saved = useStore((s) => s.devicesSaved);
+  const owner = useStore(s => s.account?.loggedIn ? s.account.userId : undefined);
   const online = useStore((s) => s.server.state === "connected");
   const sessions = useStore((s) => s.sessions);
   const [query, setQuery] = useState("");
@@ -1843,8 +1844,8 @@ export function MyDevices({
       )}
       {unlockDevice && api.savedDeviceUnlock && (
         <DeviceUnlockDialog key={unlockDevice.code} device={deviceTitle(unlockDevice)} windows={osKey(unlockDevice.os) === "win"}
-          load={() => api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, false)}
-          save={async (password, options) => { await api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, true, password, options); }}
+          load={() => api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, false, owner)}
+          save={async (password, options) => { await api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, true, owner, password, options); }}
           close={() => setUnlockDevice(null)} />
       )}
     </div>

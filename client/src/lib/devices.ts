@@ -41,9 +41,14 @@ const normKey = (k?: string | null) => k?.trim().toLowerCase() || "";
 /** 判断两条设备记录是否指向同一台物理设备（按控制码/直连地址或端到端公钥 hostKey 匹配） */
 export type DeviceIdentity = { code?: string | null; hostKey?: string | null };
 
+function deviceCode(value?: string | null): string {
+  const code = value?.trim() || "";
+  return /^\d{3}[ -]\d{3}$/.test(code) ? code.slice(0, 3) + code.slice(4) : code;
+}
+
 export function isSameDevice(a: DeviceIdentity, b: DeviceIdentity): boolean {
-  const codeA = a.code?.trim() || "";
-  const codeB = b.code?.trim() || "";
+  const codeA = deviceCode(a.code);
+  const codeB = deviceCode(b.code);
   if (codeA && codeA === codeB) return true;
   const ka = normKey(a.hostKey);
   const kb = normKey(b.hostKey);

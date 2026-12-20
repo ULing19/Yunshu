@@ -10,18 +10,27 @@ enum SharedStore {
 
     static let dir: URL = {
         let fm = FileManager.default
-        #if YUNSHU_FOREGROUND
-        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        #else
-        let base = fm.containerURL(forSecurityApplicationGroupIdentifier: group)
-            ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        #endif
+        let local = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let base = fm.containerURL(forSecurityApplicationGroupIdentifier: group) ?? local
         let d = base.appendingPathComponent("Airhand", isDirectory: true)
         try? fm.createDirectory(at: d, withIntermediateDirectories: true)
         var u = d
         var v = URLResourceValues()
         v.isExcludedFromBackup = true
         try? u.setResourceValues(v)
+        #if YUNSHU_FOREGROUND
+        // Retain the hosting identity when upgrading from an app-only build.
+        if base != local {
+            let legacy = local.appendingPathComponent("Airhand", isDirectory: true)
+            for name in [identityFile, hostCodeFile, pairingFile] {
+                let old = legacy.appendingPathComponent(name)
+                let destination = d.appendingPathComponent(name)
+                if fm.fileExists(atPath: old.path), !fm.fileExists(atPath: destination.path) {
+                    try? fm.copyItem(at: old, to: destination)
+                }
+            }
+        }
+        #endif
         return d
     }()
 
@@ -180,6 +189,7 @@ struct HostLive: Codable, Equatable {
     }
 
     var running = false
+    var broadcastID: String?
     /// 写入的时间（秒）：扩展被系统停掉时来不及写，太旧的状态当作没在共享
     var updated: Double = 0
     /// connecting / connected / disconnected

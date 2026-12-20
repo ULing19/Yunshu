@@ -23,7 +23,7 @@ final class HostRunner {
     private var announced: Set<String> = []
     private var stopping = false
 
-    func start(server: String? = nil, fingerprint: String? = nil) {
+    func start(server: String? = nil, fingerprint: String? = nil, broadcastID: String? = nil) {
         Native.initialize()
         var s = AppSettings.load()
         if let server { s.server = server }
@@ -48,7 +48,7 @@ final class HostRunner {
             fail(L.t("share_ext_failed", "\(error)"))
             return
         }
-        live = HostLive(running: true, updated: Date().timeIntervalSince1970)
+        live = HostLive(running: true, broadcastID: broadcastID, updated: Date().timeIntervalSince1970)
         live.code = SavedHostCode.load()?.code
         video = ScreenEncoder(host: host)
         audio = AppAudioEncoder(host: host)

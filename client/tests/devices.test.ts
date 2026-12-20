@@ -38,6 +38,9 @@ test("设备、最近连接和局域网发现按本机控制码或公钥过滤�
   assert.deepEqual(remoteDevices(records, local), [peer]);
   assert.equal(records.length, 3);
   assert.deepEqual(remoteDevices([{ hostKey: "aabb" }, { hostKey: "bbcc" }], local), [{ hostKey: "bbcc" }]);
+  assert.equal(isSameDevice({ code: "482 913" }, local), true);
+  assert.equal(isSameDevice({ code: "482-913" }, local), true);
+  assert.equal(isSameDevice({ code: "48.29.1.3" }, local), false);
   assert.equal(isSameDevice({ code: " 482913 " }, { code: "482913" }), true);
   assert.deepEqual(remoteDevices([{ code: "" }, { hostKey: "" }], { code: "" }), [{ code: "" }, { hostKey: "" }]);
   assert.deepEqual(remoteDevices(records, undefined), []);

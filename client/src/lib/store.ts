@@ -356,7 +356,7 @@ export function syncVisibility() {
   const visible = !document.hidden;
   for (const s of state.sessions) {
     s.setVisible(visible && (state.view === "grid" || state.view === s.id));
-    s.setForeground(state.view === s.id);
+    s.setForeground(state.view === s.id && (!IOS || visible));
   }
 }
 

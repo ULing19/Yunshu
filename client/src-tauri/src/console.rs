@@ -138,7 +138,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         clipboard: None,
         local_drop_paths: !cfg!(target_os = "ios"),
         #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-        unlock_vault: Some(crate::unlock_vault::access),
+        unlock_vault: crate::unlock_vault::for_console(),
         #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
         unlock_vault: None,
         session: session_guard(),
@@ -161,7 +161,9 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
 fn session_guard() -> Option<fn() -> console::SessionGuard> {
     #[cfg(target_os = "macos")]
     return Some(|| Box::new(crate::awdl::session()));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    return Some(crate::ios::session_guard);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     None
 }
 

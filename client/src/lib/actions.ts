@@ -38,6 +38,8 @@ export function updateAccountState(
 }
 
 export type IosShareState = {
+  broadcastAvailable: boolean;
+  awaitingBroadcast: boolean;
   localCode: string | null;
   localHostKey: string | null;
   running: boolean;
@@ -53,10 +55,13 @@ export type IosShareState = {
 };
 
 let shareRequest = 0;
+let identityRetry: number | undefined;
+let identityRetryDelay = 500;
 
 export async function readIosShareState(): Promise<IosShareState | null> {
   if (!IOS) return null;
   const scope = captureAccountDataScope();
+  clearTimeout(identityRetry);
   const request = ++shareRequest;
   const current = () => isCurrentAccountDataScope(scope) && request === shareRequest;
   let next: IosShareState;
@@ -64,11 +69,25 @@ export async function readIosShareState(): Promise<IosShareState | null> {
     next = await invoke<IosShareState>("ios_share_state");
   } catch (error) {
     if (!current()) return null;
+    if (store.get().iosHost === undefined && !document.hidden) {
+      identityRetry = window.setTimeout(() => {
+        if (current()) void readIosShareState().catch(() => {});
+      }, identityRetryDelay);
+      identityRetryDelay = Math.min(15000, identityRetryDelay * 2);
+    }
     throw error;
   }
   if (!current()) return null;
-  const code = next.code ?? next.localCode;
-  if (code || next.localHostKey) store.setIosHost({ code, hostKey: next.localHostKey });
+  identityRetryDelay = 500;
+  const previous = store.get().iosHost;
+  const code = next.code || next.localCode;
+  const hostKey = next.localHostKey;
+  if (code || hostKey) {
+    store.setIosHost({ code: code || previous?.code, hostKey: hostKey || previous?.hostKey });
+  } else if (previous === undefined) {
+    // A fresh install has never hosted a session. Its remote devices are ready to show.
+    store.setIosHost(null);
+  }
   return next;
 }
 
@@ -346,7 +365,11 @@ export function resetAccountScopedData() {
   retryDelay = 3000;
   syncQueue = Promise.resolve();
   store.setDevices([], false);
-  if (IOS) store.setIosHost(undefined);
+  if (IOS) {
+    clearTimeout(identityRetry);
+    identityRetryDelay = 500;
+    store.setIosHost(undefined);
+  }
 }
 
 /** A late response must not undo an edit made while the request was in flight. */

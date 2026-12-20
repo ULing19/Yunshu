@@ -166,18 +166,56 @@ export class RemoteSession {
   supportsPower = false;
   hostLocked: boolean | null = null;
   private unlockAttempted = false;
+  unlockBusy = false;
+  private unlockTimer: number | undefined;
+  private unlockRequest = 0;
 
-  private trySavedUnlock() {
-    if (this.hostLocked === null || this.viewOnly || this.unlockAttempted || this.sid === null || !api.unlockVault ||
-        (this.hostPlatform !== "windows" && this.hostPlatform !== "mac")) return;
-    this.unlockAttempted = true;
-    if (this.hostLocked) void api.unlockVault.submit(this.sid).catch(() => {});
+  get canConfigureUnlock(): boolean {
+    return !!api.unlockVault && !this.disposed && this.state === "live" && !this.viewOnly &&
+      this.sid !== null && this.hostLocked !== null && (this.hostPlatform === "windows" || this.hostPlatform === "mac");
   }
 
-  async configureUnlock(password: string | null, options: UnlockOptions | null) {
-    const sid = this.sid;
-    if (!api.unlockVault || this.viewOnly || sid === null) throw new Error(t("unlock.unavailable"));
-    await api.unlockVault.configure(sid, password, options);
+  private trySavedUnlock() {
+    if (!this.canConfigureUnlock || this.unlockAttempted) return;
+    // The initial report consumes this opportunity even if the desktop is unlocked.
+    this.unlockAttempted = true;
+    if (this.hostLocked && this.visible) void this.requestUnlock(this.sid!, false).catch(() => {});
+  }
+
+  private finishUnlock() {
+    clearTimeout(this.unlockTimer);
+    this.unlockRequest++;
+    this.unlockBusy = false;
+  }
+
+  async requestUnlock(sid: number, manual = true): Promise<boolean> {
+    if (!this.canConfigureUnlock || !this.hostLocked || !this.visible || this.sid !== sid || this.unlockBusy) return false;
+    const request = ++this.unlockRequest;
+    this.unlockBusy = true;
+    this.emit();
+    let queued = false;
+    try {
+      queued = await api.unlockVault!.submit(sid, manual);
+      return queued;
+    } finally {
+      if (this.unlockRequest === request) {
+        if (queued) {
+          this.unlockTimer = window.setTimeout(() => {
+            if (this.unlockRequest !== request) return;
+            this.finishUnlock();
+            this.emit();
+          }, 12000);
+        } else {
+          this.finishUnlock();
+          this.emit();
+        }
+      }
+    }
+  }
+
+  async configureUnlock(password: string | null, options: UnlockOptions | null, sid = this.sid) {
+    if (!this.canConfigureUnlock || sid === null || this.sid !== sid) throw new Error(t("unlock.unavailable"));
+    await api.unlockVault!.configure(sid, password, options);
   }
   displays: DisplayInfo[] = [];
   /** 第 0 路画面是哪个显示器 */
@@ -518,6 +556,7 @@ export class RemoteSession {
     };
     this.hostPlatform = null;
     this.hostLocked = null;
+    this.finishUnlock();
     this.unlockAttempted = false;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
@@ -732,6 +771,7 @@ export class RemoteSession {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.finishUnlock();
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
     this.input.dispose();
@@ -782,6 +822,7 @@ export class RemoteSession {
         break;
       case "lockState":
         this.hostLocked = ev.locked;
+        if (!ev.locked) this.finishUnlock();
         this.trySavedUnlock();
         break;
       case "displays":
@@ -881,6 +922,7 @@ export class RemoteSession {
           // 同上：只是建议（改对方的注册表、重启），不盖住别的提示，关掉过就不再提示
           if (!this.notice && !this.dismissedTips.has(n.kind)) this.notice = n;
         } else if (n.kind === "unlockCooldown") {
+          this.finishUnlock();
           if (n.retryAfterSecs <= 0) {
             if (this.notice?.kind === "unlockCooldown") this.notice = null;
           } else {
@@ -898,6 +940,7 @@ export class RemoteSession {
       case "closed":
         if (this.disposed) return;
         this.attempt.invalidate();
+        this.finishUnlock();
         clearTimeout(this.retryTimer);
         this.virtualCursorSid = null;
         for (const input of this.inputs) input.reset();
@@ -1457,6 +1500,13 @@ export class RemoteSession {
     if (v) this.view.requestKeyframe();
   }
 
+  // iOS can suspend WebKit timers and close the local socket while another app is open.
+  // Expedite pending retries only. Explicit disconnects and pairing failures stay terminal.
+  resumeFromBackground() {
+    if (this.disposed || this.attempt.attempting || this.sid !== null) return;
+    if (this.state === "waiting" || this.state === "reconnecting") this.retryNow();
+  }
+
   /** 是否为当前正在查看的会话（只有它播放声音、只有它收本机的麦克风） */
   setForeground(v: boolean) {
     if (this.foreground === v) return;
@@ -1613,6 +1663,7 @@ export class RemoteSession {
     this.input.interactive = allow;
     for (const d of this.popouts.values()) d.input.interactive = allow;
     if (on) {
+      this.finishUnlock();
       this.releaseAll();
       if (this.virtualCursorSid !== null) this.setVirtualCursor(this.virtualCursorSid, false);
     }

@@ -2,12 +2,32 @@ use super::*;
 use std::io::Write;
 
 unsafe extern "C" {
+    fn yunshu_ios_session_delta(delta: i32);
     fn yunshu_ios_host_code() -> i32;
     fn yunshu_ios_set_fullscreen(controller: *mut std::ffi::c_void, enabled: i32) -> i32;
     fn yunshu_ios_rotate_session(controller: *mut std::ffi::c_void);
-    fn yunshu_ios_foreground_share_start(server: *const std::ffi::c_char, fingerprint: *const std::ffi::c_char) -> i32;
+    fn yunshu_ios_foreground_share_start(
+        server: *const std::ffi::c_char,
+        fingerprint: *const std::ffi::c_char,
+        expires: f64,
+        lease: *const std::ffi::c_char,
+        chinese: i32,
+    ) -> i32;
     fn yunshu_ios_foreground_share_stop();
     fn yunshu_ios_foreground_share_state(buffer: *mut u8, capacity: usize) -> i32;
+}
+
+struct SessionLifetime;
+
+impl Drop for SessionLifetime {
+    fn drop(&mut self) {
+        unsafe { yunshu_ios_session_delta(-1) };
+    }
+}
+
+pub(super) fn session_guard() -> airhand_link::console::SessionGuard {
+    unsafe { yunshu_ios_session_delta(1) };
+    Box::new(SessionLifetime)
 }
 
 #[tauri::command]
@@ -47,9 +67,12 @@ fn on_main_thread<T: Send + 'static>(app: AppHandle, operation: impl FnOnce() ->
 
 #[tauri::command]
 async fn ios_share_start(app: AppHandle) -> Result<(), String> {
-    if !account::is_authenticated_local() {
-        return Err("Sign in before sharing this device".into());
-    }
+    let _guard = ACCOUNT_SYNC_GATE.lock().await;
+    let expires = account::broadcast_expiry().ok_or("Sign in before sharing this device")?;
+    let lease = airhand_link::account_pairing::subscribe().borrow().as_ref()
+        .and_then(|value| serde_json::to_vec(value).ok())
+        .and_then(|value| std::ffi::CString::new(value).ok());
+    let chinese = i32::from(i18n::is_zh());
     let (server, fingerprint) = config::server_config();
     if server.trim().is_empty() {
         return Err("Configure a relay server before sharing this device".into());
@@ -57,7 +80,10 @@ async fn ios_share_start(app: AppHandle) -> Result<(), String> {
     let server = std::ffi::CString::new(server).map_err(|_| "invalid relay address")?;
     let fingerprint = std::ffi::CString::new(fingerprint).map_err(|_| "invalid server fingerprint")?;
     let accepted = on_main_thread(app, move || unsafe {
-        yunshu_ios_foreground_share_start(server.as_ptr(), fingerprint.as_ptr())
+        yunshu_ios_foreground_share_start(
+            server.as_ptr(), fingerprint.as_ptr(), expires,
+            lease.as_ref().map_or(std::ptr::null(), |value| value.as_ptr()), chinese,
+        )
     })?;
     if accepted != 1 {
         return Err("iOS could not start screen sharing. Check the ReplayKit consent and try again.".into());

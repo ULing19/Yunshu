@@ -188,6 +188,7 @@ async function testController() {
   if (idleShare.running || idleShare.capturing || idleShare.code || idleShare.pairingCode) {
     throw new Error("A fresh iPhone unexpectedly advertised an active share");
   }
+  await until(() => store.get().iosHost === null, "fresh controller without a hosting identity");
   controllerStage = "CONTROLLER_SSH_PROBE";
   await until(async () => {
     const peers = await invoke("ssh_probe_targets", { targets: [[fixture.sshHost, "", "", fixture.sshPort]] });
@@ -289,6 +290,49 @@ async function testController() {
   controllerStage = "CONTROLLER_SESSION_UI";
   await checkSessionControls();
   await progress("session-ui");
+  // The disposable video fixture identifies as Windows and has no OS lock screen.
+  // Drive the UI event locally, then use the real native vault and session transport.
+  controllerStage = "CONTROLLER_UNLOCK";
+  session.onEvent({ type: "lockState", locked: true });
+  const unlock = await until(() => document.querySelector(".phone-unlock button:first-child:not(:disabled)"), "unlock shortcut");
+  unlock.click();
+  const input = await until(() => document.querySelector(".device-control-dialog input[type=password]"), "unlock setup");
+  const save = await until(() => document.querySelector(".device-control-dialog .btn-primary:not(:disabled)"), "unlock option load");
+  if (save.textContent !== t("unlock.saveAndSend")) throw new Error("missing first unlock action");
+  input.value = "disposable-fixture";
+  save.click();
+  await until(() => !document.querySelector(".device-control-dialog") && session.unlockBusy, "unlock sent");
+  const saved = await api.unlockVault.configured(session.sid);
+  if (!saved || saved.autoUnlock || saved.method !== "auto" || !saved.submit) throw new Error("unlock options");
+  session.onEvent({ type: "lockState", locked: false });
+  await until(() => !document.querySelector(".phone-unlock") && !session.unlockBusy, "unlock completed");
+  await session.configureUnlock(null, null);
+  if (await api.unlockVault.configured(session.sid)) throw new Error("credential removal");
+  await progress("unlock");
+  if (fixture.authMode) {
+    controllerStage = "CONTROLLER_RESUME";
+    const before = session.sid;
+    let backgrounded = false;
+    let resumed = false;
+    let freshStats = false;
+    const visibility = () => {
+      if (document.hidden) backgrounded = true;
+      else if (backgrounded) resumed = true;
+    };
+    document.addEventListener("visibilitychange", visibility);
+    const unsubscribe = session.addEventListener(event => {
+      if (resumed && event.type === "stats" && event.direct) freshStats = true;
+    });
+    try {
+      await progress("switch-app");
+      await until(() => freshStats && session.state === "live" && session.visible, "live after switching apps");
+      if (session.sid !== before) throw new Error("reconnected during a short background interval");
+      await progress("resume");
+    } finally {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", visibility);
+    }
+  }
   controllerStage = "CONTROLLER_INPUT";
   session.sendText(`Yunshu ${fixture.authMode ? "account" : "public"} input round trip`);
 }

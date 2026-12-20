@@ -724,7 +724,8 @@ export default {
   "hostCard.serviceElsewhere": "被控端正在其他用户会话运行",
   "hostCard.code": "本机控制码",
   "iosShare.title": "共享本机屏幕",
-  "iosShare.explanation": "仅查看屏幕。开始后 iOS 会显示录屏提示；应用进入后台时共享会停止。",
+  "iosShare.explanation": "当前签名支持云枢应用内共享，切换应用时会停止。跨应用共享需要主应用和广播扩展使用同一个 App Group。",
+  "iosShare.broadcast": "选择「开始直播」后，已配对的设备可查看屏幕和应用声音。切换应用可继续共享，点系统录制指示器可随时停止。",
   "iosShare.controls": "配对设备可以观看当前画面。共享期间，你仍可用这台设备控制其他设备。",
   "iosShare.start": "开始共享屏幕",
   "iosShare.starting": "正在请求屏幕录制…",
@@ -998,8 +999,11 @@ export default {
   "sd.emptyRecords": "暂无传输记录，拖入文件、发送文本或剪贴板即可快速互传",
 
   // 远端电源控制与仅观看模式
+  "unlock.computer": "解锁电脑",
+  "unlock.sending": "正在解锁…",
+  "unlock.saveAndSend": "保存并解锁",
   "unlock.title": "连接时自动解锁",
-  "unlock.help": "保存后，本机将在连接这台已锁定的电脑时，通过加密会话提交登录密码。密码保存在本机系统凭据库。",
+  "unlock.help": "密码保存在本机系统凭据库，通过加密会话发送。开启自动解锁后，连接时如果电脑已锁定，会尝试解锁一次。",
   "unlock.pinOrPassword": "Windows PIN 或登录密码",
   "unlock.method": "登录方式",
   "unlock.method.auto": "自动识别",

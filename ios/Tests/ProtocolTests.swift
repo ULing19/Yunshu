@@ -184,6 +184,28 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(remaining)
     }
 
+    func testBroadcastRequiresSingleUseUnexpiredAppAuthorization() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func issue() throws -> BroadcastAuthorization {
+            try BroadcastAuthorization.issue(server: "localhost:4433", fingerprint: "", expires: Date().timeIntervalSince1970 + 3600,
+                                             pairingLease: nil, in: directory)
+        }
+        XCTAssertNil(BroadcastAuthorization.consume(in: directory))
+        let permit = try issue()
+        XCTAssertEqual(BroadcastAuthorization.consume(in: directory)?.id, permit.id)
+        XCTAssertNil(BroadcastAuthorization.consume(in: directory))
+        XCTAssertEqual(BroadcastAuthorization.currentID(in: directory), permit.id)
+        BroadcastAuthorization.revoke(in: directory)
+        XCTAssertNil(BroadcastAuthorization.currentID(in: directory))
+        let stale = try issue()
+        XCTAssertNil(BroadcastAuthorization.consume(in: directory, now: stale.created + 91))
+        _ = try issue()
+        BroadcastAuthorization.revoke(in: directory)
+        XCTAssertNil(BroadcastAuthorization.consume(in: directory))
+    }
+
     func testKeyMap() {
         XCTAssertEqual(KeyMap.code(hid: 0x04), "KeyA")
         XCTAssertEqual(KeyMap.code(hid: 0x27), "Digit0")

@@ -425,5 +425,19 @@ test("Worker：发不出去的积压太多就断开", () => {
   ws.bufferedAmount = 3 * 1024 * 1024;
   w.toWorker({ t: "send", text: "{}" });
   assert.deepEqual(ws.sent, []);
-  assert.equal(ws.closed[0], 1013);
+  assert.equal(ws.closed[0], 4001);
+});
+
+
+test("foreground health check probes the connected console and accepts its reply", async () => {
+  const h = linkHarness();
+  h.link.resumeConsole();
+  assert.equal(h.sent().length, 0);
+  h.fromWorker({ t: "open" });
+  h.link.resumeConsole();
+  const request = h.sent().at(-1);
+  assert.equal(request.cmd, "ping");
+  h.text({ type: "reply", id: request.id, ok: null });
+  await tick();
+  assert.equal(h.posted.some(m => m.t === "close"), false);
 });

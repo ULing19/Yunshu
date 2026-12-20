@@ -216,7 +216,8 @@ function pumpFiles() {
 function send(data: string | ArrayBuffer) {
   if (ws?.readyState !== WebSocket.OPEN) return;
   if (ws.bufferedAmount > MAX_BUFFERED) {
-    ws.close(1013, "outgoing queue overflow");
+    // WebKit allows scripts to initiate a close only with 1000 or 3000–4999.
+    ws.close(4001, "outgoing queue overflow");
     return;
   }
   ws.send(data);
@@ -312,7 +313,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       open(m.url);
       return;
     case "close":
-      ws?.close(1013, m.reason);
+      ws?.close(4001, m.reason);
       return;
     case "send":
       send(m.text);

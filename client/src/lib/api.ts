@@ -888,12 +888,13 @@ export interface Backend {
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
+  resumeConsole?(): void;
   readonly unlockVault?: {
     configured(sid: number): Promise<UnlockOptions | null>;
     configure(sid: number, password: string | null, options: UnlockOptions | null): Promise<UnlockOptions | null>;
     submit(sid: number, manual?: boolean): Promise<boolean>;
   };
-  readonly savedDeviceUnlock?: (code: string, hostKey: string, change: boolean, password?: string | null, options?: UnlockOptions | null) => Promise<UnlockOptions | null>;
+  readonly savedDeviceUnlock?: (code: string, hostKey: string, change: boolean, expectedUserId?: string, password?: string | null, options?: UnlockOptions | null) => Promise<UnlockOptions | null>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
   localClipboardText(): Promise<string>;
   /** 切换到被控端（只有桌面版） */

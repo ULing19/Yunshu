@@ -202,7 +202,7 @@ export class ConsoleLink {
     this.worker.postMessage(m, transfer);
   }
 
-  private call<T>(cmd: string, args: object = {}): Promise<T> {
+  private call<T>(cmd: string, args: object = {}, timeout = CALL_TIMEOUT_MS): Promise<T> {
     if (!this.connected) return Promise.reject(LOST);
     if (this.pending.size >= MAX_PENDING) {
       this.post({ t: "close", reason: "too many pending calls" });
@@ -215,7 +215,7 @@ export class ConsoleLink {
         reject(LOST);
         // 回复丢了（不应该发生）：断开重来，免得那边留下没人管的会话
         this.post({ t: "close", reason: "command timeout" });
-      }, CALL_TIMEOUT_MS);
+      }, timeout);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.post({ t: "send", text: JSON.stringify({ id, cmd, ...args }) });
     });
@@ -235,6 +235,10 @@ export class ConsoleLink {
   private setStatus(s: ServerState) {
     this.status = s;
     for (const l of this.statusListeners) l(s);
+  }
+
+  resumeConsole() {
+    if (this.connected) void this.call("ping", {}, 4000).catch(() => {});
   }
 
   private async ping() {

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+    <key>AirhandAppGroup</key><string>group.app.airhand.client</string>
     <key>CFBundleDisplayName</key><string>云枢</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>在本地网络中发现和连接云枢设备及 SSH 主机，传输文件。 Find and connect to 云枢 devices and SSH hosts on your local network, and transfer files.</string>

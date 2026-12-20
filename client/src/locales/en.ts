@@ -713,7 +713,8 @@ const en: Record<MsgKey, Msg> = {
   "hostCard.serviceElsewhere": "Host running in another user session",
   "hostCard.code": "Control code",
   "iosShare.title": "Share this screen",
-  "iosShare.explanation": "Screen viewing only. iOS shows its recording indicator; sharing stops when the app goes to the background.",
+  "iosShare.explanation": "This installation shares Yunshu while it is open. To share across apps, sign the app and its broadcast extension with the same App Group.",
+  "iosShare.broadcast": "Choose Start Broadcast to share your screen and app audio with paired viewers across apps. Tap the recording indicator to stop.",
   "iosShare.controls": "Paired devices can view this screen. You can keep controlling other devices while sharing.",
   "iosShare.start": "Start screen sharing",
   "iosShare.starting": "Requesting screen recording…",
@@ -987,8 +988,11 @@ const en: Record<MsgKey, Msg> = {
   "sd.emptyRecords": "No transfers yet — drop files, send text, or share your clipboard to start",
 
   // Remote power control & view-only mode
+  "unlock.computer": "Unlock computer",
+  "unlock.sending": "Unlocking…",
+  "unlock.saveAndSend": "Save and unlock",
   "unlock.title": "Auto-unlock on connection",
-  "unlock.help": "Save the remote login password in this computer’s system credential store. When you connect to this locked computer, Yunshu submits the password through the encrypted session.",
+  "unlock.help": "The password stays in this device’s credential store and is sent over the encrypted session. With automatic unlock on, Yunshu tries once if the computer is locked when you connect.",
   "unlock.pinOrPassword": "Windows PIN or password",
   "unlock.method": "Sign-in method",
   "unlock.method.auto": "Detect automatically",

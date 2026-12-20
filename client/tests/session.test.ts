@@ -91,7 +91,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
-  return { session, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  return { session, calls, timers, api: sandbox.api, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -883,4 +883,57 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
+});
+
+
+test("lock status can precede the grant; manually unlocking is scoped, single-flight and never triggered by relocking", async () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const attempts: unknown[] = [];
+  h.api.unlockVault = { submit: async (sid: number, manual: boolean) => { attempts.push([sid, manual]); return true; } };
+  const connecting = s.start();
+  h.event({ type: "lockState", locked: true });
+  h.event({ type: "hello", hostname: "pc", os: "Windows", platform: "windows", version: "1",
+    displays: [], current: 0, codecs: ["h264"], actions: [] });
+  assert.deepEqual(attempts, []);
+  h.resolve();
+  await connecting;
+  assert.deepEqual(attempts, [[7, false]]);
+  assert.equal(s.unlockBusy, true);
+  assert.equal(await s.requestUnlock(7), false);
+  h.event({ type: "lockState", locked: false });
+  assert.equal(s.unlockBusy, false);
+  assert.equal(await s.requestUnlock(7), false);
+  h.event({ type: "lockState", locked: true });
+  assert.equal(await s.requestUnlock(8), false);
+  assert.equal(await s.requestUnlock(7), true);
+  h.event({ type: "notice", notice: { kind: "unlockCooldown", retryAfterSecs: 0 } });
+  assert.equal(s.unlockBusy, false);
+  s.viewOnly = true;
+  assert.equal(await s.requestUnlock(7), false);
+  s.viewOnly = false;
+  s.hostPlatform = "ios";
+  assert.equal(await s.requestUnlock(7), false);
+  assert.deepEqual(attempts, [[7, false], [7, true]]);
+});
+
+test("returning to the app wakes a transient retry once without restarting live or closed sessions", () => {
+  const { session: s } = sessionHarness();
+  let retries = 0;
+  s.retryNow = () => { retries++; s.attempt.begin(); };
+  s.state = "closed";
+  s.resumeFromBackground();
+  s.state = "live";
+  s.sid = 0;
+  s.resumeFromBackground();
+  assert.equal(retries, 0);
+  s.sid = null;
+  s.state = "reconnecting";
+  s.resumeFromBackground();
+  s.resumeFromBackground();
+  assert.equal(retries, 1);
+  s.attempt.invalidate();
+  s.state = "waiting";
+  s.resumeFromBackground();
+  assert.equal(retries, 2);
 });
