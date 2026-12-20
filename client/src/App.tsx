@@ -175,7 +175,7 @@ function Console() {
       syncVisibility();
       if (!IOS || document.hidden) return;
       const { account, sessions } = store.get();
-      if (!account || (account.enabled && !account.loggedIn)) return;
+      if (account?.enabled && !account.loggedIn) return;
       void readIosShareState().catch(() => {});
       if (sessions.length) api.resumeConsole?.();
       for (const session of sessions) session.resumeFromBackground();
