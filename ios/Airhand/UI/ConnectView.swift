@@ -170,12 +170,20 @@ struct ConnectView: View {
         app.connect(code: code)
     }
 
+    private var remoteDevices: [SavedDevice] {
+        let currentCode = app.hostLive?.code.map { String($0) }
+        let localCode = currentCode ?? SavedHostCode.load().map { String($0.code) }
+        return DeviceStore.excludingLocal(app.devices.list, code: localCode, hostKey: IdentityStore.publicKey)
+    }
+
     // ── 我的设备 ──
 
+    @ViewBuilder
     private var devices: some View {
+        let devices = remoteDevices
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(text: L.t("my_devices"))
-            if app.devices.list.isEmpty {
+            if devices.isEmpty {
                 Card {
                     HStack(spacing: 12) {
                         Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.faint)
@@ -183,7 +191,7 @@ struct ConnectView: View {
                     }
                 }
             } else {
-                ForEach(app.devices.list) { d in
+                ForEach(devices) { d in
                     DeviceRow(app: app, device: d)
                         .contextMenu {
                             Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
@@ -200,6 +208,7 @@ struct ConnectView: View {
 
     private func delete(_ d: SavedDevice) {
         if app.session?.code == d.code { app.closeSession() }
+        Task { _ = await app.unlockVault.remove(code: d.code) }
         app.devices.remove(d.code)
         app.show(L.t("device_deleted", d.title), action: L.t("undo")) { app.devices.restore(d) }
     }

@@ -1,22 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { readIosShareState, type IosShareState } from "../lib/actions";
 import { IconMonitor } from "./Icons";
 import { useT } from "../lib/i18n";
 
-type ShareState = {
-  running: boolean;
-  capturing: boolean;
-  server: string;
-  serverProblem: string | null;
-  code: string | null;
-  pairingCode: string | null;
-  pairingLocked: boolean;
-  pairedCount: number;
-  viewerCount: number;
-  error: string | null;
-};
-
-const empty: ShareState = { running: false, capturing: false, server: "", serverProblem: null, code: null, pairingCode: null, pairingLocked: false, pairedCount: 0, viewerCount: 0, error: null };
+const empty: IosShareState = { localCode: null, localHostKey: null, running: false, capturing: false, server: "", serverProblem: null, code: null, pairingCode: null, pairingLocked: false, pairedCount: 0, viewerCount: 0, error: null };
 
 export function IosScreenShare() {
   const t = useT();
@@ -24,27 +12,29 @@ export function IosScreenShare() {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const mounted = useRef(false);
+  const refresh = useCallback(async () => {
+    try {
+      const next = await readIosShareState();
+      if (mounted.current && next) setState(next);
+    } catch (e) {
+      if (mounted.current) setError(String(e));
+    }
+  }, []);
+
   useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      try {
-        const next = await invoke<ShareState>("ios_share_state");
-        if (active) setState(next);
-      } catch (e) {
-        if (active) setError(String(e));
-      }
-    };
+    mounted.current = true;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 1000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, []);
+    return () => { mounted.current = false; window.clearInterval(timer); };
+  }, [refresh]);
 
   const start = async () => {
     setStarting(true);
     setError(null);
     try {
       await invoke("ios_share_start");
-      setState(await invoke<ShareState>("ios_share_state"));
+      await refresh();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -55,7 +45,7 @@ export function IosScreenShare() {
     setError(null);
     try { await invoke("ios_share_stop"); }
     catch (e) { setError(String(e)); }
-    try { setState(await invoke<ShareState>("ios_share_state")); } catch { /* polling will retry */ }
+    await refresh();
   };
 
   const running = state.running || state.capturing;

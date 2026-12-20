@@ -1,6 +1,8 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
 import { api, toProblem, type AccountState, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type WebDavApi, type WebDavConfig } from "./api";
 import * as devices from "./devices";
+import { invoke } from "@tauri-apps/api/core";
+import { IOS } from "./ios";
 import { getLangRevision, setLangIfUnchanged, t } from "./i18n";
 import { OS } from "./platform";
 import { presetSettings } from "./presets";
@@ -35,10 +37,46 @@ export function updateAccountState(
   return identityChanged;
 }
 
+export type IosShareState = {
+  localCode: string | null;
+  localHostKey: string | null;
+  running: boolean;
+  capturing: boolean;
+  server: string;
+  serverProblem: string | null;
+  code: string | null;
+  pairingCode: string | null;
+  pairingLocked: boolean;
+  pairedCount: number;
+  viewerCount: number;
+  error: string | null;
+};
+
+let shareRequest = 0;
+
+export async function readIosShareState(): Promise<IosShareState | null> {
+  if (!IOS) return null;
+  const scope = captureAccountDataScope();
+  const request = ++shareRequest;
+  const current = () => isCurrentAccountDataScope(scope) && request === shareRequest;
+  let next: IosShareState;
+  try {
+    next = await invoke<IosShareState>("ios_share_state");
+  } catch (error) {
+    if (!current()) return null;
+    throw error;
+  }
+  if (!current()) return null;
+  const code = next.code ?? next.localCode;
+  if (code || next.localHostKey) store.setIosHost({ code, hostKey: next.localHostKey });
+  return next;
+}
+
 /** Load account-authorized application state after login or an account switch. */
 export function hydrateAuthorized() {
   const scope = captureAccountDataScope();
   const langRevision = getLangRevision();
+  void readIosShareState().catch(() => {});
   store.onPreferencesChanged(() => scheduleWebDavAutoSync(600));
   void api.appInfo().then((info) => {
     if (!isCurrentAccountDataScope(scope)) return;
@@ -308,6 +346,7 @@ export function resetAccountScopedData() {
   retryDelay = 3000;
   syncQueue = Promise.resolve();
   store.setDevices([], false);
+  if (IOS) store.setIosHost(undefined);
 }
 
 /** A late response must not undo an edit made while the request was in flight. */

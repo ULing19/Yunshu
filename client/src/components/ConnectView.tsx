@@ -8,7 +8,7 @@ import { bestCodec } from "../lib/codec";
 import { matchPreset, presetName, presetSettings } from "../lib/presets";
 import { parseAnyInvite } from "../lib/qrInvite";
 import type { RemoteSession } from "../lib/session";
-import { store, useSession, useStore, type Draft } from "../lib/store";
+import { store, useRemoteDevices, useRemoteHosts, useSession, useStore, type Draft } from "../lib/store";
 import { CopyButton, formatCode6 } from "./AppMenu";
 import {
   IconArrowRight,
@@ -93,7 +93,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
   const server = useStore((s) => s.server);
   const serverProblem = useStore((s) => s.serverProblem);
   const decoders = useStore((s) => s.decoders);
-  const devices = useStore((s) => s.devices);
+  const devices = useRemoteDevices();
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
@@ -107,7 +107,8 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
     setImportNotice(null);
   };
   const [scanningLan, setScanningLan] = useState(false);
-  const [lanHosts, setLanHosts] = useState<DiscoveredHost[]>([]);
+  const [discoveredHosts, setLanHosts] = useState<DiscoveredHost[]>([]);
+  const lanHosts = useRemoteHosts(discoveredHosts);
   const [lanScanned, setLanScanned] = useState(false);
 
   const openHostQr = async () => {
@@ -698,13 +699,11 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
 
 function RecentDevices() {
   const t = useT();
-  const devices = useStore((s) => s.devices);
-  const self = useStore((s) => s.tray?.hostCode);
+  const recent = useRemoteDevices();
   const sessions = useStore((s) => s.sessions);
   const draft = useStore((s) => s.draft);
   const online = useStore((s) => s.server.state === "connected");
   const decoders = useStore((s) => s.decoders);
-  const recent = devices.filter((d) => d.code !== String(self));
   if (!recent.length) return null;
   return (
     <section className="recent-section">
@@ -1003,10 +1002,7 @@ export function MyDevices({
   disabled: boolean;
 }) {
   const t = useT();
-  const rawDevices = useStore((s) => s.devices);
-  const tray = useStore((s) => s.tray);
-  const selfCode = tray?.hostCode != null ? String(tray.hostCode).padStart(6, "0") : null;
-  const devices = selfCode ? rawDevices.filter((d) => d.code !== selfCode) : rawDevices;
+  const devices = useRemoteDevices();
   const saved = useStore((s) => s.devicesSaved);
   const online = useStore((s) => s.server.state === "connected");
   const sessions = useStore((s) => s.sessions);

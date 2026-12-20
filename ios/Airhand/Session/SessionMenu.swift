@@ -21,6 +21,7 @@ struct SessionMenu: View {
     let ui: SessionUIState
     let actions: SessionMenuActions
     @Environment(\.dismiss) private var dismiss
+    @State private var unlockSettingsOpen = false
 
     private var computer: Bool { !session.os.isPhone }
 
@@ -39,6 +40,11 @@ struct SessionMenu: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $unlockSettingsOpen) {
+            RemoteUnlockSheet(session: session)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
     }
 
     // ── 顶部 ──
@@ -87,6 +93,17 @@ struct SessionMenu: View {
                 }
             }
             if computer {
+                if session.hostLocked == true {
+                    tile("lock.open", session.unlockBusy ? L.t("unlock_sending") : L.t(session.hasSavedUnlock ? "unlock_now" : "unlock_setup"),
+                         dim: session.unlockBusy) {
+                        Task {
+                            if !(await session.unlockNow()) { unlockSettingsOpen = true }
+                        }
+                    }
+                    if session.hasSavedUnlock && !session.unlockBusy {
+                        tile("gearshape", L.t("unlock_settings")) { unlockSettingsOpen = true }
+                    }
+                }
                 tile(ui.effectiveMode == "touch" ? "hand.point.up.left" : "rectangle.and.hand.point.up.left",
                      ui.effectiveMode == "touch" ? L.t("mode_touch") : L.t("mode_trackpad")) {
                     actions.mode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
@@ -684,6 +701,141 @@ private struct PhotoLibraryPicker: UIViewControllerRepresentable {
             group.notify(queue: .main) {
                 self.onPicked(images)
             }
+        }
+    }
+}
+
+private struct RemoteUnlockSheet: View {
+    @Bindable var session: RemoteSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var secret = ""
+    @State private var method: UnlockMethod = .automatic
+    @State private var autoUnlock = false
+    @State private var submit = true
+    @State private var hasCredential = false
+    @State private var error: String?
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField(L.t("unlock_secret_placeholder"), text: $secret)
+                        .textContentType(.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if hasCredential {
+                        Label(L.t("unlock_saved"), systemImage: "checkmark.shield.fill")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.c3)
+                    }
+                } header: {
+                    Text(L.t("unlock_secret"))
+                } footer: {
+                    Text(L.t("unlock_storage_note"))
+                }
+
+                if session.os == .windows {
+                    Section(L.t("unlock_method")) {
+                        Picker(L.t("unlock_method"), selection: $method) {
+                            Text(L.t("unlock_method_auto")).tag(UnlockMethod.automatic)
+                            Text(L.t("unlock_method_pin")).tag(UnlockMethod.pin)
+                            Text(L.t("unlock_method_password")).tag(UnlockMethod.password)
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle(L.t("unlock_auto"), isOn: $autoUnlock)
+                    Toggle(L.t("unlock_submit"), isOn: $submit)
+                }
+
+                if let error {
+                    Section { Text(error).foregroundStyle(Theme.bad) }
+                }
+
+                Section {
+                    Button(hasCredential ? L.t("unlock_save_settings") : L.t("unlock_save_and_unlock"), action: saveAndUnlock)
+                        .disabled(saving || (secret.isEmpty && !hasCredential))
+                    if hasCredential {
+                        Button(L.t("unlock_now"), action: unlockSaved)
+                            .disabled(saving || session.unlockBusy)
+                        Button(L.t("unlock_forget"), role: .destructive, action: forget)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg)
+            .navigationTitle(L.t("unlock_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L.t("close")) { dismiss() }
+                }
+            }
+            .onAppear {
+                Task {
+                    let preferences = await session.loadUnlockPreferences()
+                    hasCredential = preferences != nil
+                    if let preferences {
+                        method = preferences.method
+                        autoUnlock = preferences.autoUnlock
+                        submit = preferences.submit
+                    } else if session.os == .mac {
+                        method = .password
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func saveAndUnlock() {
+        guard !saving else { return }
+        saving = true
+        error = nil
+        Task {
+            let saved: Bool
+            if secret.isEmpty {
+                saved = await session.updateUnlockPreferences(method: method, autoUnlock: autoUnlock, submit: submit)
+            } else {
+                saved = await session.saveUnlock(secret: secret, method: method, autoUnlock: autoUnlock, submit: submit)
+            }
+            guard saved else {
+                error = L.t("unlock_save_failed")
+                saving = false
+                return
+            }
+            hasCredential = true
+            secret = ""
+            await unlockSaved()
+        }
+    }
+
+    private func unlockSaved() async {
+        guard await session.unlockNow() else {
+            error = L.t("unlock_unavailable")
+            saving = false
+            return
+        }
+        dismiss()
+        saving = false
+    }
+
+    private func forget() {
+        guard !saving else { return }
+        saving = true
+        Task {
+            guard await session.removeUnlock() else {
+                error = L.t("unlock_save_failed")
+                saving = false
+                return
+            }
+            hasCredential = false
+            secret = ""
+            autoUnlock = false
+            method = session.os == .mac ? .password : .automatic
+            saving = false
         }
     }
 }

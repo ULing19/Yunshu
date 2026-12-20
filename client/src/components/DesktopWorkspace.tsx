@@ -8,7 +8,7 @@ import { IOS } from "../lib/ios";
 import { PhoneSessionList } from "./PhoneSessionControls";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
-import { serverStatus, store, useStore, type NavPage, type SettingsSection } from "../lib/store";
+import { serverStatus, store, useRemoteDevices, useStore, type NavPage, type SettingsSection } from "../lib/store";
 import {
   DropSettingsTab,
   GeneralSettingsTab,
@@ -50,9 +50,7 @@ export function DesktopWorkspace() {
   const app = useStore((s) => s.app);
   const account = useStore((s) => s.account);
   const tray = useStore((s) => s.tray);
-  const rawDevices = useStore((s) => s.devices);
-  const selfCode = tray?.hostCode != null ? String(tray.hostCode).padStart(6, "0") : null;
-  const devices = selfCode ? rawDevices.filter((d) => d.code !== selfCode) : rawDevices;
+  const devices = useRemoteDevices();
   const update = useStore((s) => s.update);
   const status = useStore(serverStatus);
   const sshHostsCount = useSshStore((s) => s.hosts.length);

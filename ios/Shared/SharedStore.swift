@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// App 和屏幕广播扩展共用的存储：都在 App Group 的共享目录里（没有 App Group 时退回 App 自己的目录，
@@ -136,6 +137,20 @@ enum IdentityStore {
     struct File: Codable { var key: String }
 
     static func load() -> String? { SharedStore.read(SharedStore.identityFile, as: File.self)?.key }
+
+    static var publicKey: String? {
+        guard let saved = load(), saved.utf8.count == 64 else { return nil }
+        var bytes = Data(capacity: 32)
+        var index = saved.startIndex
+        while index < saved.endIndex {
+            guard let end = saved.index(index, offsetBy: 2, limitedBy: saved.endIndex),
+                  let byte = UInt8(saved[index..<end], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = end
+        }
+        guard let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: bytes) else { return nil }
+        return key.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+    }
 
     static func save(_ key: String) {
         guard key.count == 64, load() == nil else { return }

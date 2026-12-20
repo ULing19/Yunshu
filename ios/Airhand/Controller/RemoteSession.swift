@@ -50,6 +50,8 @@ final class RemoteSession {
     var mouseLock = false
     private(set) var audioError: String?
     private(set) var quality: Quality
+    private(set) var hostLocked: Bool?
+    private(set) var unlockBusy = false
     /// 安全码（连上之后才有）：对方屏幕上显示的是同一个
     private(set) var safety: String?
     /// 被控端能不能接本机的麦克风（ready / busy / noDevice ...），nil：不支持
@@ -99,6 +101,10 @@ final class RemoteSession {
     @ObservationIgnored private var sender: InputSender!
     @ObservationIgnored private var sentSettings: Quality?
     @ObservationIgnored private var sentAudio = false
+    @ObservationIgnored private var lockStateReceived = false
+    @ObservationIgnored private var autoUnlockAttempted = false
+    @ObservationIgnored private var unlockLoading = false
+    @ObservationIgnored private var unlockRequest: UInt64 = 0
     /// 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。只在主线程上用
     @ObservationIgnored private var privacyWanted = false
     @ObservationIgnored private var zoomShown: CGSize?
@@ -271,8 +277,16 @@ final class RemoteSession {
         handle = h
         sid = Int64(s)
         cursorSlots.removeAll()
+        main {
+            self.lockStateReceived = false
+            self.autoUnlockAttempted = false
+            self.unlockRequest &+= 1
+            self.hostLocked = nil
+            self.unlockBusy = false
+        }
         resume = Resume.fromJson(ok.arr("resume")) ?? resume
         if let k = ok.str("hostKey"), !k.isEmpty { hostKey = k }
+        main { self.loadUnlockCredential() }
         let safety = ok.str("safety")
         pairing = nil
         grantName = ok.str("hostName") ?? ""
@@ -296,6 +310,7 @@ final class RemoteSession {
         app?.devices.connected(code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
         connectedOnce = true
         setPhase(.live)
+        main { self.maybeAutoUnlock() }
     }
 
     /// 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 nil
@@ -426,6 +441,18 @@ final class RemoteSession {
                 default: m[n.kind] = n
                 }
                 self.notices = m
+                if n.kind == "unlockCooldown", !n.active { self.unlockBusy = false }
+            }
+        case "lockState":
+            let locked = e.bool("locked")
+            main {
+                self.lockStateReceived = true
+                self.hostLocked = locked
+                if !locked {
+                    self.unlockBusy = false
+                    self.unlockRequest &+= 1
+                }
+                self.maybeAutoUnlock()
             }
         case "clipboard":
             if let text = e.str("text"), !text.isEmpty {
@@ -514,6 +541,105 @@ final class RemoteSession {
         let cmd = make(UInt32(s))
         let r = Native.ctlCall(h, Json.string(cmd))
         if r.contains("\"err\"") { Log.warn("\(cmd.str("cmd") ?? "?") failed: \(r)") }
+    }
+
+    private var activeHostKey: String? { hostKey ?? saved?.hostKey ?? app?.devices.get(code)?.hostKey }
+
+    var hasSavedUnlock: Bool {
+        guard let app, let hostKey = activeHostKey else { return false }
+        return app.unlockVault.hasCredential(code: code, hostKey: hostKey)
+    }
+
+    var savedUnlockPreferences: UnlockPreferences? {
+        guard let app, let hostKey = activeHostKey else { return nil }
+        return app.unlockVault.cachedCredential(code: code, hostKey: hostKey)?.preferences
+    }
+
+    @discardableResult
+    func saveUnlock(secret: String, method: UnlockMethod, autoUnlock: Bool, submit: Bool) async -> Bool {
+        guard let app, let hostKey = activeHostKey else { return false }
+        return await app.unlockVault.save(
+            code: code,
+            hostKey: hostKey,
+            secret: secret,
+            preferences: UnlockPreferences(method: method, autoUnlock: autoUnlock, submit: submit)
+        )
+    }
+
+    @discardableResult
+    func updateUnlockPreferences(method: UnlockMethod, autoUnlock: Bool, submit: Bool) async -> Bool {
+        guard let app, let hostKey = activeHostKey else { return false }
+        let preferences = UnlockPreferences(method: method, autoUnlock: autoUnlock, submit: submit)
+        return await app.unlockVault.updatePreferences(code: code, hostKey: hostKey, preferences: preferences)
+    }
+
+    func loadUnlockPreferences() async -> UnlockPreferences? {
+        guard let app, let hostKey = activeHostKey else { return nil }
+        let credential = await app.unlockVault.load(code: code, hostKey: hostKey)
+        return credential?.preferences
+    }
+
+    @discardableResult
+    func removeUnlock() async -> Bool {
+        guard let app else { return false }
+        return await app.unlockVault.remove(code: code)
+    }
+
+    @discardableResult
+    func unlockNow() async -> Bool {
+        guard !viewOnly, phase == .live, let app, let hostKey = activeHostKey,
+              let credential = await app.unlockVault.load(code: code, hostKey: hostKey) else { return false }
+        return await MainActor.run { self.sendUnlock(credential) }
+    }
+
+    private func maybeAutoUnlock() {
+        guard lockStateReceived, hostLocked == true, !autoUnlockAttempted, !viewOnly, phase == .live else { return }
+        guard let app, let hostKey = activeHostKey else {
+            autoUnlockAttempted = true
+            return
+        }
+        guard app.unlockVault.isLoaded(code: code) else {
+            loadUnlockCredential()
+            return
+        }
+        autoUnlockAttempted = true
+        guard let credential = app.unlockVault.cachedCredential(code: code, hostKey: hostKey),
+              credential.preferences.autoUnlock else { return }
+        _ = sendUnlock(credential)
+    }
+
+    private func loadUnlockCredential() {
+        guard !unlockLoading, let app, let hostKey = activeHostKey else { return }
+        unlockLoading = true
+        let code = self.code
+        Task { [weak self] in
+            _ = await app.unlockVault.load(code: code, hostKey: hostKey)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.unlockLoading = false
+                if app.unlockVault.isLoaded(code: code) { self.maybeAutoUnlock() }
+            }
+        }
+    }
+
+    private func sendUnlock(_ credential: UnlockCredential) -> Bool {
+        guard handle != 0, sid >= 0, !closed else { return false }
+        unlockRequest &+= 1
+        let request = unlockRequest
+        unlockBusy = true
+        var requestCredential = credential
+        if os == .mac { requestCredential.preferences.method = .password }
+        let result = Json.parse(Native.ctlCall(handle, Json.string(Commands.unlock(UInt32(sid), requestCredential))))
+        if let error = result?.obj("err") {
+            unlockBusy = false
+            app?.show(Messages.problem(Problem.parse(error)))
+            return false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            guard let self, self.unlockRequest == request else { return }
+            self.unlockBusy = false
+        }
+        return true
     }
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并

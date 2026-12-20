@@ -30,6 +30,20 @@ final class DeviceStore {
         sort()
     }
 
+    static func excludingLocal(_ devices: [SavedDevice], code: String?, hostKey: String?) -> [SavedDevice] {
+        let localCode = code.map { String($0.filter(\.isNumber)) } ?? ""
+        let localKey = hostKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !localCode.isEmpty || !localKey.isEmpty else { return devices }
+
+        return devices.filter { device in
+            let deviceCode = String(device.code.filter(\.isNumber))
+            let sameCode = !localCode.isEmpty && deviceCode == localCode
+            let deviceKey = device.hostKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let sameKey = !localKey.isEmpty && deviceKey == localKey
+            return !sameCode && !sameKey
+        }
+    }
+
     func get(_ code: String) -> SavedDevice? { list.first { $0.code == code } }
 
     /// 开始会话时记下（名称、系统、凭证、对方公钥）

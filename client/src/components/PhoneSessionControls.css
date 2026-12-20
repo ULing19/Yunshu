@@ -243,7 +243,7 @@
   inset: 0;
   z-index: 6;
   display: flex;
-  align-items: end;
+  align-items: stretch;
   justify-content: center;
   padding: calc(var(--safe-top) + 8px) var(--safe-right) 0 var(--safe-left);
   background: rgb(0 0 0 / 31%);
@@ -251,7 +251,8 @@
 .phone-sheet {
   display: flex;
   flex-direction: column;
-  width: min(100%, 520px);
+  width: 100%;
+  min-height: 0;
   max-height: 100%;
   padding-bottom: var(--safe-bottom);
   border-radius: 28px 28px 0 0;
@@ -349,6 +350,7 @@
 }
 .phone-peer > svg { color: var(--text-3); flex: none; }
 .phone-page {
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-wrap: anywhere;

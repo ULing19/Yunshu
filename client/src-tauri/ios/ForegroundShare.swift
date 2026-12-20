@@ -104,6 +104,8 @@ final class YunshuForegroundShare {
         let active = mediaQueue.sync { self.runner != nil } && recorder.isRecording
         let live = active ? (HostLive.load() ?? HostLive()) : HostLive()
         let payload: [String: Any] = [
+            "localCode": SavedHostCode.load().map { String(format: "%06d", $0.code) } as Any? ?? NSNull(),
+            "localHostKey": IdentityStore.publicKey as Any? ?? NSNull(),
             "running": active && live.running,
             "capturing": active || pending || stopping,
             "server": live.server,
@@ -120,6 +122,13 @@ final class YunshuForegroundShare {
         data.copyBytes(to: buffer, count: data.count)
         return Int32(data.count)
     }
+}
+
+// Device lists need the persistent public code even when capture is stopped.
+@_cdecl("yunshu_ios_host_code")
+public func yunshuIOSHostCode() -> Int32 {
+    guard let code = SavedHostCode.load()?.code, (100000...999999).contains(code) else { return 0 }
+    return Int32(code)
 }
 
 @_cdecl("yunshu_ios_foreground_share_start")

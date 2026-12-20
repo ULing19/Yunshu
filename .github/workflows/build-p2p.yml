@@ -477,6 +477,12 @@ jobs:
           npx tauri ios init --ci
           bash ../.github/scripts/integrate-ios-foreground-share.sh
           cp -R ../ios/Airhand/Assets.xcassets/AppIcon.appiconset/. src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+      - name: Test the native iOS controller and screen-share extension
+        run: |
+          cd ios
+          xcodegen generate --spec project.yml
+          xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator \
+            -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGNING_ALLOWED=NO test
       - name: Archive Release for iPhone and package unsigned IPA
         env:
           AIRHAND_SERVER: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.apple_service_defaults) && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}

@@ -39,14 +39,20 @@ function validResume(token: ResumeToken | null) {
 const normKey = (k?: string | null) => k?.trim().toLowerCase() || "";
 
 /** 判断两条设备记录是否指向同一台物理设备（按控制码/直连地址或端到端公钥 hostKey 匹配） */
-export function isSameDevice(
-  a: { code: string; hostKey?: string | null },
-  b: { code: string; hostKey?: string | null },
-): boolean {
-  if (a.code === b.code) return true;
+export type DeviceIdentity = { code?: string | null; hostKey?: string | null };
+
+export function isSameDevice(a: DeviceIdentity, b: DeviceIdentity): boolean {
+  const codeA = a.code?.trim() || "";
+  const codeB = b.code?.trim() || "";
+  if (codeA && codeA === codeB) return true;
   const ka = normKey(a.hostKey);
   const kb = normKey(b.hostKey);
   return ka.length > 0 && ka === kb;
+}
+
+export function remoteDevices<T extends DeviceIdentity>(items: T[], local: DeviceIdentity | null | undefined): T[] {
+  if (local === undefined) return [];
+  return local ? items.filter((item) => !isSameDevice(item, local)) : items;
 }
 
 /** 合并指向同一台设备的两条记录（newest 为最新连接，older 为旧记录）：优先保留 6 位中转控制码、别名、重连凭证与最新状态 */

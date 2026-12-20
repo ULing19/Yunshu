@@ -9,9 +9,11 @@ import {
   deviceOs,
   deviceTitle,
   forgetDevice,
+  isSameDevice,
   matchDevice,
   patchDevice,
   relativeTime,
+  remoteDevices,
   remember,
   renameDevice,
   restoreDevice,
@@ -28,6 +30,19 @@ test("remote terminals and device tools select the peer's operating system", () 
 
 const q = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" as const };
 const seen = (code: string, name = `PC-${code}`) => ({ code, name, os: "Windows 11", resume: [1, 2, 3], quality: q });
+
+test("设备、最近连接和局域网发现按本机控制码或公钥过滤，保留同名设备", () => {
+  const local = { code: "482913", hostKey: "aabb" };
+  const peer = { ...seen("731205", "iPhone"), hostKey: "bbcc" };
+  const records = [seen("482913"), { ...seen("10.0.0.1:7000", "iPhone"), hostKey: " AABB " }, peer];
+  assert.deepEqual(remoteDevices(records, local), [peer]);
+  assert.equal(records.length, 3);
+  assert.deepEqual(remoteDevices([{ hostKey: "aabb" }, { hostKey: "bbcc" }], local), [{ hostKey: "bbcc" }]);
+  assert.equal(isSameDevice({ code: " 482913 " }, { code: "482913" }), true);
+  assert.deepEqual(remoteDevices([{ code: "" }, { hostKey: "" }], { code: "" }), [{ code: "" }, { hostKey: "" }]);
+  assert.deepEqual(remoteDevices(records, undefined), []);
+  assert.equal(remoteDevices(records, null), records);
+});
 
 test("连上就记下，最近的在前面，再连一次只是更新", () => {
   let list: SavedDevice[] = [];

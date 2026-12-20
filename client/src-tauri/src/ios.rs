@@ -2,6 +2,7 @@ use super::*;
 use std::io::Write;
 
 unsafe extern "C" {
+    fn yunshu_ios_host_code() -> i32;
     fn yunshu_ios_set_fullscreen(controller: *mut std::ffi::c_void, enabled: i32) -> i32;
     fn yunshu_ios_rotate_session(controller: *mut std::ffi::c_void);
     fn yunshu_ios_foreground_share_start(server: *const std::ffi::c_char, fingerprint: *const std::ffi::c_char) -> i32;
@@ -94,7 +95,8 @@ fn stop_foreground_sharing(app: &AppHandle) {
 }
 
 pub(super) fn current_host_code_str(_: &AppState) -> Option<String> {
-    None
+    let code = unsafe { yunshu_ios_host_code() };
+    (100_000..=999_999).contains(&code).then(|| code.to_string())
 }
 
 pub(super) fn activate_authenticated_services(app: &AppHandle) {

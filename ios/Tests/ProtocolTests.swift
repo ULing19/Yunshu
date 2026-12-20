@@ -135,6 +135,50 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(Code.format("482913"), "482 913")
     }
 
+    func testDeviceListExcludesLocalIdentityWithoutRemovingOtherDevices() {
+        let local = SavedDevice(code: "482 913", name: "This iPhone", hostKey: "AABB")
+        let sameCode = SavedDevice(code: "482913", name: "This iPhone via relay", hostKey: "different")
+        let sameKey = SavedDevice(code: "731205", name: "This iPhone via LAN", hostKey: " aabb ")
+        let remote = SavedDevice(code: "123456", name: "Office PC", hostKey: "bbcc")
+
+        let visible = DeviceStore.excludingLocal([local, sameCode, sameKey, remote], code: "482913", hostKey: "aabb")
+        XCTAssertEqual(visible.map(\.code), [remote.code])
+        XCTAssertEqual([local, sameCode, sameKey, remote].count, 4)
+        XCTAssertEqual(DeviceStore.excludingLocal([remote], code: nil, hostKey: nil), [remote])
+    }
+
+    func testUnlockCommandMatchesTheRemoteSessionProtocol() {
+        let credential = UnlockCredential(
+            hostKey: String(repeating: "ab", count: 32),
+            secret: "123456",
+            preferences: UnlockPreferences(method: .pin, autoUnlock: true, submit: false)
+        )
+        XCTAssertTrue(same(Commands.unlock(7, credential), [
+            "cmd": "unlock", "sid": 7, "secret": "123456", "method": "pin", "submit": false,
+        ]))
+    }
+
+    func testUnlockVaultBindsSavedCredentialToHostIdentity() async {
+        let vault = UnlockVault()
+        let code = "482913"
+        let hostKey = String(repeating: "ab", count: 32)
+        _ = await vault.remove(code: code)
+        let preferences = UnlockPreferences(method: .pin, autoUnlock: true, submit: false)
+
+        let saved = await vault.save(code: code, hostKey: hostKey, secret: "123456", preferences: preferences)
+        XCTAssertTrue(saved)
+        let credential = await vault.load(code: code, hostKey: hostKey)
+        let mismatched = await vault.load(code: code, hostKey: String(repeating: "cd", count: 32))
+        XCTAssertEqual(credential?.preferences, preferences)
+        XCTAssertNil(mismatched)
+        XCTAssertTrue(vault.hasCredential(code: code, hostKey: hostKey))
+
+        let removed = await vault.remove(code: code)
+        let remaining = await vault.load(code: code, hostKey: hostKey)
+        XCTAssertTrue(removed)
+        XCTAssertNil(remaining)
+    }
+
     func testKeyMap() {
         XCTAssertEqual(KeyMap.code(hid: 0x04), "KeyA")
         XCTAssertEqual(KeyMap.code(hid: 0x27), "Digit0")

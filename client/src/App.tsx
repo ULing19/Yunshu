@@ -17,6 +17,7 @@ import {
   captureAccountDataScope,
   closeTab,
   hydrateAuthorized,
+  readIosShareState,
   isCurrentAccountDataScope,
   openHostQrModal,
   reopenLast,
@@ -170,7 +171,11 @@ function Console() {
       if (!document.fullscreenElement) exitImmersive();
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
-    document.addEventListener("visibilitychange", syncVisibility);
+    const onVisibilityChange = () => {
+      syncVisibility();
+      if (!document.hidden && store.get().account?.loggedIn) void readIosShareState().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     return () => {
       unStatus();
@@ -188,7 +193,7 @@ function Console() {
       window.removeEventListener("drop", preventStrayFileDrop);
       window.removeEventListener("beforeunload", confirmLeave);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
-      document.removeEventListener("visibilitychange", syncVisibility);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 

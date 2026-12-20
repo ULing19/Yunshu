@@ -1,7 +1,7 @@
 // 全局状态：标签（会话 / 新建连接 / 多屏总览）、我的设备、服务器状态等。
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type {
   AccountState,
   AppInfo,
@@ -15,7 +15,8 @@ import type {
   TraySnapshot,
   UpdateStatus,
 } from "./api";
-import { fmtCode } from "./devices";
+import { fmtCode, remoteDevices, type DeviceIdentity } from "./devices";
+import { IOS } from "./ios";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
@@ -96,6 +97,8 @@ interface State {
   accountSync: { syncedAt: number; profiles: RemoteProfileSummary[]; retrying: boolean } | null;
   /** 托盘同源状态（桌面版由 App 统一订阅，供标题栏、主页本机卡片与设置中心共享） */
   tray: TraySnapshot | null;
+  /** undefined while the native identity is loading, null when the device has no identity yet. */
+  iosHost: DeviceIdentity | null | undefined;
   /** 左侧主导航当前页面（仅在非远程会话视图时生效） */
   navPage: NavPage;
   /** 设置中心当前打开的子分类（统一在设置页横向切换，消除多处入口重复） */
@@ -328,6 +331,7 @@ let state: State = {
   account: null,
   accountSync: null,
   tray: null,
+  iosHost: IOS ? undefined : null,
   navPage: "remote",
   settingsSection: "general",
   settingsTab: null,
@@ -405,6 +409,12 @@ export const store = {
   setAccountSync: (accountSync: State["accountSync"]) => set({ accountSync }),
   onPreferencesChanged: (callback: () => void) => { onPreferencesChanged = callback; },
   setTray: (tray: TraySnapshot | null) => set({ tray }),
+  setIosHost(iosHost: State["iosHost"]) {
+    const previous = state.iosHost;
+    if (previous === iosHost) return;
+    if (previous && iosHost && previous.code === iosHost.code && previous.hostKey === iosHost.hostKey) return;
+    set({ iosHost });
+  },
   setNavPage: (navPage: NavPage) => set({ navPage, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
   setSettingsSection: (settingsSection: SettingsSection) =>
     set({ navPage: "settings", settingsSection, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
@@ -562,6 +572,20 @@ export const store = {
 
 export function useStore<T>(select: (s: State) => T): T {
   return useSyncExternalStore(store.subscribe, () => select(state));
+}
+
+export function useRemoteHosts<T extends DeviceIdentity>(items: T[]): T[] {
+  const iosHost = useStore((s) => s.iosHost);
+  const code = useStore((s) => s.tray?.hostCode);
+  return useMemo(() => {
+    const desktopHost = code == null ? null : { code: String(code).padStart(6, "0") };
+    return remoteDevices(items, IOS ? iosHost : desktopHost);
+  }, [items, iosHost, code]);
+}
+
+export function useRemoteDevices(): SavedDevice[] {
+  const devices = useStore((s) => s.devices);
+  return useRemoteHosts(devices);
 }
 
 /** 导出当前前端偏好快照供 WebDAV 备份/同步 */

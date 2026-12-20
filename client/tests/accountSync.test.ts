@@ -5,12 +5,13 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 // Exercise the real store, account transitions and sync queue without a native WebView.
-function harness(storage = new Map<string, string>()) {
+function harness(storage = new Map<string, string>(), ios = false) {
   const config = { profileId: "pc", syncSettings: true, syncDevices: true, autoSyncIntervalMin: 0 };
   const ok = { ok: true, message: "sync_ok", syncedAt: 1, profiles: [] };
   const dav: any = { loadConfig: async () => config, sync: async () => ok };
   const timers: (() => void)[] = [];
   const context: any = {
+    IOS: ios,
     console: { warn() {} },
     document: { hidden: false },
     window: { setTimeout: (callback: () => void) => timers.push(callback) },
@@ -32,7 +33,7 @@ function harness(storage = new Map<string, string>()) {
       .replace(/^export \{ .* \} from .*;\r?\n/gm, "")
   ).join("\n");
   const bindings = ["store", "sshStore", "updateAccountState", "captureAccountDataScope", "runCloudSync",
-    "exportFrontendPrefs", "watchAccountSync"];
+    "exportFrontendPrefs", "watchAccountSync", "readIosShareState"];
   vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") +
     "\nObject.assign(globalThis, {" + bindings.join(",") + "});", context);
   const login = (userId: string) =>
@@ -185,4 +186,39 @@ test("watches retry failed pulls at the previous revision and notice remote dele
   stop();
   assert.deepEqual(seen, [null, "1", "1", "2", "3", "4", '"missing"']);
   assert.equal(pulls, 4);
+});
+
+
+test("iOS keeps only the newest local identity in the active account", async () => {
+  const h = harness(new Map(), true);
+  h.context.invoke = async () => { throw new Error("temporarily unavailable"); };
+  h.login("A");
+  await assert.rejects(h.context.readIosShareState(), /temporarily unavailable/);
+  assert.equal(h.store.get().iosHost, undefined);
+
+  const pending: ((state: unknown) => void)[] = [];
+  h.context.invoke = (command: string) => {
+    assert.equal(command, "ios_share_state");
+    return new Promise(resolve => pending.push(resolve));
+  };
+  const previous = h.context.readIosShareState();
+  h.login("B");
+  assert.equal(h.store.get().iosHost, undefined);
+  pending.shift()!({ localCode: "111111" });
+  assert.equal(await previous, null);
+  assert.equal(h.store.get().iosHost, undefined);
+  const slower = h.context.readIosShareState();
+  const latest = h.context.readIosShareState();
+  pending.pop()!({ code: "222222", localCode: "111111", localHostKey: "abc" });
+  await latest;
+  pending.shift()!({ localCode: "111111" });
+  assert.equal(await slower, null);
+  assert.equal(h.store.get().iosHost.code, "222222");
+  assert.equal(h.store.get().iosHost.hostKey, "abc");
+  h.context.invoke = async () => ({ localCode: null, localHostKey: null });
+  await h.context.readIosShareState();
+  assert.equal(h.store.get().iosHost.code, "222222");
+  h.context.invoke = async () => { throw new Error("temporarily unavailable"); };
+  await assert.rejects(h.context.readIosShareState(), /temporarily unavailable/);
+  assert.equal(h.store.get().iosHost.code, "222222");
 });
