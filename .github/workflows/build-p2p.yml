@@ -465,7 +465,7 @@ jobs:
           cache-dependency-path: client/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       - name: Initialize the Tauri iOS controller
         run: |
           xcodebuild -version
