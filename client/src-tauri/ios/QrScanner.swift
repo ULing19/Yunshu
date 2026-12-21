@@ -1,11 +1,11 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreImage
 import Foundation
-import PhotosUI
+@preconcurrency import PhotosUI
 import UIKit
 import Vision
 
-private typealias YunshuQrCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, Int) -> Void
+public typealias YunshuQrCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, Int) -> Void
 
 @MainActor
 private func yunshuTopViewController(from preferred: UIViewController? = nil) -> UIViewController? {
