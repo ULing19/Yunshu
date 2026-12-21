@@ -371,6 +371,7 @@ export function PhoneSessionControls({
 }: Props) {
   const t = useT();
   const multi = useStore(st => st.sessions.length > 1);
+  const showStats = useStore(st => st.showStats);
   const sheet = useRef<HTMLElement>(null);
   const rotation = useRef<number | undefined>(undefined);
   const swipe = useRef<{ id: number; y: number } | null>(null);
@@ -433,7 +434,18 @@ export function PhoneSessionControls({
     s.encoder?.codec.toUpperCase(),
   ].filter(Boolean).join(" · ");
 
+  const hudSummary = [
+    path,
+    stats.rttMs != null ? `${Math.round(stats.rttMs)}ms` : null,
+    stats.fps > 0 ? `${Math.round(stats.fps)}fps` : null,
+    stats.kbps > 0 ? `${(stats.kbps / 1000).toFixed(1)}M` : null,
+  ].filter(Boolean).join(" · ");
+
   return <>
+    {showStats && !hidden && !menu && hudSummary && <div className="phone-stats-hud" aria-hidden="true">
+      <span className={`dot ${s.state}`} />
+      <span>{hudSummary}</span>
+    </div>}
     {!hidden && !menu && s.canConfigureUnlock && s.hostLocked && !s.notice && <div className="phone-unlock">
       <button type="button" disabled={s.unlockBusy} onClick={unlockComputer}>
         <IconKey size={17} />{t(s.unlockBusy ? "unlock.sending" : "unlock.computer")}
@@ -520,6 +532,9 @@ export function PhoneSessionControls({
               {allowInput && s.canConfigureUnlock &&
                 <button onClick={unlock}><IconKey />{t("unlock.title")}</button>}
               {allowInput && s.supportsPower && <button disabled={powerBusy} onClick={power}><IconPower />{t("power.menu")}</button>}
+              <button aria-pressed={showStats} onClick={() => store.setShowStats(!showStats)}>
+                <IconInfo />{t("session.showStats")}
+              </button>
               {multi && <button onClick={() => setMenu("sessions")}><IconGrid />{t("session.switchSession")}</button>}
             </div>
           </> : menu === "input" && allowInput ? <>

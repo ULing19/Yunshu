@@ -290,15 +290,20 @@ private final class YunshuQrScannerController: UIViewController, AVCaptureMetada
     }
 
     private func startCapture() {
+        let shouldConfigure = !sessionConfigured
+        if shouldConfigure {
+            sessionConfigured = true
+        }
         let queue = sessionQueue
         let session = captureSession
         queue.async { [weak self] in
             guard let self else { return }
-            if !self.sessionConfigured {
+            if shouldConfigure {
                 guard let device = AVCaptureDevice.default(for: .video),
                       let input = try? AVCaptureDeviceInput(device: device),
                       session.canAddInput(input) else {
                     DispatchQueue.main.async {
+                        self.sessionConfigured = false
                         self.showCameraFallback(self.chinese ? "当前设备无可用相机，请点下方「相册识别」导入二维码图片。" : "Camera is unavailable on this device. Choose a QR photo below.")
                     }
                     return
@@ -314,7 +319,6 @@ private final class YunshuQrScannerController: UIViewController, AVCaptureMetada
                     }
                 }
                 session.commitConfiguration()
-                self.sessionConfigured = true
                 let hasTorch = device.hasTorch
                 DispatchQueue.main.async {
                     self.torchButton.isHidden = !hasTorch
@@ -550,7 +554,7 @@ public func yunshuIOSDeviceName(_ buffer: UnsafeMutablePointer<UInt8>?, _ capaci
     if Thread.isMainThread {
         name = MainActor.assumeIsolated { UIDevice.current.name }
     } else {
-        name = DispatchQueue.main.sync { UIDevice.current.name }
+        name = DispatchQueue.main.sync { MainActor.assumeIsolated { UIDevice.current.name } }
     }
     return copyUtf8(name, into: buffer, capacity: capacity)
 }
@@ -561,7 +565,7 @@ public func yunshuIOSOSName(_ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: 
     if Thread.isMainThread {
         os = MainActor.assumeIsolated { "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)" }
     } else {
-        os = DispatchQueue.main.sync { "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)" }
+        os = DispatchQueue.main.sync { MainActor.assumeIsolated { "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)" } }
     }
     return copyUtf8(os, into: buffer, capacity: capacity)
 }

@@ -5,6 +5,7 @@ import { bestCodec } from "../lib/codec";
 import { deviceTitle } from "../lib/devices";
 import { useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
+import { triggerIosHaptic } from "../lib/download";
 import { scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { PhoneSessionList } from "./PhoneSessionControls";
 import { presetSettings } from "../lib/presets";
@@ -135,7 +136,10 @@ export function DesktopWorkspace() {
               aria-label={item.label}
               title={item.label}
               aria-current={activePage === item.id ? "page" : undefined}
-              onClick={() => store.setNavPage(item.id)}
+              onClick={() => {
+                triggerIosHaptic("light");
+                store.setNavPage(item.id);
+              }}
             >
               <span className="ws-nav-icon">{item.icon}</span>
               <span className="ws-nav-label">{item.label}</span>
@@ -325,10 +329,17 @@ function DevicesPage() {
     <PageShell
       title={t("nav.devices")}
       actions={
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
-          <IconBolt size={14} />
-          <span>{t("nav.remote")}</span>
-        </button>
+        IOS ? (
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => void scanAndApplyIosQr()}>
+            <IconQr size={14} />
+            <span>{t("qr.scanBtn")}</span>
+          </button>
+        ) : (
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
+            <IconBolt size={14} />
+            <span>{t("nav.remote")}</span>
+          </button>
+        )
       }
     >
       <MyDevices onOpen={openDevice} onViewOnly={openDeviceViewOnly} onShare={shareDevice} disabled={busy} />

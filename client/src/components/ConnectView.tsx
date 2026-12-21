@@ -1975,6 +1975,22 @@ function DeviceRowItem({
                 </button>
                 {isDesktop && (
                   <>
+                    <button
+                      type="button"
+                      className="dd-item"
+                      disabled={off}
+                      onClick={() => {
+                        onCloseMenu();
+                        const st = store.get();
+                        const settings = d.quality ?? presetSettings(st.draft?.preset ?? "balanced", bestCodec(st.decoders));
+                        void openSession(d.code, settings, { extend: nativeMonitorSpec() });
+                      }}
+                    >
+                      <span className="dd-main">
+                        <IconMonitor size={14} />
+                        <span>{t("connect.asMonitor")}</span>
+                      </span>
+                    </button>
                     <button type="button" className="dd-item" disabled={off} onClick={onExplorer}>
                       <span className="dd-main">
                         <IconFolder size={14} />

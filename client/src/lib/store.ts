@@ -135,6 +135,8 @@ interface State {
   muteHostAudio: boolean;
   /** 连接远程设备时是否自动双向同步剪贴板（所有会话通用，默认开启，可在设置与会话工具栏切换） */
   autoClipboardSync: boolean;
+  /** 手机端会话画面顶部是否常驻显示实时延迟/帧率/连接路径浮层 */
+  showStats: boolean;
   /** 用户跳过中转服务器引导，仅使用局域网 / Tailscale 零中转直连 */
   skipRelayOnboarding: boolean;
 }
@@ -147,9 +149,10 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const MUTE_HOST_AUDIO_KEY = "airhand.muteHostAudio";
 const AUTO_CLIPBOARD_SYNC_KEY = "airhand.autoClipboardSync";
+const SHOW_STATS_KEY = "airhand.showStats";
 const SKIP_RELAY_ONBOARDING_KEY = "airhand.skipRelayOnboarding";
 const PREF_KEYS = [AUTO_KEYBOARD_KEY, ENHANCE_KEY, LOCAL_CURSOR_KEY, SCROLL_STYLE_KEY,
-  MUTE_HOST_AUDIO_KEY, AUTO_CLIPBOARD_SYNC_KEY, THEME_STORAGE_KEY];
+  MUTE_HOST_AUDIO_KEY, AUTO_CLIPBOARD_SYNC_KEY, SHOW_STATS_KEY, THEME_STORAGE_KEY];
 const PENDING_PREFS_KEY = "airhand.pendingPreferences";
 let preferenceScope = "";
 let onPreferencesChanged: (() => void) | undefined;
@@ -284,6 +287,14 @@ export function loadAutoClipboardSync(): boolean {
   }
 }
 
+export function loadShowStats(): boolean {
+  try {
+    return readLocal(SHOW_STATS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function loadSkipRelayOnboarding(): boolean {
   try {
     return globalThis.localStorage?.getItem(SKIP_RELAY_ONBOARDING_KEY) === "1";
@@ -311,6 +322,7 @@ function loadPreferences() {
     themeMode: preferenceScope ? THEME_MODES.find((mode) => mode === saved) ?? "auto" : loadThemeMode(),
     muteHostAudio: loadMuteHostAudio(),
     autoClipboardSync: loadAutoClipboardSync(),
+    showStats: loadShowStats(),
   };
 }
 
@@ -521,6 +533,13 @@ export const store = {
     notePreferenceChange("shared.autoClipboardSync");
     for (const s of state.sessions) s.applyAutoClipboardSync(autoClipboardSync);
   },
+  /** 手机端会话画面顶部是否常驻显示延迟/帧率/路径状态浮层 */
+  setShowStats: (showStats: boolean) => {
+    if (showStats === state.showStats) return;
+    saveLocal(SHOW_STATS_KEY, showStats ? "1" : "0");
+    set({ showStats });
+    notePreferenceChange("shared.showStats");
+  },
   /** 跳过中转服务器配置引导，直接进入局域网 / Tailscale 直连工作台 */
   setSkipRelayOnboarding: (skipRelayOnboarding: boolean) => {
     saveLocal(SKIP_RELAY_ONBOARDING_KEY, skipRelayOnboarding ? "1" : "0");
@@ -620,6 +639,7 @@ export function exportFrontendPrefs(): FrontendPrefs {
       localCursor: state.localCursor,
       muteHostAudio: state.muteHostAudio,
       autoClipboardSync: state.autoClipboardSync,
+      showStats: state.showStats,
       autoKeyboard: state.autoKeyboard,
       themeMode: state.themeMode,
     },
@@ -660,6 +680,7 @@ function applyPreferences(
     if (typeof shared.localCursor === "boolean") store.setLocalCursor(shared.localCursor);
     if (typeof shared.muteHostAudio === "boolean") store.setMuteHostAudio(shared.muteHostAudio);
     if (typeof shared.autoClipboardSync === "boolean") store.setAutoClipboardSync(shared.autoClipboardSync);
+    if (typeof shared.showStats === "boolean") store.setShowStats(shared.showStats);
     if (shared.autoKeyboard === "off" || shared.autoKeyboard === "system" || shared.autoKeyboard === "virtual") {
       store.setAutoKeyboard(shared.autoKeyboard);
     }

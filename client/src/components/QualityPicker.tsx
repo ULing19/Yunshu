@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { QualitySettings } from "../lib/api";
+import { triggerIosHaptic } from "../lib/download";
 import { getLang, useT } from "../lib/i18n";
 import { CODEC_LABEL, PRESETS, clarityAnchor, matchPreset, presetDesc, presetName, type PresetId } from "../lib/presets";
 
@@ -275,6 +276,7 @@ export function QualityPicker({
     ph.stretch = ph.stretch * 0.45 + targetStretch * 0.55;
     ph.tilt = ph.tilt * 0.45 + targetStretch * 1.4 * 0.55;
     const snapped = Math.min(maxIdx, Math.max(0, Math.round(nextPos)));
+    if (snapped !== ph.target) triggerIosHaptic("select");
     ph.target = snapped;
     paint();
   };
@@ -300,7 +302,10 @@ export function QualityPicker({
     setDragging(false);
     ensureSpring();
     const nextId = PRESETS[snapped]?.id;
-    if (!cancelled && nextId && (custom || nextId !== preset)) onChange(nextId);
+    if (!cancelled && nextId && (custom || nextId !== preset)) {
+      triggerIosHaptic("light");
+      onChange(nextId);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {

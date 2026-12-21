@@ -5,6 +5,7 @@
 // * SettingsButton + SettingsModal：左侧分类导航 + 右侧卡片式面板，彻底替代拥挤的 340px 下拉菜单。
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { IOS } from "../lib/ios";
+import { PRESETS, presetName, type PresetId } from "../lib/presets";
 import {
   api,
   toProblem,
@@ -399,12 +400,17 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const muteHostAudio = useStore((s) => s.muteHostAudio);
   const localCursor = useStore((s) => s.localCursor);
   const autoKeyboard = useStore((s) => s.autoKeyboard);
+  const showStats = useStore((s) => s.showStats);
+  const devices = useStore((s) => s.devices);
+  const draftPreset = useStore((s) => s.draft?.preset ?? "balanced");
+  const [confirmClearDevices, setConfirmClearDevices] = useState(false);
   const web = api.kind === "web";
   const autoStartId = useId();
   const floatId = useId();
   const clipSyncId = useId();
   const muteHostId = useId();
   const localCursorId = useId();
+  const showStatsId = useId();
 
   return (
     <div className="st-stack">
@@ -450,6 +456,34 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
         <section className="st-section">
           <div className="st-section-title">{t("settings.section.mobileControl")}</div>
           <div className="st-card">
+            <div className="st-row">
+              <span className="st-row-label">{t("settings.defaultQuality")}</span>
+              <select
+                className="sp-input"
+                style={{ width: "auto", minWidth: 112, height: 32, padding: "0 10px" }}
+                value={draftPreset}
+                onChange={(e) => store.patchDraft({ preset: e.target.value as PresetId })}
+              >
+                {PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {presetName(p.id)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={showStatsId}>
+                <span className="st-row-title">{t("session.showStats")}</span>
+                <span className="st-row-hint">{t("session.showStatsHint")}</span>
+              </label>
+              <input
+                id={showStatsId}
+                type="checkbox"
+                className="switch"
+                checked={showStats}
+                onChange={(e) => store.setShowStats(e.target.checked)}
+              />
+            </div>
             <div className="st-row">
               <label className="st-row-main" htmlFor={muteHostId}>
                 <span className="st-row-title">{t("session.muteHostAudio")}</span>
@@ -503,6 +537,42 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
               <span className="st-row-label">云枢</span>
               <span className="am-value mono">v{app?.version ?? "—"}</span>
             </div>
+            {devices.length > 0 && (
+              <div className="st-row">
+                <div className="st-row-main">
+                  <span className="st-row-title">{t("settings.clearDevices")}</span>
+                  {confirmClearDevices && (
+                    <span className="st-row-hint" style={{ color: "var(--bad)" }}>
+                      {t("settings.clearDevicesConfirm")}
+                    </span>
+                  )}
+                </div>
+                {confirmClearDevices ? (
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button type="button" className="btn btn-sm" onClick={() => setConfirmClearDevices(false)}>
+                      {t("confirm.cancel")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger-soft"
+                      onClick={() => {
+                        setConfirmClearDevices(false);
+                        store.setDevices([]);
+                        const acc = store.get().account;
+                        void api.saveDevices([], acc?.loggedIn ? acc.userId : undefined).catch(() => {});
+                        store.showToast(t("settings.clearDevicesDone"), true);
+                      }}
+                    >
+                      {t("settings.clearDevices")}
+                    </button>
+                  </div>
+                ) : (
+                  <button type="button" className="btn btn-sm" onClick={() => setConfirmClearDevices(true)}>
+                    {t("settings.clearDevices")} ({devices.length})
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
       )}

@@ -1,6 +1,7 @@
 import { VirtualKeyboard, VirtualPointer, type PointerMode } from "./VirtualInput";
 import { PhoneNavigation, PhoneSessionControls, PhoneViewportMap, type SessionMenu } from "./PhoneSessionControls";
 import { IOS } from "../lib/ios";
+import { scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform, type PowerAction, type VirtualDisplaySpec } from "../lib/api";
@@ -672,6 +673,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <span className="muted small block">{t("session.openScanDropHint")}</span>
                   </span>
                 </button>
+                {IOS && (
+                  <button
+                    className="dd-item"
+                    onClick={() => {
+                      closeMenu();
+                      void scanAndApplyIosQr();
+                    }}
+                  >
+                    <span>
+                      {t("qr.scanJoinRoom")}
+                    </span>
+                  </button>
+                )}
               </>
             )}
           </Dropdown>

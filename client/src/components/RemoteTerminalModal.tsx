@@ -73,7 +73,9 @@ export function RemoteTerminalModal({
     const tid = termIdRef.current;
     decoderRef.current = new TextDecoder("utf-8", { fatal: false });
     dirCacheRef.current.clear();
-    vtRef.current = new VtScreen(110, 32);
+    const initCols = IOS ? 64 : 110;
+    const initRows = IOS ? 24 : 32;
+    vtRef.current = new VtScreen(initCols, initRows);
     setVtRev((v) => v + 1);
     setStatus("connecting");
     setErrMsg(null);
@@ -143,8 +145,8 @@ export function RemoteTerminalModal({
         await link.termSend({
           op: "open",
           termId: tid,
-          cols: 110,
-          rows: 32,
+          cols: initCols,
+          rows: initRows,
           cwd: targetCwd,
           shell: shellPref || null,
           elevated: elevated || undefined,
@@ -427,26 +429,29 @@ export function RemoteTerminalModal({
         role="dialog"
         aria-modal="true"
         style={{
-          width: "min(980px, 94vw)",
-          height: "min(680px, 88vh)",
+          width: IOS ? "100vw" : "min(980px, 94vw)",
+          height: IOS ? "100dvh" : "min(680px, 88vh)",
           maxWidth: "none",
           padding: 0,
+          paddingTop: IOS ? "env(safe-area-inset-top, 0px)" : 0,
+          paddingBottom: IOS ? "env(safe-area-inset-bottom, 0px)" : 0,
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
           background: "#0d1117",
           color: "#e6edf3",
-          border: "1px solid #30363d",
-          borderRadius: 12,
+          border: IOS ? "none" : "1px solid #30363d",
+          borderRadius: IOS ? 0 : 12,
         }}
       >
         {/* 顶部工具条 */}
         <div
           style={{
             display: "flex",
-            alignItems: "center",
+            flexDirection: IOS ? "column" : "row",
+            alignItems: IOS ? "stretch" : "center",
             justifyContent: "space-between",
-            padding: "10px 14px",
+            padding: IOS ? "8px 12px" : "10px 14px",
             borderBottom: "1px solid #30363d",
             background: "#161b22",
             gap: 8,
@@ -486,7 +491,15 @@ export function RemoteTerminalModal({
               </span>
             )}
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              overflowX: IOS ? "auto" : undefined,
+              flexShrink: 0,
+            }}
+          >
             {isWin && (
               <>
                 <select

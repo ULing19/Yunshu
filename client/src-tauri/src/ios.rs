@@ -168,13 +168,20 @@ extern "C" fn qr_scan_complete(
 async fn ios_scan_qr(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     let chinese = i32::from(i18n::is_zh());
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<Option<String>, String>>();
-    let ctx = Box::into_raw(Box::new(tx)) as *mut std::ffi::c_void;
+    let ctx_addr = Box::into_raw(Box::new(tx)) as usize;
     if let Err(error) = window.with_webview(move |view| unsafe {
-        yunshu_ios_scan_qr(view.view_controller(), chinese, ctx, qr_scan_complete);
+        yunshu_ios_scan_qr(
+            view.view_controller(),
+            chinese,
+            ctx_addr as *mut std::ffi::c_void,
+            qr_scan_complete,
+        );
     }) {
         // Reclaim context if main-thread dispatch failed before Swift took ownership.
         let _ = unsafe {
-            Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<Result<Option<String>, String>>)
+            Box::from_raw(
+                ctx_addr as *mut tokio::sync::oneshot::Sender<Result<Option<String>, String>>,
+            )
         };
         return Err(error.to_string());
     }
