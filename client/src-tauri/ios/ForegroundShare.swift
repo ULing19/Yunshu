@@ -196,6 +196,34 @@ final class YunshuForegroundShare {
         }
     }
 
+    @MainActor func sendCommand(_ op: String) -> Int32 {
+        guard Thread.isMainThread else { return 0 }
+        let active = (mediaQueue.sync { self.runner != nil } && recorder.isRecording)
+            || (HostLive.load()?.isLive == true)
+        switch op {
+        case "kickAll", "newPairingCode":
+            guard active else { return 0 }
+            HostCommand.send(op)
+            return 1
+        case "newCode":
+            if active {
+                HostCommand.send("newCode")
+            } else {
+                SavedHostCode.clear()
+            }
+            return 1
+        case "forgetPaired":
+            if active {
+                HostCommand.send("forgetPaired")
+            } else {
+                PairingFile.forgetPaired()
+            }
+            return 1
+        default:
+            return 0
+        }
+    }
+
     @MainActor func copyState(into buffer: UnsafeMutablePointer<UInt8>?, capacity: Int) -> Int32 {
         let foreground = mediaQueue.sync { self.runner != nil } && recorder.isRecording
         let status = HostLive.load() ?? HostLive()
@@ -203,6 +231,14 @@ final class YunshuForegroundShare {
         if broadcast && picker != nil { closePicker() }
         let active = foreground || broadcast
         let live = active ? status : HostLive()
+        let viewersPayload: [[String: Any]] = active ? live.viewers.map { v in
+            [
+                "id": v.id,
+                "name": v.name,
+                "ip": v.ip,
+                "safety": v.safety,
+            ]
+        } : []
         let payload: [String: Any] = [
             "localCode": SavedHostCode.load().map { String(format: "%06d", $0.code) } as Any? ?? NSNull(),
             "localHostKey": IdentityStore.publicKey as Any? ?? NSNull(),
@@ -215,8 +251,9 @@ final class YunshuForegroundShare {
             "code": active ? (live.code.map { String(format: "%06d", $0) } as Any? ?? NSNull()) : NSNull(),
             "pairingCode": active ? (live.pairingCode as Any? ?? NSNull()) : NSNull(),
             "pairingLocked": live.pairingLocked,
-            "pairedCount": live.pairedCount,
+            "pairedCount": active ? live.pairedCount : PairingFile.pairedCount,
             "viewerCount": live.viewers.count,
+            "viewers": viewersPayload,
             "error": captureError as Any? ?? NSNull()
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -250,4 +287,11 @@ public func yunshuIOSForegroundShareStop() { YunshuForegroundShare.shared.stop()
 @_cdecl("yunshu_ios_foreground_share_state")
 public func yunshuIOSForegroundShareState(_ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int) -> Int32 {
     return YunshuForegroundShare.shared.copyState(into: buffer, capacity: capacity)
+}
+
+@MainActor
+@_cdecl("yunshu_ios_foreground_share_command")
+public func yunshuIOSForegroundShareCommand(_ op: UnsafePointer<CChar>?) -> Int32 {
+    guard let op else { return 0 }
+    return YunshuForegroundShare.shared.sendCommand(String(cString: op))
 }

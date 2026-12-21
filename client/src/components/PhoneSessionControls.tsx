@@ -47,10 +47,47 @@ function ResumeButton({ s }: { s: RemoteSession }) {
   const t = useT();
   useSession(s);
   const title = useSessionTitle(s);
-  return <button onClick={() => store.setView(s.id)}>
-    <span className={`dot ${s.state}`} />{t("session.resume")}
-    <strong className="ellipsis">{title}</strong><IconArrowRight size={16} />
-  </button>;
+  const pathKind = s.stats?.pathKind;
+  const pathText =
+    pathKind === "tailscale"
+      ? t("session.pathTailscale")
+      : pathKind === "lan"
+        ? t("session.pathLan")
+        : pathKind === "p2p"
+          ? t("session.pathP2p")
+          : "";
+  const rttMs = s.stats?.rttMs;
+  const sub = [
+    pathText,
+    typeof rttMs === "number" && rttMs > 0 ? `${Math.round(rttMs)}ms` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className="phone-resume-card">
+      <button type="button" className="phone-resume-main" onClick={() => store.setView(s.id)}>
+        <span className={`dot ${s.state}`} />
+        <IconMonitor size={15} />
+        <span className="phone-resume-text">
+          <strong className="ellipsis">{title}</strong>
+          <span className="muted small ellipsis">{sub || t("session.resume")}</span>
+        </span>
+        <IconArrowRight size={15} />
+      </button>
+      <button
+        type="button"
+        className="icon-btn subtle phone-resume-close"
+        title={t("session.disconnect")}
+        aria-label={t("session.disconnect")}
+        onClick={(e) => {
+          e.stopPropagation();
+          closeTab(s.id);
+        }}
+      >
+        <IconClose size={14} />
+      </button>
+    </div>
+  );
 }
 
 type Drag = { id: number; x: number; y: number; bounds: DOMRect };

@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { applyNativeLang, useT, type LanguageChange } from "../lib/i18n";
+import { IOS } from "../lib/ios";
+import { openIosUrl, shareIosFile } from "../lib/download";
+import { applyInvitePayload, scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
 import { fmtBytes } from "../lib/remoteTools";
@@ -274,6 +277,15 @@ function PairPanel({ snap, load, onSettings, onTransfer }: {
 }) {
   const t = useT();
   const [showServer, setShowServer] = useState(false);
+  const [joinLink, setJoinLink] = useState("");
+  const [joinNotice, setJoinNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const submitJoinLink = async () => {
+    const raw = joinLink.trim();
+    if (!raw) return;
+    const res = await applyInvitePayload(raw);
+    setJoinNotice(res);
+    if (res.ok) setJoinLink("");
+  };
   const serverUri = useMemo(() => {
     if (snap.scandropUrlLocked || !snap.scandropUrl) return "";
     try {
@@ -333,6 +345,11 @@ function PairPanel({ snap, load, onSettings, onTransfer }: {
         </>
       ) : <RoomStatus load={load} />}
       <div className="sd-pair-actions">
+        {IOS && (
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => void scanAndApplyIosQr()}>
+            <IconQr size={13} /> {t("qr.scanJoinRoom")}
+          </button>
+        )}
         <QrCopyButton uri={uri} link />
         {room && snap.qrUrl && !snap.accountRoom && (
           <button type="button" className="btn btn-sm" disabled={load === "loading"} onClick={() => void dropSession?.request(true)}>
@@ -340,6 +357,19 @@ function PairPanel({ snap, load, onSettings, onTransfer }: {
           </button>
         )}
       </div>
+      <div className="sd-text-row" style={{ width: "100%", marginTop: 8 }}>
+        <input
+          className="sp-input"
+          value={joinLink}
+          onChange={(e) => setJoinLink(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") void submitJoinLink(); }}
+          placeholder={t("qr.pasteRoomLink")}
+        />
+        <button type="button" className="btn btn-sm" disabled={!joinLink.trim()} onClick={() => void submitJoinLink()}>
+          {t("qr.importApply")}
+        </button>
+      </div>
+      {joinNotice && <div className={`wd-status ${joinNotice.ok ? "ok" : "err"}`}>{joinNotice.text}</div>}
     </div>
   );
 }
@@ -380,7 +410,9 @@ export function EmbeddedDropPanel({
   const [textDraft, setTextDraft] = useState("");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [recordFilter, setRecordFilter] = useState<"all" | "in" | "out">("all");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
   const pairedRef = useRef(false);
 
@@ -406,9 +438,9 @@ export function EmbeddedDropPanel({
   const paired = hasScanDrop || hasRemote;
   pairedRef.current = paired;
 
-  // 监听 Tauri 原生文件拖放事件：直接把本地文件路径交给 Rust 后台流式发送，避免大文件卡死 WebView2
+  // 监听 Tauri 原生文件拖放事件（桌面端）：直接把本地文件路径交给 Rust 后台流式发送，避免大文件卡死 WebView2
   useEffect(() => {
-    if (mode !== "transfer") return;
+    if (IOS || mode !== "transfer") return;
     let alive = true;
     const unlistenDrop = getCurrentWebviewWindow()
       .onDragDropEvent((ev) => {
@@ -463,6 +495,7 @@ export function EmbeddedDropPanel({
     }
     if (ok > 0) showToast(t("sd.toastSentFiles", { count: ok }));
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (photoInputRef.current) photoInputRef.current.value = "";
   };
 
   const sendText = async () => {
@@ -478,6 +511,20 @@ export function EmbeddedDropPanel({
   };
 
   const sendClipboard = async () => {
+    if (IOS) {
+      try {
+        const text = (await navigator.clipboard.readText()).trim();
+        if (!text) {
+          showToast(t("sd.toastSendFail", { err: "Clipboard is empty" }), 2200);
+          return;
+        }
+        await invoke("scandrop_send_text", { text });
+        showToast(t("sd.toastSentClip"));
+      } catch (e) {
+        showToast(t("sd.toastSendFail", { err: String(e) }), 2800);
+      }
+      return;
+    }
     try {
       await invoke("scandrop_send_clipboard");
       showToast(t("sd.toastSentClip"));
@@ -486,14 +533,29 @@ export function EmbeddedDropPanel({
     }
   };
 
-  const copyRecord = async (id: number) => {
+  const copyRecord = async (rec: DropRecord) => {
+    if (IOS) {
+      const content = rec.url || rec.preview || rec.title;
+      if (!content) return;
+      try {
+        await navigator.clipboard.writeText(content);
+        showToast(t("sd.toastCopied"), 1500);
+      } catch (e) {
+        showToast(String(e), 2400);
+      }
+      return;
+    }
     try {
-      await invoke("scandrop_copy_record", { id });
+      await invoke("scandrop_copy_record", { id: rec.id });
       showToast(t("sd.toastCopied"), 1500);
     } catch (e) {
       showToast(String(e), 2400);
     }
   };
+
+  const visibleRecords = snap.records.filter((r) =>
+    recordFilter === "all" ? true : recordFilter === "out" ? !!r.outgoing : !r.outgoing,
+  );
 
   if (mode === "pair") {
     return (
@@ -561,41 +623,87 @@ export function EmbeddedDropPanel({
           </div>
 
           <div className="st-row st-row-col dp-composer-block">
-            <div
-              className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
-              role="button"
-              tabIndex={0}
-              onClick={() => fileInputRef.current?.click()}
-              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && fileInputRef.current?.click()}
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = "copy";
-                if (!dragActive) setDragActive(true);
-              }}
-              onDragLeave={(e) => {
-                if (e.currentTarget === e.target) setDragActive(false);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragActive(false);
-                const list = Array.from(e.dataTransfer.files || []);
-                void sendFilesList(list);
-              }}
-            >
-              <div className="sd-dropzone-icon dp-drop-icon">
-                <IconDrop size={24} />
+            {IOS ? (
+              <div className="ios-drop-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!paired}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <IconDrop size={14} />
+                  <span>{t("sd.sendFiles")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!paired}
+                  onClick={() => photoInputRef.current?.click()}
+                >
+                  <span>{t("sd.sendPhotos")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!paired}
+                  onClick={() => void sendClipboard()}
+                >
+                  <IconCopy size={13} />
+                  <span>{t("sd.sendClipNow")}</span>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  style={{ display: "none" }}
+                  onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
+                />
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  multiple
+                  style={{ display: "none" }}
+                  onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
+                />
               </div>
-              <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
-              <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
-              <span className="dp-drop-cta">{t("sd.chooseFiles")}</span>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                style={{ display: "none" }}
-                onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
-              />
-            </div>
+            ) : (
+              <div
+                className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  if (!dragActive) setDragActive(true);
+                }}
+                onDragLeave={(e) => {
+                  if (e.currentTarget === e.target) setDragActive(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  const list = Array.from(e.dataTransfer.files || []);
+                  void sendFilesList(list);
+                }}
+              >
+                <div className="sd-dropzone-icon dp-drop-icon">
+                  <IconDrop size={24} />
+                </div>
+                <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
+                <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
+                <span className="dp-drop-cta">{t("sd.chooseFiles")}</span>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  style={{ display: "none" }}
+                  onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
+                />
+              </div>
+            )}
 
             <div className="sd-text-row dp-text-composer">
               <input
@@ -619,40 +727,42 @@ export function EmbeddedDropPanel({
             </div>
           </div>
 
-          <div className="st-row dp-clip-row">
-            <div className="st-row-text">
-              <div className="st-row-title">
-                {t("sd.clipboard")}
-                <span className="dp-clip-summary">{snap.clipPreview.summary || "—"}</span>
+          {!IOS && (
+            <div className="st-row dp-clip-row">
+              <div className="st-row-text">
+                <div className="st-row-title">
+                  {t("sd.clipboard")}
+                  <span className="dp-clip-summary">{snap.clipPreview.summary || "—"}</span>
+                </div>
+                <div className="st-row-desc">{t("sd.autoSendClip")}</div>
               </div>
-              <div className="st-row-desc">{t("sd.autoSendClip")}</div>
+              <div className="dp-clip-controls">
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={snap.autoSendOnJoin}
+                  aria-label={t("sd.autoSendClip")}
+                  onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void invoke("scandrop_refresh_clipboard")}
+                  title={t("sd.clipRefresh")}
+                >
+                  <IconRefresh size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={snap.clipPreview.kind === "none" || !paired}
+                  onClick={() => void sendClipboard()}
+                >
+                  {t("sd.sendClip")}
+                </button>
+              </div>
             </div>
-            <div className="dp-clip-controls">
-              <input
-                type="checkbox"
-                className="switch"
-                checked={snap.autoSendOnJoin}
-                aria-label={t("sd.autoSendClip")}
-                onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
-              />
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void invoke("scandrop_refresh_clipboard")}
-                title={t("sd.clipRefresh")}
-              >
-                <IconRefresh size={13} />
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={snap.clipPreview.kind === "none" || !paired}
-                onClick={() => void sendClipboard()}
-              >
-                {t("sd.sendClip")}
-              </button>
-            </div>
-          </div>
+          )}
         </div>
       </section>
 
@@ -661,22 +771,39 @@ export function EmbeddedDropPanel({
       {/* 分组 2：最近传输记录 */}
       <section className="st-section">
         <div className="sd-records-head">
-          <span className="st-section-title">{t("sd.recent", { count: snap.records.length })}</span>
-          {snap.records.length > 0 && (
-            <button
-              type="button"
-              className="text-btn sd-clear-btn"
-              onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
-            >
-              {t("sd.clearRecords")}
-            </button>
-          )}
+          <span className="st-section-title">{t("sd.recent", { count: visibleRecords.length })}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {snap.records.length > 0 && (
+              <div className="segmented" style={{ padding: 2 }}>
+                {(["all", "in", "out"] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={recordFilter === f ? "active" : ""}
+                    style={{ padding: "3px 9px", fontSize: 11.5 }}
+                    onClick={() => setRecordFilter(f)}
+                  >
+                    {t(f === "all" ? "sd.filterAll" : f === "in" ? "sd.filterIn" : "sd.filterOut")}
+                  </button>
+                ))}
+              </div>
+            )}
+            {snap.records.length > 0 && (
+              <button
+                type="button"
+                className="text-btn sd-clear-btn"
+                onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
+              >
+                {t("sd.clearRecords")}
+              </button>
+            )}
+          </div>
         </div>
         <div className="st-card">
-          {snap.records.length === 0 ? (
+          {visibleRecords.length === 0 ? (
             <div className="dp-empty-records muted small">{t("sd.emptyRecords")}</div>
           ) : (
-            snap.records.map((rec) => (
+            visibleRecords.map((rec) => (
               <div key={rec.id} className={`st-row dp-rec-row ${rec.dangerous ? "danger" : ""}`}>
                 <div className="dp-rec-main">
                   <div className="sd-rec-top">
@@ -695,7 +822,9 @@ export function EmbeddedDropPanel({
                     <button
                       type="button"
                       className="chip-btn"
-                      onClick={() => void invoke("scandrop_open_url", { url: rec.url })}
+                      onClick={() =>
+                        void (IOS ? openIosUrl(rec.url!) : invoke("scandrop_open_url", { url: rec.url }))
+                      }
                     >
                       <IconExternal size={11} />
                       <span>{t("sd.openUrl")}</span>
@@ -705,12 +834,14 @@ export function EmbeddedDropPanel({
                     <button
                       type="button"
                       className="chip-btn"
-                      onClick={() => void invoke("scandrop_open_file", { path: rec.path })}
+                      onClick={() =>
+                        void (IOS ? shareIosFile(rec.path!) : invoke("scandrop_open_file", { path: rec.path }))
+                      }
                     >
-                      <span>{t("sd.openFile")}</span>
+                      <span>{t(IOS ? "sd.shareFile" : "sd.openFile")}</span>
                     </button>
                   )}
-                  {rec.path && (
+                  {rec.path && !IOS && (
                     <button
                       type="button"
                       className="chip-btn"
@@ -719,8 +850,8 @@ export function EmbeddedDropPanel({
                       <span>{t("sd.openFolder")}</span>
                     </button>
                   )}
-                  {!rec.dangerous && (
-                    <button type="button" className="chip-btn" onClick={() => void copyRecord(rec.id)}>
+                  {!rec.dangerous && (!IOS || !rec.path) && (
+                    <button type="button" className="chip-btn" onClick={() => void copyRecord(rec)}>
                       <IconCopy size={11} />
                       <span>{t("sd.copy")}</span>
                     </button>

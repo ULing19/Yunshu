@@ -5,6 +5,7 @@ import { bestCodec } from "../lib/codec";
 import { deviceTitle } from "../lib/devices";
 import { useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
+import { scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { PhoneSessionList } from "./PhoneSessionControls";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
@@ -53,6 +54,8 @@ export function DesktopWorkspace() {
   const devices = useRemoteDevices();
   const update = useStore((s) => s.update);
   const status = useStore(serverStatus);
+  const dropOfferBadge = useStore((s) => s.dropOfferBadge);
+  const iosShareActive = useStore((s) => s.iosShareActive);
   const sshHostsCount = useSshStore((s) => s.hosts.length);
   const sshUnread = useSshStore((s) => s.tabs.some((tab) => tab.unread));
   const web = api.kind === "web";
@@ -81,12 +84,14 @@ export function DesktopWorkspace() {
       id: "drop",
       label: t("nav.drop"),
       icon: <IconDrop size={17} />,
+      dot: dropOfferBadge,
       show: hasDrop,
     },
     {
       id: "share",
       label: t("nav.share"),
       icon: <IconMonitor size={17} />,
+      dot: iosShareActive,
       show: IOS,
     },
     {
@@ -197,11 +202,13 @@ export function DesktopWorkspace() {
 
 function PageShell({
   title,
+  titleNode,
   actions,
   subnav,
   children,
 }: {
   title: string;
+  titleNode?: ReactNode;
   actions?: ReactNode;
   subnav?: ReactNode;
   children: ReactNode;
@@ -211,7 +218,7 @@ function PageShell({
       <div className="ws-page-inner">
         <header className="ws-page-head">
           <div className="ws-page-head-text">
-            <h1>{title}</h1>
+            {titleNode ?? <h1>{title}</h1>}
           </div>
           {actions && <div className="ws-page-actions">{actions}</div>}
         </header>
@@ -226,6 +233,46 @@ function RemotePage() {
   const t = useT();
   const [scanRequest, setScanRequest] = useState(0);
   const busy = useStore((s) => !!s.draft?.busy);
+  const status = useStore(serverStatus);
+  const app = useStore((s) => s.app);
+  if (IOS) {
+    return (
+      <PageShell
+        title="云枢"
+        titleNode={
+          <div className="ios-brand-header">
+            <Logo size={28} />
+            <h1>云枢</h1>
+          </div>
+        }
+        actions={
+          <div className="ios-header-actions">
+            <button
+              type="button"
+              className="icon-btn ios-qr-scan-btn"
+              title={t("qr.scanBtn")}
+              aria-label={t("qr.scanBtn")}
+              onClick={() => void scanAndApplyIosQr()}
+            >
+              <IconQr size={19} />
+            </button>
+            <button
+              type="button"
+              className={`nt-status-pill ${status}`}
+              onClick={() => {
+                if (!app?.addressesLocked) store.openSettings("server");
+              }}
+            >
+              <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+              <span>{t(`server.short.${status}`)}</span>
+            </button>
+          </div>
+        }
+      >
+        <ConnectView scanRequest={scanRequest} />
+      </PageShell>
+    );
+  }
   return (
     <PageShell
       title={t("nav.remote")}
@@ -342,7 +389,16 @@ function DropPage() {
         </div>
       }
       actions={
-        api.scandrop && api.frame ? (
+        IOS ? (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => void scanAndApplyIosQr()}
+          >
+            <IconQr size={14} />
+            <span>{t("qr.scanJoinRoom")}</span>
+          </button>
+        ) : api.scandrop && api.frame ? (
           <button
             type="button"
             className="btn btn-sm btn-primary"

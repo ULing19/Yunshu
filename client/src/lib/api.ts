@@ -700,6 +700,14 @@ export interface QrPollResult {
   account?: AccountState | null;
 }
 
+export interface QrScanResult {
+  qrId: string;
+  deviceName: string;
+  platform: string;
+  phone: string;
+  expiresIn: number;
+}
+
 export interface CaptchaChallenge {
   challengeId: string;
   width: number;
@@ -752,6 +760,8 @@ export interface AccountApi {
   qrCreate(deviceName?: string | null): Promise<QrCreateResult>;
   qrPoll(qrId: string): Promise<QrPollResult>;
   qrCancel(qrId: string): Promise<void>;
+  qrScan?(qrId: string): Promise<QrScanResult>;
+  qrConfirm?(qrId: string, approve: boolean): Promise<string>;
   sessions(): Promise<SessionListResult>;
   revokeSession(sessionId: string): Promise<SessionListResult>;
   revokeOtherSessions(): Promise<SessionListResult>;

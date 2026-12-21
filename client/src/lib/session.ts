@@ -431,10 +431,16 @@ export class RemoteSession {
     pairing?: string | null,
     directAddr?: string,
     viewOnly = false,
+    initialExtend?: VirtualDisplaySpec | null,
   ) {
     this.code = code;
     this.directAddr = directAddr;
     this.viewOnly = viewOnly;
+    if (initialExtend) {
+      this.extendSpec = initialExtend;
+      this.extendWanted = initialExtend;
+      this.extendAutoSwitch = true;
+    }
     if (viewOnly) {
       this.clipboardSync = false;
       this.muteHostAudio = false;

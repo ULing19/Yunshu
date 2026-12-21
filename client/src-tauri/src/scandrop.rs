@@ -488,6 +488,7 @@ pub fn accept_incoming_transfer(id: &str) -> Result<()> {
             "transferId": transfer_id,
             "receivedIndex": cont,
             "contiguousIndex": cont,
+            "chunkAcks": true,
         }),
         via_p2p,
     );
@@ -772,7 +773,8 @@ pub fn build_urls(raw_url: &str, room_id: &str, key_b64: &str, device: &str) -> 
             _ => format!("%{b:02X}").chars().collect(),
         })
         .collect();
-    let ws_url = format!("{ws_base}ws?room={room_id}&device={encoded_dev}&kind=desktop");
+    let peer_kind = if cfg!(target_os = "ios") { "mobile" } else { "desktop" };
+    let ws_url = format!("{ws_base}ws?room={room_id}&device={encoded_dev}&kind={peer_kind}");
     Ok((base_url, qr_url, ws_url))
 }
 
@@ -2528,6 +2530,24 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
                 if waiting.get(id).is_some_and(|(peer, _)| peer == from) {
                     if let Some((_, tx)) = waiting.remove(id) { let _ = tx.send(kind == "file-accept"); }
                 }
+                drop(waiting);
+                if kind == "file-decline" {
+                    let removed = {
+                        let mut incoming = incoming_transfers().lock().unwrap();
+                        if incoming.get(id).is_some_and(|tr| tr.sender_id == from) {
+                            incoming.remove(id)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(tr) = removed {
+                        if let Some(dest) = tr.dest {
+                            drop(tr.file);
+                            let _ = std::fs::remove_file(dest);
+                        }
+                        notify_records_changed();
+                    }
+                }
             }
         }
         "file-chunk" => {
@@ -2597,20 +2617,33 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
             {
                 return;
             }
-            let sender_name = val
+            let raw_sender_name = val
                 .get("fromDevice")
                 .and_then(|v| v.as_str())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or("ScanDrop device")
-                .chars()
-                .take(64)
-                .collect();
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(ToOwned::to_owned);
             {
                 // A peer may have left while its encrypted metadata was being decoded.
                 let room = active_room().lock().unwrap();
-                if !room.as_ref().is_some_and(|r| {
-                    r.room_id == room_id && r.key_bytes == key && r.peers.contains_key(&sender_id)
-                }) { return; }
+                let Some(peer_label) = room.as_ref().and_then(|r| {
+                    if r.room_id == room_id && r.key_bytes == key {
+                        r.peers.get(&sender_id).cloned()
+                    } else {
+                        None
+                    }
+                }) else {
+                    return;
+                };
+                let sender_name: String = raw_sender_name
+                    .or_else(|| {
+                        let trimmed = peer_label.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                    })
+                    .unwrap_or_else(|| "ScanDrop device".to_string())
+                    .chars()
+                    .take(64)
+                    .collect();
                 let mut incoming = incoming_transfers().lock().unwrap();
                 if incoming.len() >= 64 || incoming.contains_key(tid) { return }
                 incoming.insert(

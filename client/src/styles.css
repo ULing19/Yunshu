@@ -6146,3 +6146,130 @@ html[data-os="win"] .settings-modal {
 .os-ios .uu-workbench .recent-list {
   grid-template-columns: minmax(0, 1fr);
 }
+.ios-brand-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ios-brand-header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.ios-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ios-qr-scan-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--well);
+  border: 1px solid var(--line-2);
+  color: var(--text);
+}
+.ios-drop-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.ios-drop-actions .btn {
+  justify-content: center;
+  min-height: 40px;
+}
+.ios-share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.phone-resume-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 4px 6px 4px 10px;
+  border-radius: 12px;
+  background: var(--well);
+  border: 1px solid var(--line-2);
+}
+.phone-resume-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  padding: 4px 0;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.phone-resume-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.phone-resume-close {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+}
+.global-toast {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  z-index: 1600;
+  max-width: min(90vw, 420px);
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--pop);
+  backdrop-filter: var(--blur);
+  border: 1px solid var(--line-3);
+  box-shadow: var(--shadow-soft);
+  cursor: pointer;
+  text-align: center;
+}
+.global-toast.ok {
+  border-color: var(--good, #22c55e);
+}
+.global-toast.err {
+  border-color: var(--bad, #ef4444);
+  color: var(--bad, #ef4444);
+}
+.ios-term-keys {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  background: var(--surface-toolbar);
+  border-top: 1px solid var(--line-2);
+  flex-shrink: 0;
+  -webkit-overflow-scrolling: touch;
+}
+.ios-term-key {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--mono);
+  background: var(--well);
+  color: var(--text);
+  border: 1px solid var(--line-2);
+}
+.ios-term-key:active {
+  background: var(--accent);
+  color: #fff;
+}

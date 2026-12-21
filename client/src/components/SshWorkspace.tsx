@@ -1,4 +1,5 @@
 import { saveDownload } from "../lib/download";
+import { IOS } from "../lib/ios";
 import { sameSshTarget } from "../lib/sshPower";
 // LumeTerm 风格 SSH 终端组件集（全面同步全局深色/浅色主题，无独立侧栏菜单）：
 // 1. SshQuickConnectPanel：与「连接码」「直连」并列的第三分段，内置快捷连接 + Tailscale SSH 扫描一键直连；
@@ -22,7 +23,7 @@ import {
   type SshPowerAction,
   type SshTabSession,
 } from "../lib/sshClient";
-import { useStore } from "../lib/store";
+import { store, useStore } from "../lib/store";
 import {
   computeInlineGhost,
   computeTerminalSuggestions,
@@ -41,7 +42,7 @@ function requestLinuxPower(action: SshPowerAction, hostName: string): boolean {
 
 function showSshPowerError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
-  window.alert(`远程操作未确认成功：${message}`);
+  store.showToast(`远程操作未确认成功：${message}`, false);
 }
 
 export function useIsDarkTheme(): boolean {
@@ -1068,8 +1069,10 @@ export function GlobalSshDock() {
         onClick={() => sshStore.openWorkspace()}
         style={{
           position: "fixed",
-          right: "calc(20px + env(safe-area-inset-right, 0px))",
-          bottom: "calc(20px + env(safe-area-inset-bottom, 0px))",
+          right: "calc(16px + env(safe-area-inset-right, 0px))",
+          bottom: IOS
+            ? "calc(76px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))"
+            : "calc(20px + env(safe-area-inset-bottom, 0px))",
           zIndex: 1220,
           display: "flex",
           alignItems: "center",
@@ -1120,18 +1123,20 @@ export function GlobalSshDock() {
         role="dialog"
         aria-modal="true"
         style={{
-          width: expanded ? "98vw" : "min(1120px, 94vw)",
-          height: expanded ? "94vh" : "min(740px, 88vh)",
+          width: IOS || expanded ? "100vw" : "min(1120px, 94vw)",
+          height: IOS ? "var(--ios-height, 100dvh)" : expanded ? "94vh" : "min(740px, 88vh)",
           maxWidth: "none",
           padding: 0,
+          paddingTop: IOS ? "env(safe-area-inset-top, 0px)" : 0,
+          paddingBottom: IOS ? "var(--safe-bottom, 0px)" : 0,
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
           background: "var(--surface-card)",
           color: "var(--text)",
-          border: "1px solid var(--line-3)",
-          borderRadius: expanded ? 8 : 14,
-          boxShadow: "var(--shadow)",
+          border: IOS ? "none" : "1px solid var(--line-3)",
+          borderRadius: IOS ? 0 : expanded ? 8 : 14,
+          boxShadow: IOS ? "none" : "var(--shadow)",
         }}
       >
         {/* LumeTerm 顶部多会话标签栏（同步深浅色） */}
@@ -1272,6 +1277,8 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sftpOpen, setSftpOpen] = useState(false);
+  const [pendingPower, setPendingPower] = useState<SshPowerAction | null>(null);
+  const [powerBusy, setPowerBusy] = useState(false);
   const [smartBarOpen, setSmartBarOpen] = useState(true);
   const [cmdInput, setCmdInput] = useState("");
   const [historyIdx, setHistoryIdx] = useState(-1);
@@ -1468,18 +1475,9 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
               type="button"
               className="btn btn-sm"
               style={{ color: "var(--bad)" }}
-              disabled={tab.status !== "open" || tab.sid == null}
+              disabled={tab.status !== "open" || tab.sid == null || powerBusy}
               title={action === "restart" ? "重启此 Linux SSH 主机" : "关闭此 Linux SSH 主机"}
-              onClick={async () => {
-                const hostName = tab.profile.name || tab.profile.host;
-                if (!requestLinuxPower(action, hostName)) return;
-                try {
-                  await sshStore.powerAction(tab.id, action);
-                  window.alert(`${action === "restart" ? "重启" : "关机"}命令已被远端接受：${hostName}`);
-                } catch (error) {
-                  showSshPowerError(error);
-                }
-              }}
+              onClick={() => setPendingPower(action)}
             >
               {action === "restart" ? "重启主机" : "关闭主机"}
             </button>
@@ -1758,6 +1756,78 @@ function SshTabTerminalPane({ tab, dark }: { tab: SshTabSession; dark: boolean }
           </form>
         </div>
       )}
+
+      {IOS && tab.status === "open" && (
+        <div className="ios-term-keys">
+          {[
+            { label: "Esc", seq: "\x1b" },
+            { label: "Tab", seq: "\t" },
+            { label: "Ctrl+C", seq: "\x03" },
+            { label: "Ctrl+D", seq: "\x04" },
+            { label: "↑", seq: "\x1b[A" },
+            { label: "↓", seq: "\x1b[B" },
+            { label: "←", seq: "\x1b[D" },
+            { label: "→", seq: "\x1b[C" },
+            { label: "/", seq: "/" },
+            { label: "-", seq: "-" },
+            { label: "|", seq: "|" },
+            { label: "~", seq: "~" },
+            { label: "清屏", seq: "\x0c" },
+          ].map((k) => (
+            <button
+              key={k.label}
+              type="button"
+              className="ios-term-key"
+              onClick={() => sshStore.sendInput(tab.id, k.seq)}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {pendingPower && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1300 }}
+          onPointerDown={(e) => e.target === e.currentTarget && !powerBusy && setPendingPower(null)}
+        >
+          <div className="modal" style={{ maxWidth: 380 }}>
+            <h3>{pendingPower === "restart" ? "确认重启主机" : "确认关闭主机"}</h3>
+            <p className="muted small">
+              确认{pendingPower === "restart" ? "重启" : "关机"} Linux 主机“{tab.profile.name || tab.profile.host}”吗？此操作会中断该主机上的服务。
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="ghost-btn" disabled={powerBusy} onClick={() => setPendingPower(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary-btn compact"
+                style={{ background: "var(--bad)" }}
+                disabled={powerBusy}
+                onClick={async () => {
+                  const action = pendingPower;
+                  const hostName = tab.profile.name || tab.profile.host;
+                  setPowerBusy(true);
+                  try {
+                    await sshStore.powerAction(tab.id, action);
+                    setPendingPower(null);
+                    store.showToast(`${action === "restart" ? "重启" : "关机"}命令已被远端接受：${hostName}`, true);
+                  } catch (error) {
+                    setPendingPower(null);
+                    showSshPowerError(error);
+                  } finally {
+                    setPowerBusy(false);
+                  }
+                }}
+              >
+                {powerBusy ? "正在发送…" : pendingPower === "restart" ? "确认重启" : "确认关机"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1848,14 +1918,26 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
 
   return (
     <div
-      style={{
-        width: 300,
-        borderLeft: "1px solid var(--line-2)",
-        background: "var(--surface-toolbar)",
-        display: "flex",
-        flexDirection: "column",
-        minHeight: 0,
-      }}
+      style={
+        IOS
+          ? {
+              position: "absolute",
+              inset: 0,
+              zIndex: 30,
+              background: "var(--surface-toolbar)",
+              display: "flex",
+              flexDirection: "column",
+              minHeight: 0,
+            }
+          : {
+              width: 300,
+              borderLeft: "1px solid var(--line-2)",
+              background: "var(--surface-toolbar)",
+              display: "flex",
+              flexDirection: "column",
+              minHeight: 0,
+            }
+      }
     >
       <div
         style={{

@@ -444,7 +444,7 @@ FunctionEnd
     Call AirhandCheckRunning
   ${EndIf}
   ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    DetailPrint "Stopping Airhand…"
+    DetailPrint "Stopping 云枢…"
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --stop'
     Pop $0
   ${EndIf}

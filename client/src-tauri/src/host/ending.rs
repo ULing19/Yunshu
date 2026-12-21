@@ -367,6 +367,11 @@ mod imp {
     }
 
     /// 发起锁屏，成没成
+    pub(crate) fn request_lock_immediate() -> bool {
+        request()
+    }
+
+    /// 发起锁屏，成没成
     fn request() -> bool {
         unsafe {
             let lib = libc::dlopen(
@@ -391,6 +396,11 @@ mod imp {
             r == 0
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn lock_screen_immediate() -> bool {
+    imp::request_lock_immediate()
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

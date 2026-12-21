@@ -1,12 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, toProblem, type DiscoveredHost, type PowerAction, type SavedDevice } from "../lib/api";
-import { cancelConnection, fmtCode, forgetDevice, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup, toggleHostPreference } from "../lib/actions";
+import { cancelConnection, fmtCode, forgetDevice, nativeMonitorSpec, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup, toggleHostPreference } from "../lib/actions";
 import { canConnectOffline, deviceOs as osKey, deviceTitle, isSixDigitCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { errorText, problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
 import { matchPreset, presetName, presetSettings } from "../lib/presets";
-import { parseAnyInvite } from "../lib/qrInvite";
 import type { RemoteSession } from "../lib/session";
 import { store, useRemoteDevices, useRemoteHosts, useSession, useStore, type Draft } from "../lib/store";
 import { CopyButton, formatCode6 } from "./AppMenu";
@@ -43,6 +42,7 @@ import { RemoteTerminalModal } from "./RemoteTerminalModal";
 import { netBadgeStyle, SshHostEditorModal, SshQuickConnectPanel, useIsDarkTheme } from "./SshWorkspace";
 import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, type SshHostProfile } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
+import { applyInvitePayload, scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { IOS } from "../lib/ios";
 
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
@@ -234,130 +234,36 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
     }
   };
 
+  const connectAsMonitor = () => {
+    if (!canStart) return;
+    const spec = nativeMonitorSpec();
+    if (connectMode === "direct") {
+      const addr = formatDirectEndpoint(directAddr);
+      if (!addr || busy) return;
+      void openSession(addr, presetSettings(preset, codec), {
+        pairing: pairingReady ? pairing : null,
+        viewOnly: false,
+        hostKey: draft.directHostKey,
+        extend: spec,
+      });
+      return;
+    }
+    void openSession(code, presetSettings(preset, codec), {
+      pairing: pairingReady ? pairing : null,
+      viewOnly: false,
+      extend: spec,
+    });
+  };
+
   const applyImport = async () => {
     const trimmed = importText.trim();
     if (!trimmed) return;
     setImportNotice(null);
-    try {
-      if (/^airhand-cfg:\/\//i.test(trimmed) && api.shareConfig) {
-        if (app?.addressesLocked) {
-          setImportNotice({ ok: false, text: t("qr.importInvalid") });
-          return;
-        }
-        const res = await api.shareConfig.importText(trimmed);
-        store.setApp(res.app);
-        setImportText("");
-        setImportNotice({
-          ok: true,
-          text: t(res.scandropUpdated ? "shareCfg.importedDrop" : "qr.importShareCfgOk", {
-            servers: res.serversImported,
-          }),
-        });
-        return;
-      }
-
-      const parsed = parseAnyInvite(trimmed);
-      if (!parsed) {
-        setImportNotice({ ok: false, text: t("qr.importInvalid") });
-        return;
-      }
-      if (parsed.kind === "server") {
-        if (!api.saveServers || !app || app.addressesLocked) {
-          setImportNotice({ ok: false, text: t("qr.importInvalid") });
-          return;
-        }
-        const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
-        const entry = { name: parsed.name || parsed.addr, addr: parsed.addr, fp: parsed.fp ?? "" };
-        const lower = entry.addr.toLowerCase();
-        const next = [...list.filter((s) => s.addr.toLowerCase() !== lower), entry];
-        const updated = await api.saveServers(next, entry.addr);
-        store.setApp(updated);
-        setImportText("");
-        setImportNotice({ ok: true, text: t("qr.importServerOk") });
-        return;
-      }
-      if (parsed.kind === "webdav") {
-        if (!api.webdav || app?.addressesLocked || app?.authRequired) {
-          setImportNotice({ ok: false, text: t("qr.importInvalid") });
-          return;
-        }
-        const existing = await api.webdav.loadConfig();
-        await api.webdav.saveConfig({
-          ...existing,
-          url: parsed.url,
-          username: parsed.username ?? existing.username,
-          password: parsed.password ?? existing.password,
-          remoteFile: parsed.remoteFile ?? existing.remoteFile,
-        });
-        setImportText("");
-        setImportNotice({ ok: true, text: t("qr.importWebDavOk") });
-        return;
-      }
-      if (parsed.kind === "scandropServer") {
-        if (!api.scandrop || app?.addressesLocked) {
-          setImportNotice({ ok: false, text: t("qr.importInvalid") });
-          return;
-        }
-        await api.scandrop.saveUrl(parsed.url);
-        setImportText("");
-        setImportNotice({ ok: true, text: t("qr.importScanDropOk") });
-        return;
-      }
-      if (parsed.kind === "scandropRoom") {
-        if (!api.scandrop?.joinRoom) {
-          setImportNotice({ ok: false, text: t("qr.importInvalid") });
-          return;
-        }
-        const m = parsed.url.match(/#(?:.*&)?k=([A-Za-z0-9_-]+)/);
-        if (!m?.[1]) {
-          setImportNotice({ ok: false, text: t("qr.importInvalid") });
-          return;
-        }
-        await api.scandrop.joinRoom(parsed.roomId, m[1], parsed.accountRoom);
-        setImportText("");
-        setImportNotice({ ok: true, text: t("qr.importScanDropRoomOk", { room: parsed.roomId }) });
-        return;
-      }
-      if (parsed.kind === "device") {
-        let switchedServer = false;
-        if (
-          !app?.addressesLocked &&
-          parsed.server &&
-          api.saveServers &&
-          app &&
-          parsed.server.toLowerCase() !== (app.activeServer || app.server).toLowerCase()
-        ) {
-          const list = app.servers ?? (app.server ? [{ name: app.server, addr: app.server, fp: app.serverFp ?? "" }] : []);
-          const entry = { name: parsed.server, addr: parsed.server, fp: parsed.fp ?? "" };
-          const lower = entry.addr.toLowerCase();
-          const next = [...list.filter((s) => s.addr.toLowerCase() !== lower), entry];
-          const updated = await api.saveServers(next, entry.addr);
-          store.setApp(updated);
-          switchedServer = true;
-        }
-        if (parsed.sdRoom && parsed.sdKey && api.scandrop?.joinRoom) {
-          void api.scandrop.joinRoom(parsed.sdRoom, parsed.sdKey).catch(() => {});
-        }
-        store.patchDraft({
-          mode: "relay",
-          digits: parsed.code.split(""),
-          pairing: parsed.pairing ?? "",
-          error: null,
-        });
-        setImportText("");
-        if (switchedServer) {
-          setImportNotice({ ok: true, text: t("qr.importDeviceSwitched") });
-        } else {
-          setImportOpen(false);
-          if (online) {
-            void openSession(parsed.code, presetSettings(preset, codec), { pairing: parsed.pairing ?? null, viewOnly });
-          }
-        }
-        return;
-      }
-      setImportNotice({ ok: false, text: t("qr.importInvalid") });
-    } catch (ex) {
-      setImportNotice({ ok: false, text: problemText(toProblem(ex)) });
+    const res = await applyInvitePayload(trimmed);
+    setImportNotice(res);
+    if (res.ok) {
+      setImportText("");
+      setImportOpen(false);
     }
   };
 
@@ -381,7 +287,17 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
               </p>
             </div>
           </div>
-          {!app?.addressesLocked && !app?.authRequired && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {IOS && (
+              <button
+                type="button"
+                className="chip-btn accent"
+                onClick={() => void scanAndApplyIosQr()}
+              >
+                <IconQr size={13} />
+                <span>{t("qr.scanBtn")}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`chip-btn ${importOpen ? "accent" : ""}`}
@@ -390,10 +306,10 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
                 setImportNotice(null);
               }}
             >
-              <IconQr size={13} />
+              <IconClipboard size={13} />
               <span>{t("qr.importShort")}</span>
             </button>
-          )}
+          </div>
         </div>
 
         <div className="uu-panel-body">
@@ -632,14 +548,14 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
             </div>
           )}
 
-          {!app?.addressesLocked && !app?.authRequired && importOpen && (
+          {importOpen && (
             <div className="nt-import-bar">
               <div className="nt-import-row">
                 <input
                   className="sp-input mono"
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
-                  placeholder={app?.addressesLocked ? t("qr.importPlaceholderPrivate") : t("qr.importPlaceholderAll")}
+                  placeholder={app?.addressesLocked || app?.authRequired ? t("qr.importPlaceholderPrivate") : t("qr.importPlaceholderAll")}
                   spellCheck={false}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void applyImport();
@@ -681,11 +597,19 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
                     onChange={(event) => store.patchDraft({ viewOnly: event.target.checked })} />
                   {t("viewOnly.enter")}
                 </label>
-                <button type="button" className="primary-btn uu-connect-btn" disabled={!canStart} onClick={connect}>
-                  {viewOnly ? <IconEye size={17} /> : <IconArrowRight size={17} />}
-                  <span>{serverRequired && !online ? t("connect.waitServer")
-                    : viewOnly ? t("connect.watch") : t(connectMode === "direct" ? "connect.directGo" : "connect.go")}</span>
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                  {IOS && !viewOnly && (
+                    <button type="button" className="btn btn-sm" disabled={!canStart} onClick={connectAsMonitor}>
+                      <IconMonitor size={15} />
+                      <span>{t("connect.asMonitor")}</span>
+                    </button>
+                  )}
+                  <button type="button" className="primary-btn uu-connect-btn" disabled={!canStart} onClick={connect}>
+                    {viewOnly ? <IconEye size={17} /> : <IconArrowRight size={17} />}
+                    <span>{serverRequired && !online ? t("connect.waitServer")
+                      : viewOnly ? t("connect.watch") : t(connectMode === "direct" ? "connect.directGo" : "connect.go")}</span>
+                  </button>
+                </div>
               </>
             )}
           </div>
@@ -1015,6 +939,7 @@ export function MyDevices({
   const [sshMenuId, setSshMenuId] = useState<string | null>(null);
   const [unlockDevice, setUnlockDevice] = useState<SavedDevice | null>(null);
   const [confirmPower, setConfirmPower] = useState<{ device: SavedDevice; action: PowerAction } | null>(null);
+  const [sshPowerConfirm, setSshPowerConfirm] = useState<{ host: SshHostProfile; action: "restart" | "shutdown" } | null>(null);
   const [powerNotice, setPowerNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerTarget, setExplorerTarget] = useState<RemoteTarget | null>(null);
@@ -1606,6 +1531,24 @@ export function MyDevices({
                                     </span>
                                   </button>
                                   <div className="dd-sep" />
+                                  {(["restart", "shutdown"] as const).map((action) => (
+                                    <button
+                                      key={action}
+                                      type="button"
+                                      className="dd-item"
+                                      style={action === "shutdown" ? { color: "var(--bad, #ef4444)" } : undefined}
+                                      onClick={() => {
+                                        setSshMenuId(null);
+                                        setSshPowerConfirm({ host: h, action });
+                                      }}
+                                    >
+                                      <span className="dd-main">
+                                        {action === "restart" ? <IconRefresh size={14} /> : <IconPower size={14} />}
+                                        <span>{action === "restart" ? t("power.restart") : t("power.shutdown")}</span>
+                                      </span>
+                                    </button>
+                                  ))}
+                                  <div className="dd-sep" />
                                   <button
                                     type="button"
                                     className="dd-item"
@@ -1842,6 +1785,51 @@ export function MyDevices({
           choose={action => requestPower(confirmPower.device, action)} send={action => void executePower(confirmPower.device, action)}
           close={() => setConfirmPower(null)} />
       )}
+      {sshPowerConfirm && (
+        <div
+          className="modal-backdrop"
+          data-tauri-drag-region="false"
+          onPointerDown={(e) => e.target === e.currentTarget && !powerBusy && setSshPowerConfirm(null)}
+        >
+          <div className="modal" style={{ maxWidth: 380 }}>
+            <h3>{sshPowerConfirm.action === "restart" ? t("power.restart") : t("power.shutdown")}</h3>
+            <p className="muted small">
+              {sshPowerConfirm.host.name || sshPowerConfirm.host.host} ({sshPowerConfirm.host.host})
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="ghost-btn" disabled={powerBusy} onClick={() => setSshPowerConfirm(null)}>
+                {t("confirm.cancel")}
+              </button>
+              <button
+                type="button"
+                className="primary-btn compact"
+                style={{ background: "var(--bad)" }}
+                disabled={powerBusy}
+                onClick={async () => {
+                  const { host, action } = sshPowerConfirm;
+                  const hostName = host.name || host.host;
+                  const label = t(`power.${action}` as const);
+                  setPowerBusy(true);
+                  setSshPowerConfirm(null);
+                  setPowerNotice({ ok: true, text: t("power.sending", { name: hostName, action: label }) });
+                  try {
+                    const existing = sshStore.get().tabs.find((tab) => tab.profile.id === host.id && tab.status === "open");
+                    const tabId = existing ? existing.id : await sshStore.openTab(host);
+                    await sshStore.powerAction(tabId, action);
+                    setPowerNotice({ ok: true, text: t("power.sent", { name: hostName, action: label }) });
+                  } catch (e) {
+                    setPowerNotice({ ok: false, text: t("power.failed", { action: label, reason: errorText(e) }) });
+                  } finally {
+                    setPowerBusy(false);
+                  }
+                }}
+              >
+                {sshPowerConfirm.action === "restart" ? t("power.restart") : t("power.shutdown")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {unlockDevice && api.savedDeviceUnlock && (
         <DeviceUnlockDialog key={unlockDevice.code} device={deviceTitle(unlockDevice)} windows={osKey(unlockDevice.os) === "win"}
           load={() => api.savedDeviceUnlock!(unlockDevice.code, unlockDevice.hostKey!, false, owner)}
@@ -2009,19 +1997,34 @@ function DeviceRowItem({
                   </span>
                 </button>
                 {isSixDigitCode(d.code) && (
-                  <button
-                    type="button"
-                    className="dd-item"
-                    onClick={() => {
-                      onCloseMenu();
-                      onShare();
-                    }}
-                  >
-                    <span className="dd-main">
-                      <IconQr size={14} />
-                      <span>{t("qr.shareDevice")}</span>
-                    </span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="dd-item"
+                      onClick={() => {
+                        onCloseMenu();
+                        void navigator.clipboard?.writeText(d.code).then(() => store.showToast(t("qr.copied")));
+                      }}
+                    >
+                      <span className="dd-main">
+                        <IconClipboard size={14} />
+                        <span>{t("devices.copyCode")}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="dd-item"
+                      onClick={() => {
+                        onCloseMenu();
+                        onShare();
+                      }}
+                    >
+                      <span className="dd-main">
+                        <IconQr size={14} />
+                        <span>{t("qr.shareDevice")}</span>
+                      </span>
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"

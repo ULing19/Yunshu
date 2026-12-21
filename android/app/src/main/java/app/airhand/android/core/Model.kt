@@ -335,12 +335,12 @@ enum class OsKind(val wire: String) {
         fun of(os: String?): OsKind {
             val s = os?.lowercase() ?: return UNKNOWN
             return when {
-                s.startsWith("android") -> ANDROID
-                s.startsWith("ios") || s.startsWith("ipados") -> IOS
-                s.contains("windows") -> WINDOWS
+                s.contains("android") -> ANDROID
+                s.startsWith("ios") || s.startsWith("ipados") || s.contains("iphone") || s.contains("ipad") -> IOS
+                s.contains("windows") || Regex("""\bwin(?:32|64)?\b""").containsMatchIn(s) -> WINDOWS
                 s.contains("mac") || s.contains("os x") || s.contains("darwin") -> MAC
-                listOf("linux", "ubuntu", "debian", "fedora", "arch", "alpine", "nixos", "suse", "mint")
-                    .any { distro -> s.startsWith(distro) || s.contains(" $distro") } -> LINUX
+                listOf("linux", "ubuntu", "debian", "fedora", "centos", "rocky", "alma", "arch", "alpine", "nixos", "suse", "mint", "manjaro", "kali", "gentoo")
+                    .any { distro -> s.startsWith(distro) || s.contains(" $distro") || s.contains(distro) } -> LINUX
                 else -> UNKNOWN
             }
         }

@@ -54,7 +54,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, mpsc};
 use tracing::{debug, info, warn};
 
 /// 扫描到的 Tailscale / 局域网 SSH 可用主机信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredSshHost {
     pub host: String,
@@ -203,40 +203,96 @@ pub async fn probe_ssh_targets(targets: Vec<(String, String, String, u16)>) -> V
     out
 }
 
-/// 快速列出本机 Tailscale 组网中的在线非手机节点（仅读 `tailscale status --json`，不做 TCP 探测），
-/// 供账号云同步共享给 Android 等无法直接执行 `tailscale` CLI 的设备。
 #[cfg(not(target_os = "ios"))]
-pub fn list_tailscale_peers_sync() -> Vec<DiscoveredSshHost> {
-    let candidates: &[&str] = if cfg!(windows) {
-        &[
-            "tailscale",
-            r"C:\Program Files\Tailscale\tailscale.exe",
-            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+fn tailscale_cli_candidates() -> Vec<String> {
+    if cfg!(windows) {
+        vec![
+            "tailscale".into(),
+            r"C:\Program Files\Tailscale\tailscale.exe".into(),
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe".into(),
         ]
     } else if cfg!(target_os = "macos") {
-        &[
-            "tailscale",
-            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-            "/usr/local/bin/tailscale",
-            "/opt/homebrew/bin/tailscale",
-        ]
-    } else {
-        &["tailscale", "/usr/bin/tailscale", "/usr/local/bin/tailscale"]
-    };
-
-    for bin in candidates {
-        let mut cmd = std::process::Command::new(bin);
-        cmd.args(["status", "--json"]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut list = vec![
+            "tailscale".into(),
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale".into(),
+            "/opt/homebrew/bin/tailscale".into(),
+            "/usr/local/bin/tailscale".into(),
+        ];
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                list.push(format!(
+                    "{trimmed}/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+                ));
+            }
         }
-        if let Ok(out) = cmd.output()
-            && out.status.success()
-        {
-            let raw = String::from_utf8_lossy(&out.stdout);
+        list
+    } else {
+        vec![
+            "tailscale".into(),
+            "/usr/bin/tailscale".into(),
+            "/usr/local/bin/tailscale".into(),
+        ]
+    }
+}
+
+/// 以有界超时执行 `tailscale status --json`，避免 macOS/Windows 守护进程无响应时阻塞同步线程。
+#[cfg(not(target_os = "ios"))]
+fn run_tailscale_status_sync_with_timeout(bin: &str, timeout: Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(["status", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    if status.is_some_and(|s| s.success()) && !bytes.is_empty() {
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        None
+    }
+}
+
+/// 快速列出本机 Tailscale 组网中的在线非手机节点（仅读 `tailscale status --json`，不做 TCP 探测），
+/// 供账号云同步共享给 Android / iOS 等无法直接执行 `tailscale` CLI 的设备。
+#[cfg(not(target_os = "ios"))]
+pub fn list_tailscale_peers_sync() -> Vec<DiscoveredSshHost> {
+    for bin in tailscale_cli_candidates() {
+        if let Some(raw) = run_tailscale_status_sync_with_timeout(&bin, Duration::from_secs(3)) {
             if let Ok(parsed) = parse_tailscale_status_peers(&raw) {
                 return parsed
                     .into_iter()
@@ -314,26 +370,9 @@ struct TsPeerCandidate {
 
 #[cfg(not(target_os = "ios"))]
 async fn run_tailscale_status_json() -> Result<String> {
-    let candidates: &[&str] = if cfg!(windows) {
-        &[
-            "tailscale",
-            r"C:\Program Files\Tailscale\tailscale.exe",
-            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
-        ]
-    } else if cfg!(target_os = "macos") {
-        &[
-            "tailscale",
-            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-            "/usr/local/bin/tailscale",
-            "/opt/homebrew/bin/tailscale",
-        ]
-    } else {
-        &["tailscale", "/usr/bin/tailscale", "/usr/local/bin/tailscale"]
-    };
-
     let mut last_err = String::new();
-    for bin in candidates {
-        let mut cmd = tokio::process::Command::new(bin);
+    for bin in tailscale_cli_candidates() {
+        let mut cmd = tokio::process::Command::new(&bin);
         cmd.args(["status", "--json"]);
         #[cfg(windows)]
         {

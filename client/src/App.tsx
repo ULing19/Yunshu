@@ -4,7 +4,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DesktopWorkspace } from "./components/DesktopWorkspace";
 import { GridView } from "./components/GridView";
 import { Popouts } from "./components/PopoutView";
-import { QrShareModal } from "./components/QrModal";
+import { AuthQrConfirmModal, QrShareModal } from "./components/QrModal";
 import { ServerOnboarding } from "./components/ServerOnboarding";
 import { SessionView } from "./components/SessionView";
 import { ScanDropRuntime } from "./components/ScanDropWindow";
@@ -76,6 +76,8 @@ function Console() {
   const account = useStore((s) => s.account);
   const skipRelay = useStore((s) => s.skipRelayOnboarding);
   const qrModal = useStore((s) => s.qrModal);
+  const authQrId = useStore((s) => s.authQrId);
+  const toast = useStore((s) => s.toast);
   const [accountStatusUnavailable, setAccountStatusUnavailable] = useState(false);
   const [accountStatusRetry, setAccountStatusRetry] = useState(0);
 
@@ -182,7 +184,24 @@ function Console() {
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
+    let unDropOffer: (() => void) | undefined;
+    if (IOS) {
+      void import("@tauri-apps/api/event")
+        .then(({ listen }) =>
+          listen("scandrop-offer-available", () => {
+            if (store.get().navPage !== "drop") {
+              store.setDropOfferBadge(true);
+              store.showToast(t("drop.offerTitle"), true);
+            }
+          }),
+        )
+        .then((un) => {
+          unDropOffer = un;
+        })
+        .catch(() => {});
+    }
     return () => {
+      unDropOffer?.();
       unStatus();
       unOnline();
       unLang();
@@ -215,6 +234,12 @@ function Console() {
     if (wasImmersive.current && !immersive) void applyFullscreen(false);
     wasImmersive.current = immersive;
   }, [immersive]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => store.clearToast(), 3200);
+    return () => window.clearTimeout(id);
+  }, [toast]);
 
   const active = sessions.find((s) => s.id === view);
 
@@ -264,6 +289,16 @@ function Console() {
           warning={qrModal.warning}
           onClose={() => store.closeQrModal()}
         />
+      )}
+      {authQrId && <AuthQrConfirmModal qrId={authQrId} onClose={() => store.closeAuthQr()} />}
+      {toast && (
+        <div
+          className={`global-toast ${toast.ok ? "ok" : "err"}`}
+          role="status"
+          onClick={() => store.clearToast()}
+        >
+          {toast.text}
+        </div>
       )}
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />

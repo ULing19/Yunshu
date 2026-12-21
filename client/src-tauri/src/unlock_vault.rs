@@ -29,7 +29,7 @@ pub async fn saved_device_unlock(
                     .is_some_and(|key| key.eq_ignore_ascii_case(&host_key))
                 && {
                     let os = device.os.to_ascii_lowercase();
-                    os.starts_with("win") || os.contains("mac") || os.contains("darwin")
+                    os.contains("win") || os.contains("mac") || os.contains("darwin")
                 }
         });
         ensure!(allowed, "saved device identity is unavailable");

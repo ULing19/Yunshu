@@ -82,6 +82,8 @@ function isGlobalIpv6(addr: string): boolean {
  */
 export class ScanDropRtcBridge {
   private readonly connections = new Map<string, PeerConnectionState>();
+  private readonly retryCounts = new Map<string, number>();
+  private readonly retryTimers = new Map<string, number>();
   private roomId = "";
   private selfClientId = "";
   private unlistenSignal: UnlistenFn | null = null;
@@ -240,13 +242,46 @@ export class ScanDropRtcBridge {
       state.remoteDescSet = false;
       state.pendingRemoteIce = [];
       state.outQueue = [];
+      const retries = this.retryCounts.get(peerId) ?? 0;
+      if (!this.disposed && retries < 3 && this.roomId && this.selfClientId) {
+        this.retryCounts.set(peerId, retries + 1);
+        const existingTimer = this.retryTimers.get(peerId);
+        if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+        const delayMs = 2500 * Math.pow(2, retries);
+        const targetRoom = this.roomId;
+        const timerId = window.setTimeout(() => {
+          this.retryTimers.delete(peerId);
+          if (this.disposed || this.roomId !== targetRoom) return;
+          const cur = this.connections.get(peerId);
+          if (!cur || cur.status !== "relay") return;
+          this.connections.delete(peerId);
+          if (this.selfClientId < peerId) {
+            void this.startOffer(peerId, false);
+          } else {
+            const nextState = this.newState(peerId, randomSid(), "waiting");
+            this.connections.set(peerId, nextState);
+            this.scheduleTimeout(nextState);
+            this.sendSignal({ type: "rtc-reprobe", to: peerId, sid: nextState.sid });
+          }
+        }, delayMs);
+        this.retryTimers.set(peerId, timerId);
+      }
     } else {
+      const existingTimer = this.retryTimers.get(peerId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        this.retryTimers.delete(peerId);
+      }
+      this.retryCounts.delete(peerId);
       this.connections.delete(peerId);
     }
     if (wasOpen) this.notifyState(false, peerId, null);
   }
 
   private teardownAll(notifyPeers: boolean): void {
+    for (const timer of this.retryTimers.values()) window.clearTimeout(timer);
+    this.retryTimers.clear();
+    this.retryCounts.clear();
     for (const peerId of [...this.connections.keys()]) this.teardownPeer(peerId, notifyPeers);
   }
 

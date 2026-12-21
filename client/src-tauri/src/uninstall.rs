@@ -216,7 +216,23 @@ fn remove_config(dir: &Path, bundle_id: &str) -> Result<(), String> {
             dir.display()
         ));
     }
-    remove(dir)
+    let mut errors = Vec::new();
+    if let Err(e) = remove(dir) {
+        errors.push(e);
+    }
+    if let Some(parent) = dir.parent() {
+        let legacy = parent.join("airhand");
+        if legacy.exists()
+            && let Err(e) = remove(&legacy)
+        {
+            errors.push(e);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 /// WebKit、Metal 以 bundle ID 在系统的临时 / 缓存目录（/var/folders/…/T、C）里建的目录。

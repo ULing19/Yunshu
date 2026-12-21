@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../lib/i18n";
 import { deviceOs } from "../lib/devices";
+import { IOS } from "../lib/ios";
 import { errorText } from "../lib/messages";
+import { OS } from "../lib/platform";
 import { b64ToBytes, bytesToB64, RemoteToolLink, type RemoteTarget } from "../lib/remoteTools";
 import {
   computeInlineGhost,
@@ -37,7 +39,7 @@ export function RemoteTerminalModal({
   const [cwdLabel, setCwdLabel] = useState(initialCwd ?? "");
   const [status, setStatus] = useState<"connecting" | "open" | "exited" | "error">("connecting");
   const [errMsg, setErrMsg] = useState<string | null>(null);
-  const vtRef = useRef<VtScreen>(new VtScreen(110, 32));
+  const vtRef = useRef<VtScreen>(new VtScreen(IOS ? 64 : 110, IOS ? 24 : 32));
   const [vtRev, setVtRev] = useState(0);
   const [cmdInput, setCmdInput] = useState("");
   const [fontSize, setFontSize] = useState(13);
@@ -237,6 +239,11 @@ export function RemoteTerminalModal({
 
   const handleScreenKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (status !== "open") return;
+    if (OS === "mac" && e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      void navigator.clipboard?.readText().then((txt) => txt && sendRaw(txt));
+      return;
+    }
     if (e.ctrlKey && !e.altKey && !e.metaKey) {
       const k = e.key.toLowerCase();
       if (k === "c") {
@@ -770,6 +777,36 @@ export function RemoteTerminalModal({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {/* 移动端快捷按键栏 */}
+        {IOS && status === "open" && (
+          <div className="ios-term-keys">
+            {[
+              { label: "Esc", seq: "\x1b" },
+              { label: "Tab", seq: "\t" },
+              { label: "Ctrl+C", seq: "\x03" },
+              { label: "Ctrl+D", seq: "\x04" },
+              { label: "↑", seq: "\x1b[A" },
+              { label: "↓", seq: "\x1b[B" },
+              { label: "←", seq: "\x1b[D" },
+              { label: "→", seq: "\x1b[C" },
+              { label: "/", seq: "/" },
+              { label: "-", seq: "-" },
+              { label: "|", seq: "|" },
+              { label: "~", seq: "~" },
+              { label: "清屏", seq: "\x0c" },
+            ].map((k) => (
+              <button
+                key={k.label}
+                type="button"
+                className="ios-term-key"
+                onClick={() => sendRaw(k.seq)}
+              >
+                {k.label}
+              </button>
+            ))}
           </div>
         )}
 

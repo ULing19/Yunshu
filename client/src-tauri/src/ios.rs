@@ -15,6 +15,20 @@ unsafe extern "C" {
     ) -> i32;
     fn yunshu_ios_foreground_share_stop();
     fn yunshu_ios_foreground_share_state(buffer: *mut u8, capacity: usize) -> i32;
+    fn yunshu_ios_foreground_share_command(op: *const std::ffi::c_char) -> i32;
+    fn yunshu_ios_scan_qr(
+        controller: *mut std::ffi::c_void,
+        chinese: i32,
+        ctx: *mut std::ffi::c_void,
+        cb: extern "C" fn(*mut std::ffi::c_void, i32, *const u8, usize),
+    );
+    fn yunshu_ios_share_file(
+        controller: *mut std::ffi::c_void,
+        path: *const std::ffi::c_char,
+    ) -> i32;
+    fn yunshu_ios_open_url(url: *const std::ffi::c_char) -> i32;
+    fn yunshu_ios_set_theme(mode: i32);
+    fn yunshu_ios_haptic(kind: i32);
 }
 
 struct SessionLifetime;
@@ -104,13 +118,126 @@ async fn ios_share_state(app: AppHandle) -> Result<serde_json::Value, String> {
         return Err("Sign in before viewing screen sharing details".into());
     }
     on_main_thread(app, || {
-        let mut buffer = vec![0u8; 4096];
+        let mut buffer = vec![0u8; 8192];
         let length = unsafe { yunshu_ios_foreground_share_state(buffer.as_mut_ptr(), buffer.len()) };
         if length < 0 || length as usize > buffer.len() {
             return Err("Could not read screen sharing status".to_string());
         }
         serde_json::from_slice(&buffer[..length as usize]).map_err(|error| error.to_string())
     })?
+}
+
+#[tauri::command]
+async fn ios_share_command(app: AppHandle, op: String) -> Result<(), String> {
+    let op = std::ffi::CString::new(op).map_err(|_| "invalid share command")?;
+    let ok = on_main_thread(app, move || unsafe {
+        yunshu_ios_foreground_share_command(op.as_ptr())
+    })?;
+    if ok == 1 {
+        Ok(())
+    } else {
+        Err("Screen sharing command is unavailable right now".into())
+    }
+}
+
+extern "C" fn qr_scan_complete(
+    ctx: *mut std::ffi::c_void,
+    status: i32,
+    utf8: *const u8,
+    len: usize,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let sender = unsafe { Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<Result<Option<String>, String>>) };
+    let text = if !utf8.is_null() && len > 0 {
+        let bytes = unsafe { std::slice::from_raw_parts(utf8, len) };
+        Some(String::from_utf8_lossy(bytes).into_owned())
+    } else {
+        None
+    };
+    let result = match status {
+        1 => Ok(text),
+        0 => Ok(None),
+        _ => Err(text.unwrap_or_else(|| "QR scanner unavailable".to_string())),
+    };
+    let _ = sender.send(result);
+}
+
+#[tauri::command]
+async fn ios_scan_qr(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let chinese = i32::from(i18n::is_zh());
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<Option<String>, String>>();
+    let ctx = Box::into_raw(Box::new(tx)) as *mut std::ffi::c_void;
+    if let Err(error) = window.with_webview(move |view| unsafe {
+        yunshu_ios_scan_qr(view.view_controller(), chinese, ctx, qr_scan_complete);
+    }) {
+        // Reclaim context if main-thread dispatch failed before Swift took ownership.
+        let _ = unsafe {
+            Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<Result<Option<String>, String>>)
+        };
+        return Err(error.to_string());
+    }
+    rx.await.map_err(|_| "QR scanner closed unexpectedly".to_string())?
+}
+
+#[tauri::command]
+async fn ios_share_file(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("missing file path".into());
+    }
+    let cpath = std::ffi::CString::new(trimmed).map_err(|_| "invalid file path")?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .with_webview(move |view| {
+            let ok = unsafe { yunshu_ios_share_file(view.view_controller(), cpath.as_ptr()) };
+            let _ = tx.send(ok);
+        })
+        .map_err(|e| e.to_string())?;
+    if matches!(rx.await, Ok(1)) {
+        Ok(())
+    } else {
+        Err("Unable to open iOS share sheet for this file".into())
+    }
+}
+
+#[tauri::command]
+async fn ios_open_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !drop_sink::is_pure_url(&url) {
+        return Err("invalid URL".into());
+    }
+    let curl = std::ffi::CString::new(url.trim()).map_err(|_| "invalid URL")?;
+    let ok = on_main_thread(app, move || unsafe { yunshu_ios_open_url(curl.as_ptr()) })?;
+    if ok == 1 {
+        Ok(())
+    } else {
+        Err("Unable to open URL".into())
+    }
+}
+
+#[tauri::command]
+fn ios_set_theme(app: AppHandle, mode: String) {
+    let code = match mode.as_str() {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    };
+    let _ = app.run_on_main_thread(move || unsafe {
+        yunshu_ios_set_theme(code);
+    });
+}
+
+#[tauri::command]
+fn ios_haptic(app: AppHandle, kind: Option<String>) {
+    let code = match kind.as_deref() {
+        Some("light") => 1,
+        Some("medium") => 2,
+        _ => 0,
+    };
+    let _ = app.run_on_main_thread(move || unsafe {
+        yunshu_ios_haptic(code);
+    });
 }
 
 fn stop_foreground_sharing(app: &AppHandle) {
@@ -156,7 +283,7 @@ pub(super) fn deactivate_authenticated_services(app: &AppHandle, auth: &account:
 // Files.app exposes this app's Documents directory. Commit a complete download
 // under a fresh name, even when two sessions receive the same filename.
 #[tauri::command]
-async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let name = request
         .headers()
         .get("x-filename")
@@ -175,7 +302,7 @@ async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
     };
     let data = bytes.clone();
     let dir = app.path().document_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || -> std::io::Result<()> {
+    tauri::async_runtime::spawn_blocking(move || -> std::io::Result<String> {
         std::fs::create_dir_all(&dir)?;
         let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
         staged.write_all(&data)?;
@@ -191,8 +318,9 @@ async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
             } else {
                 format!("{stem} ({i}){extension}")
             };
-            match staged.persist_noclobber(dir.join(candidate)) {
-                Ok(_) => return Ok(()),
+            let dest = dir.join(&candidate);
+            match staged.persist_noclobber(&dest) {
+                Ok(_) => return Ok(dest.to_string_lossy().into_owned()),
                 Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => staged = e.file,
                 Err(e) => return Err(e.error),
             }
@@ -268,6 +396,8 @@ pub fn run() {
             auth_qr_create,
             auth_qr_poll,
             auth_qr_cancel,
+            auth_qr_scan,
+            auth_qr_confirm,
             auth_sessions,
             auth_revoke_session,
             auth_revoke_other_sessions,
@@ -300,6 +430,12 @@ pub fn run() {
             ios_share_start,
             ios_share_stop,
             ios_share_state,
+            ios_share_command,
+            ios_scan_qr,
+            ios_share_file,
+            ios_open_url,
+            ios_set_theme,
+            ios_haptic,
             save_download,
         ])
         .run(tauri::generate_context!())

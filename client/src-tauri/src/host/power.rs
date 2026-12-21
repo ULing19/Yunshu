@@ -357,16 +357,36 @@ mod action_imp {
     }
 
     pub fn execute_action(action: PowerAction) {
-        info!(?action, "executing remote macOS power action");
-        let Some(spec) =
-            super::action_mapping::command(super::action_mapping::Platform::MacOs, action)
-        else {
-            if let PowerAction::Unknown(v) = action {
-                warn!(value = v, "ignoring unknown remote power action");
-            }
-            return;
-        };
-        run(spec.program, spec.args);
+        let _ = std::thread::Builder::new()
+            .name("airhand-power-action".into())
+            .spawn(move || {
+                info!(?action, "executing remote macOS power action");
+                match action {
+                    PowerAction::Lock => {
+                        if crate::host::ending::lock_screen_immediate() {
+                            return;
+                        }
+                    }
+                    PowerAction::Sleep => {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        if run("/usr/bin/pmset", &["sleepnow"]) {
+                            return;
+                        }
+                    }
+                    PowerAction::Restart | PowerAction::Shutdown => {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    PowerAction::Unknown(v) => {
+                        warn!(value = v, "ignoring unknown remote power action");
+                        return;
+                    }
+                }
+                if let Some(spec) =
+                    super::action_mapping::command(super::action_mapping::Platform::MacOs, action)
+                {
+                    run(spec.program, spec.args);
+                }
+            });
     }
 }
 

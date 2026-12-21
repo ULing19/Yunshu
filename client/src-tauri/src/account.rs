@@ -327,6 +327,16 @@ pub struct QrPollResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct QrScanResult {
+    pub qr_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub phone: String,
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LoggedInSession {
     pub id: String,
     pub device_name: String,
@@ -1219,6 +1229,87 @@ pub fn qr_poll(qr_id: &str) -> Result<QrPollResult> {
         expires_in,
         account,
     })
+}
+
+/// 已登录设备（iPhone / Android / 桌面端）扫描另一台设备的登录二维码，先标记已扫码并拉取设备信息。
+pub fn qr_scan(qr_id: &str) -> Result<QrScanResult> {
+    let session = load_session().ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+    let trimmed = qr_id.trim();
+    if trimmed.is_empty() {
+        bail!("AUTH:qr_expired");
+    }
+    let body = json!({ "qr_id": trimmed });
+    let (status, val) = request_json(
+        "POST",
+        "/v1/auth/qr/scan",
+        Some(&session.access_token),
+        Some(&body),
+    )?;
+    if status == 401 || status == 403 {
+        clear_if_current(&session.access_token);
+        bail!("{}", map_api_error(status, &val));
+    }
+    if status != 200 || val.get("ok").and_then(Value::as_bool) != Some(true) {
+        bail!("{}", map_api_error(status, &val));
+    }
+    Ok(QrScanResult {
+        qr_id: val
+            .get("qr_id")
+            .and_then(Value::as_str)
+            .unwrap_or(trimmed)
+            .to_string(),
+        device_name: val
+            .get("device_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Desktop PC")
+            .to_string(),
+        platform: val
+            .get("platform")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("windows")
+            .to_string(),
+        phone: val
+            .get("phone")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&session.phone)
+            .to_string(),
+        expires_in: val.get("expires_in").and_then(Value::as_u64).unwrap_or(180),
+    })
+}
+
+/// 已登录设备点击「确认登录电脑」或「拒绝」授权。
+pub fn qr_confirm(qr_id: &str, approve: bool) -> Result<String> {
+    let session = load_session().ok_or_else(|| anyhow!("AUTH:unauthorized"))?;
+    let trimmed = qr_id.trim();
+    if trimmed.is_empty() {
+        bail!("AUTH:qr_expired");
+    }
+    let action = if approve { "approve" } else { "reject" };
+    let body = json!({
+        "qr_id": trimmed,
+        "action": action,
+    });
+    let (status, val) = request_json(
+        "POST",
+        "/v1/auth/qr/confirm",
+        Some(&session.access_token),
+        Some(&body),
+    )?;
+    if status == 401 || status == 403 {
+        clear_if_current(&session.access_token);
+        bail!("{}", map_api_error(status, &val));
+    }
+    if status != 200 || val.get("ok").and_then(Value::as_bool) != Some(true) {
+        bail!("{}", map_api_error(status, &val));
+    }
+    Ok(val
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or(if approve { "approved" } else { "rejected" })
+        .to_string())
 }
 
 /// 启动或恢复前台时向认证服务端校验当前会话与白名单状态。

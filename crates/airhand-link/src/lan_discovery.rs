@@ -381,27 +381,36 @@ pub async fn discover_tailscale_peer_ips(hints: &[String]) -> (Vec<IpAddr>, Vec<
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let cli_probe = async move {
         let task = tokio::task::spawn_blocking(move || {
-            let candidates: &[&str] = if cfg!(windows) {
-                &[
-                    "tailscale",
-                    r"C:\Program Files\Tailscale\tailscale.exe",
-                    r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+            let candidates: Vec<String> = if cfg!(windows) {
+                vec![
+                    "tailscale".into(),
+                    r"C:\Program Files\Tailscale\tailscale.exe".into(),
+                    r"C:\Program Files (x86)\Tailscale\tailscale.exe".into(),
                 ]
             } else if cfg!(target_os = "macos") {
-                &[
-                    "tailscale",
-                    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-                    "/usr/local/bin/tailscale",
-                    "/opt/homebrew/bin/tailscale",
-                ]
+                let mut list = vec![
+                    "tailscale".into(),
+                    "/Applications/Tailscale.app/Contents/MacOS/Tailscale".into(),
+                    "/opt/homebrew/bin/tailscale".into(),
+                    "/usr/local/bin/tailscale".into(),
+                ];
+                if let Ok(home) = std::env::var("HOME") {
+                    let trimmed = home.trim();
+                    if !trimmed.is_empty() {
+                        list.push(format!(
+                            "{trimmed}/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+                        ));
+                    }
+                }
+                list
             } else {
-                &[
-                    "tailscale",
-                    "/usr/bin/tailscale",
-                    "/usr/local/bin/tailscale",
+                vec![
+                    "tailscale".into(),
+                    "/usr/bin/tailscale".into(),
+                    "/usr/local/bin/tailscale".into(),
                 ]
             };
-            for bin in candidates {
+            for bin in &candidates {
                 let mut cmd = std::process::Command::new(bin);
                 cmd.args(["status", "--json"]);
                 #[cfg(windows)]

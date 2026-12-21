@@ -588,14 +588,9 @@ fn read_directory_entries(target: &Path) -> std::io::Result<Vec<FsEntry>> {
         let name = item.file_name().to_string_lossy().to_string();
         let file_type = item.file_type().ok();
         // macOS exposes directories such as /tmp and /var through symbolic links.
-        // Report the target's type for navigation, keeping the link's original path.
+        // fs::metadata follows symlinks and also populates directory mtime consistently with Windows.
         #[cfg(unix)]
-        let meta = if file_type.as_ref().is_some_and(|kind| kind.is_dir()) {
-            None
-        } else {
-            // fs::metadata follows a symlink to the directory it exposes.
-            fs::metadata(&p).ok()
-        };
+        let meta = fs::metadata(&p).ok();
         #[cfg(not(unix))]
         let meta = item.metadata().ok();
         let is_dir = meta

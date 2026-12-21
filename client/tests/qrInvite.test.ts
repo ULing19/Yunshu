@@ -71,6 +71,8 @@ test("round-trips scandrop server and parses scandrop room URL", () => {
     kind: "scandropRoom",
     url: "https://drop.example.com/?room=abcd1234#k=secretkey",
     roomId: "abcd1234",
+    baseUrl: "https://drop.example.com/",
+    keyB64: "secretkey",
   });
 
   const hexRoom = parseAnyInvite("https://drop.example.com/?room=0123456789abcdef0123456789abcdef#k=secretkey");

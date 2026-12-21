@@ -12,7 +12,7 @@
 	<true/>
 	<!-- 被控端：把本进程自己的语音播放通过 Core Audio tap 发给录音设备。 -->
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Airhand Microphone 会在开启麦克风转发时播放控制端传来的语音。</string>
+	<string>云枢麦克风会在开启麦克风转发时播放控制端传来的语音。 云枢 Microphone plays remote controller voice when microphone forwarding is enabled.</string>
 	<!-- 控制端：读取本机麦克风。 -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>When you enable the microphone in a connection, 云枢 sends your voice to the remote computer. 在连接里打开麦克风时，云枢会将你的声音发送给对方电脑。</string>
@@ -22,5 +22,11 @@
 	<string>在本地网络中发现和连接云枢设备及 SSH 主机。 Find and connect to 云枢 devices and SSH hosts on the local network.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>云枢需要通过系统事件在远程控制请求时锁定、睡眠、重启或关闭这台 Mac。</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>云枢需要访问桌面文件夹以便远程文件管理或文件快传。 云枢 accesses the Desktop folder for remote file management and file transfer.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>云枢需要访问文稿文件夹以便远程文件管理或文件快传。 云枢 accesses the Documents folder for remote file management and file transfer.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>云枢需要访问下载文件夹以便保存和传输文件。 云枢 accesses the Downloads folder to save and transfer files.</string>
 </dict>
 </plist>

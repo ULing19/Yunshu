@@ -6,7 +6,8 @@ sources="$project/Sources/YunshuHost"
 mkdir -p "$sources" "$project/YunshuCoreHeaders" "$project/YunshuBroadcast"
 cp "$repo/ios/Broadcast/SampleHandler.swift" "$project/YunshuBroadcast/"
 cp "$repo/ios/Shared/"*.swift "$repo/client/src-tauri/ios/ForegroundShare.swift" \
-  "$repo/client/src-tauri/ios/SessionDisplay.swift" "$sources/"
+  "$repo/client/src-tauri/ios/SessionDisplay.swift" \
+  "$repo/client/src-tauri/ios/QrScanner.swift" "$sources/"
 cp "$repo/ios/native/include/airhand.h" "$project/YunshuCoreHeaders/"
 # The existing Swift C ABI is part of Tauri's Rust archive in this target.
 cat > "$project/YunshuCoreHeaders/module.modulemap" <<'MODULE'
@@ -29,7 +30,8 @@ base['SWIFT_INCLUDE_PATHS'] = [base.fetch('SWIFT_INCLUDE_PATHS', '$(inherited)')
 base['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = [base.fetch('SWIFT_ACTIVE_COMPILATION_CONDITIONS', '$(inherited)'), 'YUNSHU_FOREGROUND'].flatten.uniq
 deps = target.fetch('dependencies')
 frameworks = %w[ReplayKit VideoToolbox CoreMedia CoreVideo ImageIO AudioToolbox UserNotifications]
-frameworks.each do |framework|
+app_frameworks = frameworks + %w[AVFoundation PhotosUI Vision CoreImage]
+app_frameworks.each do |framework|
   dep = { 'sdk' => "#{framework}.framework" }
   deps << dep unless deps.include?(dep)
 end
@@ -45,7 +47,7 @@ extension = { 'target' => name, 'embed' => true }
 deps << extension unless deps.include?(extension)
 spec.fetch('targets')[name] = {
   'type' => 'app-extension', 'platform' => 'iOS', 'deploymentTarget' => '17.4',
-  'sources' => ['YunshuBroadcast', { 'path' => 'Sources/YunshuHost', 'excludes' => ['ForegroundShare.swift', 'SessionDisplay.swift'] }],
+  'sources' => ['YunshuBroadcast', { 'path' => 'Sources/YunshuHost', 'excludes' => ['ForegroundShare.swift', 'SessionDisplay.swift', 'QrScanner.swift'] }],
   'dependencies' => frameworks.map { |framework| { 'sdk' => "#{framework}.framework" } },
   'preBuildScripts' => [{
     'name' => 'Build broadcast core', 'basedOnDependencyAnalysis' => false,

@@ -29,7 +29,28 @@ pub fn transfer_identity() -> &'static str {
     })
 }
 
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn yunshu_ios_device_name(buffer: *mut u8, capacity: usize) -> i32;
+    fn yunshu_ios_os_name(buffer: *mut u8, capacity: usize) -> i32;
+}
+
+#[cfg(target_os = "ios")]
+fn read_ios_utf8(f: unsafe extern "C" fn(*mut u8, usize) -> i32) -> Option<String> {
+    let mut buf = [0u8; 256];
+    let n = unsafe { f(buf.as_mut_ptr(), buf.len()) };
+    if n <= 0 || n as usize > buf.len() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&buf[..n as usize]).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
 fn hostname() -> String {
+    #[cfg(target_os = "ios")]
+    if let Some(name) = read_ios_utf8(yunshu_ios_device_name) {
+        return name;
+    }
     // macOS："系统设置 → 通用 → 共享"里的电脑名称（例如"张三的 MacBook Pro"），比主机名好认
     #[cfg(target_os = "macos")]
     if let Some(name) = mac_computer_name() {
@@ -154,7 +175,12 @@ fn os_name() -> String {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "ios")]
+fn os_name() -> String {
+    read_ios_utf8(yunshu_ios_os_name).unwrap_or_else(|| "iOS".to_string())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "ios")))]
 fn os_name() -> String {
     std::env::consts::OS.to_string()
 }

@@ -131,6 +131,9 @@ pub struct WebDavConfig {
     /// 云端账号同步缓存的其他设备直连地址（含 Tailscale 100.x IP，供扫描自动发现）
     #[serde(default)]
     pub cached_peer_direct_addrs: Vec<String>,
+    /// 云端账号同步缓存的桌面端 Tailscale 在线节点列表（供 iOS 等无 CLI 端自动补全 SSH 扫描）
+    #[serde(default)]
+    pub cached_tailscale_peers: Vec<airhand_ssh::DiscoveredSshHost>,
     /// 当前账号作用域，仅驻留内存，不写入同步配置文件。
     #[serde(skip)]
     pub account_scope: Option<String>,
@@ -156,6 +159,7 @@ impl Default for WebDavConfig {
             last_sync_status: String::new(),
             deleted_devices: BTreeMap::new(),
             cached_peer_direct_addrs: Vec::new(),
+            cached_tailscale_peers: Vec::new(),
             account_scope: None,
         }
     }
@@ -629,6 +633,44 @@ pub fn cached_peer_direct_addrs() -> Vec<String> {
     if cfg.sync_devices { cfg.cached_peer_direct_addrs } else { Vec::new() }
 }
 
+#[allow(dead_code)]
+pub fn cached_tailscale_peers() -> Vec<airhand_ssh::DiscoveredSshHost> {
+    let cfg = load_config();
+    if cfg.sync_devices { cfg.cached_tailscale_peers } else { Vec::new() }
+}
+
+pub fn collect_tailscale_peers(
+    doc: &SyncDocument,
+    self_profile_id: &str,
+) -> Vec<airhand_ssh::DiscoveredSshHost> {
+    let mut by_host: BTreeMap<String, airhand_ssh::DiscoveredSshHost> = BTreeMap::new();
+    for (pid, prof) in &doc.profiles {
+        if pid == self_profile_id || prof.profile_id == self_profile_id {
+            continue;
+        }
+        for peer in &prof.tailscale_peers {
+            let host = peer.host.trim();
+            if host.is_empty() {
+                continue;
+            }
+            let key = host.to_ascii_lowercase();
+            let entry = by_host.entry(key).or_insert_with(|| peer.clone());
+            if entry.hostname.trim().is_empty() && !peer.hostname.trim().is_empty() {
+                entry.hostname.clone_from(&peer.hostname);
+            }
+            if entry.dns_name.trim().is_empty() && !peer.dns_name.trim().is_empty() {
+                entry.dns_name.clone_from(&peer.dns_name);
+            }
+            if entry.os.trim().is_empty() && !peer.os.trim().is_empty() {
+                entry.os.clone_from(&peer.os);
+            }
+            entry.tailscale_ssh |= peer.tailscale_ssh;
+            entry.ssh_open |= peer.ssh_open;
+        }
+    }
+    by_host.into_values().take(128).collect()
+}
+
 pub fn collect_peer_direct_addrs(doc: &SyncDocument, self_profile_id: &str) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
     for (pid, prof) in &doc.profiles {
@@ -654,6 +696,7 @@ pub fn save_config(cfg: &WebDavConfig) -> Result<()> {
     let mut disk = cfg.clone();
     if !disk.sync_devices {
         disk.cached_peer_direct_addrs.clear();
+        disk.cached_tailscale_peers.clear();
     }
     if disk.remote_file.trim().is_empty() {
         disk.remote_file = default_remote_file();
@@ -1838,6 +1881,7 @@ fn upload_backup(
     let mut updated_cfg = cfg.clone();
     if cfg.sync_devices {
         updated_cfg.cached_peer_direct_addrs = collect_peer_direct_addrs(&doc, &cfg.profile_id);
+        updated_cfg.cached_tailscale_peers = collect_tailscale_peers(&doc, &cfg.profile_id);
     }
     updated_cfg.last_sync_at = ts;
     updated_cfg.last_sync_status = "ok".into();
@@ -2074,6 +2118,7 @@ fn pull_or_sync_mode(
     let mut updated_cfg = cfg.clone();
     if cfg.sync_devices && selection.sync_devices {
         updated_cfg.cached_peer_direct_addrs = collect_peer_direct_addrs(&doc, &cfg.profile_id);
+        updated_cfg.cached_tailscale_peers = collect_tailscale_peers(&doc, &cfg.profile_id);
     }
     updated_cfg.last_sync_at = ts;
     updated_cfg.last_sync_status = "ok".into();
@@ -2248,6 +2293,7 @@ mod tests {
             last_sync_status: "other-account-status".into(),
             deleted_devices: BTreeMap::from([("123456".into(), 1234)]),
             cached_peer_direct_addrs: vec!["100.64.0.1:8123".into()],
+            cached_tailscale_peers: Vec::new(),
             account_scope: None,
         };
 

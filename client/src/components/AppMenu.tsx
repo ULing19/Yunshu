@@ -4,6 +4,7 @@
 // * ServerIndicator + ServerPanel：中转服务器状态与快速切换；
 // * SettingsButton + SettingsModal：左侧分类导航 + 右侧卡片式面板，彻底替代拥挤的 340px 下拉菜单。
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { IOS } from "../lib/ios";
 import {
   api,
   toProblem,
@@ -395,10 +396,15 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const app = useStore((s) => s.app);
   const tray = useStore((s) => s.tray);
   const autoClipboardSync = useStore((s) => s.autoClipboardSync);
+  const muteHostAudio = useStore((s) => s.muteHostAudio);
+  const localCursor = useStore((s) => s.localCursor);
+  const autoKeyboard = useStore((s) => s.autoKeyboard);
   const web = api.kind === "web";
   const autoStartId = useId();
   const floatId = useId();
   const clipSyncId = useId();
+  const muteHostId = useId();
+  const localCursorId = useId();
 
   return (
     <div className="st-stack">
@@ -422,23 +428,86 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
             <span className="st-row-label">{t("menu.language")}</span>
             <LangSwitch />
           </div>
-          <div className="st-row">
-            <label className="st-row-main" htmlFor={clipSyncId}>
-              <span className="st-row-title">{t("session.clipSync")}</span>
-              <span className="st-row-hint">{t(web ? "session.clipSyncHintWeb" : "session.clipSyncHint")}</span>
-            </label>
-            <input
-              id={clipSyncId}
-              type="checkbox"
-              className="switch"
-              checked={autoClipboardSync}
-              onChange={(e) => store.setAutoClipboardSync(e.target.checked)}
-            />
-          </div>
+          {!IOS && (
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={clipSyncId}>
+                <span className="st-row-title">{t("session.clipSync")}</span>
+                <span className="st-row-hint">{t(web ? "session.clipSyncHintWeb" : "session.clipSyncHint")}</span>
+              </label>
+              <input
+                id={clipSyncId}
+                type="checkbox"
+                className="switch"
+                checked={autoClipboardSync}
+                onChange={(e) => store.setAutoClipboardSync(e.target.checked)}
+              />
+            </div>
+          )}
         </div>
       </section>
 
-      {!web && (tray?.autostart !== null || api.scandrop) && (
+      {IOS && (
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.mobileControl")}</div>
+          <div className="st-card">
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={muteHostId}>
+                <span className="st-row-title">{t("session.muteHostAudio")}</span>
+                <span className="st-row-hint">{t("session.muteHostAudioHint")}</span>
+              </label>
+              <input
+                id={muteHostId}
+                type="checkbox"
+                className="switch"
+                checked={muteHostAudio}
+                onChange={(e) => store.setMuteHostAudio(e.target.checked)}
+              />
+            </div>
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={localCursorId}>
+                <span className="st-row-title">{t("session.localCursor")}</span>
+              </label>
+              <input
+                id={localCursorId}
+                type="checkbox"
+                className="switch"
+                checked={localCursor}
+                onChange={(e) => store.setLocalCursor(e.target.checked)}
+              />
+            </div>
+            <div className="st-row">
+              <span className="st-row-label">{t("virtual.autoKeyboard")}</span>
+              <div className="segmented" style={{ padding: 2 }}>
+                {(["off", "system", "virtual"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={autoKeyboard === m ? "active" : ""}
+                    style={{ padding: "4px 9px", fontSize: 12 }}
+                    onClick={() => store.setAutoKeyboard(m)}
+                  >
+                    {t(m === "off" ? "virtual.autoOff" : m === "system" ? "virtual.ime" : "virtual.keyboard")}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {IOS && (
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.about")}</div>
+          <div className="st-card">
+            <div className="st-row">
+              <span className="st-row-label">云枢</span>
+              <span className="am-value mono">v{app?.version ?? "—"}</span>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {!web && !IOS && (tray?.autostart !== null || api.scandrop) && (
         <section className="st-section">
           <div className="st-section-title">{t("settings.section.startup")}</div>
           <div className="st-card">
@@ -478,7 +547,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
         </section>
       )}
 
-      {!web && (
+      {!web && !IOS && (
         <section className="st-section">
           <div className="st-section-title">{t("settings.section.advanced")}</div>
           <div className="st-card">

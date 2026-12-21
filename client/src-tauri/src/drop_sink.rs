@@ -224,7 +224,11 @@ fn is_screen_locked() -> bool {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::host::macos::screen_locked().unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }

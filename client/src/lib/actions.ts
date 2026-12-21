@@ -1,5 +1,5 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
-import { api, toProblem, type AccountState, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type WebDavApi, type WebDavConfig } from "./api";
+import { api, toProblem, type AccountState, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type VirtualDisplaySpec, type WebDavApi, type WebDavConfig } from "./api";
 import * as devices from "./devices";
 import { invoke } from "@tauri-apps/api/core";
 import { IOS } from "./ios";
@@ -37,6 +37,13 @@ export function updateAccountState(
   return identityChanged;
 }
 
+export type IosShareViewer = {
+  id: string;
+  name: string;
+  ip: string;
+  safety: string;
+};
+
 export type IosShareState = {
   broadcastAvailable: boolean;
   awaitingBroadcast: boolean;
@@ -51,6 +58,7 @@ export type IosShareState = {
   pairingLocked: boolean;
   pairedCount: number;
   viewerCount: number;
+  viewers?: IosShareViewer[];
   error: string | null;
 };
 
@@ -88,6 +96,7 @@ export async function readIosShareState(): Promise<IosShareState | null> {
     // A fresh install has never hosted a session. Its remote devices are ready to show.
     store.setIosHost(null);
   }
+  store.setIosShareActive(!!(next.running || next.capturing));
   return next;
 }
 
@@ -157,6 +166,18 @@ export interface OpenOptions {
   pairing?: string | null;
   hostKey?: string | null;
   viewOnly?: boolean;
+  extend?: VirtualDisplaySpec | null;
+}
+
+/** 计算当前移动设备横屏作为无线副屏的推荐虚拟显示器规格（对齐 Android nativeMonitorSpec） */
+export function nativeMonitorSpec(): VirtualDisplaySpec {
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const rawW = Math.round(Math.max(window.screen.width, window.screen.height) * dpr);
+  const rawH = Math.round(Math.min(window.screen.width, window.screen.height) * dpr);
+  const clampEven = (n: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(n / 2) * 2));
+  const width = clampEven(rawW || 1920, 1280, 2560);
+  const height = clampEven(rawH || 1080, 720, 1600);
+  return { width, height, hz: 60, hidpi: dpr >= 1.75 };
 }
 
 /** Address entries, recent tabs and typed codes use the same connection lifecycle. */
@@ -190,7 +211,15 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   });
   let session: RemoteSession | null = null;
   try {
-    session = new RemoteSession(target, settings, saved, opts.pairing, direct ? target : undefined, !!opts.viewOnly);
+    session = new RemoteSession(
+      target,
+      settings,
+      saved,
+      opts.pairing,
+      direct ? target : undefined,
+      !!opts.viewOnly,
+      opts.extend ?? null,
+    );
     pending = session;
     await session.open();
     if (pending !== session) return;

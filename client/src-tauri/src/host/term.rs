@@ -449,14 +449,26 @@ fn spawn_unix_pty(
         .try_clone()
         .map_err(|error| format!("duplicate PTY stdout: {error}"))?;
     let mut command = Command::new(&program);
+    #[cfg(target_os = "macos")]
+    command.args(["-l", "-i"]);
+    #[cfg(not(target_os = "macos"))]
+    command.args(["-i"]);
     command
-        .args(["-i"])
         .current_dir(cwd)
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(slave))
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor");
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::var_os("LANG").is_none() {
+            command.env("LANG", "en_US.UTF-8");
+        }
+        if std::env::var_os("LC_CTYPE").is_none() {
+            command.env("LC_CTYPE", "en_US.UTF-8");
+        }
+    }
 
     set_unix_controlling_tty(&mut command);
 

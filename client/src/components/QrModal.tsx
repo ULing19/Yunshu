@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api, type QrScanResult } from "../lib/api";
 import { encodeQrMatrix } from "../lib/qr";
 import { useT } from "../lib/i18n";
-import { IconCheck, IconClose, IconCopy } from "./Icons";
+import { store } from "../lib/store";
+import { formatAuthError } from "./AuthGate";
+import { IconCheck, IconClose, IconCopy, IconMonitor, IconShield, IconWarn } from "./Icons";
 
 export function QrMatrixSvg({ text, size = 184, className }: { text: string; size?: number; className?: string }) {
   const t = useT();
@@ -121,6 +124,129 @@ export function QrShareModal({
             {t("common.close")}
           </button>
           <QrCopyButton uri={uri} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 手机端（iOS）或桌面端扫描电脑登录二维码后的授权确认弹窗（对齐 Android AuthQrConfirmDialog） */
+export function AuthQrConfirmModal({ qrId, onClose }: { qrId: string; onClose: () => void }) {
+  const t = useT();
+  const [info, setInfo] = useState<QrScanResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    const fn = api.account?.qrScan;
+    if (!fn) {
+      setLoading(false);
+      setError(t("auth.err.generic"));
+      return;
+    }
+    void fn(qrId)
+      .then((res) => {
+        if (!active) return;
+        setInfo(res);
+        setLoading(false);
+      })
+      .catch((ex) => {
+        if (!active) return;
+        setError(formatAuthError(ex, t));
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrId, t]);
+
+  const decide = async (approve: boolean) => {
+    const fn = api.account?.qrConfirm;
+    if (!fn || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await fn(qrId, approve);
+      store.showToast(t(approve ? "qr.authApproved" : "qr.authRejected"), true);
+      onClose();
+    } catch (ex) {
+      setError(formatAuthError(ex, t));
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      data-tauri-drag-region="false"
+      onPointerDown={(e) => e.target === e.currentTarget && !submitting && onClose()}
+    >
+      <div className="modal qr-modal">
+        <div className="qr-modal-head">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span className="uu-panel-badge accent">
+              <IconShield size={16} />
+            </span>
+            <div>
+              <h3>{t("qr.authConfirmTitle")}</h3>
+              <p className="muted small">{t("qr.authConfirmSub")}</p>
+            </div>
+          </div>
+          <button type="button" className="icon-btn subtle" disabled={submitting} onClick={onClose} aria-label={t("confirm.cancel")}>
+            <IconClose size={16} />
+          </button>
+        </div>
+
+        {loading ? (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, padding: "24px 0" }}>
+            <span className="spinner" />
+            <span className="muted small">{t("qr.authConfirmLoading")}</span>
+          </div>
+        ) : error ? (
+          <div className="error-box left" role="alert" style={{ margin: "12px 0" }}>
+            <IconWarn size={15} />
+            <span>{error}</span>
+          </div>
+        ) : info ? (
+          <div className="st-card" style={{ padding: "12px 14px", margin: "10px 0" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <IconMonitor size={20} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600 }} className="ellipsis">{info.deviceName}</div>
+                <div className="muted small">
+                  {info.platform.toUpperCase()} · {info.phone}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="ghost-btn"
+            disabled={submitting}
+            onClick={() => (info ? void decide(false) : onClose())}
+          >
+            {info ? t("qr.authRejectBtn") : t("common.close")}
+          </button>
+          {info && (
+            <button
+              type="button"
+              className="primary-btn compact"
+              disabled={submitting}
+              onClick={() => void decide(true)}
+            >
+              <IconCheck size={14} />
+              <span>{submitting ? t("qr.authSubmitting") : t("qr.authApproveBtn")}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

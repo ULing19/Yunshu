@@ -19,7 +19,9 @@ import { problemText } from "../lib/messages";
 import { useStore } from "../lib/store";
 import { AuthGate, formatAuthError, validatePasswordLocal } from "./AuthGate";
 import { CaptchaModal } from "./CaptchaModal";
-import { IconCheck, IconCloud, IconMonitor, IconRefresh, IconShield, IconWarn } from "./Icons";
+import { IOS } from "../lib/ios";
+import { scanAndApplyIosQr } from "../lib/inviteDispatch";
+import { IconCheck, IconCloud, IconMonitor, IconQr, IconRefresh, IconShield, IconWarn } from "./Icons";
 
 const DEFAULT_ACCOUNT_SYNC: WebDavConfig = {
   url: "",
@@ -419,6 +421,23 @@ export function AccountSettingsTab() {
                 </div>
               ))}
               {accountSwitchNotice && <div className="inline-error">{accountSwitchNotice}</div>}
+            </div>
+          )}
+
+          {IOS && account?.loggedIn && (
+            <div className="st-row account-meta-row">
+              <div className="st-row-text">
+                <div className="st-row-title">{t("qr.scanLoginPc")}</div>
+                <div className="st-row-desc">{t("qr.scanLoginPcDesc")}</div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => void scanAndApplyIosQr()}
+              >
+                <IconQr size={14} />
+                <span>{t("qr.scanBtn")}</span>
+              </button>
             </div>
           )}
 

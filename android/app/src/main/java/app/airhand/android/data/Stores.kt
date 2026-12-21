@@ -795,13 +795,21 @@ class DeviceStore(
 
     @Synchronized
     fun rename(code: String, alias: String?) {
-        set(_flow.value.map { if (it.code == code) it.copy(alias = alias?.trim()?.ifEmpty { null }) else it })
+        val now = System.currentTimeMillis()
+        set(_flow.value.map {
+            if (it.code == code) it.copy(alias = alias?.trim()?.ifEmpty { null }, lastUsed = maxOf(it.lastUsed, now))
+            else it
+        })
     }
 
     @Synchronized
     fun setGroup(code: String, group: String?) {
         val clean = group?.trim()?.ifEmpty { null }
-        set(_flow.value.map { if (it.code == code) it.copy(group = clean) else it })
+        val now = System.currentTimeMillis()
+        set(_flow.value.map {
+            if (it.code == code) it.copy(group = clean, lastUsed = maxOf(it.lastUsed, now))
+            else it
+        })
     }
 
     @Synchronized
@@ -809,7 +817,11 @@ class DeviceStore(
         val src = oldGroup.trim()
         if (src.isEmpty()) return
         val dst = newGroup?.trim()?.ifEmpty { null }
-        set(_flow.value.map { if ((it.group?.trim() ?: "") == src) it.copy(group = dst) else it })
+        val now = System.currentTimeMillis()
+        set(_flow.value.map {
+            if ((it.group?.trim() ?: "") == src) it.copy(group = dst, lastUsed = maxOf(it.lastUsed, now))
+            else it
+        })
     }
 
     @Synchronized

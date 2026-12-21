@@ -30,7 +30,7 @@ use airhand_proto::session::{
 
 const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
     | CAP_VIDEO_FEC
-    | CAP_HDR10
+    | if cfg!(windows) { CAP_HDR10 } else { 0 }
     | CAP_CONTENT_ADAPTIVE
     | CAP_HIGH_RES_WHEEL
     | CAP_DIRECT_SINGLE_CRYPTO
@@ -1279,9 +1279,22 @@ impl Platform for Desktop {
                 {
                     let out = self.out.clone();
                     tokio::task::spawn_blocking(move || {
-                        if method == airhand_proto::session::UnlockMethod::Pin { return; }
-                        let retry_after_secs = super::unlock_mac::submit_password(&secret,submit);
-                        let _ = out.send(&notice(Notice::UnlockCooldown {retry_after_secs}));
+                        if method == airhand_proto::session::UnlockMethod::Pin {
+                            let _ = out.send(&notice(Notice::UnlockCooldown { retry_after_secs: 0 }));
+                            return;
+                        }
+                        let retry_after_secs = super::unlock_mac::submit_password(&secret, submit);
+                        if retry_after_secs == 0 && submit {
+                            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+                            while std::time::Instant::now() < deadline {
+                                if super::macos::screen_locked() == Some(false) {
+                                    let _ = out.send(&HostMsg::LockState { locked: false });
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(120));
+                            }
+                        }
+                        let _ = out.send(&notice(Notice::UnlockCooldown { retry_after_secs }));
                     });
                 }
                 #[cfg(not(any(windows,target_os="macos")))]

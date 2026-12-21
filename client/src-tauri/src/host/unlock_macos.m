@@ -25,6 +25,8 @@ bool yunshu_text_input_focused(void) {
         NSString *role = attribute(element, kAXRoleAttribute);
         NSString *subrole = attribute(element, kAXSubroleAttribute);
         if ([subrole isEqualToString:(__bridge NSString *)kAXSecureTextFieldSubrole]) return true;
+        id axEditable = attribute(element, CFSTR("AXEditable"));
+        if ([axEditable respondsToSelector:@selector(boolValue)] && [axEditable boolValue]) return true;
         if (![role isEqualToString:(__bridge NSString *)kAXTextFieldRole] &&
             ![role isEqualToString:(__bridge NSString *)kAXTextAreaRole] &&
             ![role isEqualToString:(__bridge NSString *)kAXComboBoxRole]) return false;

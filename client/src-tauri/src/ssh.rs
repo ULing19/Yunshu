@@ -887,27 +887,70 @@ pub async fn ssh_discover_tailscale(
     #[cfg(target_os = "ios")]
     {
         let hosts = load_hosts_store_for_scope(scope.as_deref()).hosts;
+        let synced_ts = crate::webdav::cached_tailscale_peers();
         let mut hints = crate::webdav::cached_peer_direct_addrs();
         hints.extend(hosts.iter().map(|entry| entry.host.clone()));
+        hints.extend(synced_ts.iter().map(|peer| peer.host.clone()));
         let (peers, _) = airhand_link::lan_discovery::discover_tailscale_peer_ips(&hints).await;
-        let mut targets = std::collections::BTreeMap::new();
+        // (host, port) -> (dns_name, hostname, os, tailscale_ssh_hint)
+        let mut meta: std::collections::BTreeMap<(String, u16), (String, String, String, bool)> =
+            std::collections::BTreeMap::new();
+        for p in synced_ts {
+            let h = p.host.trim().to_string();
+            if h.is_empty() {
+                continue;
+            }
+            let port = if p.port == 0 { 22 } else { p.port };
+            meta.insert(
+                (h, port),
+                (p.dns_name, p.hostname, p.os, p.tailscale_ssh),
+            );
+        }
         for h in hosts {
             if airhand_ssh::classify_network(&h.host) == "tailscale" {
-                targets.insert((h.host, h.port), h.name);
+                let port = if h.port == 0 { 22 } else { h.port };
+                let entry = meta.entry((h.host, port)).or_insert_with(|| {
+                    (String::new(), h.name.clone(), "linux".to_string(), false)
+                });
+                if entry.1.trim().is_empty() {
+                    entry.1 = h.name;
+                }
             }
         }
         for ip in peers {
-            targets.entry((ip.to_string(), 22)).or_default();
+            meta.entry((ip.to_string(), 22)).or_insert_with(|| {
+                (String::new(), String::new(), "linux".to_string(), false)
+            });
         }
-        let targets = targets
-            .into_iter()
-            .map(|((host, port), name)| (host, name, String::new(), port))
+        let targets: Vec<(String, String, String, u16)> = meta
+            .iter()
+            .map(|((host, port), (dns, hostname, os, _))| {
+                let dns_or_name = if !dns.trim().is_empty() {
+                    dns.clone()
+                } else {
+                    hostname.clone()
+                };
+                (host.clone(), dns_or_name, os.clone(), *port)
+            })
             .collect();
-        Ok(airhand_ssh::probe_ssh_targets(targets)
-            .await
-            .into_iter()
-            .filter(|peer| peer.ssh_open)
-            .collect())
+        let mut probed = airhand_ssh::probe_ssh_targets(targets).await;
+        for item in &mut probed {
+            if let Some((dns, hostname, os, ts_hint)) = meta.get(&(item.host.clone(), item.port)) {
+                if !hostname.trim().is_empty() {
+                    item.hostname.clone_from(hostname);
+                }
+                if !dns.trim().is_empty() {
+                    item.dns_name.clone_from(dns);
+                }
+                if !os.trim().is_empty() {
+                    item.os.clone_from(os);
+                }
+                if *ts_hint {
+                    item.tailscale_ssh = true;
+                }
+            }
+        }
+        Ok(probed.into_iter().filter(|peer| peer.ssh_open).collect())
     }
     #[cfg(not(target_os = "ios"))]
     {

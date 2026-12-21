@@ -768,7 +768,7 @@ class AccountManager(
             out.add(
                 LoggedInSession(
                     id = id,
-                    deviceName = o.optString("device_name", "AirHand").ifBlank { "AirHand" },
+                    deviceName = o.optString("device_name", "云枢").ifBlank { "云枢" },
                     platform = o.optString("platform", "unknown").ifBlank { "unknown" },
                     ip = o.optString("ip", ""),
                     createdAt = o.optLong("created_at", 0L),

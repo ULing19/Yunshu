@@ -43,10 +43,15 @@ export function applyThemeDom(mode: ThemeMode): ResolvedTheme {
   return resolved;
 }
 
-/** 同步主题设置到 Rust 后端（用于主窗口与独立快传浮窗跨进程/临时目录实时一致） */
+/** 同步主题设置到 Rust / iOS 原生层（用于主窗口、独立快传浮窗及 iOS 原生弹窗深浅色一致） */
 export function broadcastThemeToNative(mode: ThemeMode): void {
-  if (IOS) return;
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  if (IOS) {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("ios_set_theme", { mode }))
+      .catch(() => {});
+    return;
+  }
   void import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke("set_theme_mode", { mode }))
     .catch(() => {});

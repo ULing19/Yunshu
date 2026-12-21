@@ -107,6 +107,14 @@ interface State {
   settingsTab: SettingsTab | null;
   /** 全局二维码分享弹窗 */
   qrModal: QrModalData | null;
+  /** 扫码登录桌面端待确认的 qrId（手机端扫码后弹出确认框） */
+  authQrId: string | null;
+  /** iOS 收到 ScanDrop 待接收文件提示红点 */
+  dropOfferBadge: boolean;
+  /** iOS 屏幕共享当前是否处于活跃状态 */
+  iosShareActive: boolean;
+  /** 全局轻提示（扫码反馈、快捷操作提示等） */
+  toast: { ok: boolean; text: string } | null;
   /** 自动更新（桌面版）；网页版、还没读到时为 null */
   update: UpdateStatus | null;
   decoders: Codec[];
@@ -336,6 +344,10 @@ let state: State = {
   settingsSection: "general",
   settingsTab: null,
   qrModal: null,
+  authQrId: null,
+  dropOfferBadge: false,
+  iosShareActive: false,
+  toast: null,
   update: null,
   decoders: ["h264"],
   immersive: false,
@@ -403,7 +415,7 @@ export const store = {
     if (!changed) return set({ account });
     set({
       account, accountSync: null, ...switchPreferences(account),
-      recent: [], draft: emptyDraft(), qrModal: null, confirm: null,
+      recent: [], draft: emptyDraft(), qrModal: null, authQrId: null, dropOfferBadge: false, iosShareActive: false, confirm: null,
     });
   },
   setAccountSync: (accountSync: State["accountSync"]) => set({ accountSync }),
@@ -415,7 +427,14 @@ export const store = {
     if (previous && iosHost && previous.code === iosHost.code && previous.hostKey === iosHost.hostKey) return;
     set({ iosHost });
   },
-  setNavPage: (navPage: NavPage) => set({ navPage, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
+  setNavPage: (navPage: NavPage) =>
+    set({
+      navPage,
+      ...(navPage === "drop" ? { dropOfferBadge: false } : {}),
+      draft: state.draft ?? emptyDraft(),
+      view: "new",
+      immersive: false,
+    }),
   setSettingsSection: (settingsSection: SettingsSection) =>
     set({ navPage: "settings", settingsSection, draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
   openSettings: (tab: SettingsTab = "general") => {
@@ -436,6 +455,12 @@ export const store = {
   closeSettings: () => set({ settingsTab: null }),
   openQrModal: (qrModal: QrModalData) => set({ qrModal }),
   closeQrModal: () => set({ qrModal: null }),
+  openAuthQr: (authQrId: string) => set({ authQrId }),
+  closeAuthQr: () => set({ authQrId: null }),
+  setDropOfferBadge: (dropOfferBadge: boolean) => set({ dropOfferBadge }),
+  setIosShareActive: (iosShareActive: boolean) => set({ iosShareActive }),
+  showToast: (text: string, ok = true) => set({ toast: { ok, text } }),
+  clearToast: () => set({ toast: null }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {
@@ -635,6 +660,12 @@ function applyPreferences(
     if (typeof shared.localCursor === "boolean") store.setLocalCursor(shared.localCursor);
     if (typeof shared.muteHostAudio === "boolean") store.setMuteHostAudio(shared.muteHostAudio);
     if (typeof shared.autoClipboardSync === "boolean") store.setAutoClipboardSync(shared.autoClipboardSync);
+    if (shared.autoKeyboard === "off" || shared.autoKeyboard === "system" || shared.autoKeyboard === "virtual") {
+      store.setAutoKeyboard(shared.autoKeyboard);
+    }
+    if (typeof shared.themeMode === "string" && THEME_MODES.includes(shared.themeMode as ThemeMode)) {
+      store.setThemeMode(shared.themeMode as ThemeMode);
+    }
   }
   if (desktop) {
     const keyboard = desktop.autoKeyboard;

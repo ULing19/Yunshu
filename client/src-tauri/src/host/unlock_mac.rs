@@ -21,6 +21,7 @@ pub fn submit_password(secret: &UnlockSecret, submit: bool) -> u64 {
     {
         return 0;
     }
+    super::power::wake_display();
     let mut last = LAST_ATTEMPT.lock().unwrap();
     let now = Instant::now();
     if let Some(previous) = *last {
@@ -29,11 +30,12 @@ pub fn submit_password(secret: &UnlockSecret, submit: bool) -> u64 {
             return delay.as_secs().max(1);
         }
     }
-    *last = Some(now);
     drop(last);
     let submitted =
         unsafe { yunshu_submit_lock_password(secret.0.as_ptr(), secret.0.len(), submit) };
-    if !submitted {
+    if submitted {
+        *LAST_ATTEMPT.lock().unwrap() = Some(Instant::now());
+    } else {
         tracing::info!("macOS login window does not expose an accessible password field");
     }
     0

@@ -7,11 +7,11 @@ export const MAX_DEVICES = 50;
 
 export function deviceOs(os?: string): "win" | "mac" | "linux" | "android" | "ios" | "other" {
   const s = (os ?? "").toLowerCase();
-  if (/iphone|ipad|\bios\b/.test(s)) return "ios";
+  if (/iphone|ipad|\bios\b|ipados/.test(s)) return "ios";
   if (s.includes("android")) return "android";
   if (/mac|darwin|os\s?x/.test(s)) return "mac";
   if (/\bwin(?:dows|32|64)?\b/.test(s)) return "win";
-  if (/linux|ubuntu|debian|\barch\b/.test(s)) return "linux";
+  if (/linux|ubuntu|debian|\barch\b|fedora|centos|rocky|alma|opensuse|\bsuse\b|alpine|nixos|mint|manjaro|pop!_os|kali|gentoo/.test(s)) return "linux";
   return "other";
 }
 
@@ -155,24 +155,36 @@ export function patchDevice(
   return list.map((d) => (isSameDevice(d, probe) ? { ...d, ...patch } : d));
 }
 
-/** 重命名：和对方的设备名一样、或者清空，就是不另起名字 */
+/** 重命名：和对方的设备名一样、或者清空，就是不另起名字；同步递增 lastUsed 以便云端合并生效 */
 export function renameDevice(list: SavedDevice[], code: string, name: string) {
   const d = list.find((x) => x.code === code);
   if (!d) return list;
   const n = name.trim();
-  return patchDevice(list, code, { alias: n && n !== d.name ? n : null });
+  const alias = n && n !== d.name ? n : null;
+  const now = Date.now();
+  return list.map((x) =>
+    x.code === code ? { ...x, alias, lastUsed: Math.max(x.lastUsed, now) } : x,
+  );
 }
 
 export function setDeviceGroup(list: SavedDevice[], code: string, group: string | null) {
   const clean = group?.trim() || null;
-  return patchDevice(list, code, { group: clean });
+  const now = Date.now();
+  return list.map((x) =>
+    x.code === code ? { ...x, group: clean, lastUsed: Math.max(x.lastUsed, now) } : x,
+  );
 }
 
 export function renameDeviceGroup(list: SavedDevice[], oldGroup: string, newGroup: string) {
   const src = oldGroup.trim();
   const dst = newGroup.trim() || null;
   if (!src) return list;
-  return list.map((d) => ((d.group?.trim() || "") === src ? { ...d, group: dst } : d));
+  const now = Date.now();
+  return list.map((d) =>
+    (d.group?.trim() || "") === src
+      ? { ...d, group: dst, lastUsed: Math.max(d.lastUsed, now) }
+      : d,
+  );
 }
 
 export const forgetDevice = (list: SavedDevice[], code: string) => list.filter((d) => d.code !== code);

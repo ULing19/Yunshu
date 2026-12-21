@@ -2011,6 +2011,22 @@ fn auth_qr_cancel(qr_id: String) {
 }
 
 #[tauri::command]
+async fn auth_qr_scan(qr_id: String) -> Result<account::QrScanResult, Problem> {
+    tauri::async_runtime::spawn_blocking(move || account::qr_scan(&qr_id))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn auth_qr_confirm(qr_id: String, approve: bool) -> Result<String, Problem> {
+    tauri::async_runtime::spawn_blocking(move || account::qr_confirm(&qr_id, approve))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
 async fn auth_qr_poll(
     app: AppHandle,
     qr_id: String,
@@ -2654,6 +2670,8 @@ pub fn run() {
             auth_qr_create,
             auth_qr_poll,
             auth_qr_cancel,
+            auth_qr_scan,
+            auth_qr_confirm,
             auth_sessions,
             auth_revoke_session,
             auth_revoke_other_sessions,
@@ -3583,15 +3601,26 @@ async fn scandrop_open_folder(path: String) {
         }
         #[cfg(not(windows))]
         {
-            let target = if p.is_file() {
-                p.parent().map(PathBuf::from).unwrap_or(p)
-            } else {
-                p
-            };
             #[cfg(target_os = "macos")]
-            let _ = std::process::Command::new("open").arg(&target).spawn();
+            {
+                if p.is_file() {
+                    let _ = std::process::Command::new("/usr/bin/open")
+                        .arg("-R")
+                        .arg(&p)
+                        .spawn();
+                } else {
+                    let _ = std::process::Command::new("/usr/bin/open").arg(&p).spawn();
+                }
+            }
             #[cfg(target_os = "linux")]
-            let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+            {
+                let target = if p.is_file() {
+                    p.parent().map(PathBuf::from).unwrap_or(p)
+                } else {
+                    p
+                };
+                let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+            }
         }
     })
     .await;
@@ -3614,7 +3643,7 @@ async fn scandrop_open_file(path: String) {
             shell_open_windows(s);
         }
         #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(&p).spawn();
+        let _ = std::process::Command::new("/usr/bin/open").arg(&p).spawn();
         #[cfg(target_os = "linux")]
         let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
     })
@@ -3632,7 +3661,7 @@ async fn scandrop_open_url(url: String) {
         #[cfg(windows)]
         shell_open_windows(&trimmed);
         #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(&trimmed).spawn();
+        let _ = std::process::Command::new("/usr/bin/open").arg(&trimmed).spawn();
         #[cfg(target_os = "linux")]
         let _ = std::process::Command::new("xdg-open").arg(&trimmed).spawn();
     })
