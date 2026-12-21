@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.24"
+        default: "0.9.25"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.24' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.25' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -481,8 +481,28 @@ jobs:
         run: |
           cd ios
           xcodegen generate --spec project.yml
+          sim_id=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((d["name"], d["udid"]))
+          preferred = next((u for n, u in candidates if n == "iPhone 17"), None)
+          print(preferred or (candidates[0][1] if candidates else ""))
+          PY
+          )
+          if [ -n "$sim_id" ]; then
+            dest="platform=iOS Simulator,id=$sim_id"
+          else
+            dest="platform=iOS Simulator,name=iPhone 17"
+          fi
+          echo "Using iOS simulator destination: $dest"
           xcodebuild -project Airhand.xcodeproj -scheme Airhand -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGN_IDENTITY=- test
+            -destination "$dest" CODE_SIGN_IDENTITY=- test
       - name: Archive Release for iPhone and package unsigned IPA
         env:
           AIRHAND_SERVER: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.apple_service_defaults) && (secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER) || '' }}
@@ -625,6 +645,15 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.25 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - Windows 与 macOS 电脑端主控/被控深度对齐：补齐 macOS 被控端扬声器静音保护（CoreAudio 输出静音，不中断系统音频采集）、后台线程免权限锁屏（`SACLockScreenImmediate`）与休眠、远程解锁自动唤醒与状态回推、登录交互式 Shell 与 `Cmd+V` 粘贴、Finder 定位、目录 `mtime` 与权限说明。
+          - iPhone / iPad 新增原生相机与相册二维码扫描（支持实时取景、手电筒与相册识别），全面打通设备配对码、快传房间码、电脑端扫码确认登录以及服务配置码导入。
+          - iOS 与 Android 界面及功能全面对齐：补齐顶部实时延迟/帧率/路径状态浮层、原生 `UIPasteboard` 双向剪贴板同步、快传链接识别与原图直存「文件」应用、系统分享面板、触觉反馈、深浅色外观同步、观看端管理与换码/踢出、全屏安全区远程终端/文件管理器，以及云同步桌面端 Tailscale SSH 节点列表。
+          - Windows、macOS、iOS 与 Android 连接页和设备列表统一提供「作为副屏」、分组编辑、远程文件/终端与 SSH 管理；修复四端文件快传 `chunkAcks`、P2P 退避重试、拒绝清理、设备改名/分组云同步，并统一各端「云枢」品牌显示。
+          CHANGES
+          fi
           if [ "$v" = 0.9.24 ]; then
             cat >> notes.md <<'CHANGES'
 

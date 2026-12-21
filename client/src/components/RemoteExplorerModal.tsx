@@ -1,4 +1,4 @@
-import { saveDownload } from "../lib/download";
+import { saveDownload, writeIosClipboard } from "../lib/download";
 import { IOS } from "../lib/ios";
 // 远端资源管理器弹窗：支持盘符/快捷目录、任意路径直达、上传/下载/新建文件夹/重命名/删除，
 // 以及常见格式（图片、文本/代码/日志/Markdown、PDF、音频、视频）的直接在线预览。
@@ -665,7 +665,7 @@ export function RemoteExplorerModal({
                       type="button"
                       className="btn btn-sm"
                       onClick={() => {
-                        void navigator.clipboard?.writeText(preview.text!);
+                        void writeIosClipboard(preview.text!);
                         flashStatus(t("sd.toastCopied"));
                       }}
                     >

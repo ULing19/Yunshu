@@ -902,6 +902,11 @@ export class RemoteSession {
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
+      case "clipboard":
+        if (this.clipboardSync && ev.text) {
+          void navigator.clipboard?.writeText(ev.text).catch(() => {});
+        }
+        break;
       case "fileError":
         this.notice = { kind: "fileError", name: ev.name, error: ev.error };
         break;

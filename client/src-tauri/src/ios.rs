@@ -29,6 +29,13 @@ unsafe extern "C" {
     fn yunshu_ios_open_url(url: *const std::ffi::c_char) -> i32;
     fn yunshu_ios_set_theme(mode: i32);
     fn yunshu_ios_haptic(kind: i32);
+    fn yunshu_ios_clipboard_read(buffer: *mut u8, capacity: usize) -> i32;
+    fn yunshu_ios_clipboard_write(utf8: *const u8, len: usize);
+    fn yunshu_ios_clipboard_poll_async(
+        last_known_count: i64,
+        ctx: *mut std::ffi::c_void,
+        cb: extern "C" fn(*mut std::ffi::c_void, i64, *const u8, usize),
+    );
 }
 
 struct SessionLifetime;
@@ -247,6 +254,116 @@ fn ios_haptic(app: AppHandle, kind: Option<String>) {
     });
 }
 
+pub(crate) fn write_clipboard_text(text: &str) {
+    let bytes = text.as_bytes();
+    unsafe {
+        yunshu_ios_clipboard_write(bytes.as_ptr(), bytes.len());
+    }
+}
+
+#[tauri::command]
+async fn clipboard_text(app: AppHandle) -> Result<String, Problem> {
+    let res = on_main_thread(app, || {
+        let mut buf = vec![0u8; 256 * 1024];
+        let len = unsafe { yunshu_ios_clipboard_read(buf.as_mut_ptr(), buf.len()) };
+        if len < 0 || (len as usize) > buf.len() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&buf[..len as usize]).into_owned())
+    })
+    .map_err(|_| Problem::NoClipboardText)?;
+    res.ok_or(Problem::NoClipboardText)
+}
+
+#[tauri::command]
+fn ios_clipboard_write(text: String) {
+    write_clipboard_text(&text);
+}
+
+struct IosClipState {
+    last_count: i64,
+    in_flight: bool,
+    pending: Option<String>,
+    last_hash: u64,
+}
+
+fn clip_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+extern "C" fn ios_clipboard_poll_done(
+    ctx: *mut std::ffi::c_void,
+    count: i64,
+    utf8: *const u8,
+    len: usize,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let state = unsafe { std::sync::Arc::from_raw(ctx as *const Mutex<IosClipState>) };
+    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+    g.in_flight = false;
+    g.last_count = count;
+    if !utf8.is_null() && len > 0 {
+        let bytes = unsafe { std::slice::from_raw_parts(utf8, len) };
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        if text.len() <= airhand_proto::session::MAX_CLIPBOARD_TEXT {
+            let h = clip_hash(&text);
+            if h != g.last_hash {
+                g.last_hash = h;
+                g.pending = Some(text);
+            }
+        }
+    }
+}
+
+pub(crate) struct IosClipSync {
+    state: std::sync::Arc<Mutex<IosClipState>>,
+}
+
+impl IosClipSync {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: std::sync::Arc::new(Mutex::new(IosClipState {
+                last_count: -1,
+                in_flight: false,
+                pending: None,
+                last_hash: 0,
+            })),
+        }
+    }
+}
+
+impl airhand_link::controller::ClipboardSync for IosClipSync {
+    fn poll(&mut self) -> Option<airhand_link::controller::Clip> {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(text) = g.pending.take() {
+            return Some(airhand_link::controller::Clip::Text(text));
+        }
+        if !g.in_flight {
+            g.in_flight = true;
+            let last_count = g.last_count;
+            let ctx = std::sync::Arc::into_raw(self.state.clone()) as *mut std::ffi::c_void;
+            drop(g);
+            unsafe {
+                yunshu_ios_clipboard_poll_async(last_count, ctx, ios_clipboard_poll_done);
+            }
+        }
+        None
+    }
+
+    fn apply(&self, text: String) {
+        {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.last_hash = clip_hash(&text);
+        }
+        write_clipboard_text(&text);
+    }
+}
+
 fn stop_foreground_sharing(app: &AppHandle) {
     let app = app.clone();
     let _ = app.run_on_main_thread(|| unsafe {
@@ -370,6 +487,7 @@ pub fn run() {
             scandrop_state,
             scandrop_decide_download,
             scandrop_ensure_room,
+            scandrop_save_settings,
             scandrop_send_text,
             scandrop_send_blob,
             scandrop_clear_records,
@@ -381,6 +499,8 @@ pub fn run() {
             scandrop_p2p_text,
             scandrop_p2p_binary,
 
+            clipboard_text,
+            ios_clipboard_write,
             set_language,
             devices_load,
             unlock_vault::saved_device_unlock,

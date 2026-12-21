@@ -276,7 +276,8 @@ class DesktopConsole extends ConsoleLink implements Backend {
   }
 
   localClipboardText() {
-    return IOS ? navigator.clipboard.readText() : invoke<string>("clipboard_text");
+    if (!IOS) return invoke<string>("clipboard_text");
+    return invoke<string>("clipboard_text").catch(() => navigator.clipboard.readText());
   }
 
   switchToHost() {

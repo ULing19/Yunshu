@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../lib/i18n";
 import { deviceOs } from "../lib/devices";
 import { IOS } from "../lib/ios";
+import { readIosClipboard, writeIosClipboard } from "../lib/download";
 import { errorText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { b64ToBytes, bytesToB64, RemoteToolLink, type RemoteTarget } from "../lib/remoteTools";
@@ -243,7 +244,7 @@ export function RemoteTerminalModal({
     if (status !== "open") return;
     if (OS === "mac" && e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
       e.preventDefault();
-      void navigator.clipboard?.readText().then((txt) => txt && sendRaw(txt));
+      void readIosClipboard().then((txt) => txt && sendRaw(txt));
       return;
     }
     if (e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -269,7 +270,7 @@ export function RemoteTerminalModal({
       }
       if (k === "v") {
         e.preventDefault();
-        void navigator.clipboard?.readText().then((txt) => txt && sendRaw(txt));
+        void readIosClipboard().then((txt) => txt && sendRaw(txt));
         return;
       }
     }
@@ -575,7 +576,7 @@ export function RemoteTerminalModal({
               onClick={() => {
                 const plain = spans.map((sp) => sp.text).join("");
                 if (plain) {
-                  void navigator.clipboard?.writeText(plain);
+                  void writeIosClipboard(plain);
                   setCopiedFlash(true);
                   window.setTimeout(() => setCopiedFlash(false), 1200);
                 }

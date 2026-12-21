@@ -5,6 +5,7 @@
 // * SettingsButton + SettingsModal：左侧分类导航 + 右侧卡片式面板，彻底替代拥挤的 340px 下拉菜单。
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { IOS } from "../lib/ios";
+import { writeIosClipboard } from "../lib/download";
 import { PRESETS, presetName, type PresetId } from "../lib/presets";
 import {
   api,
@@ -123,7 +124,7 @@ export function CopyButton({ text, compact = false }: { text: string; compact?: 
       className={`chip-btn ${done ? "done" : ""}`}
       onClick={(e) => {
         e.stopPropagation();
-        void navigator.clipboard?.writeText(text).then(
+        void writeIosClipboard(text).then(
           () => setDone(true),
           () => {},
         );
@@ -1143,7 +1144,7 @@ function ShareConfigPanel() {
     setNotice(null);
     try {
       const text = await sc.exportText();
-      await navigator.clipboard.writeText(text);
+      await writeIosClipboard(text);
       setNotice({ ok: true, text: t("shareCfg.exported") });
     } catch (e) {
       setNotice({ ok: false, text: problemText(toProblem(e)) });
@@ -2040,7 +2041,7 @@ function ServerManager({ compact, onOpenFull }: { compact: boolean; onOpenFull?:
   const copyShareUri = async () => {
     if (!shareUri) return;
     try {
-      await navigator.clipboard.writeText(shareUri);
+      await writeIosClipboard(shareUri);
       setCopied(true);
     } catch {
       setCopied(false);

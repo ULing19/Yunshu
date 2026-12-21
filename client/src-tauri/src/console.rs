@@ -135,7 +135,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         #[cfg(not(target_os = "ios"))]
         clipboard: Some(|| Box::new(crate::clipboard::ClipSync::new())),
         #[cfg(target_os = "ios")]
-        clipboard: None,
+        clipboard: Some(|| Box::new(crate::ios::IosClipSync::new())),
         local_drop_paths: !cfg!(target_os = "ios"),
         #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
         unlock_vault: crate::unlock_vault::for_console(),

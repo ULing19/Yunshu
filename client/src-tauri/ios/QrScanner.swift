@@ -6,6 +6,10 @@ import UIKit
 import Vision
 
 public typealias YunshuQrCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, Int) -> Void
+public typealias YunshuClipboardCallback = @convention(c) (UnsafeMutableRawPointer?, Int64, UnsafePointer<UInt8>?, Int) -> Void
+
+@MainActor
+private var yunshuLastWriteChangeCount: Int64 = -1
 
 @MainActor
 private func yunshuTopViewController(from preferred: UIViewController? = nil) -> UIViewController? {
@@ -568,4 +572,57 @@ public func yunshuIOSOSName(_ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: 
         os = DispatchQueue.main.sync { MainActor.assumeIsolated { "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)" } }
     }
     return copyUtf8(os, into: buffer, capacity: capacity)
+}
+
+@MainActor
+@_cdecl("yunshu_ios_clipboard_read")
+public func yunshuIOSClipboardRead(_ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int) -> Int32 {
+    guard UIPasteboard.general.hasStrings,
+          let text = UIPasteboard.general.string else { return -1 }
+    return copyUtf8(text, into: buffer, capacity: capacity)
+}
+
+@_cdecl("yunshu_ios_clipboard_write")
+public func yunshuIOSClipboardWrite(_ utf8: UnsafePointer<UInt8>?, _ len: Int) {
+    let text: String
+    if let utf8, len > 0 {
+        let data = Data(bytes: utf8, count: len)
+        text = String(data: data, encoding: .utf8) ?? ""
+    } else {
+        text = ""
+    }
+    DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+            UIPasteboard.general.string = text
+            yunshuLastWriteChangeCount = Int64(UIPasteboard.general.changeCount)
+        }
+    }
+}
+
+@_cdecl("yunshu_ios_clipboard_poll_async")
+public func yunshuIOSClipboardPollAsync(_ lastKnownCount: Int64,
+                                        _ ctx: UnsafeMutableRawPointer?,
+                                        _ cb: YunshuClipboardCallback?) {
+    guard let cb else { return }
+    let ctxAddr = ctx.map { UInt(bitPattern: $0) } ?? 0
+    DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+            let ptr = ctxAddr == 0 ? nil : UnsafeMutableRawPointer(bitPattern: ctxAddr)
+            let count = Int64(UIPasteboard.general.changeCount)
+            if lastKnownCount < 0 || count == lastKnownCount || count == yunshuLastWriteChangeCount {
+                cb(ptr, count, nil, 0)
+                return
+            }
+            if UIPasteboard.general.hasStrings,
+               let text = UIPasteboard.general.string,
+               let data = text.data(using: .utf8),
+               !data.isEmpty {
+                data.withUnsafeBytes { raw in
+                    cb(ptr, count, raw.bindMemory(to: UInt8.self).baseAddress, data.count)
+                }
+            } else {
+                cb(ptr, count, nil, 0)
+            }
+        }
+    }
 }

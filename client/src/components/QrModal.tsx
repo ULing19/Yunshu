@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type QrScanResult } from "../lib/api";
+import { writeIosClipboard } from "../lib/download";
 import { encodeQrMatrix } from "../lib/qr";
 import { useT } from "../lib/i18n";
 import { store } from "../lib/store";
@@ -57,7 +58,7 @@ export function QrCopyButton({ uri, link = false }: { uri: string; link?: boolea
   const copy = async () => {
     const id = ++attempt.current;
     try {
-      await navigator.clipboard.writeText(uri);
+      await writeIosClipboard(uri);
       if (id === attempt.current) setFeedback("copied");
     } catch {
       if (id === attempt.current) setFeedback("failed");

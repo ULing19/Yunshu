@@ -40,3 +40,28 @@ export function triggerIosHaptic(kind: "select" | "light" | "medium" = "select")
     .then(({ invoke }) => invoke("ios_haptic", { kind }))
     .catch(() => {});
 }
+
+export async function readIosClipboard(): Promise<string> {
+  if (IOS) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return await invoke<string>("clipboard_text");
+    } catch {
+      // fallback to web clipboard API
+    }
+  }
+  return (await navigator.clipboard?.readText()) ?? "";
+}
+
+export async function writeIosClipboard(text: string): Promise<void> {
+  if (IOS) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("ios_clipboard_write", { text });
+      return;
+    } catch {
+      // fallback to web clipboard API
+    }
+  }
+  await navigator.clipboard?.writeText(text);
+}

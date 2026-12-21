@@ -336,9 +336,12 @@ pub fn target_dir_for_item(name: &str, batch_dir: Option<&str>, _from_scandrop: 
     if let Some(batch) = batch_dir.filter(|s| !s.trim().is_empty()) {
         return root.join(sanitize_filename(batch));
     }
+    #[cfg(not(target_os = "ios"))]
     if is_supported_image_name(name) && !is_dangerous_filename(name) {
         return temp_root();
     }
+    #[cfg(target_os = "ios")]
+    let _ = name;
     root
 }
 
@@ -372,7 +375,7 @@ pub fn ingest_text(text: &str, auto_paste: bool) -> Result<()> {
             Some(trimmed.to_string()),
             false,
         );
-        notify_user("Airhand", &format!("已复制链接：{preview}"), false);
+        notify_user("云枢", &format!("已复制链接：{preview}"), false);
     } else {
         mark_text_synced(text);
         crate::clipboard::set_text(text).context("write text to clipboard")?;
@@ -385,7 +388,7 @@ pub fn ingest_text(text: &str, auto_paste: bool) -> Result<()> {
             None,
             false,
         );
-        notify_user("Airhand", &format!("已复制：{preview}"), false);
+        notify_user("云枢", &format!("已复制：{preview}"), false);
     }
     if auto_paste {
         trigger_auto_paste();
@@ -401,17 +404,57 @@ pub struct ReceivedFile {
 }
 
 #[cfg(target_os = "ios")]
+fn format_size(size: u64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else if size < 1024 * 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else if size < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", size as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+#[cfg(target_os = "ios")]
 pub fn ingest_saved_files(files: Vec<ReceivedFile>, _: bool) -> Result<()> {
     for file in files {
         let dangerous = is_dangerous_filename(&file.name);
-        push_record(DropKind::File, file.name, format!("{} bytes", file.size), Some(file.path), None, dangerous);
+        let kind = if dangerous {
+            DropKind::Dangerous
+        } else if is_supported_image_name(&file.name) {
+            DropKind::Image
+        } else {
+            DropKind::File
+        };
+        push_record(kind, file.name, format_size(file.size), Some(file.path), None, dangerous);
     }
     Ok(())
 }
 
 #[cfg(target_os = "ios")]
 pub fn ingest_text(text: &str, _: bool) -> Result<()> {
-    push_record(DropKind::Text, text.chars().take(80).collect(), text.to_owned(), None, None, false);
+    let trimmed = text.trim();
+    crate::ios::write_clipboard_text(if is_pure_url(trimmed) { trimmed } else { text });
+    if is_pure_url(trimmed) {
+        push_record(
+            DropKind::Url,
+            preview_chars(trimmed, 48),
+            trimmed.to_owned(),
+            None,
+            Some(trimmed.to_owned()),
+            false,
+        );
+    } else {
+        push_record(
+            DropKind::Text,
+            preview_chars(text, 48),
+            text.to_owned(),
+            None,
+            None,
+            false,
+        );
+    }
     Ok(())
 }
 
@@ -441,7 +484,7 @@ pub fn ingest_saved_files(files: Vec<ReceivedFile>, auto_paste: bool) -> Result<
             true,
         );
         notify_user(
-            "Airhand 安全提示",
+            "云枢安全提示",
             &format!("已保存可执行文件 {}，未写入剪贴板且未自动打开", df.name),
             true,
         );
@@ -464,7 +507,7 @@ pub fn ingest_saved_files(files: Vec<ReceivedFile>, auto_paste: bool) -> Result<
                     None,
                     false,
                 );
-                notify_user("Airhand", &format!("图片已复制：{}", img_file.name), false);
+                notify_user("云枢", &format!("图片已复制：{}", img_file.name), false);
                 if auto_paste && dangerous_files.is_empty() {
                     trigger_auto_paste();
                 }
@@ -484,7 +527,7 @@ pub fn ingest_saved_files(files: Vec<ReceivedFile>, auto_paste: bool) -> Result<
                     false,
                 );
                 notify_user(
-                    "Airhand",
+                    "云枢",
                     &format!("{} 已落盘并复制文件引用", img_file.name),
                     false,
                 );
@@ -515,7 +558,7 @@ pub fn ingest_saved_files(files: Vec<ReceivedFile>, auto_paste: bool) -> Result<
         None,
         false,
     );
-    notify_user("Airhand", &format!("已保存并复制：{summary}"), false);
+    notify_user("云枢", &format!("已保存并复制：{summary}"), false);
     if auto_paste && dangerous_files.is_empty() {
         trigger_auto_paste();
     }

@@ -3275,7 +3275,6 @@ fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
 async fn apply_drop_settings(
     app: &AppHandle,
     scandrop_url: String,
@@ -3336,11 +3335,14 @@ async fn apply_drop_settings(
         .map_err(|e| format!("{e:#}"))?;
     }
 
+    #[cfg(not(target_os = "ios"))]
     if scandrop_float_enabled {
         register_scandrop_hotkey(app, &scandrop_hotkey);
     } else {
         register_scandrop_hotkey(app, "");
     }
+    #[cfg(target_os = "ios")]
+    let _ = app;
     if relay_changed {
         scandrop::start_or_refresh_room();
     } else {
@@ -3416,7 +3418,6 @@ async fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(),
     res
 }
 
-#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn scandrop_save_settings(
     app: AppHandle,

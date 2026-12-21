@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, toProblem, type DiscoveredHost, type PowerAction, type SavedDevice } from "../lib/api";
+import { writeIosClipboard } from "../lib/download";
 import { cancelConnection, fmtCode, forgetDevice, nativeMonitorSpec, openHostQrModal, openSession, renameDevice, renameDeviceGroup, resetDraft, restoreDevice, sendDevicePower, setDeviceGroup, toggleHostPreference } from "../lib/actions";
 import { canConnectOffline, deviceOs as osKey, deviceTitle, isSixDigitCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
@@ -598,7 +599,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
                   {t("viewOnly.enter")}
                 </label>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                  {IOS && !viewOnly && (
+                  {!viewOnly && (
                     <button type="button" className="btn btn-sm" disabled={!canStart} onClick={connectAsMonitor}>
                       <IconMonitor size={15} />
                       <span>{t("connect.asMonitor")}</span>
@@ -2019,7 +2020,7 @@ function DeviceRowItem({
                       className="dd-item"
                       onClick={() => {
                         onCloseMenu();
-                        void navigator.clipboard?.writeText(d.code).then(() => store.showToast(t("qr.copied")));
+                        void writeIosClipboard(d.code).then(() => store.showToast(t("qr.copied")));
                       }}
                     >
                       <span className="dd-main">

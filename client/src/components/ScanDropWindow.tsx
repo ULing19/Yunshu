@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { applyNativeLang, useT, type LanguageChange } from "../lib/i18n";
 import { IOS } from "../lib/ios";
-import { openIosUrl, shareIosFile } from "../lib/download";
+import { openIosUrl, readIosClipboard, shareIosFile, writeIosClipboard } from "../lib/download";
 import { applyInvitePayload, scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
@@ -513,7 +513,7 @@ export function EmbeddedDropPanel({
   const sendClipboard = async () => {
     if (IOS) {
       try {
-        const text = (await navigator.clipboard.readText()).trim();
+        const text = (await readIosClipboard()).trim();
         if (!text) {
           showToast(t("sd.toastSendFail", { err: "Clipboard is empty" }), 2200);
           return;
@@ -538,7 +538,7 @@ export function EmbeddedDropPanel({
       const content = rec.url || rec.preview || rec.title;
       if (!content) return;
       try {
-        await navigator.clipboard.writeText(content);
+        await writeIosClipboard(content);
         showToast(t("sd.toastCopied"), 1500);
       } catch (e) {
         showToast(String(e), 2400);
