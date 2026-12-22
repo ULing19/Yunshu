@@ -383,11 +383,11 @@ class DevicePreviewManager(private val app: AirhandApp) {
                         break
                     }
                     is RemoteSession.Phase.Failed -> {
-                        terminalProblem = ph.reason.code
+                        terminalProblem = ph.reason.kind
                         break
                     }
                     is RemoteSession.Phase.Ended -> {
-                        terminalProblem = ph.reason.code
+                        terminalProblem = ph.reason.kind
                         break
                     }
                     is RemoteSession.Phase.WaitingHost -> {
