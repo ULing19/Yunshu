@@ -1,4 +1,5 @@
 import AudioToolbox
+import CoreImage
 import CoreMedia
 import ReplayKit
 import UIKit
@@ -175,6 +176,11 @@ final class HostRunner {
                 let on = e.bool("active")
                 video?.active = on
                 update { $0.watching = on }
+            case "snapshotRequest":
+                video?.requestSnapshot(
+                    maxWidth: e.int("maxWidth") ?? 360,
+                    quality: e.int("quality") ?? 65
+                )
             case "audio":
                 let on = e.bool("active")
                 audio?.active = on
@@ -244,6 +250,8 @@ final class ScreenEncoder {
     private var lastFrameAt: Double = 0
     private var lastPts: CMTime = .invalid
     private var last: CVPixelBuffer?
+    private var pendingSnapshot: (maxWidth: Int, quality: Int)?
+    private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
     private var refinements = 0
     private var displaySize: (Int, Int) = (0, 0)
     private var refine: DispatchSourceTimer?
@@ -283,12 +291,79 @@ final class ScreenEncoder {
         }
     }
 
+    func requestSnapshot(maxWidth: Int, quality: Int) {
+        let clampedW = min(max(maxWidth, 160), 360)
+        let clampedQ = min(max(quality, 40), 80)
+        queue.async {
+            if self.paused {
+                self.sendSnapshot(data: "", width: 0, height: 0, locked: true)
+                return
+            }
+            if let existing = self.last, CACurrentMediaTime() - self.lastFrameAt < 6.0 {
+                self.emitSnapshot(from: existing, maxWidth: clampedW, quality: clampedQ, orientation: .up)
+                return
+            }
+            self.pendingSnapshot = (clampedW, clampedQ)
+        }
+    }
+
+    private func sendSnapshot(data: String, width: Int, height: Int, locked: Bool) {
+        _ = Native.hostCall(host, Json.string([
+            "op": "previewSnapshot",
+            "data": data,
+            "width": width,
+            "height": height,
+            "locked": locked,
+        ]))
+    }
+
+    private func emitSnapshot(
+        from buffer: CVPixelBuffer,
+        maxWidth: Int,
+        quality: Int,
+        orientation: CGImagePropertyOrientation
+    ) {
+        autoreleasepool {
+            var ci = CIImage(cvPixelBuffer: buffer)
+            if orientation != .up {
+                ci = ci.oriented(orientation)
+            }
+            let extent = ci.extent
+            guard extent.width > 1, extent.height > 1 else {
+                sendSnapshot(data: "", width: 0, height: 0, locked: false)
+                return
+            }
+            let scale = min(1.0, CGFloat(maxWidth) / extent.width)
+            let scaled = scale < 0.999 ? ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ci
+            let outRect = scaled.extent.integral
+            guard let cg = ciContext.createCGImage(scaled, from: outRect),
+                  let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: CGFloat(quality) / 100.0)
+            else {
+                sendSnapshot(data: "", width: 0, height: 0, locked: false)
+                return
+            }
+            sendSnapshot(
+                data: jpeg.base64EncodedString(),
+                width: Int(outRect.width),
+                height: Int(outRect.height),
+                locked: false
+            )
+        }
+    }
+
     func push(_ sb: CMSampleBuffer) {
-        guard active, !paused, let image = CMSampleBufferGetImageBuffer(sb) else { return }
+        guard !paused, let image = CMSampleBufferGetImageBuffer(sb) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sb)
         let orientation = (CMGetAttachment(sb, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber)
             .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) } ?? .up
-        queue.async { self.frame(image, pts, orientation) }
+        queue.async {
+            if let req = self.pendingSnapshot {
+                self.pendingSnapshot = nil
+                self.emitSnapshot(from: image, maxWidth: req.maxWidth, quality: req.quality, orientation: orientation)
+            }
+            guard self.active else { return }
+            self.frame(image, pts, orientation)
+        }
     }
 
     func push(_ image: CVPixelBuffer, pts: CMTime, orientation: CGImagePropertyOrientation) {

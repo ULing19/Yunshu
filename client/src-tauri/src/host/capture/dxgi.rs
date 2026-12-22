@@ -677,6 +677,57 @@ pub fn snapshot_primary_gdi() -> Result<Option<Arc<Frame>>> {
     Ok(Some(frame))
 }
 
+/// 在不唤醒熄屏显示器的前提下，通过一次性 DXGI Desktop Duplication 截取主屏静态快照。
+/// 主要用于 Windows 10/11 锁屏（`Winlogon` 安全桌面上的 DWM 合成 LockApp / LogonUI）：
+/// GDI `BitBlt` 在安全桌面上可能返回黑屏或受限，而 SYSTEM 服务身份下的 DXGI 复制可直接拿到锁屏画面，
+/// 且绝不调用 `wake_display` / `nudge_display_on_current_thread`。
+pub fn snapshot_primary_dxgi_once() -> Result<Option<Arc<Frame>>> {
+    let mut cap = DxgiCapturer::open_with_attempt(0, 0)?;
+    let mut pool = FramePool::default();
+    for attempt in 0..2 {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut res: Option<IDXGIResource> = None;
+        let wait_ms = if attempt == 0 { 220 } else { 320 };
+        match unsafe { cap.dup.AcquireNextFrame(wait_ms, &mut info, &mut res) } {
+            Ok(()) => {}
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+            Err(e) => return Err(anyhow!("snapshot AcquireNextFrame: {e}")),
+        }
+        let copied = res
+            .take()
+            .ok_or_else(|| anyhow!("desktop resource is null"))
+            .and_then(|r| Ok(r.cast::<ID3D11Texture2D>()?))
+            .and_then(|tex| cap.copy(&tex, &mut pool));
+        drop(res);
+        let _ = unsafe { cap.dup.ReleaseFrame() };
+        let frame = match copied? {
+            Copied::Gpu(frame) => frame,
+            Copied::Staging(staging, w, h) => {
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                unsafe {
+                    cap.ctx
+                        .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                }
+                .context("Map")?;
+                let (fw, fh) = cap.rotation.rotated_size(w, h);
+                let mut frame = pool.checkout(fw, fh);
+                let f = Arc::get_mut(&mut frame).expect("unique frame");
+                unsafe {
+                    copy_mapped(&mapped, w, h, cap.rotation, f.pixels_mut());
+                    cap.ctx.Unmap(&staging, 0);
+                }
+                frame
+            }
+        };
+        if let Ok(pixels) = frame.pixels()
+            && !bgra_is_mostly_black(pixels)
+        {
+            return Ok(Some(frame));
+        }
+    }
+    Ok(None)
+}
+
 pub struct DxgiCapturer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,

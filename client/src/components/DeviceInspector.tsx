@@ -55,6 +55,7 @@ export function DeviceInspector({
   onGroupSsh,
   onPowerSsh,
   onDeleteSsh,
+  onClose,
 }: {
   selection: InspectorSelection | null;
   session?: RemoteSession;
@@ -77,6 +78,7 @@ export function DeviceInspector({
   onGroupSsh: (h: SshHostProfile) => void;
   onPowerSsh: (h: SshHostProfile, action: "restart" | "shutdown") => void;
   onDeleteSsh: (h: SshHostProfile) => void;
+  onClose?: () => void;
 }) {
   const t = useT();
   const dark = useIsDarkTheme();
@@ -103,17 +105,33 @@ export function DeviceInspector({
             <span className="device-card-pill-dot" />
             <span>{sshTab ? t("devices.sshSwitch") : net.label}</span>
           </span>
-          <button
-            type="button"
-            className={`device-card-pin ${pinned ? "pinned" : ""}`}
-            title={t(pinned ? "devices.unpin" : "devices.pin")}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePin();
-            }}
-          >
-            <IconStar size={13} filled={pinned} />
-          </button>
+          <div className="inspector-stage-btns">
+            <button
+              type="button"
+              className={`device-card-pin ${pinned ? "pinned" : ""}`}
+              title={t(pinned ? "devices.unpin" : "devices.pin")}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin();
+              }}
+            >
+              <IconStar size={13} filled={pinned} />
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                className="device-card-refresh always"
+                title={t("common.close")}
+                aria-label={t("common.close")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+              >
+                <IconClose size={12} />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="inspector-head">
@@ -189,6 +207,7 @@ export function DeviceInspector({
       onShare={() => onShareDevice(selection.device)}
       onRename={() => onRenameDevice(selection.device)}
       onForget={() => onForgetDevice(selection.device)}
+      onClose={onClose}
     />
   );
 }
@@ -211,6 +230,7 @@ function DeviceInspectorBody({
   onShare,
   onRename,
   onForget,
+  onClose,
 }: {
   d: SavedDevice;
   session?: RemoteSession;
@@ -229,6 +249,7 @@ function DeviceInspectorBody({
   onShare: () => void;
   onRename: () => void;
   onForget: () => void;
+  onClose?: () => void;
 }) {
   const t = useT();
   const preview = useDevicePreview(d);
@@ -298,6 +319,20 @@ function DeviceInspectorBody({
               }}
             >
               <IconRefresh size={12} />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              className="device-card-refresh always"
+              title={t("common.close")}
+              aria-label={t("common.close")}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+              }}
+            >
+              <IconClose size={12} />
             </button>
           )}
         </div>

@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.28"
+        default: "0.9.29"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.28' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.29' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -645,6 +645,24 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.29 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - **全端 P2P 优先策略、多设备兼容与稳态深度加固（Windows / macOS / Linux / Android / iOS）**：
+            - **Android 平板与手机直连核心突破**：移除 UDP 套接字 `DSCP_EF` 语音优先级标记（消除家用路由器/平板 Wi-Fi WMM `AC_VO` 队列溢出与防火墙丢包）；控制端与被控端会话期间自动持有 `WIFI_MODE_FULL_LOW_LATENCY` 低延迟 Wi-Fi 锁，防止平板 Wi-Fi DTIM 节能丢弃打洞与保活包；通过 `ConnectivityManager.LinkProperties` 实时向 Rust 底层注入物理 Wi-Fi/以太网与 Tailscale 地址及默认网关（绕开 Android 11+ SELinux 限制），全面恢复局域网直连、公网 IPv6 与 UPnP / NAT-PMP / PCP 自动开洞；无 VPN 时不再硬绑定 `android_setsocknetwork`，消除休眠唤醒与 Wi-Fi 漫游后钉死过期 `netId` 退回中继。
+            - **iOS / iPadOS / macOS / Linux 双栈 IPv6 与代理识别修复**：为 iPhone / iPad 补齐 `IP_BOUND_IF` / `IPV6_BOUND_IF` 双栈 `[::]:0` 物理绑定（修复此前单栈 IPv4 绑定导致 iOS 与 Linux 丧失公网 IPv6 P2P 的问题）；过滤 macOS / iOS 系统自带空闲 `utun`（仅 `fe80::`）与 Tailscale `utun` 误判，无代理时保持未绑定双栈以无缝兼容 Mac 扩展坞多网卡及 iPhone Wi-Fi↔5G 漫游，开启代理/VPN 时精准旁路。
+            - **全网络环境穿透与断线自愈**：放宽局域网 QUIC 初始 RTT（15ms）与乱序阈值适配 Wi-Fi 6 平板空口抖动；直连会合拨号期间并发持续发送多波 NAT 打洞包；多网卡/热点/USB 共享场景同步并发主/辅直连口；企业/严格防火墙下伪装 QUIC 停滞自动补拨标准明文 QUIC；直连因切网或 NAT 变更退回中继后 10 秒零回声即自动重开新一轮 P2P 协商并加速后台重试升级。
+          - **全端锁屏实时预览（Windows / macOS / Android / iOS 四端打通）**：
+            - Windows 锁屏态支持 `Winlogon` 桌面零醒屏 DXGI 单帧快照，macOS 保留锁屏画面快照，Android（EGL Pbuffer 单帧直采）与 iOS（ReplayKit 广播扩展单帧编码）全面补齐 `CAP_SCREEN_PREVIEW` / `FsReq::Snapshot` 能力；防窥隐私幕布开启或显示器物理休眠时仍严格不抓屏、不醒屏。
+            - 锁屏设备在设备列表中同步展示真实锁屏缩略图与「在线 · 锁屏」徽章。
+          - **修复登录/注册滑块人机验证偶发无法拖动 + 密码可见性开关**：
+            - 修复桌面/iOS（短信倒计时 1 秒重渲染打断拖拽、Pointer/Mouse/Touch 统一监听与高层级遮罩）与 Android Compose（将手势绑定移至静止滑轨并按 `challengeId` 稳定挂载）中偶发的滑块无法拖动问题。
+            - 登录、注册、找回与修改密码等所有密码输入框全面新增显示/隐藏密码小眼睛开关。
+          - **文件传输页重构与全端柔和布局精调**：
+            - 桌面端与 iOS 文件传输页升级为双栏云雾工作台（左侧状态、投放区/三列快捷发文件、剪贴板与远端文件/终端入口；右侧接收任务与可筛选传输记录）；Android 文件传输页拆分为轻盈 Bento 模块并在平板宽屏下自动双栏分屏展示。
+            - 精简全端设备列表与设置页排版：桌面端搜索与 6 位控制码/直连地址合并为单条智能栏，右侧设备详情改为按需展开以释放 3–4 列完整预览网格，设置页采用显式左右平衡双栏；Android 与 iOS 单设备卡片自动宽屏展示，平板端扩展至最多 4 列宽屏布局。
+          CHANGES
+          fi
           if [ "$v" = 0.9.28 ]; then
             cat >> notes.md <<'CHANGES'
 

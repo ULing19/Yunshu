@@ -290,7 +290,13 @@ fun ConnectTab(
     val previewBusy by app.devicePreviews.busy.collectAsState()
     val accountState by app.account.state.collectAsState()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val gridCols = if (screenWidthDp >= 600) 3 else 2
+    val isTablet = screenWidthDp >= 720
+    val devicesMaxWidth = if (isTablet) 1120.dp else ContentMaxWidth
+    val gridCols = when {
+        screenWidthDp >= 960 -> 4
+        screenWidthDp >= 600 -> 3
+        else -> 2
+    }
 
     val previewTargets = remember(devicesOnly, devices) { if (devicesOnly) devices else devices.take(6) }
     val devicesKey = remember(previewTargets) { previewTargets.joinToString("|") { "${it.code}:${it.hostKey.orEmpty()}" } }
@@ -1144,64 +1150,124 @@ fun ConnectTab(
         if (devicesOnly) {
             // 与桌面端完全一致的系统分类筛选胶囊（全部 / Windows / macOS / Linux / 手机平板，均带括号数量）
             if (totalCount > 0) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = ContentMaxWidth)
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val filters = listOf(
-                            "all" to "${stringResource(R.string.device_filter_all)} ($totalCount)",
-                            "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
-                            "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
-                            "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
-                            "mobile" to "${stringResource(R.string.device_filter_mobile)} ($mobileCount)",
-                        )
-                        filters.forEach { (id, label) ->
-                            val selected = osFilter == id
-                            Surface(
-                                onClick = { osFilter = id },
-                                shape = CircleShape,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                if (isTablet) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = devicesMaxWidth)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    label,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                val filters = listOf(
+                                    "all" to "${stringResource(R.string.device_filter_all)} ($totalCount)",
+                                    "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
+                                    "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
+                                    "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
+                                    "mobile" to "${stringResource(R.string.device_filter_mobile)} ($mobileCount)",
                                 )
+                                filters.forEach { (id, label) ->
+                                    val selected = osFilter == id
+                                    Surface(
+                                        onClick = { osFilter = id },
+                                        shape = CircleShape,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = deviceQuery,
+                                onValueChange = { deviceQuery = it },
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
+                                placeholder = { Text(stringResource(R.string.device_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                shape = RoundedCornerShape(18.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                ),
+                                modifier = Modifier.width(260.dp),
+                            )
+                        }
+                    }
+                } else {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = ContentMaxWidth)
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val filters = listOf(
+                                "all" to "${stringResource(R.string.device_filter_all)} ($totalCount)",
+                                "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
+                                "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
+                                "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
+                                "mobile" to "${stringResource(R.string.device_filter_mobile)} ($mobileCount)",
+                            )
+                            filters.forEach { (id, label) ->
+                                val selected = osFilter == id
+                                Surface(
+                                    onClick = { osFilter = id },
+                                    shape = CircleShape,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Text(
+                                        label,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            }
-            if (totalCount > 0) {
-                item {
-                    OutlinedTextField(
-                        value = deviceQuery,
-                        onValueChange = { deviceQuery = it },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
-                        placeholder = { Text(stringResource(R.string.device_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                        ),
-                        modifier = Modifier
-                            .widthIn(max = ContentMaxWidth)
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
+                    item {
+                        OutlinedTextField(
+                            value = deviceQuery,
+                            onValueChange = { deviceQuery = it },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
+                            placeholder = { Text(stringResource(R.string.device_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                            ),
+                            modifier = Modifier
+                                .widthIn(max = ContentMaxWidth)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
@@ -1360,7 +1426,7 @@ fun ConnectTab(
                     item(key = "unified-grp-hdr-$colKey") {
                         Row(
                             modifier = Modifier
-                                .widthIn(max = ContentMaxWidth)
+                                .widthIn(max = devicesMaxWidth)
                                 .fillMaxWidth()
                                 .clickable(enabled = deviceQuery.isBlank()) { toggleDeviceGroup(colKey) }
                                 .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
@@ -1411,12 +1477,14 @@ fun ConnectTab(
                     }
                     if (!collapsed) {
                         if (useGridMode && dList.isNotEmpty()) {
-                            val gridRows = dList.chunked(gridCols)
+                            val singlePhoneHero = dList.size == 1 && gridCols == 2
+                            val effectiveCols = if (singlePhoneHero) 1 else gridCols
+                            val gridRows = dList.chunked(effectiveCols)
                             gridRows.forEachIndexed { rowIdx, rowItems ->
                                 item(key = "dev-grid-$colKey-$rowIdx-${rowItems.first().code}") {
                                     Row(
                                         modifier = Modifier
-                                            .widthIn(max = ContentMaxWidth)
+                                            .widthIn(max = devicesMaxWidth)
                                             .fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 5.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1431,6 +1499,7 @@ fun ConnectTab(
                                             DevicePreviewCard(
                                                 d = d,
                                                 modifier = Modifier.weight(1f),
+                                                wideHero = singlePhoneHero,
                                                 preview = preview,
                                                 liveSession = liveSess,
                                                 showScreenshot = settings.devicePreview,
@@ -1488,7 +1557,7 @@ fun ConnectTab(
                                                 onDelete = { deleting = d },
                                             )
                                         }
-                                        repeat(gridCols - rowItems.size) {
+                                        repeat(effectiveCols - rowItems.size) {
                                             Spacer(Modifier.weight(1f))
                                         }
                                     }
@@ -1498,7 +1567,7 @@ fun ConnectTab(
                         val rowDevices = if (useGridMode) emptyList() else dList
                         if (rowDevices.isNotEmpty() || sList.isNotEmpty()) {
                             item(key = "unified-grp-body-$colKey") {
-                                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                                SettingsGroupCard(modifier = Modifier.widthIn(max = devicesMaxWidth)) {
                                     var rendered = 0
                                     rowDevices.forEach { d ->
                                         if (rendered > 0) {
@@ -2158,6 +2227,7 @@ private fun EmptyDevices() {
 private fun DevicePreviewCard(
     d: SavedDevice,
     modifier: Modifier = Modifier,
+    wideHero: Boolean = false,
     preview: DevicePreviewManager.Entry?,
     liveSession: RemoteSession?,
     showScreenshot: Boolean,
@@ -2225,7 +2295,7 @@ private fun DevicePreviewCard(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 10f)
+                    .aspectRatio(if (wideHero) 16f / 9f else 16f / 10f)
                     .clip(RoundedCornerShape(13.dp))
                     .background(
                         Brush.linearGradient(

@@ -17,7 +17,7 @@ import {
 import { useT } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { useStore } from "../lib/store";
-import { AuthGate, formatAuthError, validatePasswordLocal } from "./AuthGate";
+import { AuthGate, PasswordInput, formatAuthError, validatePasswordLocal } from "./AuthGate";
 import { CaptchaModal } from "./CaptchaModal";
 import { IOS } from "../lib/ios";
 import { scanAndApplyIosQr } from "../lib/inviteDispatch";
@@ -352,9 +352,10 @@ export function AccountSettingsTab() {
   };
 
   return (
-    <div className="st-stack">
-      {/* 分组 1：受邀账号与安全卡片 */}
-      <section className="st-section">
+    <div className="st-col-split">
+      <div className="st-col">
+        {/* 分组 1：受邀账号与安全卡片 */}
+        <section className="st-section">
         <div className="st-section-title">{t("account.sectionTitle")}</div>
         <div className="st-card account-card">
           <div className="account-hero">
@@ -475,12 +476,11 @@ export function AccountSettingsTab() {
               )}
 
               {account?.passwordSet && !pwUseSms && (
-                <input
-                  className="sp-input"
-                  type="password"
+                <PasswordInput
+                  autoComplete="current-password"
                   placeholder={t("account.currentPasswordPlaceholder")}
                   value={curPw}
-                  onChange={(e) => setCurPw(e.target.value)}
+                  onChange={setCurPw}
                   disabled={pwBusy}
                 />
               )}
@@ -509,22 +509,18 @@ export function AccountSettingsTab() {
               )}
 
               <div className="account-pw-grid">
-                <input
-                  className="sp-input"
-                  type="password"
+                <PasswordInput
                   autoComplete="new-password"
                   placeholder={t("auth.passwordRuleHint")}
                   value={newPw}
-                  onChange={(e) => setNewPw(e.target.value)}
+                  onChange={setNewPw}
                   disabled={pwBusy}
                 />
-                <input
-                  className="sp-input"
-                  type="password"
+                <PasswordInput
                   autoComplete="new-password"
                   placeholder={t("auth.confirmPasswordPlaceholder")}
                   value={confirmPw}
-                  onChange={(e) => setConfirmPw(e.target.value)}
+                  onChange={setConfirmPw}
                   disabled={pwBusy}
                 />
               </div>
@@ -659,6 +655,8 @@ export function AccountSettingsTab() {
       )}
 
       {/* 分组 2：账号单份云同步（全设备共享复用） */}
+      </div>
+      <div className="st-col">
       {syncApi && (
         <section className="st-section">
           <div className="st-section-title">{t("account.sync.title")}</div>
@@ -773,6 +771,7 @@ export function AccountSettingsTab() {
           }}
         />
       )}
+      </div>
     </div>
   );
 }

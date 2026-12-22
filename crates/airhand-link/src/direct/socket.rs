@@ -98,6 +98,11 @@ impl PunchSocket {
         map.insert(peer, now);
     }
 
+    fn forget_masked(&self, peer: SocketAddr) {
+        let peer = crate::obfs::canonical_addr(peer);
+        self.masked_peers.lock().unwrap().remove(&peer);
+    }
+
     fn should_mask(&self, dest: SocketAddr) -> bool {
         let dest = crate::obfs::canonical_addr(dest);
         if self.relay_masked == Some(dest) {
@@ -501,6 +506,11 @@ impl Punch {
     /// 为指定 P2P 对端地址开启 QUIC Long Header DPI 伪装（收到 Disco 确认或已知本端处于校园网 DPI 时调用）
     pub(crate) fn enable_mask_for(&self, peer: SocketAddr) {
         self.0.remember_masked(peer);
+    }
+
+    /// 取消对指定 P2P 对端的 Long Header 伪装（用于兼容仅放行标准明文 QUIC 的严格企业防火墙回退）
+    pub(crate) fn disable_mask_for(&self, peer: SocketAddr) {
+        self.0.forget_masked(peer);
     }
 
     /// 连中转时是否触发了 DPI 伪装回退（为 true 说明当前出口网络明确拦截明文 QUIC Initial）

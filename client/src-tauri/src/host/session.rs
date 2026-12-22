@@ -691,30 +691,23 @@ impl Desktop {
                     let locked = super::macos::screen_locked() == Some(true);
                     #[cfg(not(any(windows, target_os = "macos")))]
                     let locked = false;
-                    if locked {
-                        airhand_proto::remote::FsResp::Snapshot {
+                    // 无论是否处于锁屏状态，只要显示器亮屏（且未开启防窥幕布）都尝试抓取最新缩略图，
+                    // 让控制端卡片既能看到真实锁屏画面，又保留「在线 · 锁屏」状态胶囊。
+                    match capture::snapshot_primary_jpeg(max_width, quality, locked) {
+                        Ok(Some((data, width, height))) => {
+                            airhand_proto::remote::FsResp::Snapshot {
+                                data,
+                                width,
+                                height,
+                                locked,
+                            }
+                        }
+                        _ => airhand_proto::remote::FsResp::Snapshot {
                             data: Vec::new(),
                             width: 0,
                             height: 0,
-                            locked: true,
-                        }
-                    } else {
-                        match capture::snapshot_primary_jpeg(max_width, quality) {
-                            Ok(Some((data, width, height))) => {
-                                airhand_proto::remote::FsResp::Snapshot {
-                                    data,
-                                    width,
-                                    height,
-                                    locked: false,
-                                }
-                            }
-                            _ => airhand_proto::remote::FsResp::Snapshot {
-                                data: Vec::new(),
-                                width: 0,
-                                height: 0,
-                                locked: false,
-                            },
-                        }
+                            locked,
+                        },
                     }
                 };
                 let _ = out.send(&HostMsg::Fs { req_id, resp });

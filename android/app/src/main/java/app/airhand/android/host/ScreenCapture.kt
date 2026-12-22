@@ -1,7 +1,9 @@
 package app.airhand.android.host
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Point
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
@@ -23,11 +25,14 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.opengl.EGLSurface
+import android.opengl.GLES20
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
+import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -37,7 +42,10 @@ import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.Native
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -90,6 +98,15 @@ class ScreenCapture(
     init {
         displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         thread.start()
+    }
+
+    private data class SnapshotReq(val maxWidth: Int, val quality: Int)
+    private val pendingSnapshot = AtomicReference<SnapshotReq?>(null)
+
+    /** 供控制端设备列表静默抓一帧加密低分辨率缩略图（支持锁屏态，绝不唤醒息屏设备） */
+    fun requestSnapshot(maxWidth: Int, quality: Int) {
+        pendingSnapshot.set(SnapshotReq(maxWidth.coerceIn(160, 480), quality.coerceIn(40, 85)))
+        wake()
     }
 
     /** 有没有人在看（没人看时不采集、不编码） */
@@ -178,6 +195,9 @@ class ScreenCapture(
                     hasTexture = false
                 }
             }
+            pendingSnapshot.getAndSet(null)?.let { req ->
+                handleSnapshotRequest(req, texMatrix, hasTexture)
+            }
             if (!active) {
                 if (encoder != null) {
                     encoder?.release()
@@ -186,7 +206,9 @@ class ScreenCapture(
                     hasTexture = false
                     Log.i(TAG, "nobody is watching, capture paused")
                 }
-                synchronized(lock) { lock.wait(300) }
+                synchronized(lock) {
+                    if (pendingSnapshot.get() == null) lock.wait(300)
+                }
                 continue
             }
             val h = handle()
@@ -270,6 +292,122 @@ class ScreenCapture(
             // 画面的时间戳不像是 nanoTime 的时钟（个别设备）就按现在算
             val now = System.nanoTime()
             pacer.done(if (pts in now - 1_000_000_000L..now) pts else now)
+        }
+    }
+
+    private fun handleSnapshotRequest(req: SnapshotReq, texMatrix: FloatArray, hasExistingTexture: Boolean) {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val locked = runCatching { km?.isKeyguardLocked == true }.getOrDefault(false)
+        val screenOn = runCatching { pm?.isInteractive != false }.getOrDefault(true)
+        if (!screenOn) {
+            call(
+                JSONObject()
+                    .put("op", "previewSnapshot")
+                    .put("data", "")
+                    .put("width", 0)
+                    .put("height", 0)
+                    .put("locked", locked),
+            )
+            return
+        }
+        var detachedTemp = false
+        try {
+            if (real.x == 0 || real.y == 0) real = realSize()
+            val srcW = real.x.coerceAtLeast(2)
+            val srcH = real.y.coerceAtLeast(2)
+            val tw = req.maxWidth.coerceAtMost(srcW).coerceAtLeast(2)
+            val th = ((srcH.toLong() * tw.toLong()) / srcW.toLong()).toInt().coerceIn(2, 640)
+            var ready = hasExistingTexture
+            if (!active) {
+                if (vdSize.x != tw || vdSize.y != th) {
+                    texture.setDefaultBufferSize(tw, th)
+                    virtualDisplay?.resize(tw, th, dpi)
+                    vdSize = Point(tw, th)
+                }
+                if (virtualDisplay == null) {
+                    virtualDisplay = projection.createVirtualDisplay(
+                        "airhand", tw, th, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        textureSurface, null, callbackHandler,
+                    )
+                } else {
+                    virtualDisplay?.surface = textureSurface
+                }
+                detachedTemp = true
+                val deadline = System.nanoTime() + 500_000_000L
+                while (running && System.nanoTime() < deadline) {
+                    if (consumeFrame()) {
+                        ready = true
+                        break
+                    }
+                    synchronized(lock) { lock.wait(35) }
+                }
+            } else if (consumeFrame()) {
+                ready = true
+            }
+            if (!ready) {
+                call(
+                    JSONObject()
+                        .put("op", "previewSnapshot")
+                        .put("data", "")
+                        .put("width", 0)
+                        .put("height", 0)
+                        .put("locked", locked),
+                )
+                return
+            }
+            texture.getTransformMatrix(texMatrix)
+            val pb = egl.pbufferSurface(tw, th)
+            try {
+                egl.makeCurrent(pb)
+                blit.draw(tw, th, texMatrix)
+                val raw = ByteBuffer.allocateDirect(tw * th * 4).order(ByteOrder.nativeOrder())
+                GLES20.glReadPixels(0, 0, tw, th, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, raw)
+                egl.makeIdle()
+                // OpenGL glReadPixels 是自底向上行序，翻转为标准从上到下 Bitmap
+                val flipped = ByteArray(tw * th * 4)
+                val rowBytes = tw * 4
+                val srcArr = ByteArray(tw * th * 4)
+                raw.rewind()
+                raw.get(srcArr)
+                for (y in 0 until th) {
+                    System.arraycopy(srcArr, (th - 1 - y) * rowBytes, flipped, y * rowBytes, rowBytes)
+                }
+                val bmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                try {
+                    bmp.copyPixelsFromBuffer(ByteBuffer.wrap(flipped))
+                    val baos = ByteArrayOutputStream(16 * 1024)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, req.quality, baos)
+                    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                    call(
+                        JSONObject()
+                            .put("op", "previewSnapshot")
+                            .put("data", b64)
+                            .put("width", tw)
+                            .put("height", th)
+                            .put("locked", locked),
+                    )
+                } finally {
+                    bmp.recycle()
+                }
+            } finally {
+                egl.makeIdle()
+                egl.destroy(pb)
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "preview snapshot failed: ${e.message}")
+            call(
+                JSONObject()
+                    .put("op", "previewSnapshot")
+                    .put("data", "")
+                    .put("width", 0)
+                    .put("height", 0)
+                    .put("locked", locked),
+            )
+        } finally {
+            if (detachedTemp && !active) {
+                virtualDisplay?.surface = null
+            }
         }
     }
 

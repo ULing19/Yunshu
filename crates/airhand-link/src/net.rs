@@ -679,10 +679,12 @@ async fn handshake(
             default_route(resolved_addrs)
         }
         #[cfg(not(target_os = "android"))]
-        // 无论 Clash / Mihomo 是关闭、规则还是全局模式（甚至使用自定义无关键字 TUN 名称），
-        // 只要探测到了真实默认网关物理网卡，始终优先双栈绑定物理网卡直连（保留 IPv4 + 公网 IPv6 双栈打洞），
-        // 并将系统默认路由置于末尾兜底！
-        if let Some(phys) = discovery.physical {
+        // Windows 具备精确默认网关路由表（GetIpForwardTable2），始终优先双栈绑定物理网卡以绕过含自定义名称的 TUN；
+        // macOS / iOS / Linux 无网关 metric 表且存在 USB 扩展坞/Wi-Fi↔5G 切换，仅在检测到真实代理 TUN 或 Fake-IP 时
+        // 绑定物理网卡双栈旁路，无代理时保持未绑定双栈 [::]:0 兼顾全网卡漫游、IPv6 与 Tailscale！
+        if let Some(phys) = discovery.physical
+            && (cfg!(windows) || tun_proxy.is_some() || any_fake_ip)
+        {
             let phys_routes = PhysicalRoutes {
                 v4: phys.v4,
                 v6: phys.v6,

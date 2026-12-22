@@ -128,6 +128,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
@@ -285,6 +286,7 @@ fun SettingsTab(
         label = "settingsCategoryTransition",
     ) { current ->
     val pageScroll = rememberScrollState()
+    val settingsMaxWidth = if (LocalConfiguration.current.screenWidthDp >= 720) 880.dp else ContentMaxWidth
     Box(
         Modifier
             .fillMaxSize()
@@ -293,7 +295,7 @@ fun SettingsTab(
     ) {
     Column(
         Modifier
-            .widthIn(max = ContentMaxWidth)
+            .widthIn(max = settingsMaxWidth)
             .fillMaxWidth()
             .padding(bottom = 28.dp),
     ) {

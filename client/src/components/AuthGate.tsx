@@ -5,7 +5,7 @@ import { useT } from "../lib/i18n";
 import { QrMatrixSvg } from "./QrModal";
 import { useStore } from "../lib/store";
 import { CaptchaModal } from "./CaptchaModal";
-import { IconCheck, IconQr, IconRefresh, IconShield, IconWarn } from "./Icons";
+import { IconCheck, IconEye, IconEyeOff, IconQr, IconRefresh, IconShield, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 
 type AuthMode = "qr" | "sms" | "password" | "reset";
@@ -87,6 +87,47 @@ export function formatAuthError(raw: unknown, t: ReturnType<typeof useT>): strin
 export function validatePasswordLocal(pw: string): boolean {
   if (pw.length < 8 || pw.length > 20) return false;
   return /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw);
+}
+
+/** 带显示/隐藏小眼睛切换按钮的密码输入框 */
+export function PasswordInput({
+  value,
+  onChange,
+  placeholder,
+  autoComplete,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  autoComplete?: string;
+  disabled?: boolean;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="pw-input-wrap">
+      <input
+        className="sp-input"
+        type={visible ? "text" : "password"}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+      />
+      <button
+        type="button"
+        className="pw-eye-btn"
+        tabIndex={-1}
+        aria-label={visible ? "隐藏密码" : "显示密码"}
+        aria-pressed={visible}
+        disabled={disabled}
+        onClick={() => setVisible((v) => !v)}
+      >
+        {visible ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+      </button>
+    </div>
+  );
 }
 
 function maskAccountPhone(phone: string): string {
@@ -589,25 +630,21 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
               <>
                 <label className="auth-field">
                   <span>{t("auth.newPassword")}</span>
-                  <input
-                    className="sp-input"
-                    type="password"
+                  <PasswordInput
                     autoComplete="new-password"
                     placeholder={t("auth.passwordRuleHint")}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={setPassword}
                     disabled={submitting}
                   />
                 </label>
                 <label className="auth-field">
                   <span>{t("auth.confirmPassword")}</span>
-                  <input
-                    className="sp-input"
-                    type="password"
+                  <PasswordInput
                     autoComplete="new-password"
                     placeholder={t("auth.confirmPasswordPlaceholder")}
                     value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    onChange={setConfirmPassword}
                     disabled={submitting}
                   />
                 </label>
@@ -638,13 +675,11 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
             </label>
             <label className="auth-field">
               <span>{t("auth.password")}</span>
-              <input
-                className="sp-input"
-                type="password"
+              <PasswordInput
                 autoComplete="current-password"
                 placeholder={t("auth.passwordPlaceholder")}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={setPassword}
                 disabled={submitting}
               />
             </label>
@@ -707,25 +742,21 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
             </label>
             <label className="auth-field">
               <span>{t("auth.newPassword")}</span>
-              <input
-                className="sp-input"
-                type="password"
+              <PasswordInput
                 autoComplete="new-password"
                 placeholder={t("auth.passwordRuleHint")}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={setPassword}
                 disabled={submitting}
               />
             </label>
             <label className="auth-field">
               <span>{t("auth.confirmPassword")}</span>
-              <input
-                className="sp-input"
-                type="password"
+              <PasswordInput
                 autoComplete="new-password"
                 placeholder={t("auth.confirmPasswordPlaceholder")}
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onChange={setConfirmPassword}
                 disabled={submitting}
               />
             </label>

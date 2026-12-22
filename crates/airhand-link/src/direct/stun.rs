@@ -376,7 +376,7 @@ async fn has_global_v6_connectivity() -> bool {
         return true;
     }
     tokio::task::spawn_blocking(|| {
-        if_addrs::get_if_addrs().ok().is_some_and(|ifaces| {
+        super::interfaces::enumerate_sync().is_some_and(|ifaces| {
             ifaces.iter().any(|i| {
                 i.is_oper_up()
                     && !i.is_p2p()

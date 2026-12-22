@@ -193,11 +193,22 @@ fn candidate_gateways(gateways: &[(Ipv4Addr, Ipv4Addr)]) -> Vec<(Ipv4Addr, Ipv4A
     vec![(local_ip, Ipv4Addr::new(o[0], o[1], o[2], 1))]
 }
 
+fn bind_lan_udp(lan_ip: Ipv4Addr) -> Option<UdpSocket> {
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    #[cfg(target_os = "android")]
+    crate::udp::bind_socket_to_android_physical(&sock);
+    sock.bind(&SocketAddr::V4(SocketAddrV4::new(lan_ip, 0)).into())
+        .ok()?;
+    let std_sock: std::net::UdpSocket = sock.into();
+    std_sock.set_nonblocking(true).ok()?;
+    UdpSocket::from_std(std_sock).ok()
+}
+
 /// 零依赖 RFC 6886 NAT-PMP 端口映射（OpenWrt / 小米 / 华硕 / Apple 等家用路由器 2ms 级 Full Cone 映射）
 async fn nat_pmp_map(local_port: u16, gateways: &[(Ipv4Addr, Ipv4Addr)]) -> Option<SocketAddr> {
     for (lan_ip, gw_ip) in candidate_gateways(gateways) {
         let gw = SocketAddr::V4(SocketAddrV4::new(gw_ip, 5351));
-        let Ok(sock) = UdpSocket::bind((lan_ip, 0)).await else {
+        let Some(sock) = bind_lan_udp(lan_ip) else {
             continue;
         };
         if sock.connect(gw).await.is_err() {
@@ -289,7 +300,7 @@ fn parse_pcp_map_response(buf: &[u8], expected_nonce: &[u8; 12]) -> Option<Socke
 async fn pcp_map(local_port: u16, gateways: &[(Ipv4Addr, Ipv4Addr)]) -> Option<SocketAddr> {
     for (lan_ip, gw_ip) in candidate_gateways(gateways) {
         let gw = SocketAddr::V4(SocketAddrV4::new(gw_ip, 5351));
-        let Ok(sock) = UdpSocket::bind((lan_ip, 0)).await else {
+        let Some(sock) = bind_lan_udp(lan_ip) else {
             continue;
         };
         if sock.connect(gw).await.is_err() {
@@ -405,6 +416,8 @@ async fn map_igd_location(location: &str, local_port: u16) -> Option<SocketAddr>
 
 fn open_ssdp_socket(lan_ip: Option<Ipv4Addr>) -> Option<UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    #[cfg(target_os = "android")]
+    crate::udp::bind_socket_to_android_physical(&sock);
     let bind_ip = lan_ip.unwrap_or(Ipv4Addr::UNSPECIFIED);
     sock.bind(&SocketAddr::V4(SocketAddrV4::new(bind_ip, 0)).into())
         .ok()?;
@@ -499,6 +512,8 @@ async fn ssdp_discover(gateways: &[(Ipv4Addr, Ipv4Addr)]) -> Vec<String> {
 
 fn local_ip_for(router: SocketAddr) -> Option<Ipv4Addr> {
     let s = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    #[cfg(target_os = "android")]
+    crate::udp::bind_socket_to_android_physical(&s);
     s.connect(router).ok()?;
     match s.local_addr().ok()?.ip() {
         IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => Some(v4),

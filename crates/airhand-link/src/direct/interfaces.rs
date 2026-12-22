@@ -1,25 +1,93 @@
 //! 用活动网卡补全直连候选。系统访问中转或公网时选择的出口可能全在 VPN 上。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
-use if_addrs::Interface;
+use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr, Ifv6Addr, Interface};
 use tracing::debug;
+
+fn synthesize_android_interfaces(addrs: &[crate::udp::AndroidLinkAddr]) -> Vec<Interface> {
+    addrs
+        .iter()
+        .map(|entry| {
+            let addr = match entry.ip.to_canonical() {
+                IpAddr::V4(ip) => {
+                    let prefix = entry.prefix_len.min(32);
+                    let mask = if prefix == 0 {
+                        0u32
+                    } else {
+                        !0u32 << (32 - prefix)
+                    };
+                    IfAddr::V4(Ifv4Addr {
+                        ip,
+                        netmask: Ipv4Addr::from(mask),
+                        prefixlen: prefix,
+                        broadcast: None,
+                    })
+                }
+                IpAddr::V6(ip) => {
+                    let prefix = entry.prefix_len.min(128);
+                    let mask = if prefix == 0 {
+                        0u128
+                    } else {
+                        !0u128 << (128 - prefix)
+                    };
+                    IfAddr::V6(Ifv6Addr {
+                        ip,
+                        netmask: Ipv6Addr::from(mask),
+                        prefixlen: prefix,
+                        broadcast: None,
+                    })
+                }
+            };
+            Interface {
+                name: entry.name.clone(),
+                addr,
+                index: None,
+                oper_status: IfOperStatus::Up,
+                is_p2p: entry.is_p2p,
+                #[cfg(windows)]
+                adapter_name: entry.name.clone(),
+            }
+        })
+        .collect()
+}
+
+/// 同步枚举本机活动网卡，并自动合并 Android `LinkProperties` 注入的地址（解决 Android 11+ SELinux 禁止 `getifaddrs` 导致局域网直连、IPv6 与 UPnP 失效的问题）。
+pub(crate) fn enumerate_sync() -> Option<Vec<Interface>> {
+    let mut interfaces = match if_addrs::get_if_addrs() {
+        Ok(list) => list,
+        Err(e) => {
+            debug!(%e, "couldn't enumerate network interfaces for the direct path");
+            Vec::new()
+        }
+    };
+    let injected = crate::udp::android_link_addrs();
+    if !injected.is_empty() {
+        let mut seen: BTreeSet<(IpAddr, bool)> = interfaces
+            .iter()
+            .map(|i| (i.ip().to_canonical(), i.is_p2p()))
+            .collect();
+        for synth in synthesize_android_interfaces(&injected) {
+            if seen.insert((synth.ip().to_canonical(), synth.is_p2p())) {
+                interfaces.push(synth);
+            }
+        }
+    }
+    if interfaces.is_empty() {
+        None
+    } else {
+        Some(interfaces)
+    }
+}
 
 /// 系统枚举可能阻塞。枚举失败时照样发中转观察到的地址、STUN 反射地址和路由选出的地址。
 pub(super) async fn enumerate() -> Option<Vec<Interface>> {
-    let interfaces = tokio::task::spawn_blocking(if_addrs::get_if_addrs)
+    tokio::task::spawn_blocking(enumerate_sync)
         .await
-        .map_err(std::io::Error::other)
-        .and_then(|r| r);
-    match interfaces {
-        Ok(interfaces) => Some(interfaces),
-        Err(e) => {
-            debug!(%e, "couldn't enumerate network interfaces for the direct path");
-            None
-        }
-    }
+        .ok()
+        .flatten()
 }
 
 /// 将枚举到的网卡地址按优先级补进候选列表，并为高优先级预测候选保留 `reserve` 个槽位。
@@ -446,5 +514,40 @@ mod tests {
             interfaces.reverse();
         }
         assert_eq!(offered.len(), interfaces.len() + 2);
+    }
+
+    #[test]
+    fn synthesized_android_link_addrs_enable_on_link_and_global_v6() {
+        let injected = vec![
+            crate::udp::AndroidLinkAddr {
+                ip: "192.168.50.42".parse().unwrap(),
+                prefix_len: 24,
+                is_p2p: false,
+                name: "wlan0".into(),
+            },
+            crate::udp::AndroidLinkAddr {
+                ip: "2409:8a00:1234::88".parse().unwrap(),
+                prefix_len: 64,
+                is_p2p: false,
+                name: "wlan0".into(),
+            },
+            crate::udp::AndroidLinkAddr {
+                ip: "100.88.1.9".parse().unwrap(),
+                prefix_len: 32,
+                is_p2p: true,
+                name: "tailscale0".into(),
+            },
+        ];
+        let ifaces = synthesize_android_interfaces(&injected);
+        let lans = private_lan_v4s(&ifaces, 5000, 4);
+        assert_eq!(lans, vec!["192.168.50.42:5000".parse().unwrap()]);
+        let v6s = global_v6s(&ifaces, 5000, 4);
+        assert_eq!(v6s, vec!["[2409:8a00:1234::88]:5000".parse().unwrap()]);
+        let peer_lan: SocketAddr = "192.168.50.9:5000".parse().unwrap();
+        let peer_wan: SocketAddr = "203.0.113.5:5000".parse().unwrap();
+        assert_eq!(
+            on_link_peers(&ifaces, IpAddr::V6(Ipv6Addr::UNSPECIFIED), &[peer_lan, peer_wan]),
+            vec![peer_lan]
+        );
     }
 }

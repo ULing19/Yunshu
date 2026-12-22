@@ -18,8 +18,10 @@ object Native {
     @JvmStatic external fun setAccountLease(json: String?, sessionExpiry: Long)
     @JvmStatic external fun awaitLeaseRefreshRequest(timeoutMs: Int): Boolean
     @JvmStatic external fun protocolVersion(): Int
-    /** 更新 Android 底层非 VPN 物理网络句柄（`Network.getNetworkHandle()`，0 表示清除） */
+    /** 更新 Android 底层非 VPN 物理网络句柄（`Network.getNetworkHandle()`，0 表示清除并走系统默认路由） */
     @JvmStatic external fun setPhysicalNetwork(networkHandle: Long)
+    /** 同步 Android `LinkProperties` 采集到的物理/Tailscale 活动 IP、前缀长度及局域网 IPv4 默认网关 JSON */
+    @JvmStatic external fun setAndroidLinkInfo(json: String)
 
     /** 校验证书指纹：合法返回 null，否则返回原因（英文） */
     @JvmStatic external fun checkFingerprint(fp: String): String?

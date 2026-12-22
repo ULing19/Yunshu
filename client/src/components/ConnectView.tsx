@@ -1103,11 +1103,10 @@ export function MyDevices({
   const previewBusy = usePreviewBusy();
   const wideInspector = useWideInspector();
   const [query, setQuery] = useState("");
-  const [quickInput, setQuickInput] = useState("");
   const [osFilter, setOsFilter] = useState<OsFilter>("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">(loadViewMode);
   const [pinnedKeys, setPinnedKeys] = useState<string[]>(loadPinnedKeys);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [inspectorKey, setInspectorKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const [menuCode, setMenuCode] = useState<string | null>(null);
@@ -1165,12 +1164,12 @@ export function MyDevices({
     });
   };
 
-  const rawQuickParsed = parseQuickTarget(quickInput);
+  const rawQuickParsed = parseQuickTarget(query);
   const quickParsed = rawQuickParsed.kind === "invalid" ? null : rawQuickParsed;
   const submitQuickConnect = () => {
     if (!quickParsed || disabled) return;
     const settings = presetSettings(draft?.preset ?? "balanced", bestCodec(decoders));
-    setQuickInput("");
+    setQuery("");
     if (quickParsed.kind === "direct") {
       void openSession(formatDirectEndpoint(quickParsed.addr), settings, {
         pairing: quickParsed.pairing ?? null,
@@ -1403,9 +1402,8 @@ export function MyDevices({
 
   const orderedEntries = displaySections.flatMap((s) => s.items);
   const selectedEntry =
-    (selectedKey ? orderedEntries.find((e) => e.key === selectedKey) : null) ??
-    orderedEntries[0] ??
-    null;
+    inspectorKey ? orderedEntries.find((e) => e.key === inspectorKey) ?? null : null;
+  const showInspector = wideInspector && selectedEntry !== null;
   const inspectorSelection: InspectorSelection | null = selectedEntry
     ? selectedEntry.kind === "device"
       ? { kind: "device", device: selectedEntry.item }
@@ -1439,6 +1437,21 @@ export function MyDevices({
       className="dropdown"
       onClose={() => setSshMenuId((cur) => (cur === h.id ? null : cur))}
     >
+      {wideInspector && (
+        <button
+          type="button"
+          className="dd-item"
+          onClick={() => {
+            setSshMenuId(null);
+            setInspectorKey((cur) => (cur === `ssh:${h.id}` ? null : `ssh:${h.id}`));
+          }}
+        >
+          <span className="dd-main">
+            <IconMonitor size={14} />
+            <span>{inspectorKey === `ssh:${h.id}` ? "收起详情" : "查看详情"}</span>
+          </span>
+        </button>
+      )}
       <button
         type="button"
         className="dd-item"
@@ -1513,10 +1526,11 @@ export function MyDevices({
       powerBusy,
       devicePreview,
       accountLoggedIn,
-      selected: wideInspector && selectedEntry?.key === entry.key,
+      selected: showInspector && selectedEntry?.key === entry.key,
       pinned: pinnedSet.has(entry.key),
-      clickToSelect: wideInspector,
-      onSelect: () => setSelectedKey(entry.key),
+      clickToSelect: false,
+      canInspect: wideInspector,
+      onSelect: () => setInspectorKey((cur) => (cur === entry.key ? null : entry.key)),
       onTogglePin: () => togglePin(entry.key),
       onToggleMenu: () => setMenuCode((cur) => (cur === d.code ? null : d.code)),
       onCloseMenu: () => setMenuCode((cur) => (cur === d.code ? null : cur)),
@@ -1557,18 +1571,13 @@ export function MyDevices({
     const h = entry.item;
     const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
     const liveTab = sshTabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
-    const isSel = wideInspector && selectedEntry?.key === entry.key;
+    const isSel = showInspector && selectedEntry?.key === entry.key;
     const isPinned = pinnedSet.has(entry.key);
     return (
       <div
         key={entry.key}
         className={`st-row device-row-item ${isSel ? "selected" : ""}`}
         onClick={() => {
-          if (wideInspector) setSelectedKey(entry.key);
-          else if (liveTab) sshStore.openWorkspace(liveTab.id);
-          else void sshStore.openTab(h);
-        }}
-        onDoubleClick={() => {
           if (liveTab) sshStore.openWorkspace(liveTab.id);
           else void sshStore.openTab(h);
         }}
@@ -1657,18 +1666,13 @@ export function MyDevices({
     const h = entry.item;
     const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
     const liveTab = sshTabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
-    const isSel = wideInspector && selectedEntry?.key === entry.key;
+    const isSel = showInspector && selectedEntry?.key === entry.key;
     const isPinned = pinnedSet.has(entry.key);
     return (
       <article
         key={entry.key}
         className={`ssh-bento-card ${liveTab ? "open" : ""} ${isSel ? "selected" : ""}`}
         onClick={() => {
-          if (wideInspector) setSelectedKey(entry.key);
-          else if (liveTab) sshStore.openWorkspace(liveTab.id);
-          else void sshStore.openTab(h);
-        }}
-        onDoubleClick={() => {
           if (liveTab) sshStore.openWorkspace(liveTab.id);
           else void sshStore.openTab(h);
         }}
@@ -1738,39 +1742,6 @@ export function MyDevices({
 
   return (
     <div className="st-stack">
-      {!IOS && (
-        <form
-          className="quick-connect-strip"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitQuickConnect();
-          }}
-        >
-          <span className="quick-connect-icon">
-            <IconBolt size={14} />
-          </span>
-          <input
-            className="quick-connect-input"
-            value={quickInput}
-            placeholder={t("quick.placeholder")}
-            aria-label={t("quick.placeholder")}
-            spellCheck={false}
-            onChange={(e) => setQuickInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setQuickInput("");
-            }}
-          />
-          {quickParsed && (
-            <span className="quick-connect-badge">
-              {quickParsed.kind === "direct" ? t("connect.modeDirect") : t("connect.modeCode")}
-            </span>
-          )}
-          <button type="submit" className="btn btn-sm btn-primary" disabled={!quickParsed || disabled}>
-            {t("quick.connect")}
-          </button>
-        </form>
-      )}
-
       <div className="uu-dir-toolbar" style={{ flexWrap: "wrap", gap: 8 }}>
         <div className="ws-subtabs" role="tablist">
           {(
@@ -1865,22 +1836,43 @@ export function MyDevices({
               <IconRefresh size={14} />
             </button>
           )}
-          <label className="nt-search uu-dir-search">
+          <label className={`nt-search uu-dir-search ${quickParsed ? "has-quick" : ""}`}>
             <IconSearch size={14} />
             <input
               value={query}
-              placeholder={t("devices.search")}
-              aria-label={t("devices.search")}
+              placeholder={IOS ? t("devices.search") : t("quick.placeholder")}
+              aria-label={IOS ? t("devices.search") : t("quick.placeholder")}
+              spellCheck={false}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   setQuery("");
-                } else if (e.key === "Enter" && query.trim() && orderedEntries.length > 0) {
-                  e.preventDefault();
-                  openEntryNow(orderedEntries[0]);
+                } else if (e.key === "Enter") {
+                  if (quickParsed && !disabled) {
+                    e.preventDefault();
+                    submitQuickConnect();
+                  } else if (query.trim() && orderedEntries.length > 0) {
+                    e.preventDefault();
+                    openEntryNow(orderedEntries[0]);
+                  }
                 }
               }}
             />
+            {quickParsed && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary uu-quick-inline-btn"
+                disabled={disabled}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  submitQuickConnect();
+                }}
+              >
+                <IconBolt size={12} />
+                <span>{t("quick.connect")}</span>
+              </button>
+            )}
           </label>
         </div>
       </div>
@@ -2004,7 +1996,7 @@ export function MyDevices({
           <p className="nt-empty muted small">{t("devices.noMatch")}</p>
         </div>
       ) : (
-        <div className={wideInspector ? "desk-devices-split" : "desk-devices-single"}>
+        <div className={showInspector ? "desk-devices-split" : "desk-devices-single"}>
           <div className="desk-devices-main st-stack">
             {displaySections.map((sec) => {
               const collapsed = !qLower && !!collapsedGroups[sec.colKey];
@@ -2073,7 +2065,7 @@ export function MyDevices({
             })}
           </div>
 
-          {wideInspector && (
+          {showInspector && (
             <DeviceInspector
               selection={inspectorSelection}
               session={inspectorSession}
@@ -2081,6 +2073,7 @@ export function MyDevices({
               pinned={selectedEntry ? pinnedSet.has(selectedEntry.key) : false}
               disabled={inspectorDisabled}
               powerBusy={powerBusy}
+              onClose={() => setInspectorKey(null)}
               onTogglePin={() => {
                 if (selectedEntry) togglePin(selectedEntry.key);
               }}
@@ -2376,6 +2369,7 @@ interface DeviceItemProps {
   selected: boolean;
   pinned: boolean;
   clickToSelect: boolean;
+  canInspect?: boolean;
   onSelect: () => void;
   onTogglePin: () => void;
   onToggleMenu: () => void;
@@ -2410,6 +2404,9 @@ function DeviceActionMenu({
   onShare,
   onEdit,
   onForget,
+  canInspect,
+  inspected,
+  onInspect,
 }: {
   d: SavedDevice;
   session: RemoteSession | undefined;
@@ -2428,10 +2425,28 @@ function DeviceActionMenu({
   onShare: () => void;
   onEdit: (on: boolean) => void;
   onForget: () => void;
+  canInspect?: boolean;
+  inspected?: boolean;
+  onInspect?: () => void;
 }) {
   const t = useT();
   return (
     <Popover portal className="dropdown" onClose={onCloseMenu}>
+      {canInspect && onInspect && (
+        <button
+          type="button"
+          className="dd-item"
+          onClick={() => {
+            onCloseMenu();
+            onInspect();
+          }}
+        >
+          <span className="dd-main">
+            <IconMonitor size={14} />
+            <span>{inspected ? "收起详情" : "查看详情"}</span>
+          </span>
+        </button>
+      )}
       <button type="button" className="dd-item" disabled={off} onClick={onViewOnly}>
         <span className="dd-main">
           <IconEye size={14} />
@@ -2601,6 +2616,7 @@ function DevicePreviewCard(props: DeviceItemProps) {
     selected,
     pinned,
     clickToSelect,
+    canInspect,
     onSelect,
     onTogglePin,
     onToggleMenu,
@@ -2809,6 +2825,9 @@ function DevicePreviewCard(props: DeviceItemProps) {
                   onShare={onShare}
                   onEdit={onEdit}
                   onForget={onForget}
+                  canInspect={canInspect}
+                  inspected={selected}
+                  onInspect={onSelect}
                 />
               )}
             </div>
@@ -2832,6 +2851,7 @@ function DeviceRowItem({
   selected,
   pinned,
   clickToSelect,
+  canInspect,
   onSelect,
   onTogglePin,
   onToggleMenu,
@@ -2985,6 +3005,9 @@ function DeviceRowItem({
                 onShare={onShare}
                 onEdit={onEdit}
                 onForget={onForget}
+                canInspect={canInspect}
+                inspected={selected}
+                onInspect={onSelect}
               />
             )}
           </div>

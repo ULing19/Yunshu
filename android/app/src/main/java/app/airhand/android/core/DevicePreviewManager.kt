@@ -306,17 +306,15 @@ class DevicePreviewManager(private val app: AirhandApp) {
         }
     }
 
-    private fun applySnapshot(key: String, gen: Int, resp: JSONObject?) {
+    private fun applySnapshot(key: String, gen: Int, resp: JSONObject?, fallbackLocked: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         if (resp == null || resp.optString("kind") != "snapshot") {
-            putEntry(key, gen) { it.copy(status = Status.ONLINE, updatedAtMs = now) }
+            val st = if (fallbackLocked) Status.LOCKED else Status.ONLINE
+            putEntry(key, gen) { it.copy(status = st, updatedAtMs = now) }
             return
         }
-        val locked = resp.optBoolean("locked", false)
-        if (locked) {
-            putEntry(key, gen) { Entry(status = Status.LOCKED, bitmap = null, updatedAtMs = now) }
-            return
-        }
+        val locked = resp.optBoolean("locked", false) || fallbackLocked
+        val nextStatus = if (locked) Status.LOCKED else Status.ONLINE
         val b64 = resp.optString("data", "")
         val bmp = if (b64.isNotEmpty()) {
             runCatching {
@@ -327,23 +325,21 @@ class DevicePreviewManager(private val app: AirhandApp) {
             null
         }
         if (bmp != null) {
-            putEntry(key, gen) { Entry(status = Status.ONLINE, bitmap = bmp, updatedAtMs = now) }
+            putEntry(key, gen) { Entry(status = nextStatus, bitmap = bmp, updatedAtMs = now) }
         } else {
-            putEntry(key, gen) { it.copy(status = Status.ONLINE, updatedAtMs = now) }
+            putEntry(key, gen) { it.copy(status = nextStatus, updatedAtMs = now) }
         }
     }
 
     private suspend fun probeDevice(device: SavedDevice, key: String, gen: Int) {
         val live = findLiveSession(device)
         if (live != null) {
-            if (live.hostLocked.value == true) {
-                putEntry(key, gen) { Entry(status = Status.LOCKED, bitmap = null, updatedAtMs = SystemClock.elapsedRealtime()) }
-                return
-            }
+            val isLocked = live.hostLocked.value == true
             if (live.hello.value?.supportsPreview == true) {
-                applySnapshot(key, gen, fetchSnapshot(live))
+                applySnapshot(key, gen, fetchSnapshot(live), fallbackLocked = isLocked)
             } else {
-                putEntry(key, gen) { it.copy(status = Status.ONLINE, updatedAtMs = SystemClock.elapsedRealtime()) }
+                val st = if (isLocked) Status.LOCKED else Status.ONLINE
+                putEntry(key, gen) { it.copy(status = st, updatedAtMs = SystemClock.elapsedRealtime()) }
             }
             return
         }

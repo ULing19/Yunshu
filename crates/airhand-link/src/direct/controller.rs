@@ -447,6 +447,7 @@ async fn connect_with_diag(
         let mut birthday_deferred = false;
         let mut birthday_started = false;
         let mut punch_count: usize = 1;
+        let mut disco_peers: Vec<(SocketAddr, bool)> = Vec::new();
         let mut deferred_wan: Vec<(SocketAddr, bool)> = Vec::new();
         let mut lan_grace_done = on_link.is_empty();
 
@@ -484,6 +485,9 @@ async fn connect_with_diag(
         // handshake on the local link need not wait for a discovery reply or a public route.
         for &addr in on_link {
             dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, false, false);
+            if mesh_endpoint.is_some() && classify_peer(addr) == PathKind::Lan {
+                dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, true, false);
+            }
         }
 
         let punch_sleep = tokio::time::sleep(Duration::from_millis(25));
@@ -546,6 +550,9 @@ async fn connect_with_diag(
                         );
                     }
                     disco_seen = true;
+                    if !disco_peers.contains(&(peer, from_mesh)) {
+                        disco_peers.push((peer, from_mesh));
+                    }
                     if supports_mask {
                         let p = if from_mesh {
                             mesh_punch.as_ref().unwrap_or(punch)
@@ -670,6 +677,19 @@ async fn connect_with_diag(
                     birthday_started = true;
                     if disco_seen {
                         debug!(round, "Disco path stalled without QUIC; dialing remaining candidates");
+                        // 若直连未命中校园网 DPI（relay_masked == false），对已通 Disco 但伪装 QUIC 停滞的洞口
+                        // 额外补拨一次明文 QUIC，兼容仅放行标准 QUIC 的企业/运营商防火墙。
+                        if !relay_masked {
+                            for &(peer, via_mesh) in &disco_peers {
+                                let p = if via_mesh {
+                                    mesh_punch.as_ref().unwrap_or(punch)
+                                } else {
+                                    punch
+                                };
+                                p.disable_mask_for(peer);
+                                dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), peer, via_mesh, true);
+                            }
+                        }
                         for &addr in addrs {
                             if !is_local_or_mesh(addr.ip()) {
                                 punch.enable_mask_for(addr);

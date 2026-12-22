@@ -240,29 +240,25 @@ async function probeOne(device: SavedDevice, gen: number): Promise<void> {
   const key = previewKeyOf(device);
   const live = findLiveSession(device);
   if (live && live.sid !== null) {
-    if (live.hostLocked) {
-      setEntry(key, { status: "locked", imageUrl: null, width: 0, height: 0, updatedAt: Date.now() });
-      return;
-    }
+    const liveStatus: PreviewStatus = live.hostLocked ? "locked" : "online";
     if (live.supportsPreview) {
       const snap = await requestSnapshotOverSid(live.sid, (cb) => live.addEventListener(cb));
       if (gen !== generation) return;
-      if (snap?.locked) {
-        setEntry(key, { status: "locked", imageUrl: null, width: 0, height: 0, updatedAt: Date.now() });
-      } else if (snap && snap.data) {
+      const nextStatus: PreviewStatus = snap?.locked || live.hostLocked ? "locked" : "online";
+      if (snap && snap.data) {
         setEntry(key, {
-          status: "online",
+          status: nextStatus,
           imageUrl: `data:image/jpeg;base64,${snap.data}`,
           width: snap.width,
           height: snap.height,
           updatedAt: Date.now(),
         });
       } else {
-        setEntry(key, { status: "online", updatedAt: Date.now() });
+        setEntry(key, { status: nextStatus, updatedAt: Date.now() });
       }
       return;
     }
-    setEntry(key, { status: "online", updatedAt: Date.now() });
+    setEntry(key, { status: liveStatus, updatedAt: Date.now() });
     return;
   }
 
@@ -367,18 +363,17 @@ async function probeOne(device: SavedDevice, gen: number): Promise<void> {
         return () => void eventListeners.delete(cb);
       });
       if (gen !== generation) return;
-      if (snap?.locked) {
-        setEntry(key, { status: "locked", imageUrl: null, width: 0, height: 0, updatedAt: Date.now() });
-      } else if (snap && snap.data) {
+      const nextStatus: PreviewStatus = snap?.locked ? "locked" : "online";
+      if (snap && snap.data) {
         setEntry(key, {
-          status: "online",
+          status: nextStatus,
           imageUrl: `data:image/jpeg;base64,${snap.data}`,
           width: snap.width,
           height: snap.height,
           updatedAt: Date.now(),
         });
       } else {
-        setEntry(key, { status: "online", updatedAt: Date.now() });
+        setEntry(key, { status: nextStatus, updatedAt: Date.now() });
       }
     } else {
       setEntry(key, { status: "online", updatedAt: Date.now() });

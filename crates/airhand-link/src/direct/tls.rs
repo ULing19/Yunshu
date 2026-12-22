@@ -36,17 +36,17 @@ pub(crate) fn transport_for(kind: PathKind) -> TransportConfig {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(256));
-    t.max_idle_timeout(Some(Duration::from_secs(25).try_into().unwrap()));
+    t.max_idle_timeout(Some(Duration::from_secs(18).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(1)));
     let is_lan = kind == PathKind::Lan;
-    t.initial_rtt(Duration::from_millis(if is_lan { 5 } else { 50 }));
+    t.initial_rtt(Duration::from_millis(if is_lan { 15 } else { 50 }));
     t.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));
     t.receive_window(VarInt::from_u32(64 * 1024 * 1024));
     t.send_window(64 * 1024 * 1024);
     t.datagram_send_buffer_size(crate::net::DATAGRAM_SEND_BUFFER);
     let mut ack_freq = quinn::AckFrequencyConfig::default();
     ack_freq.max_ack_delay(Some(Duration::from_millis(if is_lan { 1 } else { 2 })));
-    ack_freq.reordering_threshold(VarInt::from_u32(if is_lan { 1 } else { 2 }));
+    ack_freq.reordering_threshold(VarInt::from_u32(2));
     t.ack_frequency_config(Some(ack_freq));
     if !is_lan {
         t.initial_mtu(1200);

@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -54,6 +55,7 @@ class HostService : Service() {
     private var capture: ScreenCapture? = null
     private var audio: AudioCapture? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     @Volatile
     private var handle = 0L
@@ -93,6 +95,7 @@ class HostService : Service() {
         }, main)
         instance = this
         HostState.update { HostStatus(running = true) }
+        acquireWifiLock()
         startNative()
         capture = ScreenCapture(this, p) { handle }
         // 无障碍服务开关变化：告诉控制端能不能操作
@@ -240,6 +243,9 @@ class HostService : Service() {
                 capture?.setActive(active)
                 HostState.update { it.copy(streaming = active) }
             }
+            "snapshotRequest" -> {
+                capture?.requestSnapshot(e.optInt("maxWidth", 480), e.optInt("quality", 68))
+            }
             "audio" -> {
                 val p = projection
                 if (e.optBoolean("active") && audio == null && p != null) {
@@ -345,9 +351,33 @@ class HostService : Service() {
         wakeLock = null
     }
 
+    /** 共享期间持有低延迟 Wi-Fi 锁，避免平板/手机息屏节能（DTIM sleep）丢弃 P2P 打洞探测与直连保活包 */
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "airhand:host-p2p").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
+    }
+
     private fun stopSharing(reason: String?) {
         if (instance === this) instance = null
         stopNative()
+        releaseWifiLock()
         capture?.release()
         capture = null
         projection?.stop()
@@ -363,6 +393,7 @@ class HostService : Service() {
 
     override fun onDestroy() {
         if (projection != null) stopSharing(null)
+        releaseWifiLock()
         super.onDestroy()
     }
 
@@ -474,6 +505,17 @@ class HostService : Service() {
 
         fun restartIfRunning(context: Context) {
             instance?.restartNative()
+        }
+
+        /** 底层物理网卡或 VPN 状态切换时，在无观看者或已断线时重建被控端 socket，避免继续沿用旧 netId */
+        fun onPhysicalNetworkChanged() {
+            val svc = instance ?: return
+            val st = HostState.value
+            if (st.running && (st.viewers.isEmpty() || st.server is ServerState.Disconnected)) {
+                svc.main.post {
+                    if (instance === svc && svc.projection != null) svc.restartNative()
+                }
+            }
         }
 
         /** 现在能不能把手机上的文件放进正在控制本机的设备的剪贴板（在共享、有人连着） */

@@ -11,15 +11,23 @@ import { formatScanDropServerInvite, parseAnyInvite } from "../lib/qrInvite";
 import { fmtBytes } from "../lib/remoteTools";
 import { ScanDropRtcBridge } from "../lib/scandropRtc";
 import {
+  IconClipboard,
   IconClose,
   IconCopy,
   IconDrop,
   IconExternal,
   IconFileText,
+  IconFolder,
   IconQr,
   IconRefresh,
   IconSettings,
+  IconTerminal,
 } from "./Icons";
+import { RemoteExplorerModal } from "./RemoteExplorerModal";
+import { RemoteTerminalModal } from "./RemoteTerminalModal";
+import { useRemoteDevices } from "../lib/store";
+import { deviceOs, deviceTitle } from "../lib/devices";
+import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 
 interface ClipboardPreview {
   kind: "none" | "text" | "image" | "files";
@@ -411,6 +419,19 @@ export function EmbeddedDropPanel({
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [recordFilter, setRecordFilter] = useState<"all" | "in" | "out">("all");
+  const [explorerTarget, setExplorerTarget] = useState<RemoteTarget | null>(null);
+  const [terminalTarget, setTerminalTarget] = useState<{ target: RemoteTarget; cwd?: string } | null>(null);
+  const remoteDevices = useRemoteDevices();
+  const desktopPeers = useMemo(
+    () =>
+      remoteDevices
+        .filter((d) => {
+          const os = deviceOs(d.os);
+          return os !== "android" && os !== "ios";
+        })
+        .slice(0, 4),
+    [remoteDevices],
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
@@ -559,97 +580,107 @@ export function EmbeddedDropPanel({
 
   if (mode === "pair") {
     return (
-      <div className="st-stack">
-        <section className="st-section">
-          <div className="st-section-title">{t("sd.tabPair")}</div>
-          <div className="st-card st-form-card dp-pair-card">
-            <PairPanel snap={snap} load={load} onSettings={onSwitchMode && (() => onSwitchMode("settings"))} />
-          </div>
-        </section>
+      <div className="st-stack dp-pair-page">
+        <div className="st-card st-form-card dp-pair-card">
+          <PairPanel
+            snap={snap}
+            load={load}
+            onSettings={onSwitchMode && (() => onSwitchMode("settings"))}
+            onTransfer={onSwitchMode && (() => onSwitchMode("transfer"))}
+          />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="st-stack">
-      <DownloadRequests snap={snap} />
-      {/* 分组 1：连接状态与文件 / 文字 / 剪贴板快传 */}
-      <section className="st-section">
-        <div className="st-section-title">{t("sd.tabTransfer")}</div>
-        <div className="st-card dp-transfer-card">
-          <div className="dp-status-hero">
-            <div className="dp-status-left">
-              <div className={`dp-status-orb ${paired ? "live" : snap.wsConnected ? "connecting" : ""}`} aria-hidden="true">
-                <IconDrop size={18} />
-              </div>
-              <div className="st-row-text">
-                <div className="dp-status-title-row">
-                  <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
-                  <span className="st-row-title">
-                    {hasRemote && !hasScanDrop
-                      ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
-                      : paired
-                        ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
-                        : t("sd.noPeerBanner")}
-                  </span>
+    <div className="dp-studio-wrap">
+      {busyMsg && <div className="sd-toast dp-floating-toast">{busyMsg}</div>}
+      <div className="dp-studio-grid">
+        {/* 左栏：连接态、发送工作台、剪贴板与远端文件快捷入口 */}
+        <div className="dp-studio-left">
+          <div className="st-card dp-status-card">
+            <div className="dp-status-hero">
+              <div className="dp-status-left">
+                <div className={`dp-status-orb ${paired ? "live" : snap.wsConnected ? "connecting" : ""}`} aria-hidden="true">
+                  <IconDrop size={18} />
                 </div>
-                <div className="dp-status-meta">
-                  {snap.roomId && (
-                    <span className="dp-meta-pill">
-                      {t("sd.roomId")} {snap.roomId}
+                <div className="st-row-text">
+                  <div className="dp-status-title-row">
+                    <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
+                    <span className="st-row-title">
+                      {hasRemote && !hasScanDrop
+                        ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
+                        : paired
+                          ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
+                          : t("sd.noPeerBanner")}
                     </span>
-                  )}
-                  {snap.p2pConnected && (
-                    <span className="dp-meta-pill ok">
-                      {snap.p2pRoute || "P2P"}
-                    </span>
-                  )}
-                  {snap.peerNames.map((name, index) => (
-                    <span className="dp-meta-pill" key={`${name}-${index}`}>{name}</span>
-                  ))}
+                  </div>
+                  <div className="dp-status-meta">
+                    {snap.roomId && (
+                      <span className="dp-meta-pill">
+                        {t("sd.roomId")} {snap.roomId}
+                      </span>
+                    )}
+                    {snap.p2pConnected && (
+                      <span className="dp-meta-pill ok">
+                        {snap.p2pRoute || "P2P"}
+                      </span>
+                    )}
+                    {snap.peerNames.map((name, index) => (
+                      <span className="dp-meta-pill" key={`${name}-${index}`}>{name}</span>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-            {onSwitchMode && (
-              <button
-                type="button"
-                className={`btn btn-sm ${paired ? "" : "btn-primary"}`}
-                onClick={() => onSwitchMode(snap.configured ? "pair" : "settings")}
-              >
-                <IconQr size={13} />
-                <span>{snap.configured ? t("sd.tabPair") : t("sd.goConfig")}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="st-row st-row-col dp-composer-block">
-            {IOS ? (
-              <div className="ios-drop-actions">
+              {onSwitchMode && (
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
+                  className={`btn btn-sm ${paired ? "" : "btn-primary"}`}
+                  onClick={() => onSwitchMode(snap.configured ? "pair" : "settings")}
+                >
+                  <IconQr size={13} />
+                  <span>{snap.configured ? t("sd.tabPair") : t("sd.goConfig")}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="st-card dp-compose-card">
+            {IOS ? (
+              <div className="dp-ios-tile-grid">
+                <button
+                  type="button"
+                  className="dp-ios-tile primary"
                   disabled={!paired}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <IconDrop size={14} />
-                  <span>{t("sd.sendFiles")}</span>
+                  <span className="dp-ios-tile-icon blue">
+                    <IconDrop size={19} />
+                  </span>
+                  <span className="dp-ios-tile-label">{t("sd.sendFiles")}</span>
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="dp-ios-tile"
                   disabled={!paired}
                   onClick={() => photoInputRef.current?.click()}
                 >
-                  <span>{t("sd.sendPhotos")}</span>
+                  <span className="dp-ios-tile-icon violet">
+                    <IconFileText size={19} />
+                  </span>
+                  <span className="dp-ios-tile-label">{t("sd.sendPhotos")}</span>
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="dp-ios-tile"
                   disabled={!paired}
                   onClick={() => void sendClipboard()}
                 >
-                  <IconCopy size={13} />
-                  <span>{t("sd.sendClipNow")}</span>
+                  <span className="dp-ios-tile-icon mint">
+                    <IconClipboard size={19} />
+                  </span>
+                  <span className="dp-ios-tile-label">{t("sd.sendClipNow")}</span>
                 </button>
                 <input
                   ref={fileInputRef}
@@ -694,7 +725,26 @@ export function EmbeddedDropPanel({
                 </div>
                 <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
                 <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
-                <span className="dp-drop-cta">{t("sd.chooseFiles")}</span>
+                <div className="dp-drop-btn-row" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={!paired}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <IconDrop size={13} />
+                    <span>{t("sd.chooseFiles")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={snap.clipPreview.kind === "none" || !paired}
+                    onClick={() => void sendClipboard()}
+                  >
+                    <IconClipboard size={13} />
+                    <span>{t("sd.sendClip")}</span>
+                  </button>
+                </div>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -728,148 +778,216 @@ export function EmbeddedDropPanel({
           </div>
 
           {!IOS && (
-            <div className="st-row dp-clip-row">
-              <div className="st-row-text">
-                <div className="st-row-title">
-                  {t("sd.clipboard")}
-                  <span className="dp-clip-summary">{snap.clipPreview.summary || "—"}</span>
+            <div className="st-card dp-clip-card">
+              <div className="st-row dp-clip-row">
+                <div className="st-row-text">
+                  <div className="st-row-title">
+                    {t("sd.clipboard")}
+                    <span className="dp-clip-summary">{snap.clipPreview.summary || "—"}</span>
+                  </div>
+                  <div className="st-row-desc">{t("sd.autoSendClip")}</div>
                 </div>
-                <div className="st-row-desc">{t("sd.autoSendClip")}</div>
+                <div className="dp-clip-controls">
+                  <input
+                    type="checkbox"
+                    className="switch switch-sm"
+                    checked={snap.autoSendOnJoin}
+                    aria-label={t("sd.autoSendClip")}
+                    onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => void invoke("scandrop_refresh_clipboard")}
+                    title={t("sd.clipRefresh")}
+                  >
+                    <IconRefresh size={13} />
+                  </button>
+                </div>
               </div>
-              <div className="dp-clip-controls">
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={snap.autoSendOnJoin}
-                  aria-label={t("sd.autoSendClip")}
-                  onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void invoke("scandrop_refresh_clipboard")}
-                  title={t("sd.clipRefresh")}
-                >
-                  <IconRefresh size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={snap.clipPreview.kind === "none" || !paired}
-                  onClick={() => void sendClipboard()}
-                >
-                  {t("sd.sendClip")}
-                </button>
+            </div>
+          )}
+
+          {desktopPeers.length > 0 && (
+            <div className="st-card dp-remote-fs-card">
+              <div className="dp-remote-fs-head">
+                <span className="dp-remote-fs-title">
+                  <IconFolder size={14} />
+                  <span>{t("explorer.title")}</span>
+                </span>
+                <span className="muted small">{desktopPeers.length}</span>
+              </div>
+              <div className="dp-remote-fs-grid">
+                {desktopPeers.map((d) => (
+                  <div key={d.code} className="dp-remote-fs-item">
+                    <button
+                      type="button"
+                      className="dp-remote-fs-main"
+                      onClick={() => setExplorerTarget(targetFromDevice(d))}
+                    >
+                      <span className="dp-remote-fs-badge">
+                        <IconFolder size={14} />
+                      </span>
+                      <span className="dp-remote-fs-meta">
+                        <strong className="ellipsis">{deviceTitle(d)}</strong>
+                        <span className="ellipsis muted">{d.os || d.code}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t("terminal.title")}
+                      onClick={() => setTerminalTarget({ target: targetFromDevice(d) })}
+                    >
+                      <IconTerminal size={13} />
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           )}
         </div>
-      </section>
 
-      {busyMsg && <div className="sd-toast">{busyMsg}</div>}
-
-      {/* 分组 2：最近传输记录 */}
-      <section className="st-section">
-        <div className="sd-records-head">
-          <span className="st-section-title">{t("sd.recent", { count: visibleRecords.length })}</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {snap.records.length > 0 && (
-              <div className="segmented" style={{ padding: 2 }}>
-                {(["all", "in", "out"] as const).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={recordFilter === f ? "active" : ""}
-                    style={{ padding: "3px 9px", fontSize: 11.5 }}
-                    onClick={() => setRecordFilter(f)}
-                  >
-                    {t(f === "all" ? "sd.filterAll" : f === "in" ? "sd.filterIn" : "sd.filterOut")}
-                  </button>
-                ))}
+        {/* 右栏：接收邀请 + 传输记录时间轴 */}
+        <div className="dp-studio-right">
+          <DownloadRequests snap={snap} />
+          <div className="st-card dp-history-card">
+            <div className="dp-history-head">
+              <div className="dp-history-title-wrap">
+                <strong>{t("sd.recent", { count: visibleRecords.length })}</strong>
               </div>
-            )}
-            {snap.records.length > 0 && (
-              <button
-                type="button"
-                className="text-btn sd-clear-btn"
-                onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
-              >
-                {t("sd.clearRecords")}
-              </button>
-            )}
+              <div className="dp-history-tools">
+                {snap.records.length > 0 && (
+                  <div className="segmented dp-filter-seg">
+                    {(["all", "in", "out"] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        className={recordFilter === f ? "active" : ""}
+                        onClick={() => setRecordFilter(f)}
+                      >
+                        {t(f === "all" ? "sd.filterAll" : f === "in" ? "sd.filterIn" : "sd.filterOut")}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {snap.records.length > 0 && (
+                  <button
+                    type="button"
+                    className="text-btn sd-clear-btn"
+                    onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
+                  >
+                    {t("sd.clearRecords")}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="dp-history-body">
+              {visibleRecords.length === 0 ? (
+                <div className="dp-empty-records">
+                  <span className="dp-empty-orb">
+                    <IconDrop size={20} />
+                  </span>
+                  <span className="muted small">{t("sd.emptyRecords")}</span>
+                </div>
+              ) : (
+                visibleRecords.map((rec) => (
+                  <div key={rec.id} className={`st-row dp-rec-row ${rec.dangerous ? "danger" : ""}`}>
+                    <span className={`dp-rec-kind ${rec.outgoing ? "out" : "in"}`} aria-hidden="true">
+                      {rec.kind === "url" ? (
+                        <IconExternal size={14} />
+                      ) : rec.kind === "text" ? (
+                        <IconClipboard size={14} />
+                      ) : (
+                        <IconFileText size={14} />
+                      )}
+                    </span>
+                    <div className="dp-rec-main">
+                      <div className="sd-rec-top">
+                        <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
+                          {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
+                        </span>
+                        <span className="sd-rec-title ellipsis">{rec.title}</span>
+                        {rec.timestampMs > 0 && (
+                          <span className="dp-rec-time">{formatRecordTime(rec.timestampMs)}</span>
+                        )}
+                      </div>
+                      <div className="sd-rec-preview ellipsis">{rec.preview}</div>
+                    </div>
+                    <div className="sd-rec-actions">
+                      {rec.url && (
+                        <button
+                          type="button"
+                          className="chip-btn"
+                          onClick={() =>
+                            void (IOS ? openIosUrl(rec.url!) : invoke("scandrop_open_url", { url: rec.url }))
+                          }
+                        >
+                          <IconExternal size={11} />
+                          <span>{t("sd.openUrl")}</span>
+                        </button>
+                      )}
+                      {rec.path && !rec.dangerous && (
+                        <button
+                          type="button"
+                          className="chip-btn"
+                          onClick={() =>
+                            void (IOS ? shareIosFile(rec.path!) : invoke("scandrop_open_file", { path: rec.path }))
+                          }
+                        >
+                          <span>{t(IOS ? "sd.shareFile" : "sd.openFile")}</span>
+                        </button>
+                      )}
+                      {rec.path && !IOS && (
+                        <button
+                          type="button"
+                          className="chip-btn"
+                          onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
+                        >
+                          <span>{t("sd.openFolder")}</span>
+                        </button>
+                      )}
+                      {!rec.dangerous && (!IOS || !rec.path) && (
+                        <button type="button" className="chip-btn" onClick={() => void copyRecord(rec)}>
+                          <IconCopy size={11} />
+                          <span>{t("sd.copy")}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={t("sd.removeRecord")}
+                        onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
+                      >
+                        <IconClose size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
-        <div className="st-card">
-          {visibleRecords.length === 0 ? (
-            <div className="dp-empty-records muted small">{t("sd.emptyRecords")}</div>
-          ) : (
-            visibleRecords.map((rec) => (
-              <div key={rec.id} className={`st-row dp-rec-row ${rec.dangerous ? "danger" : ""}`}>
-                <div className="dp-rec-main">
-                  <div className="sd-rec-top">
-                    <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
-                      {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
-                    </span>
-                    <span className="sd-rec-title ellipsis">{rec.title}</span>
-                    {rec.timestampMs > 0 && (
-                      <span className="dp-rec-time">{formatRecordTime(rec.timestampMs)}</span>
-                    )}
-                  </div>
-                  <div className="sd-rec-preview ellipsis">{rec.preview}</div>
-                </div>
-                <div className="sd-rec-actions">
-                  {rec.url && (
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      onClick={() =>
-                        void (IOS ? openIosUrl(rec.url!) : invoke("scandrop_open_url", { url: rec.url }))
-                      }
-                    >
-                      <IconExternal size={11} />
-                      <span>{t("sd.openUrl")}</span>
-                    </button>
-                  )}
-                  {rec.path && !rec.dangerous && (
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      onClick={() =>
-                        void (IOS ? shareIosFile(rec.path!) : invoke("scandrop_open_file", { path: rec.path }))
-                      }
-                    >
-                      <span>{t(IOS ? "sd.shareFile" : "sd.openFile")}</span>
-                    </button>
-                  )}
-                  {rec.path && !IOS && (
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
-                    >
-                      <span>{t("sd.openFolder")}</span>
-                    </button>
-                  )}
-                  {!rec.dangerous && (!IOS || !rec.path) && (
-                    <button type="button" className="chip-btn" onClick={() => void copyRecord(rec)}>
-                      <IconCopy size={11} />
-                      <span>{t("sd.copy")}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={t("sd.removeRecord")}
-                    onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
-                  >
-                    <IconClose size={12} />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
+      </div>
+
+      {explorerTarget && (
+        <RemoteExplorerModal
+          target={explorerTarget}
+          onClose={() => setExplorerTarget(null)}
+          onOpenTerminal={(cwd) => {
+            const tgt = explorerTarget;
+            setExplorerTarget(null);
+            setTerminalTarget({ target: tgt, cwd });
+          }}
+        />
+      )}
+      {terminalTarget && (
+        <RemoteTerminalModal
+          target={terminalTarget.target}
+          initialCwd={terminalTarget.cwd}
+          onClose={() => setTerminalTarget(null)}
+        />
+      )}
     </div>
   );
 }

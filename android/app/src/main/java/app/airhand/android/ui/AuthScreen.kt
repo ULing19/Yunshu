@@ -14,7 +14,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -77,6 +78,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1226,9 +1228,12 @@ fun ChangePasswordDialog(
     val scope = rememberCoroutineScope()
     var useSms by remember { mutableStateOf(false) }
     var curPw by remember { mutableStateOf("") }
+    var showCurPw by remember { mutableStateOf(false) }
     var smsCode by remember { mutableStateOf("") }
     var newPw by remember { mutableStateOf("") }
+    var showNewPw by remember { mutableStateOf(false) }
     var confirmPw by remember { mutableStateOf("") }
+    var showConfirmPw by remember { mutableStateOf(false) }
     var cooldown by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1269,7 +1274,15 @@ fun ChangePasswordDialog(
                         onValueChange = { curPw = it; error = null },
                         label = { Text(stringResource(R.string.account_current_password)) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showCurPw) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showCurPw = !showCurPw }) {
+                                Icon(
+                                    if (showCurPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = null,
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1307,7 +1320,15 @@ fun ChangePasswordDialog(
                     label = { Text(stringResource(R.string.auth_new_password)) },
                     supportingText = { Text(stringResource(R.string.auth_password_rule_hint)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showNewPw) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showNewPw = !showNewPw }) {
+                            Icon(
+                                if (showNewPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = null,
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1315,7 +1336,15 @@ fun ChangePasswordDialog(
                     onValueChange = { confirmPw = it; error = null },
                     label = { Text(stringResource(R.string.auth_confirm_password)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showConfirmPw) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showConfirmPw = !showConfirmPw }) {
+                            Icon(
+                                if (showConfirmPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = null,
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (!error.isNullOrBlank()) {
@@ -1563,15 +1592,15 @@ fun SliderCaptchaDialog(
                         }
                     }
 
-                    // 滑块轨道
+                    // 滑块轨道：手势监听挂在静止轨道容器上，彻底规避滑块自身 offset 移动导致的局部坐标系抵消问题
                     val density = LocalDensity.current
-                    val thumbDp = 44.dp
+                    val thumbDp = 46.dp
                     val thumbPx = with(density) { thumbDp.toPx() }
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                             .border(
                                 1.dp,
@@ -1580,109 +1609,143 @@ fun SliderCaptchaDialog(
                                     "failed" -> MaterialTheme.colorScheme.error
                                     else -> MaterialTheme.colorScheme.outlineVariant
                                 },
-                                RoundedCornerShape(10.dp),
+                                RoundedCornerShape(12.dp),
                             ),
                     ) {
                         val trackWidthPx = with(density) { maxWidth.toPx() }
                         val maxTravelPx = (trackWidthPx - thumbPx).coerceAtLeast(1f)
+                        val latestStatus by rememberUpdatedState(status)
+                        val latestMaxTravelPx by rememberUpdatedState(maxTravelPx)
+                        val latestMaxLogical by rememberUpdatedState(maxLogical)
                         val frac = (offsetX / maxLogical).coerceIn(0f, 1f)
                         val fillWidth = maxWidth * frac + (thumbDp / 2) * (1f - frac)
-
-                        Box(
-                            Modifier
-                                .fillMaxHeight()
-                                .width(fillWidth)
-                                .background(
-                                    when (status) {
-                                        "passed" -> goodColor.copy(alpha = 0.25f)
-                                        "failed" -> MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
-                                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                                    },
-                                ),
-                        )
-
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = when (status) {
-                                    "passed" -> stringResource(R.string.auth_captcha_passed)
-                                    "failed" -> stringResource(R.string.auth_captcha_mismatch)
-                                    "verifying" -> stringResource(R.string.auth_captcha_verifying)
-                                    else -> stringResource(R.string.auth_captcha_hint)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = when (status) {
-                                    "passed" -> goodColor
-                                    "failed" -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-
                         val thumbOffsetPx = (frac * maxTravelPx).roundToInt()
+
                         Box(
                             modifier = Modifier
-                                .offset { IntOffset(thumbOffsetPx, 0) }
-                                .padding(3.dp)
-                                .size(width = 40.dp, height = 36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    when (status) {
-                                        "passed" -> goodColor
-                                        "failed" -> MaterialTheme.colorScheme.error
-                                        else -> MaterialTheme.colorScheme.primary
-                                    },
-                                )
-                                .pointerInput(ch.challengeId, status, maxTravelPx) {
-                                    if (status != "ready") return@pointerInput
-                                    var dragPx = 0f
-                                    var t0 = 0L
-                                    val trail = ArrayList<IntArray>()
-                                    detectHorizontalDragGestures(
-                                        onDragStart = {
-                                            dragPx = 0f
-                                            offsetX = 0f
-                                            t0 = SystemClock.elapsedRealtime()
-                                            trail.clear()
-                                            trail.add(intArrayOf(0, 0, 0))
-                                        },
-                                        onHorizontalDrag = { change, dragAmount ->
+                                .fillMaxSize()
+                                .pointerInput(ch.challengeId) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        if (latestStatus != "ready") return@awaitEachGesture
+                                        down.consume()
+                                        val travel = latestMaxTravelPx.coerceAtLeast(1f)
+                                        val logicalMax = latestMaxLogical.coerceAtLeast(1f)
+                                        val startPointerX = down.position.x
+                                        val startPointerY = down.position.y
+                                        val startDxPx = if (startPointerX > thumbPx + 12f) {
+                                            (startPointerX - thumbPx * 0.5f).coerceIn(0f, travel)
+                                        } else {
+                                            0f
+                                        }
+                                        val t0 = SystemClock.elapsedRealtime()
+                                        val trail = ArrayList<IntArray>()
+                                        val initLx = (startDxPx / travel) * logicalMax
+                                        offsetX = initLx
+                                        trail.add(intArrayOf(0, 0, 0))
+                                        if (initLx > 0.5f) {
+                                            trail.add(intArrayOf(initLx.roundToInt(), 0, 16))
+                                        }
+
+                                        var finishedNormally = false
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) {
+                                                change.consume()
+                                                finishedNormally = true
+                                                break
+                                            }
                                             change.consume()
-                                            dragPx = (dragPx + dragAmount).coerceIn(0f, maxTravelPx)
-                                            val lx = (dragPx / maxTravelPx) * maxLogical
+                                            val curTravel = latestMaxTravelPx.coerceAtLeast(1f)
+                                            val curLogicalMax = latestMaxLogical.coerceAtLeast(1f)
+                                            val dxPx = (startDxPx + (change.position.x - startPointerX)).coerceIn(0f, curTravel)
+                                            val dyPx = (change.position.y - startPointerY).roundToInt()
+                                            val lx = (dxPx / curTravel) * curLogicalMax
                                             offsetX = lx
                                             val dt = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L).toInt()
                                             if (trail.size < 400) {
-                                                trail.add(intArrayOf(lx.roundToInt(), 0, dt))
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            offsetX = 0f
-                                            trail.clear()
-                                        },
-                                        onDragEnd = {
-                                            val finalX = offsetX.roundToInt()
-                                            val dur = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-                                            if (finalX < 25) {
-                                                offsetX = 0f
-                                            } else {
-                                                if (trail.size < 4) {
-                                                    trail.add(intArrayOf((finalX * 0.35f).roundToInt(), 0, (dur * 0.35).toInt()))
-                                                    trail.add(intArrayOf((finalX * 0.7f).roundToInt(), 1, (dur * 0.7).toInt()))
+                                                val prev = trail.lastOrNull()
+                                                val lxInt = lx.roundToInt()
+                                                if (prev == null || prev[0] != lxInt || dt - prev[2] >= 12) {
+                                                    trail.add(intArrayOf(lxInt, dyPx, dt))
                                                 }
-                                                trail.add(intArrayOf(finalX, 0, dur.toInt()))
-                                                verifyResult(finalX, dur, trail.toList())
                                             }
-                                        },
-                                    )
+                                        }
+
+                                        if (!finishedNormally || latestStatus != "ready") {
+                                            offsetX = 0f
+                                            return@awaitEachGesture
+                                        }
+                                        val finalX = offsetX.roundToInt()
+                                        val dur = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+                                        if (finalX < 25) {
+                                            offsetX = 0f
+                                        } else {
+                                            if (trail.size < 4) {
+                                                trail.add(intArrayOf((finalX * 0.35f).roundToInt(), 0, (dur * 0.35).toInt()))
+                                                trail.add(intArrayOf((finalX * 0.7f).roundToInt(), 1, (dur * 0.7).toInt()))
+                                            }
+                                            trail.add(intArrayOf(finalX, 0, dur.toInt()))
+                                            verifyResult(finalX, dur, trail.toList())
+                                        }
+                                    }
                                 },
-                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                if (status == "passed") Icons.Outlined.Check else Icons.AutoMirrored.Outlined.ArrowForward,
-                                null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
+                            Box(
+                                Modifier
+                                    .fillMaxHeight()
+                                    .width(fillWidth)
+                                    .background(
+                                        when (status) {
+                                            "passed" -> goodColor.copy(alpha = 0.25f)
+                                            "failed" -> MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
+                                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                        },
+                                    ),
                             )
+
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = when (status) {
+                                        "passed" -> stringResource(R.string.auth_captcha_passed)
+                                        "failed" -> stringResource(R.string.auth_captcha_mismatch)
+                                        "verifying" -> stringResource(R.string.auth_captcha_verifying)
+                                        else -> stringResource(R.string.auth_captcha_hint)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = when (status) {
+                                        "passed" -> goodColor
+                                        "failed" -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(thumbOffsetPx, 0) }
+                                    .padding(3.dp)
+                                    .size(width = 40.dp, height = 40.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(
+                                        when (status) {
+                                            "passed" -> goodColor
+                                            "failed" -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.primary
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (status == "passed") Icons.Outlined.Check else Icons.AutoMirrored.Outlined.ArrowForward,
+                                    null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
 

@@ -386,7 +386,7 @@ impl DirectProbe {
             .into_iter()
             .filter_map(|a| a.parse().ok())
             .collect();
-        if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        if let Some(interfaces) = crate::direct::interfaces::enumerate_sync() {
             for interface in interfaces
                 .into_iter()
                 .filter(|interface| {
@@ -652,12 +652,20 @@ async fn connect_candidate(
     let kind = classify_peer(target);
     if let Some(connector) = connector.filter(|c| c.can_punch(target)) {
         // Public paths must reuse the socket and certificate advertised during rendezvous.
-        // Send dual-format NAT punches immediately before QUIC Initial, and auto-race DPI mask.
+        // Keep punching NAT pinholes across the dial window alongside QUIC Initial + DPI mask race.
         let mut tx_id = [0u8; 12];
         rand::RngCore::fill_bytes(&mut rand::rng(), &mut tx_id);
         let stun_punch = crate::direct::stun::build_binding_request(tx_id);
         connector.probe.punch.send(target);
         connector.probe.punch.send_raw(target, &stun_punch);
+        let punch_keep = connector.probe.punch.clone();
+        let punch_task = OwnedTask(tokio::spawn(async move {
+            for delay_ms in [120u64, 220, 340, 480] {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                punch_keep.send(target);
+                punch_keep.send_raw(target, &stun_punch);
+            }
+        }));
         let endpoint = connector.probe.endpoint.clone();
         let conn = connect_transport_with_dpi_race(
             target,
@@ -669,6 +677,7 @@ async fn connect_candidate(
             timeout,
         )
         .await?;
+        drop(punch_task);
         return Ok(DirectTransport {
             endpoint,
             conn,

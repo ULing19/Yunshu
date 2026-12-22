@@ -129,7 +129,10 @@ class AirhandApp : Application() {
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         if (BuildConfig.AUTH_URL.isNotBlank()) Native.setAccountLease(null, 0L)
-        app.airhand.android.core.DirectNetwork.install(this)
+        app.airhand.android.core.DirectNetwork.install(this) {
+            if (::controller.isInitialized) controller.onPhysicalNetworkChanged()
+            HostService.onPhysicalNetworkChanged()
+        }
         account = AccountManager(
             this,
             onAccountChanged = { userId -> onAccountChanged(userId) },

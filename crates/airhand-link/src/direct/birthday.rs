@@ -258,6 +258,12 @@ async fn race_aux_sockets(
         return None;
     }
     let only_loopback = peer_targets.iter().all(|a| a.ip().is_loopback());
+    #[cfg(target_os = "android")]
+    let phys_route = {
+        let _ = only_loopback;
+        None
+    };
+    #[cfg(not(target_os = "android"))]
     let phys_route = if only_loopback {
         None
     } else {

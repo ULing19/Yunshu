@@ -584,37 +584,39 @@ function SettingsPage() {
       }
     >
       {searchQuery.trim() ? (
-        <div className="st-card">
-          {searchHits.length === 0 ? (
-            <div className="st-row muted small">{t("settings.searchEmpty")}</div>
-          ) : (
-            searchHits.map((item) => {
-              const checked = searchToggleChecked(item);
-              return (
-                <div key={item.id} className="st-row">
-                  <div className="st-row-main">
-                    <span className="st-row-title">{t(item.titleKey as never)}</span>
-                    <span className="st-row-hint">{t(item.descKey as never)}</span>
+        <div className="st-settings-wrap">
+          <div className="st-card">
+            {searchHits.length === 0 ? (
+              <div className="st-row muted small">{t("settings.searchEmpty")}</div>
+            ) : (
+              searchHits.map((item) => {
+                const checked = searchToggleChecked(item);
+                return (
+                  <div key={item.id} className="st-row">
+                    <div className="st-row-main">
+                      <span className="st-row-title">{t(item.titleKey as never)}</span>
+                      <span className="st-row-hint">{t(item.descKey as never)}</span>
+                    </div>
+                    {checked !== null ? (
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={checked}
+                        onChange={() => runSearchAction(item)}
+                      />
+                    ) : (
+                      <button type="button" className="btn btn-sm" onClick={() => runSearchAction(item)}>
+                        前往
+                      </button>
+                    )}
                   </div>
-                  {checked !== null ? (
-                    <input
-                      type="checkbox"
-                      className="switch"
-                      checked={checked}
-                      onChange={() => runSearchAction(item)}
-                    />
-                  ) : (
-                    <button type="button" className="btn btn-sm" onClick={() => runSearchAction(item)}>
-                      前往
-                    </button>
-                  )}
-                </div>
-              );
-            })
-          )}
+                );
+              })
+            )}
+          </div>
         </div>
       ) : (
-        <>
+        <div className="st-settings-wrap">
           {activeSection === "general" && (
             <div className="st-stack">
               {!IOS && (
@@ -653,7 +655,7 @@ function SettingsPage() {
           {activeSection === "host" && <HostSettingsTab />}
           {activeSection === "server" && <ServerSettingsTab />}
           {activeSection === "sync" && <SyncSettingsTab />}
-        </>
+        </div>
       )}
     </PageShell>
   );

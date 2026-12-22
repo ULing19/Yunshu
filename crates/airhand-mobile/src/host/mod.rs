@@ -18,7 +18,7 @@ pub mod video;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_link::ServerState;
 use airhand_link::direct_listen::{DEFAULT_DIRECT_PORT, DirectListener};
@@ -109,6 +109,51 @@ pub enum Op {
     NewPairingCode,
     /// 忘掉所有配对过的控制端
     ForgetPaired,
+    /// 移动端采集层提交的最新低分辨率 JPEG 预览缩略图（支持锁屏态）
+    PreviewSnapshot {
+        #[serde(default)]
+        data: String,
+        #[serde(default)]
+        width: u16,
+        #[serde(default)]
+        height: u16,
+        #[serde(default)]
+        locked: bool,
+    },
+}
+
+/// 移动端最近一次生成的加密预览快照缓存（供 `FsReq::Snapshot` 复用）
+#[derive(Clone)]
+pub(crate) struct PreviewSnapshot {
+    pub at: Instant,
+    pub jpeg: Vec<u8>,
+    pub width: u16,
+    pub height: u16,
+    pub locked: bool,
+}
+
+fn decode_b64(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Vec::new(),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
 }
 
 /// 会话开始时告诉控制端的信息，以及之后的变化
@@ -144,6 +189,9 @@ pub(crate) struct Shared {
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
     action_feedback: Mutex<HashMap<u64, Outbox>>,
+    /// 移动端最近一次静态预览缩略图与等待通知器
+    pub preview_snapshot: Mutex<Option<PreviewSnapshot>>,
+    pub preview_notify: tokio::sync::Notify,
 }
 
 /// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
@@ -274,6 +322,8 @@ impl Host {
             identity,
             files: Mutex::default(),
             action_feedback: Mutex::default(),
+            preview_snapshot: Mutex::default(),
+            preview_notify: tokio::sync::Notify::new(),
         });
         // 启动局域网 / Tailscale 零中转直连监听与发现应答器（UDP 4434 + 4435），
         // 使 Android 被控端可被局域网与 Tailscale 控制端自动扫描并免中转直连。
@@ -436,6 +486,26 @@ impl Host {
             }
             Op::NewPairingCode => sh.pairing.new_code(),
             Op::ForgetPaired => sh.pairing.forget(),
+            Op::PreviewSnapshot {
+                data,
+                width,
+                height,
+                locked,
+            } => {
+                let jpeg = if data.is_empty() {
+                    Vec::new()
+                } else {
+                    decode_b64(&data)
+                };
+                *sh.preview_snapshot.lock().unwrap() = Some(PreviewSnapshot {
+                    at: Instant::now(),
+                    jpeg,
+                    width,
+                    height,
+                    locked,
+                });
+                sh.preview_notify.notify_waiters();
+            }
         }
         Ok(())
     }

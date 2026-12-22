@@ -225,7 +225,8 @@ impl Platform for Phone {
                 caps: airhand_proto::session::CAP_INPUT_DATAGRAM
                     | airhand_proto::session::CAP_VIDEO_FEC
                     | airhand_proto::session::CAP_DIRECT_SINGLE_CRYPTO
-                    | airhand_proto::session::CAP_TRANSFER_ONLY,
+                    | airhand_proto::session::CAP_TRANSFER_ONLY
+                    | airhand_proto::session::CAP_SCREEN_PREVIEW,
             }))?;
             if self.transfer_only {
                 return Ok(());
@@ -291,14 +292,60 @@ impl Platform for Phone {
             | Request::Extend(_)
             | Request::ClipboardPolicy { .. }
             | Request::Power(_) => {}
-            Request::Fs { req_id, .. } => {
-                let _ = self.out.send(&HostMsg::Fs {
-                    req_id,
-                    resp: airhand_proto::remote::FsResp::Err {
-                        message: "remote file explorer is only supported on desktop hosts".into(),
-                    },
-                });
-            }
+            Request::Fs { req_id, req } => match req {
+                airhand_proto::remote::FsReq::Snapshot { max_width, quality } => {
+                    let sh = self.shared.clone();
+                    let out = self.out.clone();
+                    tokio::spawn(async move {
+                        let cached = sh
+                            .preview_snapshot
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .filter(|s| s.at.elapsed() < std::time::Duration::from_secs(8));
+                        let snap = if let Some(hit) = cached {
+                            Some(hit)
+                        } else {
+                            let notified = sh.preview_notify.notified();
+                            sh.event(json!({
+                                "type": "snapshotRequest",
+                                "maxWidth": max_width.clamp(160, 640),
+                                "quality": quality.clamp(40, 85),
+                            }));
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_millis(1600),
+                                notified,
+                            )
+                            .await;
+                            sh.preview_snapshot.lock().unwrap().clone()
+                        };
+                        let resp = match snap {
+                            Some(s) => airhand_proto::remote::FsResp::Snapshot {
+                                data: s.jpeg,
+                                width: s.width,
+                                height: s.height,
+                                locked: s.locked,
+                            },
+                            None => airhand_proto::remote::FsResp::Snapshot {
+                                data: Vec::new(),
+                                width: 0,
+                                height: 0,
+                                locked: false,
+                            },
+                        };
+                        let _ = out.send(&HostMsg::Fs { req_id, resp });
+                    });
+                }
+                _ => {
+                    let _ = self.out.send(&HostMsg::Fs {
+                        req_id,
+                        resp: airhand_proto::remote::FsResp::Err {
+                            message: "remote file explorer is only supported on desktop hosts"
+                                .into(),
+                        },
+                    });
+                }
+            },
             Request::Term(ctrl) => {
                 let term_id = match ctrl {
                     airhand_proto::remote::TermCtrl::Open { term_id, .. }

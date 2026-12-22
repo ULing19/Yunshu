@@ -808,6 +808,7 @@ struct CachedSnapshot {
     at: Instant,
     max_width: u16,
     quality: u8,
+    locked: bool,
     jpeg: Vec<u8>,
     width: u16,
     height: u16,
@@ -815,8 +816,12 @@ struct CachedSnapshot {
 
 const SNAPSHOT_TTL: Duration = Duration::from_secs(10);
 
-/// 在不唤醒熄屏显示器的前提下截取主屏低分辨率 JPEG 缩略图（带 10 秒单飞缓存）。
-pub fn snapshot_primary_jpeg(max_width: u16, quality: u8) -> Result<Option<(Vec<u8>, u16, u16)>> {
+/// 在不唤醒熄屏显示器的前提下截取主屏低分辨率 JPEG 缩略图（带 10 秒单飞缓存，支持锁屏界面预览）。
+pub fn snapshot_primary_jpeg(
+    max_width: u16,
+    quality: u8,
+    locked: bool,
+) -> Result<Option<(Vec<u8>, u16, u16)>> {
     static CACHE: LazyLock<Mutex<Option<CachedSnapshot>>> = LazyLock::new(Mutex::default);
     let max_w = max_width.clamp(160, 640);
     let qual = quality.clamp(40, 85);
@@ -826,6 +831,7 @@ pub fn snapshot_primary_jpeg(max_width: u16, quality: u8) -> Result<Option<(Vec<
         && hit.at.elapsed() < SNAPSHOT_TTL
         && hit.max_width == max_w
         && hit.quality == qual
+        && hit.locked == locked
     {
         return Ok(Some((hit.jpeg.clone(), hit.width, hit.height)));
     }
@@ -835,8 +841,16 @@ pub fn snapshot_primary_jpeg(max_width: u16, quality: u8) -> Result<Option<(Vec<
     } else {
         #[cfg(windows)]
         {
-            // Windows 静默预览直接走 GDI 瞬时抓取（~8ms），不启动 DXGI 采集线程、绝不触发 NudgeWake 唤醒熄屏显示器
-            let Some(f) = super::dpi_aware(dxgi::snapshot_primary_gdi)? else {
+            // Windows 优先走 ~8ms 零醒屏 GDI 抓取；若在锁屏安全桌面（Winlogon / LockApp）上 GDI 返回黑屏或受限，
+            // 回退到一次性不醒屏 DXGI 抓取，确保亮屏锁屏界面同样可被预览。
+            let gdi = super::dpi_aware(dxgi::snapshot_primary_gdi).ok().flatten();
+            let got = match gdi {
+                Some(f) => Some(f),
+                None => super::dpi_aware(dxgi::snapshot_primary_dxgi_once)
+                    .ok()
+                    .flatten(),
+            };
+            let Some(f) = got else {
                 return Ok(None);
             };
             f
@@ -884,6 +898,7 @@ pub fn snapshot_primary_jpeg(max_width: u16, quality: u8) -> Result<Option<(Vec<
         at: Instant::now(),
         max_width: max_w,
         quality: qual,
+        locked,
         jpeg: jpeg.clone(),
         width: w,
         height: h,

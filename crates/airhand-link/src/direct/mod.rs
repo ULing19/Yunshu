@@ -110,17 +110,20 @@ pub fn classify_peer(addr: SocketAddr) -> PathKind {
     }
 }
 
-/// 查询系统路由表判断本机当前是否存在 Tailscale 隧道路由（无实际 UDP 发包）。
+/// 查询系统路由表或活动接口判断本机当前是否存在 Tailscale 隧道路由（无实际 UDP 发包）。
 pub(crate) fn has_tailscale_route() -> bool {
     route_ip(TAILSCALE_V4).is_some_and(is_tailscale_ip)
         || route_ip(TAILSCALE_V6).is_some_and(is_tailscale_ip)
+        || interfaces::enumerate_sync().is_some_and(|ifaces| {
+            ifaces
+                .iter()
+                .any(|i| i.is_oper_up() && is_tailscale_ip(i.ip().to_canonical()))
+        })
 }
 
 /// 判断本机是否存在多个物理局域网私网 IPv4 子网（例如网线 + Wi-Fi 热点 / USB 共享网络）。
 pub(super) fn has_multi_lan_subnets() -> bool {
-    if_addrs::get_if_addrs()
-        .ok()
-        .is_some_and(|ifaces| interfaces::has_multi_lan_subnets(&ifaces))
+    interfaces::enumerate_sync().is_some_and(|ifaces| interfaces::has_multi_lan_subnets(&ifaces))
 }
 
 pub(super) fn is_private_lan_v4(ip: IpAddr) -> bool {
@@ -141,17 +144,16 @@ pub fn local_direct_addrs(port: u16) -> Vec<String> {
         return Vec::new();
     }
     let mut addrs = Vec::new();
-    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+    if let Some(ifaces) = interfaces::enumerate_sync() {
         for a in interfaces::private_lan_v4s(&ifaces, port, 8) {
             if !addrs.contains(&a) {
                 addrs.push(a);
             }
         }
         for iface in ifaces.into_iter().filter(|i| i.is_oper_up() && i.is_p2p()) {
-            if let IpAddr::V6(v6) = iface.ip().to_canonical()
-                && is_tailscale_ip(IpAddr::V6(v6))
-            {
-                let addr = SocketAddr::new(IpAddr::V6(v6), port);
+            let ip = iface.ip().to_canonical();
+            if is_tailscale_ip(ip) {
+                let addr = SocketAddr::new(ip, port);
                 if !addrs.contains(&addr) {
                     addrs.push(addr);
                 }
@@ -345,6 +347,14 @@ pub(crate) async fn candidates(
             && is_tailscale_ip(IpAddr::V6(v6))
         {
             push_unique(SocketAddr::new(IpAddr::V6(v6), ts_port));
+        }
+        if let Some(ifaces) = &ifaces {
+            for iface in ifaces.iter().filter(|i| i.is_oper_up()) {
+                let ip = iface.ip().to_canonical();
+                if is_tailscale_ip(ip) && (ip.is_ipv4() || local.is_ipv6() || mesh_port.is_some()) {
+                    push_unique(SocketAddr::new(ip, ts_port));
+                }
+            }
         }
         if (punch.bypasses_system_route() || bound)
             && let Some(mp) = mesh_port

@@ -49,13 +49,13 @@ const PUNCH_EVERY: Duration = Duration::from_millis(100);
 const PUNCHES: usize = 60;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通时持续后台静默退避重试（上限 45s，网络从差变好或切换 Wi-Fi/5G 后能尽快自动无感升级为低延迟 P2P 直连）
+/// 打不通时持续后台静默退避重试（上限 40s，网络从差变好或切换 Wi-Fi/5G 后能尽快自动无感升级为低延迟 P2P 直连）
 const RETRY_BACKOFF: [Duration; 5] = [
-    Duration::from_secs(6),
-    Duration::from_secs(12),
-    Duration::from_secs(20),
-    Duration::from_secs(30),
-    Duration::from_secs(45),
+    Duration::from_secs(3),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(25),
+    Duration::from_secs(40),
 ];
 
 #[derive(Default)]
@@ -714,6 +714,9 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
 /// 直连建好初期按此间隔快速发前 10 个探针（50ms 内完成快速定标秒切直连），随后恢复 250ms 稳态
 const FAST_PROBE_EVERY: Duration = Duration::from_millis(25);
 const FAST_PROBE_TICKS: u8 = 10;
+/// 直连掉回中转后，若连续这么久零回声且零直连入包（如对端切网 Wi-Fi↔5G / NAT 重映射），
+/// 主动关闭僵死直连并立即重开新一轮 P2P 协商，无需苦等 QUIC 18s 空闲超时。
+const DEAD_DIRECT_RECONNECT: Duration = Duration::from_secs(10);
 
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
 /// 本端的通道开不了（直连没用上）时返回 false
@@ -742,6 +745,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
     let mut fast_ticks = 0u8;
+    let mut direct_dead_since: Option<Instant> = None;
     let tick = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(tick);
     loop {
@@ -768,20 +772,39 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
                     PROBE_EVERY
                 };
                 let now = Instant::now();
-                if let Some(age) = s.paths.direct_rx_age()
-                    && let Some(at) = now.checked_sub(age)
-                {
-                    sel.touch(Via::Direct, at);
-                }
+                let recent_direct_rx = s.paths.direct_rx_age().is_some_and(|age| {
+                    if let Some(at) = now.checked_sub(age) {
+                        sel.touch(Via::Direct, at);
+                    }
+                    age < Duration::from_secs(5)
+                });
                 tick.as_mut().reset(now + next_step);
-                sel.decide(now)
+                let sw = sel.decide(now);
+                if sel.media() == Via::Direct || recent_direct_rx {
+                    direct_dead_since = None;
+                } else if let Some(since) = direct_dead_since {
+                    if now.saturating_duration_since(since) >= DEAD_DIRECT_RECONNECT {
+                        info!(
+                            session_id = s.session_id,
+                            dead_secs = DEAD_DIRECT_RECONNECT.as_secs(),
+                            "direct path stayed unreachable after fallback; renegotiating P2P"
+                        );
+                        break;
+                    }
+                } else if sw.is_some_and(|w| w.to == Via::Relay && w.lost) {
+                    direct_dead_since = Some(now);
+                }
+                sw
             }
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
                 let rtt = now_us().saturating_sub(t) as f64 / 1000.0;
                 let now = Instant::now();
+                if via == Via::Direct {
+                    direct_dead_since = None;
+                }
                 sel.sample(via, rtt, now);
-                // 凑够直连第 3 个样本（或局域网首探 <=8ms）的瞬间立即判定切换，省去等待下一次 tick 的 50–250ms
+                // 凑够直连第 3 个样本（或局域网首探 <=15ms）的瞬间立即判定切换，省去等待下一次 tick 的 50–250ms
                 if sel.media() == Via::Relay
                     && (sel.rtt(Via::Direct).is_some() || sel.can_fast_switch_lan())
                 {
@@ -794,7 +817,9 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
                 if r.is_err() {
                     break;
                 }
-                Some(sel.broken(Instant::now()))
+                let now = Instant::now();
+                direct_dead_since.get_or_insert(now);
+                Some(sel.broken(now))
             }
             e = conn.closed() => {
                 info!(session_id = s.session_id, "direct path closed: {e}");

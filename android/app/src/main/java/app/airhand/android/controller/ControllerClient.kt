@@ -43,6 +43,7 @@ class ControllerClient(
     private var handle = 0L
     private var foreground = false
     private var users = 0
+    private var wifiLock: WifiManager.WifiLock? = null
     private val main = Handler(Looper.getMainLooper())
     private val stopLater = Runnable {
         synchronized(lock) {
@@ -82,6 +83,36 @@ class ControllerClient(
         }
     }
 
+    /** 底层物理网卡或 VPN 绑定句柄变更：空闲或断连状态立刻重建 endpoint，防止平板 Wi-Fi 绑定过期 netId 或错走代理 */
+    fun onPhysicalNetworkChanged() = synchronized(lock) {
+        if (handle != 0L && (_server.value is ServerState.Disconnected || (users == 0 && foreground))) {
+            stopLocked()
+            startLocked()
+        }
+    }
+
+    private fun acquireWifiLockLocked() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "airhand:ctl-p2p").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLockLocked() {
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
+    }
+
     /** 应用进入 / 离开前台 */
     fun setForeground(fg: Boolean) = synchronized(lock) {
         foreground = fg
@@ -98,14 +129,18 @@ class ControllerClient(
     fun acquire() = synchronized(lock) {
         users++
         main.removeCallbacks(stopLater)
+        acquireWifiLockLocked()
         startLocked()
     }
 
     fun release() = synchronized(lock) {
         users = (users - 1).coerceAtLeast(0)
-        if (users == 0 && !foreground) {
-            main.removeCallbacks(stopLater)
-            main.postDelayed(stopLater, IDLE_STOP_MS)
+        if (users == 0) {
+            releaseWifiLockLocked()
+            if (!foreground) {
+                main.removeCallbacks(stopLater)
+                main.postDelayed(stopLater, IDLE_STOP_MS)
+            }
         }
     }
 
@@ -120,6 +155,7 @@ class ControllerClient(
         if (handle != 0L) Native.ctlSetRelayToken(handle, null)
         foreground = false
         main.removeCallbacks(stopLater)
+        releaseWifiLockLocked()
         stopLocked()
     }
 

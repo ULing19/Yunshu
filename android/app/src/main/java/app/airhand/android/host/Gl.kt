@@ -49,6 +49,17 @@ class Egl {
         return s
     }
 
+    fun pbufferSurface(width: Int, height: Int): EGLSurface {
+        val attribs = intArrayOf(
+            EGL14.EGL_WIDTH, width.coerceAtLeast(2),
+            EGL14.EGL_HEIGHT, height.coerceAtLeast(2),
+            EGL14.EGL_NONE,
+        )
+        val s = EGL14.eglCreatePbufferSurface(display, config, attribs, 0)
+        check(s != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface failed: 0x${Integer.toHexString(EGL14.eglGetError())}" }
+        return s
+    }
+
     fun makeCurrent(s: EGLSurface) {
         check(EGL14.eglMakeCurrent(display, s, s, context)) { "eglMakeCurrent failed" }
     }

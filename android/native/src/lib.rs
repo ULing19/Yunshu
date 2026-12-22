@@ -114,6 +114,70 @@ pub extern "system" fn Java_app_airhand_android_core_Native_setPhysicalNetwork(
     let _ = handle;
 }
 
+/// 注入 Android `ConnectivityManager.LinkProperties` 采集到的物理/Tailscale 活动网卡地址与 IPv4 默认网关，
+/// 绕开 Android 11+ SELinux 禁止原生 `getifaddrs()` 导致的局域网直连、IPv6 探测与 UPnP/NAT-PMP 失效问题。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_setAndroidLinkInfo(
+    mut env: JNIEnv,
+    _: JClass,
+    json: JString,
+) {
+    #[derive(serde::Deserialize)]
+    struct AddrItem {
+        ip: String,
+        prefix: u8,
+        #[serde(default)]
+        p2p: bool,
+        #[serde(default)]
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct GatewayItem {
+        lan: String,
+        gw: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Payload {
+        #[serde(default)]
+        addrs: Vec<AddrItem>,
+        #[serde(default)]
+        gateways: Vec<GatewayItem>,
+    }
+    let Some(raw) = get_string(&mut env, &json) else {
+        return;
+    };
+    let Ok(payload) = serde_json::from_str::<Payload>(&raw) else {
+        return;
+    };
+    let addrs = payload
+        .addrs
+        .into_iter()
+        .filter_map(|item| {
+            let ip = item.ip.parse::<std::net::IpAddr>().ok()?;
+            Some(airhand_link::udp::AndroidLinkAddr {
+                ip,
+                prefix_len: item.prefix,
+                is_p2p: item.p2p,
+                name: if item.name.is_empty() {
+                    "wlan0".into()
+                } else {
+                    item.name
+                },
+            })
+        })
+        .collect();
+    let gateways = payload
+        .gateways
+        .into_iter()
+        .filter_map(|g| {
+            let lan = g.lan.parse::<std::net::Ipv4Addr>().ok()?;
+            let gw = g.gw.parse::<std::net::Ipv4Addr>().ok()?;
+            Some((lan, gw))
+        })
+        .collect();
+    airhand_link::udp::set_android_link_info(addrs, gateways);
+}
+
 /// 校验服务器证书指纹：合法返回 null，否则返回原因（英文）
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
