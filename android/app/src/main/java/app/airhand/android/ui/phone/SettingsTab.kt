@@ -98,7 +98,7 @@ import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -314,16 +314,19 @@ fun SettingsTab(
                 } else {
                     "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}"
                 },
+                accent = Color(0xFF4A78E8),
             ) { category = SettingsCategory.CONNECTION }
             CategoryRow(
                 Icons.Outlined.HighQuality,
                 stringResource(R.string.cat_display_audio),
                 "${themeModeName(s.themeMode)} · ${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}",
+                accent = Color(0xFF8B6CEC),
             ) { category = SettingsCategory.DISPLAY_AUDIO }
             CategoryRow(
                 Icons.Outlined.Mouse,
                 stringResource(R.string.cat_input_keys),
                 "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} $keyboardLabel",
+                accent = Color(0xFF129B73),
             ) { category = SettingsCategory.INPUT }
             CategoryRow(
                 Icons.Outlined.CloudSync,
@@ -340,6 +343,7 @@ fun SettingsTab(
                         if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
                     }.joinToString(" · ")
                 },
+                accent = Color(0xFF2B91A8),
             ) { category = SettingsCategory.TRANSFER_SYNC }
             CategoryRow(
                 Icons.Outlined.Info,
@@ -351,6 +355,7 @@ fun SettingsTab(
                 } else {
                     "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
                 },
+                accent = Color(0xFFD98A2B),
             ) { category = SettingsCategory.ABOUT }
         } else {
             val title = stringResource(
@@ -1978,8 +1983,9 @@ private fun ShareConfigDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { onCopy(ShareConfig.exportFrom(settings)) },
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(stringResource(R.string.share_cfg_export_copy))
@@ -2158,16 +2164,22 @@ fun validServer(v: String): Boolean {
 }
 
 @Composable
-private fun CategoryRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
+private fun CategoryRow(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    accent: Color = MaterialTheme.colorScheme.primary,
+    onClick: () -> Unit,
+) {
     val badgeShape = RoundedCornerShape(14.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 5.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = cardBorder(),
+        shadowElevation = if (MaterialTheme.colorScheme.background.red < 0.5f) 0.dp else 1.dp,
+        border = cardBorder(alpha = 0.32f),
     ) {
         ListItem(
             headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },

@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
@@ -259,13 +260,14 @@ fun applyAirhandInvite(
 }
 
 @Composable
-private fun TabLabel(label: Int, shortLabel: Int = label) {
+private fun TabLabel(label: Int, shortLabel: Int = label, selected: Boolean = false) {
     val config = LocalConfiguration.current
     val compact = compactPhoneLayout()
     val fullText = stringResource(label)
     Text(
         if (compact) stringResource(shortLabel) else fullText,
-        fontSize = if (compact && config.fontScale > 1.15f) 11.sp else 12.sp,
+        fontSize = if (compact && config.fontScale > 1.15f) 11.sp else 11.5.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         maxLines = 1,
         modifier = Modifier.clearAndSetSemantics { contentDescription = fullText },
     )
@@ -354,24 +356,24 @@ private fun PhoneHome(
             val navColors = NavigationBarItemDefaults.colors(
                 selectedIconColor = MaterialTheme.colorScheme.primary,
                 selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp) {
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_CONNECT,
                         onClick = { onTab(MainActivity.TAB_CONNECT) },
                         colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt, null) },
-                        label = { TabLabel(R.string.tab_connect, R.string.tab_home_short) },
+                        label = { TabLabel(R.string.tab_connect, R.string.tab_home_short, tab == MainActivity.TAB_CONNECT) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_DEVICES,
                         onClick = { onTab(MainActivity.TAB_DEVICES) },
                         colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_DEVICES) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
-                        label = { TabLabel(R.string.tab_devices, R.string.tab_devices_short) },
+                        label = { TabLabel(R.string.tab_devices, R.string.tab_devices_short, tab == MainActivity.TAB_DEVICES) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_TRANSFER,
@@ -382,7 +384,7 @@ private fun PhoneHome(
                                 Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder, null)
                             }
                         },
-                        label = { TabLabel(R.string.tab_transfer, R.string.transfer_files) },
+                        label = { TabLabel(R.string.tab_transfer, R.string.transfer_files, tab == MainActivity.TAB_TRANSFER) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SHARE,
@@ -398,14 +400,14 @@ private fun PhoneHome(
                                 )
                             }
                         },
-                        label = { TabLabel(R.string.tab_share) },
+                        label = { TabLabel(R.string.tab_share, selected = tab == MainActivity.TAB_SHARE) },
                     )
                     NavigationBarItem(
                         selected = tab == MainActivity.TAB_SETTINGS,
                         onClick = { onTab(MainActivity.TAB_SETTINGS) },
                         colors = navColors,
                         icon = { Icon(if (tab == MainActivity.TAB_SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
-                        label = { TabLabel(R.string.tab_settings, R.string.tab_settings_short) },
+                        label = { TabLabel(R.string.tab_settings, R.string.tab_settings_short, tab == MainActivity.TAB_SETTINGS) },
                     )
                 }
         },

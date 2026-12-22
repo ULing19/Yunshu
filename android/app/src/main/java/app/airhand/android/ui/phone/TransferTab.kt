@@ -47,13 +47,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,12 +70,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
@@ -368,12 +370,20 @@ fun TransferTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            Icons.Outlined.FolderOpen,
-                            null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.FolderOpen,
+                                null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "${stringResource(R.string.explorer_title)} · ${desktopTarget.title().ifBlank { Code.format(desktopTarget.code) }}",
@@ -406,23 +416,43 @@ fun TransferTab(
             SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (liveSession != null || bgEnabledAndReady) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = activeChannel == TransferChannel.REMOTE,
-                                onClick = { channel = TransferChannel.REMOTE },
-                                label = {
-                                    Text(
-                                        stringResource(
-                                            if (liveSession != null) R.string.drop_channel_remote else R.string.drop_channel_bg_transfer,
-                                        ),
-                                    )
-                                },
-                            )
-                            FilterChip(
-                                selected = activeChannel == TransferChannel.SCANDROP,
-                                onClick = { channel = TransferChannel.SCANDROP },
-                                label = { Text(stringResource(R.string.drop_channel_scandrop)) },
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                val remoteLabel = stringResource(
+                                    if (liveSession != null) R.string.drop_channel_remote else R.string.drop_channel_bg_transfer,
+                                )
+                                val dropLabel = stringResource(R.string.drop_channel_scandrop)
+                                listOf(TransferChannel.REMOTE to remoteLabel, TransferChannel.SCANDROP to dropLabel).forEach { (ch, label) ->
+                                    val selected = activeChannel == ch
+                                    Surface(
+                                        onClick = { channel = ch },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
+                                        shadowElevation = if (selected) 1.dp else 0.dp,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -637,6 +667,13 @@ fun TransferTab(
                                 placeholder = { Text(stringResource(R.string.transfer_text_placeholder)) },
                                 singleLine = true,
                                 enabled = canSend,
+                                shape = RoundedCornerShape(18.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                ),
                                 modifier = Modifier.weight(1f),
                             )
                             Button(
@@ -695,7 +732,7 @@ fun TransferTab(
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = CircleShape,
                             ) {
                                 Text(stringResource(R.string.transfer_send_text))
                             }
@@ -784,24 +821,29 @@ fun TransferTab(
                     }
                 }
                 Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
-                        selected = filter == HistoryFilter.ALL,
-                        onClick = { filter = HistoryFilter.ALL },
-                        label = { Text(stringResource(R.string.transfer_filter_all)) },
-                    )
-                    FilterChip(
-                        selected = filter == HistoryFilter.INCOMING,
-                        onClick = { filter = HistoryFilter.INCOMING },
-                        label = { Text(stringResource(R.string.transfer_filter_in)) },
-                    )
-                    FilterChip(
-                        selected = filter == HistoryFilter.OUTGOING,
-                        onClick = { filter = HistoryFilter.OUTGOING },
-                        label = { Text(stringResource(R.string.transfer_filter_out)) },
-                    )
+                    listOf(
+                        HistoryFilter.ALL to R.string.transfer_filter_all,
+                        HistoryFilter.INCOMING to R.string.transfer_filter_in,
+                        HistoryFilter.OUTGOING to R.string.transfer_filter_out,
+                    ).forEach { (item, resId) ->
+                        val selected = filter == item
+                        Surface(
+                            onClick = { filter = item },
+                            shape = CircleShape,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                stringResource(resId),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

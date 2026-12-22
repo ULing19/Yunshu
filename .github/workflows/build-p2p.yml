@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.25"
+        default: "0.9.26"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.25' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.26' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -645,6 +645,14 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.26 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - 全端柔和云雾视觉改版（Windows / macOS / iOS / Android）：统一「柔和云雾蓝灰」深浅色体系，弱化刺眼线框与高饱和渐变，引入克制的顶部氛围微光与大标题排版层级。
+          - 全端按钮与控件去生硬：主按钮、次级色调填充按钮（Tonal）、胶囊标签、分段悬浮切换器、6 位连接码格、画质滑条与输入框统一柔和圆角与轻弹微缩按压动效，消除粗描边与暗沉凹槽。
+          - 交互与布局更简洁：精简卡片分割线与底栏分隔，去除 iOS 连接页重复扫码入口，桌面设备行快捷按钮默认轻隐、悬停浮现，Android 快传通道/历史筛选与设置分类全面升级为无描边柔和胶囊与五色柔彩图标，iOS 底部导航支持原生感毛玻璃透叠效果。
+          CHANGES
+          fi
           if [ "$v" = 0.9.25 ]; then
             cat >> notes.md <<'CHANGES'
 

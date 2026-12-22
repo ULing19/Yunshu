@@ -281,7 +281,7 @@ function RemotePage() {
     <PageShell
       title={t("nav.remote")}
       actions={
-        <button type="button" className="btn btn-sm discover-action" disabled={busy}
+        <button type="button" className="btn btn-sm btn-tonal discover-action" disabled={busy}
           onClick={() => setScanRequest((n) => n + 1)}>
           <IconSearch size={15} />{t("connect.discover")}
         </button>

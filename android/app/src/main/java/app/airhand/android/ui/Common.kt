@@ -42,6 +42,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,6 +76,7 @@ import app.airhand.android.R
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.LocalAirhandDark
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
 
@@ -207,7 +209,7 @@ fun PageHeader(
         modifier = modifier
             .widthIn(max = ContentMaxWidth)
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -216,8 +218,9 @@ fun PageHeader(
         }
         Text(
             title,
-            style = if (compactPhoneLayout()) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
+            style = if (compactPhoneLayout()) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -226,21 +229,23 @@ fun PageHeader(
     }
 }
 
-/** 规整圆角分组容器：将设置行或信息行收敛到统一的描边圆角卡片内，告别散落漂浮 */
+/** 规整圆角分组容器：浅色如纸张微浮，深色低对比细腻分隔 */
 @Composable
 fun SettingsGroupCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val isDark = LocalAirhandDark.current
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = cardBorder(),
+        shadowElevation = if (isDark) 0.dp else 1.5.dp,
+        border = cardBorder(alpha = if (isDark) 0.38f else 0.28f),
     ) {
-        Column(Modifier.padding(vertical = 5.dp), content = content)
+        Column(Modifier.padding(vertical = 6.dp), content = content)
     }
 }
 
@@ -249,12 +254,13 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, count: Int? = null
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
+            .padding(start = 22.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (count != null) {
@@ -404,7 +410,13 @@ fun EditTextDialog(
                     singleLine = singleLine,
                     isError = error != null,
                     supportingText = (error ?: supporting)?.let { { Text(it) } },
-                    shape = RoundedCornerShape(15.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                    ),
                     keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { if (error == null) onSave(text.text) }),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
