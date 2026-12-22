@@ -49,14 +49,24 @@ const PUNCH_EVERY: Duration = Duration::from_millis(100);
 const PUNCHES: usize = 60;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通时持续后台静默退避重试（上限 40s，网络从差变好或切换 Wi-Fi/5G 后能尽快自动无感升级为低延迟 P2P 直连）
+/// 打不通时持续后台静默退避重试（上限 30s，且支持控制端随时发 `RETRY_DIRECT_ROUND` 零延迟唤醒，网络好转后能尽快自动无感升级为 P2P 直连）
 const RETRY_BACKOFF: [Duration; 5] = [
     Duration::from_secs(3),
-    Duration::from_secs(8),
-    Duration::from_secs(15),
-    Duration::from_secs(25),
-    Duration::from_secs(40),
+    Duration::from_secs(6),
+    Duration::from_secs(12),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServeExit {
+    /// 直连通道未打开成功
+    Failed,
+    /// 直连自然结束或僵死断开，短暂停顿后重试
+    RetryLater,
+    /// 控制端主动请求立即重探 P2P，跳过退避立刻发起下一轮
+    RetryNow,
+}
 
 #[derive(Default)]
 struct HubState {
@@ -139,7 +149,7 @@ impl DirectHub {
             state: Mutex::default(),
             expected: Notify::new(),
         });
-        hub.ensure_mesh(&[]);
+        hub.ensure_mesh(&[], false);
         let primary_ep = hub.endpoint.clone();
         let hub_primary = hub.clone();
         let task = OwnedTask(tokio::spawn(async move {
@@ -162,9 +172,10 @@ impl DirectHub {
     }
 
     /// 按需动态拉起未绑定物理网卡的系统路由辅助 socket：
-    /// 即使软件启动后再开启 Tailscale、或电脑插着网线又开了 Wi-Fi 热点，也能在下一轮直连立即打通！
-    pub(super) fn ensure_mesh(self: &Arc<Self>, peer_addrs: &[SocketAddr]) {
-        if !self.bypasses_route || self.relay.remote_address().ip().is_loopback() {
+    /// 即使软件启动后再开启 Tailscale、电脑多网卡热点/USB 共享、或首轮物理口直连失败需按系统路由兜底（企业专网/切换网卡），都能立即打通！
+    pub(super) fn ensure_mesh(self: &Arc<Self>, peer_addrs: &[SocketAddr], force_fallback: bool) {
+        let bypasses = self.bypasses_route || self.punch.bypasses_system_route();
+        if !bypasses || self.relay.remote_address().ip().is_loopback() {
             return;
         }
         if self.mesh.lock().unwrap().is_some() {
@@ -173,7 +184,10 @@ impl DirectHub {
         let peer_has_ts = peer_addrs
             .iter()
             .any(|a| classify_peer(super::canonical(*a)) == PathKind::Tailscale);
-        let need_mesh = peer_has_ts || super::has_tailscale_route() || super::has_multi_lan_subnets();
+        let need_mesh = force_fallback
+            || peer_has_ts
+            || super::has_tailscale_route()
+            || super::has_multi_lan_subnets();
         if !need_mesh {
             return;
         }
@@ -329,16 +343,44 @@ pub(crate) struct Session {
     pub started: Arc<Notify>,
 }
 
+/// 休眠 `wait`，若期间控制端发来 `RETRY_DIRECT_ROUND` 唤醒信号则立即结束等待并重置退避；返回 false 表示通道关闭。
+async fn sleep_or_retry_nudge(
+    answers: &mut mpsc::Receiver<DirectOffer>,
+    wait: Duration,
+    failures: &mut usize,
+    session_id: u64,
+) -> bool {
+    let timer = tokio::time::sleep(wait);
+    tokio::pin!(timer);
+    loop {
+        tokio::select! {
+            _ = &mut timer => return true,
+            msg = answers.recv() => match msg {
+                Some(a) if a.round == super::RETRY_DIRECT_ROUND => {
+                    info!(session_id, "controller requested immediate P2P upgrade from relay");
+                    *failures = 0;
+                    return true;
+                }
+                Some(_) => {}
+                None => return false,
+            },
+        }
+    }
+}
+
 /// 会话的直连任务（见模块说明）。会话结束时被丢掉
 pub(crate) async fn run(mut s: Session) {
     s.started.notified().await;
-    let mut round = 0;
+    let mut round = 0u32;
     let mut failures: usize = 0;
     loop {
-        round += 1;
+        round = round.wrapping_add(1);
+        if round == 0 || round == super::RETRY_DIRECT_ROUND {
+            round = 1;
+        }
         let started = StdInstant::now();
         let hub = s.link.hub.clone();
-        hub.ensure_mesh(&[]);
+        hub.ensure_mesh(&[], round >= 2);
         let ours = candidates(
             &hub.endpoint,
             &hub.punch,
@@ -378,7 +420,7 @@ pub(crate) async fn run(mut s: Session) {
         drop(_mesh_disco_guard);
         drop(disco_guard);
         drop(offering);
-        let used = match conn {
+        let outcome = match conn {
             Some((conn, first, aux_endpoint)) => {
                 info!(
                     session_id = s.session_id,
@@ -389,20 +431,29 @@ pub(crate) async fn run(mut s: Session) {
                     "direct path established"
                 );
                 let kind = super::interfaces::connected_kind(&ours.interfaces, &conn);
-                let ok = serve(&mut s, conn, first, kind).await;
+                let res = serve(&mut s, conn, first, kind).await;
                 if let Some(ep) = aux_endpoint {
                     ep.close(0u32.into(), b"closed");
                 }
-                ok
+                res
             }
-            None => false,
+            None => ServeExit::Failed,
         };
-        if used {
-            failures = 0;
-            tokio::time::sleep(RETRY_AFTER_LOSS).await;
-            continue;
+        match outcome {
+            ServeExit::RetryNow => {
+                failures = 0;
+                continue;
+            }
+            ServeExit::RetryLater => {
+                failures = 0;
+                if !sleep_or_retry_nudge(&mut s.answers, RETRY_AFTER_LOSS, &mut failures, s.session_id).await {
+                    return;
+                }
+                continue;
+            }
+            ServeExit::Failed => {}
         }
-        // 没连上，或者连上了却用不了：静默指数退避后在后台继续尝试直连，绝不永久放弃
+        // 没连上，或者连上了却用不了：静默指数退避后在后台继续尝试直连，同时随时响应控制端主动升级 P2P 请求
         let wait = RETRY_BACKOFF[failures.min(RETRY_BACKOFF.len() - 1)];
         failures = failures.saturating_add(1);
         info!(
@@ -412,7 +463,9 @@ pub(crate) async fn run(mut s: Session) {
             retry_in_secs = wait.as_secs(),
             "no direct path this round, retrying in background"
         );
-        tokio::time::sleep(wait).await;
+        if !sleep_or_retry_nudge(&mut s.answers, wait, &mut failures, s.session_id).await {
+            return;
+        }
     }
 }
 
@@ -436,7 +489,7 @@ async fn establish(
     .ok()
     .flatten()?;
     let hub = s.link.hub.clone();
-    hub.ensure_mesh(&answer.addrs);
+    hub.ensure_mesh(&answer.addrs, round >= 2);
     let mesh_ep = hub.mesh_endpoint();
     let addrs = usable_with_mesh(&answer.addrs, &hub.endpoint, mesh_ep.as_ref());
     info!(
@@ -524,7 +577,7 @@ async fn punch_and_accept_with_mesh(
             hub.punch
                 .send_disco_ping_stun(to, &host_cert, round, true, false);
         }
-        if kind == PathKind::Lan
+        if (kind == PathKind::Lan || round >= 2)
             && let Some(mp) = mesh_punch.as_ref()
         {
             if native {
@@ -715,12 +768,11 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
 const FAST_PROBE_EVERY: Duration = Duration::from_millis(25);
 const FAST_PROBE_TICKS: u8 = 10;
 /// 直连掉回中转后，若连续这么久零回声且零直连入包（如对端切网 Wi-Fi↔5G / NAT 重映射），
-/// 主动关闭僵死直连并立即重开新一轮 P2P 协商，无需苦等 QUIC 18s 空闲超时。
-const DEAD_DIRECT_RECONNECT: Duration = Duration::from_secs(10);
+/// 主动关闭僵死直连并立即重开新一轮 P2P 协商（同时保留足够宽限避免 iOS/Android 短暂切后台 15s 误拆直连）。
+const DEAD_DIRECT_RECONNECT: Duration = Duration::from_secs(15);
 
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
-/// 本端的通道开不了（直连没用上）时返回 false
-async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathKind) -> bool {
+async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathKind) -> ServeExit {
     let mut tasks = JoinSet::new();
     tasks.spawn(accept_direct(
         conn.clone(),
@@ -738,7 +790,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
                 "can't open the direct lanes: {e:#}"
             );
             conn.close(0u32.into(), b"lanes");
-            return false;
+            return ServeExit::Failed;
         }
     }
     let mut sel = Selector::with_direct_kind(kind);
@@ -746,6 +798,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
     let mut broken = s.paths.broken();
     let mut fast_ticks = 0u8;
     let mut direct_dead_since: Option<Instant> = None;
+    let mut exit_reason = ServeExit::RetryLater;
     let tick = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(tick);
     loop {
@@ -813,6 +866,17 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
                     None
                 }
             }
+            ans = s.answers.recv() => {
+                match ans {
+                    Some(a) if a.round == super::RETRY_DIRECT_ROUND && sel.media() == Via::Relay => {
+                        info!(session_id = s.session_id, "controller requested fresh P2P path while fallen back to relay");
+                        exit_reason = ServeExit::RetryNow;
+                        break;
+                    }
+                    Some(_) => None,
+                    None => break,
+                }
+            }
             r = broken.changed() => {
                 if r.is_err() {
                     break;
@@ -850,7 +914,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
     }
     s.paths.detach();
     conn.close(0u32.into(), b"closed");
-    true
+    exit_reason
 }
 
 /// 换路：
@@ -909,5 +973,27 @@ mod tests {
         let (tx, mut arrived) = mpsc::channel::<Connection>(1);
         drop(tx);
         assert!(chosen(&mut arrived).await.is_none());
+    }
+
+    /// 中转退避期间收到控制端 `RETRY_DIRECT_ROUND` 唤醒信号立即醒来并清零失败计数
+    #[tokio::test]
+    async fn retry_direct_nudge_wakes_backoff_immediately() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut failures = 4usize;
+        let started = StdInstant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = tx
+                .send(DirectOffer {
+                    round: super::super::RETRY_DIRECT_ROUND,
+                    addrs: Vec::new(),
+                    cert: [0; 32],
+                })
+                .await;
+        });
+        let alive = sleep_or_retry_nudge(&mut rx, Duration::from_secs(30), &mut failures, 1).await;
+        assert!(alive);
+        assert_eq!(failures, 0);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

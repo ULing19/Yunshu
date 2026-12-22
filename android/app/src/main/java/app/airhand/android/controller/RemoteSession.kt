@@ -150,6 +150,8 @@ class RemoteSession(
     val stats = MutableStateFlow<Stats?>(null)
     val decoderStats = MutableStateFlow<DecoderStats?>(null)
     val directDiag = MutableStateFlow<DirectDiag?>(null)
+    val directRetrying = MutableStateFlow(false)
+    @Volatile private var lastDirectRetryAtMs = 0L
 
     /** 被控端的提示，按类别（capture / audio / permissions / other）各保留一条 */
     val notices = MutableStateFlow<Map<String, Notice>>(emptyMap())
@@ -1040,6 +1042,7 @@ class RemoteSession(
                 val direct = e.optBoolean("direct")
                 lastPathKind = PathKind.fromWire(e.optString("pathKind"))
                     ?: if (direct) lastPathKind else PathKind.RELAY
+                if (direct) directRetrying.value = false
                 onMediaPath(direct)
             }
             "stats" -> {
@@ -1082,6 +1085,7 @@ class RemoteSession(
                     hostNic = e.optStringOrNull("hostNic"),
                     pathKind = pk,
                 )
+                if (isDirect) directRetrying.value = false
                 onMediaPath(isDirect)
             }
             "notice" -> {
@@ -1223,6 +1227,7 @@ class RemoteSession(
                     }
                 }
                 if (diag.stage == "connected" || diag.stage == "failed") {
+                    directRetrying.value = false
                     checkSettleReady()
                 }
             }
@@ -1350,6 +1355,27 @@ class RemoteSession(
         val s = sid
         if (h == 0L || s < 0 || closed) return false
         return !Native.ctlCall(h, Commands.term(s, ctrl).toString()).contains("\"err\"")
+    }
+
+    /** 当前处于中转时，主动请求被控端跳过退避立即发起新一轮 P2P 探测与无感切换。 */
+    fun retryDirect(auto: Boolean = false) {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed || directAddr != null || _phase.value != Phase.Live) return
+        val st = stats.value
+        if (st != null && st.direct && st.pathKind != PathKind.RELAY) return
+        val now = SystemClock.elapsedRealtime()
+        val minGap = if (auto) 5_000L else 1_500L
+        if (now - lastDirectRetryAtMs < minGap) return
+        lastDirectRetryAtMs = now
+        directRetrying.value = true
+        scope.launch(Dispatchers.IO) {
+            runCatching { Native.ctlCall(h, Commands.retryDirect(s).toString()) }
+            delay(4_500L)
+            if (SystemClock.elapsedRealtime() - lastDirectRetryAtMs >= 4_400L) {
+                directRetrying.value = false
+            }
+        }
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */

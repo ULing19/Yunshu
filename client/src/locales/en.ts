@@ -451,6 +451,8 @@ const en: Record<MsgKey, Msg> = {
   "hud.bitrate": "Bitrate",
   "hud.fps": "FPS",
   "hud.drops": "Drops",
+  "hud.retryDirect": "Switch to P2P Direct",
+  "hud.retryingDirect": "Probing P2P Direct…",
   "hud.tunWarn": "TUN proxy detected ({tun}), auto-bypassing via {nic}. Recommended DIRECT rules:",
 
   "audio.muted": "Muted. The remote computer stopped capturing sound",

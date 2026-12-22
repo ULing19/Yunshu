@@ -508,6 +508,8 @@
     <string name="adaptive_resolution">自适应分辨率（控制端全屏）</string>
     <string name="adaptive_resolution_desc">在 Windows 物理显示器原生支持的分辨率中自动切换最贴合本机比例的高清模式（不关闭物理屏，不拉伸），断开后自动恢复原分辨率</string>
     <string name="p2p_diag_copied">已复制 P2P 诊断信息</string>
+    <string name="p2p_retry_direct">尝试切换 P2P 直连</string>
+    <string name="p2p_retrying_direct">正在探测 P2P 直连…</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
     <string name="game_show">在画面上显示</string>

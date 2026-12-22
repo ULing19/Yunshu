@@ -514,6 +514,8 @@
     <string name="adaptive_resolution">Adaptive resolution (fullscreen)</string>
     <string name="adaptive_resolution_desc">Switch the Windows host display to the closest native aspect-ratio mode without blanking the physical screen; automatically restores when disconnected</string>
     <string name="p2p_diag_copied">P2P diagnostic copied</string>
+    <string name="p2p_retry_direct">Switch to P2P Direct</string>
+    <string name="p2p_retrying_direct">Probing P2P Direct…</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
     <string name="game_show">Show on the screen</string>

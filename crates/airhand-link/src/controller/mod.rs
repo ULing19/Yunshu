@@ -317,6 +317,10 @@ pub enum Command {
         sid: u32,
         ctrl: airhand_proto::remote::TermCtrl,
     },
+    /// 当前会话处于中转时，主动通知被控端跳过退避立即发起新一轮 P2P 直连探测与升级
+    RetryDirect {
+        sid: u32,
+    },
 }
 
 impl Command {
@@ -344,7 +348,8 @@ impl Command {
             | Command::Extend { sid, .. }
             | Command::Power { sid, .. }
             | Command::Fs { sid, .. }
-            | Command::Term { sid, .. } => *sid,
+            | Command::Term { sid, .. }
+            | Command::RetryDirect { sid } => *sid,
         }
     }
 }
@@ -418,6 +423,7 @@ struct Live {
 
 struct SessionHandle {
     host_key: [u8;32],
+    direct_only: bool,
     power_available: Arc<AtomicBool>,
     tx: queue::Sender,
     /// 大块通道（剪贴板）：编码好的消息
@@ -1074,6 +1080,7 @@ impl ControllerService {
             sid,
             SessionHandle {
                 host_key: peer,
+                direct_only: false,
                 power_available,
                 tx,
                 bulk: bulk_tx,
@@ -1311,6 +1318,7 @@ impl ControllerService {
             sid,
             SessionHandle {
                 host_key: peer,
+                direct_only: true,
                 power_available,
                 tx,
                 bulk: bulk_tx,
@@ -1435,6 +1443,20 @@ impl ControllerService {
                     return Err(Problem::failed("terminal input chunk too large"));
                 }
                 (sid, ControllerMsg::Term(ctrl))
+            }
+            Command::RetryDirect { sid } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.direct_only {
+                    return Ok(());
+                }
+                return s.tx.send(ControllerMsg::Direct(
+                    airhand_proto::session::DirectOffer {
+                        round: crate::direct::RETRY_DIRECT_ROUND,
+                        addrs: Vec::new(),
+                        cert: [0; 32],
+                    },
+                ));
             }
             Command::Fs { sid, req_id, req } => {
                 let sessions = self.inner.sessions.lock().unwrap();

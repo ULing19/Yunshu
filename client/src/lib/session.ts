@@ -234,6 +234,15 @@ export class RemoteSession {
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
   stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false, pathKind: "relay", dropCapture: 0, dropNet: 0 };
+  /** 本轮 P2P 穿透实时状态快照 */
+  directDiag: Extract<SessionEvent, { type: "directDiag" }> | null = null;
+  /** 用户或切网事件触发的主动切换 P2P 进行中标记 */
+  directRetryBusy = false;
+  private directRetryTimer = 0;
+  private directResumeTimer = 0;
+  private lastDirectRetryAt = 0;
+  private onNetOnline: (() => void) | null = null;
+  private onDocVisible: (() => void) | null = null;
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
@@ -478,6 +487,22 @@ export class RemoteSession {
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
+    if (typeof window !== "undefined") {
+      this.onNetOnline = () => this.retryDirect(true);
+      window.addEventListener("online", this.onNetOnline);
+    }
+    if (typeof document !== "undefined") {
+      this.onDocVisible = () => {
+        if (document.visibilityState === "visible") {
+          // 返回前台后留出 2s 给仍在存活的直连探针自动回切，若仍停留中转再触发主动重探升级 P2P
+          clearTimeout(this.directResumeTimer);
+          this.directResumeTimer = window.setTimeout(() => {
+            if (!this.disposed && document.visibilityState === "visible") this.retryDirect(true);
+          }, 2_000);
+        }
+      };
+      document.addEventListener("visibilitychange", this.onDocVisible);
+    }
     this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
     this.input.setMode(saved?.mouse ?? "auto", false);
@@ -781,6 +806,16 @@ export class RemoteSession {
     this.finishUnlock();
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
+    clearTimeout(this.directRetryTimer);
+    clearTimeout(this.directResumeTimer);
+    if (this.onNetOnline && typeof window !== "undefined") {
+      window.removeEventListener("online", this.onNetOnline);
+      this.onNetOnline = null;
+    }
+    if (this.onDocVisible && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onDocVisible);
+      this.onDocVisible = null;
+    }
     this.input.dispose();
     this.view.dispose();
     clearTimeout(this.viewTimer);
@@ -863,6 +898,13 @@ export class RemoteSession {
           tunProxy: ev.tunProxy,
         };
         this.syncStats = this.videoSync;
+        if (ev.direct) {
+          clearTimeout(this.directResumeTimer);
+          if (this.directRetryBusy) {
+            this.directRetryBusy = false;
+            clearTimeout(this.directRetryTimer);
+          }
+        }
         break;
       case "path":
         this.stats = {
@@ -870,6 +912,20 @@ export class RemoteSession {
           direct: ev.direct,
           pathKind: ev.pathKind ?? (ev.direct ? "p2p" : "relay"),
         };
+        if (ev.direct) {
+          clearTimeout(this.directResumeTimer);
+          if (this.directRetryBusy) {
+            this.directRetryBusy = false;
+            clearTimeout(this.directRetryTimer);
+          }
+        }
+        break;
+      case "directDiag":
+        this.directDiag = ev;
+        if (ev.stage === "connected" || ev.stage === "failed") {
+          this.directRetryBusy = false;
+          clearTimeout(this.directRetryTimer);
+        }
         break;
       case "encoder":
         // 工具栏、画质面板显示的是第 0 路画面的编码器（各路的画质设置一样）
@@ -981,6 +1037,28 @@ export class RemoteSession {
   /** 对会话的操作（失败了也没关系：会话断了会另外收到 closed） */
   private command(c: Command) {
     void api.command(c).catch(() => {});
+  }
+
+  /** 当前处于中转时主动通知被控端立即重探并切换为 P2P 直连（条件允许时无缝升级） */
+  retryDirect(auto = false) {
+    const sid = this.sid;
+    if (this.disposed || sid === null || this.state !== "live" || this.stats.direct || this.directAddr) {
+      return;
+    }
+    const now = Date.now();
+    const minGap = auto ? 5_000 : 1_500;
+    if (now - this.lastDirectRetryAt < minGap) return;
+    this.lastDirectRetryAt = now;
+    this.directRetryBusy = true;
+    clearTimeout(this.directRetryTimer);
+    this.directRetryTimer = window.setTimeout(() => {
+      if (this.directRetryBusy) {
+        this.directRetryBusy = false;
+        this.emit();
+      }
+    }, 4_500);
+    this.command({ cmd: "retryDirect", sid });
+    this.emit();
   }
 
   /** 音画同步当前是否生效（开关打开且正在播放声音） */

@@ -118,10 +118,6 @@ pub(crate) async fn run(s: Session) {
             }
         },
     };
-    let bypasses_route = punch.bypasses_system_route()
-        || endpoint
-            .local_addr()
-            .is_ok_and(|a| !a.ip().is_unspecified());
     let mut next: Option<DirectOffer> = None;
     loop {
         let offer = match next.take() {
@@ -132,6 +128,12 @@ pub(crate) async fn run(s: Session) {
             },
         };
         let started = Instant::now();
+        // 每轮动态重检主 socket 路由绑定状态，兼容会话期间切网/开关 VPN 或 Tailscale；
+        // 第 2 轮起若主 socket 绑定了单一物理网卡/句柄，额外开启系统路由辅助口并发兜底（兼顾专网/新网卡/切网后直连）。
+        let bypasses_route = punch.bypasses_system_route()
+            || endpoint
+                .local_addr()
+                .is_ok_and(|a| !a.ip().is_unspecified());
         let peer_has_ts = offer
             .addrs
             .iter()
@@ -142,7 +144,8 @@ pub(crate) async fn run(s: Session) {
             .any(|a| classify_peer(super::canonical(*a)) == PathKind::Lan);
         let mesh = if bypasses_route
             && !observed.ip().is_loopback()
-            && (peer_has_ts
+            && (offer.round >= 2
+                || peer_has_ts
                 || super::has_tailscale_route()
                 || (peer_has_lan && super::has_multi_lan_subnets()))
         {
@@ -417,7 +420,7 @@ async fn connect_with_diag(
         if stun {
             punch.send_disco_ping_stun(addr, &host, round, false, false);
         }
-        if kind == PathKind::Lan
+        if (kind == PathKind::Lan || round >= 2)
             && let Some(mp) = mesh_punch.as_ref()
         {
             if native {
@@ -658,7 +661,12 @@ async fn connect_with_diag(
                             }
                             let is_ts = classify_peer(addr) == PathKind::Tailscale;
                             dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, is_ts, true);
-                            if classify_peer(addr) == PathKind::Lan && mesh_endpoint.is_some() {
+                            if (classify_peer(addr) == PathKind::Lan || round >= 2) && mesh_endpoint.is_some() {
+                                if !is_local_or_mesh(addr.ip())
+                                    && let Some(mp) = mesh_punch.as_ref()
+                                {
+                                    mp.enable_mask_for(addr);
+                                }
                                 dial(&mut attempts, &mut dialed_at, mesh_endpoint.as_ref(), addr, true, true);
                             }
                         }

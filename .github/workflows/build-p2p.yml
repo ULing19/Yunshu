@@ -651,7 +651,8 @@ jobs:
           - **全端 P2P 优先策略、多设备兼容与稳态深度加固（Windows / macOS / Linux / Android / iOS）**：
             - **Android 平板与手机直连核心突破**：移除 UDP 套接字 `DSCP_EF` 语音优先级标记（消除家用路由器/平板 Wi-Fi WMM `AC_VO` 队列溢出与防火墙丢包）；控制端与被控端会话期间自动持有 `WIFI_MODE_FULL_LOW_LATENCY` 低延迟 Wi-Fi 锁，防止平板 Wi-Fi DTIM 节能丢弃打洞与保活包；通过 `ConnectivityManager.LinkProperties` 实时向 Rust 底层注入物理 Wi-Fi/以太网与 Tailscale 地址及默认网关（绕开 Android 11+ SELinux 限制），全面恢复局域网直连、公网 IPv6 与 UPnP / NAT-PMP / PCP 自动开洞；无 VPN 时不再硬绑定 `android_setsocknetwork`，消除休眠唤醒与 Wi-Fi 漫游后钉死过期 `netId` 退回中继。
             - **iOS / iPadOS / macOS / Linux 双栈 IPv6 与代理识别修复**：为 iPhone / iPad 补齐 `IP_BOUND_IF` / `IPV6_BOUND_IF` 双栈 `[::]:0` 物理绑定（修复此前单栈 IPv4 绑定导致 iOS 与 Linux 丧失公网 IPv6 P2P 的问题）；过滤 macOS / iOS 系统自带空闲 `utun`（仅 `fe80::`）与 Tailscale `utun` 误判，无代理时保持未绑定双栈以无缝兼容 Mac 扩展坞多网卡及 iPhone Wi-Fi↔5G 漫游，开启代理/VPN 时精准旁路。
-            - **全网络环境穿透与断线自愈**：放宽局域网 QUIC 初始 RTT（15ms）与乱序阈值适配 Wi-Fi 6 平板空口抖动；直连会合拨号期间并发持续发送多波 NAT 打洞包；多网卡/热点/USB 共享场景同步并发主/辅直连口；企业/严格防火墙下伪装 QUIC 停滞自动补拨标准明文 QUIC；直连因切网或 NAT 变更退回中继后 10 秒零回声即自动重开新一轮 P2P 协商并加速后台重试升级。
+            - **中转态主动切换 P2P 直连（自动 + 切网唤醒 + 一键手动切换）**：处于中转时被控端持续以 ≤30s 退避刷新 STUN/UPnP/网卡并在第 2 轮起并发未绑定系统路由辅助口；监听网络恢复、前后台返回与 Android 物理网卡/VPN/Tailscale IP 变更，条件允许时零延迟唤醒被控端无感升级直连；桌面/iOS HUD 面板与 Android 会话信息页在中转态下提供「尝试切换 P2P 直连」一键按钮并实时显示探测进度。
+            - **全网络环境穿透与断线自愈**：放宽局域网 QUIC 初始 RTT（15ms）与乱序阈值适配 Wi-Fi 6 平板空口抖动；直连会合拨号期间并发持续发送多波 NAT 打洞包；多网卡/热点/USB 共享场景同步并发主/辅直连口；企业/严格防火墙下伪装 QUIC 停滞自动补拨标准明文 QUIC；直连因切网或 NAT 变更退回中继后持续失联自动重开新一轮 P2P 协商。
           - **全端锁屏实时预览（Windows / macOS / Android / iOS 四端打通）**：
             - Windows 锁屏态支持 `Winlogon` 桌面零醒屏 DXGI 单帧快照，macOS 保留锁屏画面快照，Android（EGL Pbuffer 单帧直采）与 iOS（ReplayKit 广播扩展单帧编码）全面补齐 `CAP_SCREEN_PREVIEW` / `FsReq::Snapshot` 能力；防窥隐私幕布开启或显示器物理休眠时仍严格不抓屏、不醒屏。
             - 锁屏设备在设备列表中同步展示真实锁屏缩略图与「在线 · 锁屏」徽章。

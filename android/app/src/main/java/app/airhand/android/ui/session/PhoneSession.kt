@@ -82,6 +82,7 @@ import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
@@ -101,6 +102,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -2903,13 +2905,28 @@ private fun SessionInfoSection(session: RemoteSession) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val safety by session.safety.collectAsState()
+    val stats by session.stats.collectAsState()
     val directDiag by session.directDiag.collectAsState()
-    Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val retrying by session.directRetrying.collectAsState()
+    val isRelayed = session.directAddr == null && (stats == null || (!stats!!.direct && stats!!.pathKind == app.airhand.android.core.PathKind.RELAY))
+    val probing = retrying || directDiag?.stage in setOf("probing", "disco", "birthday")
+    Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         safety?.let {
             Text(
                 stringResource(R.string.session_safety, it),
                 style = MaterialTheme.typography.bodyMedium,
             )
+        }
+        if (isRelayed) {
+            FilledTonalButton(
+                onClick = { session.retryDirect(auto = false) },
+                enabled = !probing,
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(if (probing) R.string.p2p_retrying_direct else R.string.p2p_retry_direct))
+            }
         }
         directDiag?.let { d ->
             val summary = d.summary()

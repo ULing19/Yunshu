@@ -485,6 +485,21 @@ export type SessionEvent =
       };
     }
   | { type: "path"; direct: boolean; pathKind?: PathKind }
+  | {
+      type: "directDiag";
+      round: number;
+      stage: string;
+      oursV6: number;
+      oursV4: number;
+      theirsV6: number;
+      theirsV4: number;
+      hardNat: boolean;
+      relayMasked: boolean;
+      discoRx: number;
+      birthday: boolean;
+      peer?: string | null;
+      detail?: string | null;
+    }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }
   | { type: "notice"; notice: RemoteNotice }
@@ -564,6 +579,8 @@ export type Command =
   | { cmd: "fs"; sid: number; reqId: number; req: FsReq }
   /** 远端交互式终端控制 */
   | { cmd: "term"; sid: number; ctrl: TermCtrl }
+  /** 当前处于中转时，主动通知被控端立即重探并升级为 P2P 直连 */
+  | { cmd: "retryDirect"; sid: number }
   | { cmd: "disconnect"; sid: number };
 
 /** WebDAV 本地连接配置与同步偏好（与 Rust 端 webdav::WebDavConfig 对应） */

@@ -93,7 +93,7 @@ object DirectNetwork {
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                        syncLinkInfo(manager)
+                        syncLinkInfo(manager, onPhysicalChanged)
                     }
 
                     override fun onLost(network: Network) {
@@ -126,7 +126,7 @@ object DirectNetwork {
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                        syncLinkInfo(manager)
+                        syncLinkInfo(manager, onPhysicalChanged)
                     }
 
                     override fun onLost(network: Network) {
@@ -160,8 +160,10 @@ object DirectNetwork {
     }
 
     @Synchronized
-    private fun syncLinkInfo(manager: ConnectivityManager) {
-        pushLinkInfoLocked(manager)
+    private fun syncLinkInfo(manager: ConnectivityManager, onLinkChanged: (() -> Unit)? = null) {
+        if (pushLinkInfoLocked(manager)) {
+            onLinkChanged?.invoke()
+        }
     }
 
     private fun isUsablePhysical(caps: NetworkCapabilities): Boolean {
@@ -227,7 +229,7 @@ object DirectNetwork {
         }
     }
 
-    private fun pushLinkInfoLocked(manager: ConnectivityManager) {
+    private fun pushLinkInfoLocked(manager: ConnectivityManager): Boolean {
         val addrsJson = JSONArray()
         val gatewaysJson = JSONArray()
         val seenIps = HashSet<String>()
@@ -305,10 +307,11 @@ object DirectNetwork {
             .put("addrs", addrsJson)
             .put("gateways", gatewaysJson)
             .toString()
-        if (payload == lastLinkInfoJson) return
+        if (payload == lastLinkInfoJson) return false
         lastLinkInfoJson = payload
         runCatching { Native.setAndroidLinkInfo(payload) }
         Log.i(TAG, "Android link info synced: addrs=${addrsJson.length()}, gateways=${gatewaysJson.length()}")
+        return true
     }
 
     private fun isPrivateLanV4(addr: Inet4Address): Boolean {

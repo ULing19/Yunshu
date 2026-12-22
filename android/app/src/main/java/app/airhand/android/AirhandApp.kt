@@ -132,6 +132,9 @@ class AirhandApp : Application() {
         app.airhand.android.core.DirectNetwork.install(this) {
             if (::controller.isInitialized) controller.onPhysicalNetworkChanged()
             HostService.onPhysicalNetworkChanged()
+            for (s in _sessions.value) {
+                s.retryDirect(auto = true)
+            }
         }
         account = AccountManager(
             this,

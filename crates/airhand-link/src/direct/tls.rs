@@ -36,7 +36,7 @@ pub(crate) fn transport_for(kind: PathKind) -> TransportConfig {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(256));
-    t.max_idle_timeout(Some(Duration::from_secs(18).try_into().unwrap()));
+    t.max_idle_timeout(Some(Duration::from_secs(25).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(1)));
     let is_lan = kind == PathKind::Lan;
     t.initial_rtt(Duration::from_millis(if is_lan { 15 } else { 50 }));

@@ -516,6 +516,35 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 {st.nic ? ` · ${st.nic}` : ""}
                 {st.hostNic ? ` → ${st.hostNic}` : ""}
               </div>
+              {!st.direct && !s.directAddr && (
+                <div style={{ marginTop: 6, marginBottom: 4, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn primary small"
+                    style={{ fontFamily: "inherit", padding: "4px 10px", fontSize: 12, borderRadius: 999 }}
+                    disabled={
+                      s.directRetryBusy ||
+                      s.directDiag?.stage === "probing" ||
+                      s.directDiag?.stage === "disco" ||
+                      s.directDiag?.stage === "birthday"
+                    }
+                    onClick={() => s.retryDirect(false)}
+                  >
+                    {s.directRetryBusy ||
+                    s.directDiag?.stage === "probing" ||
+                    s.directDiag?.stage === "disco" ||
+                    s.directDiag?.stage === "birthday"
+                      ? t("hud.retryingDirect")
+                      : t("hud.retryDirect")}
+                  </button>
+                  {s.directDiag && (
+                    <span className="muted small">
+                      #{s.directDiag.round} {s.directDiag.stage}
+                      {s.directDiag.oursV6 > 0 || s.directDiag.theirsV6 > 0 ? ` · v6 ${s.directDiag.oursV6}/${s.directDiag.theirsV6}` : ""}
+                    </span>
+                  )}
+                </div>
+              )}
               <div>
                 {t("hud.bitrate")}: {fmtKbps(st.kbps)} / {fmtKbps(st.targetKbps ?? s.settings.bitrateKbps)}
                 {st.encoderKbps != null ? ` (enc ${fmtKbps(st.encoderKbps)})` : ""}

@@ -44,6 +44,9 @@ pub(crate) use upnp::{
     cached_map_udp as cached_upnp_map_udp, spawn_prefetch as spawn_upnp_prefetch,
 };
 
+/// 控制端在中转态主动唤醒被控端立即发起新一轮 P2P 探测的哨兵轮次号（兼容旧版被控端，不会与 `round == 0` 零中转绑定或 `1..` 正常轮次冲突）。
+pub(crate) const RETRY_DIRECT_ROUND: u32 = u32::MAX;
+
 /// 媒体传输实际走的路径类型（按对端 IP 语义分类，不改变线上协议）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
