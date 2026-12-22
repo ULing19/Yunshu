@@ -75,8 +75,15 @@ pub fn transport_config() -> TransportConfig {
     // 画面每帧一条（每个会话每端同时开着的不超过 MAX_FRAME_STREAMS 条）
     t.max_concurrent_bidi_streams(VarInt::from_u32(1));
     t.max_concurrent_uni_streams(VarInt::from_u32(1024));
-    t.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));
+    t.max_idle_timeout(Some(Duration::from_secs(30).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(4)));
+    t.initial_mtu(1200);
+    t.min_mtu(1200);
+    t.mtu_discovery_config(None);
+    let mut ack_freq = quinn::AckFrequencyConfig::default();
+    ack_freq.max_ack_delay(Some(Duration::from_millis(2)));
+    ack_freq.reordering_threshold(VarInt::from_u32(2));
+    t.ack_frequency_config(Some(ack_freq));
     // 服务器只转发：收到就转出去，窗口只要盖住一段链路的带宽时延积（100 Mbps × 300 ms ≈ 3.75 MB）。
     // 窗口就是服务器肯替一条连接缓存多少：不读数据的一方（或者故意这样做的攻击者）最多让服务器缓存
     // 接收 16 MiB + 发送 16 MiB，而不是几百 MiB。在途的画面由应用层 ACK 控制，不靠这里的窗口：

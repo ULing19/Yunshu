@@ -417,7 +417,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const showStatsId = useId();
 
   return (
-    <div className="st-stack">
+    <div className="st-stack st-bento-grid">
       <section className="st-section">
         <div className="st-section-title">{t("settings.section.app")}</div>
         <div className="st-card">

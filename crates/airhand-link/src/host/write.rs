@@ -29,7 +29,8 @@ use crate::direct::PathKind;
 use crate::fec;
 use crate::lanes::open_lane;
 use crate::paths::{
-    Paths, VIDEO_FEC_HEADROOM, send_datagram, send_datagram_with_headroom,
+    Paths, RELAY_PARITY_HEADROOM, VIDEO_FEC_HEADROOM, fec_headroom_for, send_datagram,
+    send_datagram_with_headroom,
 };
 use crate::secure::Sealer;
 use crate::tasks::try_join_all;
@@ -99,14 +100,17 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
     Ok(())
 }
 
-/// 直连上一帧画面这么久写不进去，就当它断了（这一帧改从中转发）：随平滑 RTT 自适应缩短黑洞卡顿时间
+/// 直连上一帧画面这么久写不进去，先仅将本帧回退中转，连续超时达到阈值才判定直连断线；
+/// 放宽至 2.0–3.5s 避免大 IDR 或 Wi-Fi 瞬时扫描误杀健康 P2P。
 fn direct_write_timeout(srtt_ms: f64) -> Duration {
     if srtt_ms > 0.0 && srtt_ms.is_finite() {
-        Duration::from_secs_f64((srtt_ms * 6.0 / 1000.0).clamp(0.45, 1.2))
+        Duration::from_secs_f64((srtt_ms * 12.0 / 1000.0).clamp(2.0, 3.5))
     } else {
-        Duration::from_millis(900)
+        Duration::from_millis(2200)
     }
 }
+const DIRECT_TIMEOUT_STREAK_TO_BREAK: u8 = 2;
+const MAX_CROSS_PATH_PARITY_BYTES: usize = 8 * 1024;
 /// 300ms 重叠期直连已发出时，中转冗余副本的开流/写入上限：中转慢时直接放弃副本，绝不阻塞主循环或杀会话
 const RELAY_MIRROR_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -237,11 +241,11 @@ async fn try_write_fec(
         return Ok(false);
     }
     let relay = paths.relay();
-    // 第一性原理：仅在直连存在明显丢包（1.5% <= raw_loss < 8%）、未处于高排队拥塞（standing < 25ms）且未熔断时，
-    // 才按需走中转跨路径 RS 校验；拥塞型丢包或干净直连绝不往小水管中转灌冗余校验包。
+    // 仅在直连存在明显非拥塞随机丢包（3% <= raw_loss < 8%）、队列极干净（standing < 12ms）且未熔断时，
+    // 才按需走中转跨路径 RS 校验，防止小带宽中转被冗余校验片灌满。
     let mut cross_path = paths.cross_path_parity_enabled()
-        && standing_queue_ms < 25.0
-        && raw_loss >= 0.015
+        && standing_queue_ms < 12.0
+        && raw_loss >= 0.03
         && raw_loss < 0.08
         && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
     // 跨路径 RS 协同时强制按中转保守 MTU (1000B) 对齐；单直连态按链路类型动态放宽（LAN 1360B / Tailscale 1120B / P2P 1200B）
@@ -302,13 +306,21 @@ async fn try_write_fec(
         }
         shard_is_parity.push(is_parity);
     }
-    if cross_path && relay.datagram_send_buffer_space() < relay_bytes + VIDEO_FEC_HEADROOM {
+    let direct_headroom = fec_headroom_for(kind);
+    if cross_path
+        && (relay_bytes > MAX_CROSS_PATH_PARITY_BYTES
+            || relay.datagram_send_buffer_space() < relay_bytes + RELAY_PARITY_HEADROOM)
+    {
         cross_path = false;
         direct_bytes += relay_bytes;
-        paths.record_datagram_stall();
+        if relay.datagram_send_buffer_space() < relay_bytes + VIDEO_FEC_HEADROOM {
+            paths.record_datagram_stall();
+        }
     }
-    if conn.datagram_send_buffer_space() < direct_bytes + VIDEO_FEC_HEADROOM {
-        paths.record_datagram_stall();
+    if conn.datagram_send_buffer_space() < direct_bytes + direct_headroom {
+        if conn.datagram_send_buffer_space() < direct_bytes + VIDEO_FEC_HEADROOM {
+            paths.record_datagram_stall();
+        }
         return Ok(false);
     }
 
@@ -336,13 +348,13 @@ async fn try_write_fec(
             match send_datagram_with_headroom(
                 relay,
                 payload.clone(),
-                VIDEO_FEC_HEADROOM,
+                RELAY_PARITY_HEADROOM,
                 Duration::ZERO,
             )
             .await
             {
                 Ok(stalled) => {
-                    if stalled {
+                    if stalled && relay.datagram_send_buffer_space() < VIDEO_FEC_HEADROOM {
                         paths.record_datagram_stall();
                     }
                 }
@@ -350,18 +362,16 @@ async fn try_write_fec(
                     let _ = send_datagram_with_headroom(
                         conn,
                         payload,
-                        VIDEO_FEC_HEADROOM,
+                        direct_headroom,
                         Duration::ZERO,
                     )
                     .await;
                 }
             }
         } else {
-            match send_datagram_with_headroom(conn, payload, VIDEO_FEC_HEADROOM, Duration::ZERO)
-                .await
-            {
+            match send_datagram_with_headroom(conn, payload, direct_headroom, Duration::ZERO).await {
                 Ok(stalled) => {
-                    if stalled {
+                    if stalled && conn.datagram_send_buffer_space() < VIDEO_FEC_HEADROOM {
                         paths.record_datagram_stall();
                     }
                 }
@@ -397,6 +407,7 @@ async fn write_frames(
         acks,
     } = to;
     let lane = SessionLane::Video(stream);
+    let mut direct_timeout_streak: u8 = 0;
     while let Some(frame) = rx.recv().await {
         let h = frame
             .get(4..)
@@ -419,7 +430,7 @@ async fn write_frames(
             frame
         };
         let seq = h.seq;
-        let (direct, also_relay) = paths.media_plan();
+        let (mut direct, also_relay) = paths.media_plan();
         // 非重叠期的纯直连模式：优先走 RS-FEC 无重传数据报
         if let Some(conn) = direct.as_ref().filter(|_| !also_relay) {
             if fec_enabled {
@@ -446,13 +457,16 @@ async fn write_frames(
                 .await
                 {
                     Ok(true) => {
+                        direct_timeout_streak = 0;
                         streams.record_fec(seq);
                         continue;
                     }
                     Ok(false) => {}
                     Err(e) => {
                         debug!(stream, "writing VIDEO_FEC to the direct path failed: {e:#}");
+                        direct_timeout_streak = 0;
                         paths.report_broken(conn);
+                        direct = None;
                     }
                 }
             }
@@ -460,7 +474,7 @@ async fn write_frames(
         let sealed = seal(frame, &mut sealer)?;
         let mut sent_direct = false;
         if let Some(conn) = direct {
-            // 开流、写这一帧加起来最多等这么久：随平滑 RTT 自适应收紧直连卡死判定并切回中转
+            // 开流、写这一帧加起来最多等这么久：随平滑 RTT 自适应判定直连卡死并切回中转
             let srtt_ms = acks.get().map_or(0.0, |a| a.srtt_ms(stream));
             let deadline = Instant::now() + direct_write_timeout(srtt_ms);
             let written = async {
@@ -474,6 +488,7 @@ async fn write_frames(
             };
             match written.await {
                 Ok(s) => {
+                    direct_timeout_streak = 0;
                     streams.add(seq, s);
                     sent_direct = true;
                     if !also_relay {
@@ -481,8 +496,22 @@ async fn write_frames(
                     }
                 }
                 Err(e) => {
-                    debug!(stream, "writing video to the direct path failed: {e:#}");
-                    paths.report_broken(&conn);
+                    if conn.close_reason().is_some() {
+                        debug!(stream, "writing video to closed direct path failed: {e:#}");
+                        direct_timeout_streak = 0;
+                        paths.report_broken(&conn);
+                    } else {
+                        direct_timeout_streak = direct_timeout_streak.saturating_add(1);
+                        debug!(
+                            stream,
+                            streak = direct_timeout_streak,
+                            "direct video frame write timed out; falling back this frame to relay: {e:#}"
+                        );
+                        if direct_timeout_streak >= DIRECT_TIMEOUT_STREAK_TO_BREAK {
+                            direct_timeout_streak = 0;
+                            paths.report_broken(&conn);
+                        }
+                    }
                 }
             }
         }
@@ -735,8 +764,8 @@ mod tests {
         .expect("the frame didn't come through the relay");
         assert_eq!(got.len(), sealed_len);
         assert!(
-            broken.has_changed().unwrap(),
-            "the direct path wasn't reported"
+            !broken.has_changed().unwrap(),
+            "a single isolated direct timeout should not kill P2P immediately"
         );
         // 直连上的那条被放弃了：读下去是 reset，不是正常结束的半帧
         let rest = tokio::time::timeout(Duration::from_secs(5), stalled.read_to_end(usize::MAX))
@@ -749,6 +778,30 @@ mod tests {
             ),
             "{:?}",
             rest.map(|b| b.len())
+        );
+        // 连续第 2 帧直连依然卡死超时：确认直连真实异常，触发 report_broken 切回中转
+        let frame2 = video(2, true, None, 20 << 20);
+        tx.send(frame2).await.unwrap();
+        let _stalled2 = loop {
+            let mut s = direct_peer.accept_uni().await.unwrap();
+            if header(&mut s).await == Some(SessionHeader::new(SID, SessionLane::Video(0))) {
+                break s;
+            }
+        };
+        let got2 = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut r = relay_peer.accept_uni().await.unwrap();
+            assert_eq!(
+                header(&mut r).await,
+                Some(SessionHeader::new(SID, SessionLane::Video(0)))
+            );
+            r.read_to_end(usize::MAX).await.unwrap()
+        })
+        .await
+        .expect("the second stalled frame didn't come through the relay");
+        assert_eq!(got2.len(), sealed_len);
+        assert!(
+            broken.has_changed().unwrap(),
+            "consecutive stalled direct writes must report the direct path broken"
         );
     }
 
@@ -967,5 +1020,27 @@ mod tests {
         assert_eq!(fec_max_frame_bytes(PathKind::Tailscale), 128 * 1024);
         assert_eq!(fec_max_frame_bytes(PathKind::P2p), 64 * 1024);
         assert_eq!(fec_max_frame_bytes(PathKind::Relay), 64 * 1024);
+    }
+
+    #[test]
+    fn direct_write_timeout_avoids_false_kills_at_low_rtt() {
+        assert_eq!(direct_write_timeout(0.0), Duration::from_millis(2200));
+        assert_eq!(direct_write_timeout(16.0), Duration::from_millis(2000));
+        assert_eq!(direct_write_timeout(200.0), Duration::from_millis(2400));
+        assert_eq!(direct_write_timeout(500.0), Duration::from_millis(3500));
+    }
+
+    #[test]
+    fn fec_fifo_headroom_caps_wan_backlog_for_control_plane() {
+        assert_eq!(
+            crate::net::DATAGRAM_SEND_BUFFER - fec_headroom_for(PathKind::P2p),
+            112 * 1024
+        );
+        assert_eq!(
+            crate::net::DATAGRAM_SEND_BUFFER - fec_headroom_for(PathKind::Lan),
+            384 * 1024
+        );
+        assert!(fec_headroom_for(PathKind::P2p) > fec_headroom_for(PathKind::Lan));
+        assert!(RELAY_PARITY_HEADROOM > fec_headroom_for(PathKind::P2p));
     }
 }

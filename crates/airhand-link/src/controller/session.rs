@@ -49,7 +49,7 @@ fn desktop_power_available(platform: airhand_proto::session::Platform, caps: u32
 
 /// 这么久没有收到被控端的任何消息（它每秒回 Pong），或者控制流这么久写不进去，才算失联。
 /// 网络卡一下不断开：卡住期间排着的输入由命令队列丢掉（见 [`super::queue`]）
-const HOST_TIMEOUT: Duration = Duration::from_secs(20);
+const HOST_TIMEOUT: Duration = Duration::from_secs(25);
 /// 没有新的画面确认时，最近的一个隔这么久重发一次、一共重发这么多次（见 [`Feedback`]）
 const ACK_REPEAT: Duration = Duration::from_millis(30);
 const ACK_REPEATS: u8 = 3;

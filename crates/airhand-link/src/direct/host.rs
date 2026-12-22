@@ -76,6 +76,8 @@ pub struct DirectHub {
     /// 主 socket 绑定物理网卡时，动态按需开启未绑定系统路由的辅助 socket，承接 Tailscale 与次物理网段局域网直连
     mesh: Mutex<Option<(Endpoint, Punch, OwnedTask<()>)>>,
     cert: Cert,
+    lan_cfg: Arc<quinn::ServerConfig>,
+    ts_cfg: Arc<quinn::ServerConfig>,
     state: Mutex<HubState>,
     /// 有会话开始等控制端了
     expected: Notify,
@@ -117,6 +119,8 @@ impl DirectHub {
     ) -> Result<(Arc<Self>, OwnedTask<()>)> {
         let cert = Cert::generate()?;
         endpoint.set_server_config(Some(tls::server_config(&cert)?));
+        let lan_cfg = Arc::new(tls::server_config_for(&cert, PathKind::Lan)?);
+        let ts_cfg = Arc::new(tls::server_config_for(&cert, PathKind::Tailscale)?);
         let bypasses_route = punch.bypasses_system_route()
             || endpoint
                 .local_addr()
@@ -130,6 +134,8 @@ impl DirectHub {
             arriving: arriving.clone(),
             mesh: Mutex::default(),
             cert,
+            lan_cfg,
+            ts_cfg,
             state: Mutex::default(),
             expected: Notify::new(),
         });
@@ -278,9 +284,15 @@ impl DirectHub {
         }
     }
 
-    /// 控制端连过来：握手，按它证书的指纹交给在等它的会话（会话可能还没收到它的回答：等一会儿）
+    /// 控制端连过来：按来源网段选择最优传输参数握手，按证书指纹交给在等它的会话
     async fn arrive(&self, incoming: quinn::Incoming) -> Result<()> {
-        let conn = incoming.accept()?.await?;
+        let from = super::canonical(incoming.remote_address());
+        let connecting = match classify_peer(from) {
+            PathKind::Lan => incoming.accept_with(self.lan_cfg.clone())?,
+            PathKind::Tailscale => incoming.accept_with(self.ts_cfg.clone())?,
+            _ => incoming.accept()?,
+        };
+        let conn = connecting.await?;
         let fp = tls::peer_fingerprint(&conn).context("no client certificate")?;
         loop {
             let expected = self.expected.notified();
@@ -755,8 +767,14 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
                 } else {
                     PROBE_EVERY
                 };
-                tick.as_mut().reset(Instant::now() + next_step);
-                sel.decide(Instant::now())
+                let now = Instant::now();
+                if let Some(age) = s.paths.direct_rx_age()
+                    && let Some(at) = now.checked_sub(age)
+                {
+                    sel.touch(Via::Direct, at);
+                }
+                tick.as_mut().reset(now + next_step);
+                sel.decide(now)
             }
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
@@ -817,7 +835,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
 fn apply(s: &Session, sw: Switch, target_rtt_ms: Option<f64>) {
     s.paths.set_media(sw.to);
     if let Some(acks) = s.acks.get() {
-        acks.path_changed_with_rtt(sw.lost, target_rtt_ms);
+        acks.path_changed_to(sw.to, sw.lost, target_rtt_ms);
     }
     if sw.lost
         && let Some(tx) = s.keyframe.upgrade()

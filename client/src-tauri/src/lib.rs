@@ -57,6 +57,8 @@ mod account;
 #[cfg(not(target_os = "ios"))]
 mod update;
 mod webdav;
+#[cfg(not(target_os = "ios"))]
+mod window_size;
 #[cfg(windows)]
 mod winsvc;
 
@@ -74,6 +76,8 @@ use airhand_link::{Problem, ServerState};
 use serde::Serialize;
 #[cfg(not(target_os = "ios"))]
 use tauri::webview::{PermissionKind, PermissionResponse};
+#[cfg(windows)]
+use tauri::Listener;
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(target_os = "ios"))]
 use tauri::{RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -115,6 +119,8 @@ pub struct AppState {
     host_code: HostCode,
     #[cfg(not(target_os = "ios"))]
     console_opening: AtomicBool,
+    #[cfg(not(target_os = "ios"))]
+    console_size: std::sync::OnceLock<Mutex<window_size::WindowSize>>,
     #[cfg(not(target_os = "ios"))]
     webview_dirs: Mutex<Vec<PathBuf>>,
     /// Windows 安装版：被控端在系统服务里运行（托盘只负责显示和操作），切换模式不影响它
@@ -337,30 +343,44 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
 }
 
 #[cfg(not(target_os = "ios"))]
+/// 控制台按登录用户保存的文件。Windows 为所有用户安装时，config.toml 由服务维护，且所有账户共用。
+fn user_file(_app: &AppHandle, name: &str) -> Result<PathBuf, Problem> {
+    #[cfg(windows)]
+    {
+        let dir = _app.path().app_local_data_dir().map_err(Problem::failed)?;
+        Ok(dir.join(name))
+    }
+    #[cfg(not(windows))]
+    config::path()
+        .map(|p| p.with_file_name(name))
+        .ok_or_else(|| Problem::failed("no configuration directory"))
+}
+
+#[cfg(not(target_os = "ios"))]
 fn open_console(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
         show_in_dock(app, true);
         let _ = app.show();
     }
+    // 托盘双击可能请求打开两次。正在建窗或等首帧时，既不能再建一个，也不能提前显示空窗口。
+    let opening = &app.state::<AppState>().console_opening;
+    if opening.swap(true, Ordering::AcqRel) {
+        return;
+    }
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
-        return;
-    }
-    // 双击后的松键也会请求打开控制台；前一次还在异步建窗时不再创建。
-    if app
-        .state::<AppState>()
-        .console_opening
-        .swap(true, Ordering::AcqRel)
-    {
+        opening.store(false, Ordering::Release);
         return;
     }
     let app = app.clone();
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
+        let size = window_size::initial(&app);
+        let min = window_size::MIN.cast::<f64>();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
                 // 把对方的一个显示器放到单独的窗口里（见 popout）
@@ -385,8 +405,9 @@ fn open_console(app: &AppHandle) {
                 i18n::current().code(),
                 current_theme_mode()
             ))
-            .inner_size(1360.0, 860.0)
-            .min_inner_size(820.0, 560.0)
+            .inner_size(size.width, size.height)
+            .min_inner_size(min.width, min.height)
+            .prevent_overflow()
             .center()
             .incognito(true)
             .theme(tauri_window_theme(&current_theme_mode()));
@@ -408,9 +429,27 @@ fn open_console(app: &AppHandle) {
         };
         #[cfg(not(target_os = "macos"))]
         let builder = builder.decorations(false);
+        // WebView2 的导航完成、React 挂载都可能早于实际绘制。先监听再建窗，避免漏掉首帧出现白/空窗。
+        #[cfg(windows)]
+        let (builder, painted, listener) = {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let id = app.once("console-painted", move |_| {
+                let _ = tx.send(());
+            });
+            (builder.visible(false), rx, id)
+        };
         let built = builder.build();
+        #[cfg(windows)]
+        {
+            if built.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), painted).await;
+            }
+            app.unlisten(listener);
+        }
         match built {
             Ok(w) => {
+                #[cfg(windows)]
+                let _ = w.show();
                 let _ = w.set_focus();
             }
             Err(e) => warn!("can't open the console: {e}"),
@@ -544,6 +583,8 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
 
 #[cfg(not(target_os = "ios"))]
 fn on_console_destroyed(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || window_size::save(&handle));
     // 关闭控制台 = 回到默认的被控端模式。退出、卸载时关掉的不算：不要再启动被控端
     //（卸载时它连上服务器会把控制码写回配置文件）
     if !EXITING.load(Ordering::Acquire) {
@@ -1672,7 +1713,7 @@ fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), Problem>
 #[cfg(not(target_os = "ios"))]
 /// 控制台窗口是不是全屏（包括 macOS 上自己铺满屏幕的全屏，见 [`fullscreen`]）
 #[tauri::command]
-fn window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, Problem> {
+fn window_fullscreen(window: tauri::Window) -> Result<bool, Problem> {
     fullscreen::is_on(&window).map_err(Problem::failed)
 }
 
@@ -2611,6 +2652,7 @@ pub fn run() {
             services: Mutex::default(),
             host_code: HostCode::default(),
             console_opening: AtomicBool::new(false),
+            console_size: Default::default(),
             webview_dirs: Mutex::default(),
             service_mode,
             console: Default::default(),
@@ -2819,9 +2861,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                scandrop::release_p2p_window(window.app_handle(), window.label());
-                if window.label() == CONSOLE { on_console_destroyed(window.app_handle()); }
+            match event {
+                WindowEvent::Resized(size) if window.label() == CONSOLE => {
+                    window_size::resized(window, *size);
+                }
+                WindowEvent::Destroyed => {
+                    scandrop::release_p2p_window(window.app_handle(), window.label());
+                    if window.label() == CONSOLE {
+                        on_console_destroyed(window.app_handle());
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
@@ -2857,6 +2907,7 @@ pub fn run() {
             code: None, api, ..
         } => api.prevent_exit(),
         RunEvent::Exit => {
+            window_size::save(app);
             EXITING.store(true, Ordering::Release);
             let state = app.state::<AppState>();
             // 先释放单实例互斥量，再清理 WebView2 临时目录（最多耗时数秒），防止升级后拉起的新实例误判重复退出

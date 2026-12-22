@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
-import { openSession } from "../lib/actions";
+import { useMemo, useState, type ReactNode } from "react";
+import { openSession, toggleHostPreference } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
+import { clearDevicePreviews } from "../lib/devicePreview";
 import { deviceTitle } from "../lib/devices";
 import { useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
@@ -10,6 +11,13 @@ import { scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { PhoneSessionList } from "./PhoneSessionControls";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
+import {
+  detectActiveScenario,
+  searchSettings,
+  SETTINGS_SCENARIOS,
+  type SettingsScenarioSpec,
+  type SettingsSearchEntry,
+} from "../lib/settingsSearch";
 import { serverStatus, store, useRemoteDevices, useStore, type NavPage, type SettingsSection } from "../lib/store";
 import {
   DropSettingsTab,
@@ -445,6 +453,10 @@ function SettingsPage() {
   const account = useStore((s) => s.account);
   const tray = useStore((s) => s.tray);
   const update = useStore((s) => s.update);
+  const devicePreview = useStore((s) => s.devicePreview);
+  const autoClipboardSync = useStore((s) => s.autoClipboardSync);
+  const draftPreset = useStore((s) => s.draft?.preset ?? "balanced");
+  const [searchQuery, setSearchQuery] = useState("");
   const web = api.kind === "web";
   const accountMode = !!(app?.authRequired || account?.enabled);
 
@@ -452,6 +464,72 @@ function SettingsPage() {
   const hasServer = !!app && !app.addressesLocked;
   const hasSync = !web && !!(api.webdav || accountMode || (!app?.addressesLocked && api.shareConfig));
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
+
+  const searchHits = useMemo(
+    () =>
+      searchSettings(
+        searchQuery,
+        { isDesktop: !web && !IOS, hasHost, hasServer, hasSync },
+        (k) => t(k as never),
+      ),
+    [searchQuery, web, hasHost, hasServer, hasSync, t],
+  );
+
+  const activeScenario = detectActiveScenario({
+    preset: draftPreset,
+    autoClipboardSync,
+    lockOnEnd: tray?.lockOnEnd ?? null,
+    preventSleep: tray?.preventSleep ?? null,
+  });
+
+  const applyScenario = (sc: SettingsScenarioSpec) => {
+    store.patchDraft({ preset: sc.preset });
+    store.setAutoClipboardSync(sc.autoClipboardSync);
+    if (tray && tray.lockOnEnd !== null && tray.lockOnEnd !== sc.lockOnEnd) {
+      void toggleHostPreference("lock_on_end");
+    }
+    if (tray && tray.preventSleep !== null && tray.preventSleep !== sc.preventSleep) {
+      void toggleHostPreference("prevent_sleep");
+    }
+    store.showToast(t("settings.scenario.applied", { name: t(`settings.scenario.${sc.id}` as never) }), true);
+  };
+
+  const runSearchAction = (item: SettingsSearchEntry) => {
+    switch (item.action) {
+      case "toggle_device_preview": {
+        const next = !devicePreview;
+        store.setDevicePreview(next);
+        if (!next) clearDevicePreviews();
+        return;
+      }
+      case "toggle_clipboard":
+        store.setAutoClipboardSync(!autoClipboardSync);
+        return;
+      case "toggle_autostart":
+        void api.tray?.action("autostart");
+        return;
+      case "toggle_lock_on_end":
+        void toggleHostPreference("lock_on_end");
+        return;
+      case "toggle_prevent_sleep":
+        void toggleHostPreference("prevent_sleep");
+        return;
+      default:
+        store.setSettingsSection(item.section);
+        setSearchQuery("");
+    }
+  };
+
+  const searchToggleChecked = (item: SettingsSearchEntry): boolean | null => {
+    switch (item.action) {
+      case "toggle_device_preview": return devicePreview;
+      case "toggle_clipboard": return autoClipboardSync;
+      case "toggle_autostart": return tray?.autostart ?? null;
+      case "toggle_lock_on_end": return tray?.lockOnEnd ?? null;
+      case "toggle_prevent_sleep": return tray?.preventSleep ?? null;
+      default: return null;
+    }
+  };
 
   const rawTabs: SubTabItem[] = [
     { id: "general", label: t("settings.tab.general"), icon: <IconSettings size={14} />, dot: hasUpdateBadge, show: true },
@@ -470,6 +548,20 @@ function SettingsPage() {
   return (
     <PageShell
       title={t("settings.title")}
+      actions={
+        !IOS ? (
+          <label className="nt-search st-global-search">
+            <IconSearch size={14} />
+            <input
+              value={searchQuery}
+              placeholder={t("settings.searchPlaceholder")}
+              aria-label={t("settings.searchPlaceholder")}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setSearchQuery("")}
+            />
+          </label>
+        ) : undefined
+      }
       subnav={
         tabs.length > 1 ? (
           <div className="ws-subtabs" role="tablist" aria-label={t("settings.title")}>
@@ -491,20 +583,78 @@ function SettingsPage() {
         ) : undefined
       }
     >
-      {activeSection === "general" && (
-        <div className="st-stack">
-          {update?.enabled && api.updates && (
-            <section className="st-section">
-              <div className="st-section-title">{t("settings.tab.updates")}</div>
-              <UpdateSettingsTab />
-            </section>
+      {searchQuery.trim() ? (
+        <div className="st-card">
+          {searchHits.length === 0 ? (
+            <div className="st-row muted small">{t("settings.searchEmpty")}</div>
+          ) : (
+            searchHits.map((item) => {
+              const checked = searchToggleChecked(item);
+              return (
+                <div key={item.id} className="st-row">
+                  <div className="st-row-main">
+                    <span className="st-row-title">{t(item.titleKey as never)}</span>
+                    <span className="st-row-hint">{t(item.descKey as never)}</span>
+                  </div>
+                  {checked !== null ? (
+                    <input
+                      type="checkbox"
+                      className="switch"
+                      checked={checked}
+                      onChange={() => runSearchAction(item)}
+                    />
+                  ) : (
+                    <button type="button" className="btn btn-sm" onClick={() => runSearchAction(item)}>
+                      前往
+                    </button>
+                  )}
+                </div>
+              );
+            })
           )}
-          <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
         </div>
+      ) : (
+        <>
+          {activeSection === "general" && (
+            <div className="st-stack">
+              {!IOS && (
+                <section className="st-section">
+                  <div className="st-section-title">{t("settings.scenariosTitle")}</div>
+                  <div className="st-scenario-grid">
+                    {SETTINGS_SCENARIOS.map((sc) => {
+                      const active = activeScenario === sc.id;
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          className={`st-scenario-pill ${active ? "active" : ""}`}
+                          onClick={() => applyScenario(sc)}
+                        >
+                          <div className="st-scenario-head">
+                            <strong>{t(`settings.scenario.${sc.id}` as never)}</strong>
+                            {active && <span className="st-scenario-badge">{t("settings.scenario.active")}</span>}
+                          </div>
+                          <span className="st-scenario-desc">{t(`settings.scenario.${sc.id}.desc` as never)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+              {update?.enabled && api.updates && (
+                <section className="st-section">
+                  <div className="st-section-title">{t("settings.tab.updates")}</div>
+                  <UpdateSettingsTab />
+                </section>
+              )}
+              <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
+            </div>
+          )}
+          {activeSection === "host" && <HostSettingsTab />}
+          {activeSection === "server" && <ServerSettingsTab />}
+          {activeSection === "sync" && <SyncSettingsTab />}
+        </>
       )}
-      {activeSection === "host" && <HostSettingsTab />}
-      {activeSection === "server" && <ServerSettingsTab />}
-      {activeSection === "sync" && <SyncSettingsTab />}
     </PageShell>
   );
 }

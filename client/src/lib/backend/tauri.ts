@@ -43,6 +43,7 @@ import type {
 } from "../api";
 import { IOS } from "../ios";
 import { ConsoleLink } from "../console";
+import { reportFirstPaint } from "../visibility";
 import type { Lang, LanguageChange } from "../i18n";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
@@ -52,6 +53,9 @@ function unlistenLater(p: Promise<UnlistenFn>): () => void {
 
 function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
+  if (!IOS) {
+    void reportFirstPaint(w).catch((e) => console.warn("can't report the first paint", e));
+  }
   let previous: LogicalSize | null = null;
   // Serialize rotations and tab switches so a late resize cannot overwrite a restore.
   let pending = Promise.resolve();

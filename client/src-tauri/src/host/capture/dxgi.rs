@@ -657,6 +657,26 @@ fn capture_gdi_frame(desktop: &RECT, pool: &mut FramePool) -> Result<Arc<Frame>>
     }
 }
 
+/// 在不唤醒熄屏显示器、不开启 DXGI 桌面复制的前提下，通过 GDI 截取主屏一帧静态快照。
+/// 若当前不在交互桌面或画面全黑（显示器已熄屏/休眠）则返回 `Ok(None)`。
+pub fn snapshot_primary_gdi() -> Result<Option<Arc<Frame>>> {
+    crate::host::desktop::follow();
+    if !crate::host::desktop::on_input_desktop() {
+        return Ok(None);
+    }
+    let outs = outputs()?;
+    let Some(primary) = outs.first() else {
+        return Ok(None);
+    };
+    let mut pool = FramePool::default();
+    let frame = capture_gdi_frame(&primary.desc.DesktopCoordinates, &mut pool)?;
+    let pixels = frame.pixels()?;
+    if bgra_is_mostly_black(pixels) {
+        return Ok(None);
+    }
+    Ok(Some(frame))
+}
+
 pub struct DxgiCapturer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -1084,8 +1104,8 @@ impl Capturer for DxgiCapturer {
                 .map(Some)
         };
         drop(res);
-        // 尽早释放，让 DWM 继续合成
-        let _ = unsafe { self.dup.ReleaseFrame() };
+        // 释放时也可能报 ACCESS_LOST，和获取失败一样交给采集循环重开这一路。
+        unsafe { self.dup.ReleaseFrame() }.context("ReleaseFrame")?;
         let Some(copied) = copied? else {
             // 画面没变：光标动了的话，把它画在最新的画面上
             if draw

@@ -2926,9 +2926,9 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(notice_rx.len() > before);
 
-    // 直连断了：被控端只往服务器发包
+    // 直连断了：被控端只往服务器发包（dead_after 为 5s，留出完整切换余量）
     host.punch.only_to(Some(relay));
-    wait_for(&mut direct, false, 6).await;
+    wait_for(&mut direct, false, 10).await;
     assert_eq!(paths.lost.load(Ordering::Relaxed), 1);
     assert!(
         keyframes.load(Ordering::Relaxed) >= 1,

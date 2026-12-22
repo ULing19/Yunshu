@@ -24,7 +24,7 @@ pub const SAMPLES: usize = 24;
 /// 至少这么多次才算量出来了
 const MIN_SAMPLES: usize = 3;
 /// 局域网 / 超低延迟 P2P 首轮探针直接秒切的安全 RTT 上限（毫秒）
-const LAN_FAST_SWITCH_MS: f64 = 12.0;
+const LAN_FAST_SWITCH_MS: f64 = 15.0;
 /// 直连恢复后需持续收到回声的时间，与退避窗口并行计时
 pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
 /// 直连首次出问题之后这么久不换回去；若短时间内连续掉直连，则按 [`HOLD_BACKOFF`] 指数退避防抖
@@ -38,11 +38,11 @@ const HOLD_BACKOFF: [Duration; 4] = [
 /// 在直连上连续稳定运行超过这么久，重置连续掉线退避计数
 const STABLE_DIRECT_RESET: Duration = Duration::from_secs(30);
 
-/// 一条路这么久没有回声就算断了：至少 2.5 秒（约 10 轮探测，过滤 Wi-Fi 信道扫描与突发抖动），
-/// 往返时延长的路按 6 个往返算，上限 6 秒保证故障时及时切回中转
+/// 一条路这么久没有回声/双向活跃确认就算断了：至少 5 秒（约 20 轮探测，过滤 Android Wi-Fi 后台扫描与公网瞬时突发），
+/// 往返时延长的路按 10 个往返算，上限 8 秒保证真正黑洞时及时切回中转
 pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     let rtt = Duration::from_secs_f64(rtt_ms.unwrap_or(0.0) / 1000.0);
-    (rtt * 6).clamp(Duration::from_millis(2500), Duration::from_secs(6))
+    (rtt * 10).clamp(Duration::from_secs(5), Duration::from_secs(8))
 }
 
 /// 换路
@@ -66,6 +66,13 @@ impl Path {
         }
         self.rtts.push_back(rtt_ms);
         self.last = Some(now);
+    }
+
+    /// 刷新已建基线路径的活跃时刻（如收到经认证的控制数据报），不污染 RTT 样本
+    fn touch(&mut self, now: Instant) {
+        if self.last.is_some_and(|prev| now > prev) {
+            self.last = Some(now);
+        }
     }
 
     /// 最近这些次里最小的（毫秒，路本身的时延）；次数还不够时为 `None`
@@ -180,6 +187,14 @@ impl Selector {
         match via {
             Via::Relay => self.relay.sample(rtt_ms, now),
             Via::Direct => self.direct.sample(rtt_ms, now),
+        }
+    }
+
+    /// 媒体通道（如直连视频 ACK/保活）收到了真实数据，刷新 `via` 的活跃时间，避免单向高负载下误判探针失联
+    pub fn touch(&mut self, via: Via, now: Instant) {
+        match via {
+            Via::Relay => self.relay.touch(now),
+            Via::Direct => self.direct.touch(now),
         }
     }
 
@@ -329,10 +344,10 @@ mod tests {
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        // 偶发丢 4 个探针（1s）不应误杀直连
-        assert!(run(&mut s, &mut now, 4, Some(50.0), None).is_empty());
-        // 持续失联达到 2.5s（共 10 个周期）后立即切回中转
-        let switches = run(&mut s, &mut now, 6, Some(50.0), None);
+        // 偶发丢 8 个探针（2s）不应误杀直连
+        assert!(run(&mut s, &mut now, 8, Some(50.0), None).is_empty());
+        // 持续失联达到 5.0s（共 20 个周期）后立即切回中转
+        let switches = run(&mut s, &mut now, 12, Some(50.0), None);
         assert_eq!(switches, [to(Via::Relay, true)]);
         // 很快又通了：先等 HOLD_AFTER_LOSS
         let ticks = (HOLD_AFTER_LOSS.as_millis() / PROBE_EVERY.as_millis()) as usize;
@@ -354,16 +369,16 @@ mod tests {
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        // 第 1 次掉直连：保持 5s
+        // 第 1 次掉直连：保持 5s（dead_after = 5s = 20 ticks）
         assert_eq!(
-            run(&mut s, &mut now, 10, Some(50.0), None),
+            run(&mut s, &mut now, 20, Some(50.0), None),
             [to(Via::Relay, true)]
         );
         let back1 = run(&mut s, &mut now, 36, Some(50.0), Some(20.0));
         assert_eq!(back1, [to(Via::Direct, false)]);
         // 未稳定满 30s 再次掉直连：退避升至 12s（前 11s 绝不切回直连）
         assert_eq!(
-            run(&mut s, &mut now, 10, Some(50.0), None),
+            run(&mut s, &mut now, 20, Some(50.0), None),
             [to(Via::Relay, true)]
         );
         assert!(run(&mut s, &mut now, 44, Some(50.0), Some(20.0)).is_empty());
@@ -384,10 +399,10 @@ mod tests {
 
     #[test]
     fn timeouts_scale_with_the_path() {
-        assert_eq!(dead_after(None), Duration::from_millis(2500));
-        assert_eq!(dead_after(Some(20.0)), Duration::from_millis(2500));
-        assert_eq!(dead_after(Some(500.0)), Duration::from_secs(3));
-        assert_eq!(dead_after(Some(2000.0)), Duration::from_secs(6));
+        assert_eq!(dead_after(None), Duration::from_millis(5000));
+        assert_eq!(dead_after(Some(20.0)), Duration::from_millis(5000));
+        assert_eq!(dead_after(Some(600.0)), Duration::from_secs(6));
+        assert_eq!(dead_after(Some(2000.0)), Duration::from_secs(8));
     }
 
     #[test]
@@ -400,10 +415,10 @@ mod tests {
         assert_eq!(s.decide(now), Some(to(Via::Direct, false)));
         assert_eq!(s.media(), Via::Direct);
 
-        // High RTT (>8ms) waits for normal 3-sample calibration
+        // High RTT (>15ms) waits for normal 3-sample calibration
         let mut slow_lan = Selector::with_direct_kind(PathKind::Lan);
         now += PROBE_EVERY;
-        slow_lan.sample(Via::Direct, 15.0, now);
+        slow_lan.sample(Via::Direct, 20.0, now);
         assert!(!slow_lan.can_fast_switch_lan());
         assert_eq!(slow_lan.decide(now), None);
     }

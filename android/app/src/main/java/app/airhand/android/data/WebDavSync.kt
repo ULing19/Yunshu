@@ -798,7 +798,7 @@ object WebDavSync {
                         hostOs = prof.optString("hostOs", ""),
                         resume = localDev?.resume,
                         lastUsed = minOf(prof.optLong("updatedAt", 0L), nowMs),
-                        hostKey = localDev?.hostKey,
+                        hostKey = prof.optStringOrNull("hostKey") ?: localDev?.hostKey,
                         swapCtrlCommand = localDev?.swapCtrlCommand ?: false,
                         autoUnlock = localDev?.autoUnlock ?: false,
                         unlockAutoSubmit = localDev?.unlockAutoSubmit ?: true,

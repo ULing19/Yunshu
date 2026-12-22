@@ -366,6 +366,28 @@ export const IconTerminal = (p: P) =>
     </>,
   );
 
+/** 列表视图 */
+export const IconList = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M8 6.5h12M8 12h12M8 17.5h12" />
+      <circle cx="4.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="17.5" r="1" fill="currentColor" stroke="none" />
+    </>,
+  );
+
+/** 收藏 / 置顶星标 */
+export const IconStar = ({ filled, ...rest }: P & { filled?: boolean }) =>
+  base(
+    rest,
+    <path
+      d="M12 3.8l2.5 5.1 5.6.8-4.1 4 1 5.6L12 16.6l-5 2.7 1-5.6-4.1-4 5.6-.8z"
+      fill={filled ? "currentColor" : "none"}
+    />,
+  );
+
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {
   return (

@@ -132,6 +132,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -306,45 +307,73 @@ fun SettingsTab(
                 else -> stringResource(R.string.vi_ime)
             }
             val addressesLocked = BuildConfig.LOCK_SERVERS
-            CategoryRow(
-                Icons.Outlined.Dns,
-                stringResource(R.string.cat_connection),
-                if (addressesLocked) {
-                    "${app.settings.deviceName()} · ${Messages.server(ctx, server)}"
-                } else {
-                    "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}"
-                },
-                accent = Color(0xFF4A78E8),
-            ) { category = SettingsCategory.CONNECTION }
-            CategoryRow(
-                Icons.Outlined.HighQuality,
-                stringResource(R.string.cat_display_audio),
-                "${themeModeName(s.themeMode)} · ${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}",
-                accent = Color(0xFF8B6CEC),
-            ) { category = SettingsCategory.DISPLAY_AUDIO }
-            CategoryRow(
-                Icons.Outlined.Mouse,
-                stringResource(R.string.cat_input_keys),
-                "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} $keyboardLabel",
-                accent = Color(0xFF129B73),
-            ) { category = SettingsCategory.INPUT }
-            CategoryRow(
-                Icons.Outlined.CloudSync,
-                stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
-                if (accountMode) {
-                    buildList {
-                        if (account.phone.isNotBlank()) add(AccountManager.maskPhone(account.phone))
-                        add(stringResource(R.string.account_sync_title))
-                    }.joinToString(" · ")
-                } else {
-                    buildList {
-                        if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
-                        if (s.webdavUrl.isNotBlank()) add("WebDAV")
-                        if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
-                    }.joinToString(" · ")
-                },
-                accent = Color(0xFF2B91A8),
-            ) { category = SettingsCategory.TRANSFER_SYNC }
+            val connSummary = if (addressesLocked) {
+                "${app.settings.deviceName()} · ${Messages.server(ctx, server)}"
+            } else {
+                "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}"
+            }
+            val displaySummary = "${themeModeName(s.themeMode)} · ${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}"
+            val inputSummary = "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} $keyboardLabel"
+            val syncSummary = if (accountMode) {
+                buildList {
+                    if (account.phone.isNotBlank()) add(AccountManager.maskPhone(account.phone))
+                    add(stringResource(R.string.account_sync_title))
+                }.joinToString(" · ")
+            } else {
+                buildList {
+                    if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
+                    if (s.webdavUrl.isNotBlank()) add("WebDAV")
+                    if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
+                }.joinToString(" · ")
+            }
+
+            // 2×2 柔和云雾 Bento 宫格分类卡片，避免单调长竖排
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingsBentoTile(
+                        icon = Icons.Outlined.Dns,
+                        title = stringResource(R.string.cat_connection),
+                        summary = connSummary,
+                        accent = Color(0xFF4A78E8),
+                        modifier = Modifier.weight(1f),
+                    ) { category = SettingsCategory.CONNECTION }
+                    SettingsBentoTile(
+                        icon = Icons.Outlined.HighQuality,
+                        title = stringResource(R.string.cat_display_audio),
+                        summary = displaySummary,
+                        accent = Color(0xFF8B6CEC),
+                        modifier = Modifier.weight(1f),
+                    ) { category = SettingsCategory.DISPLAY_AUDIO }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingsBentoTile(
+                        icon = Icons.Outlined.Mouse,
+                        title = stringResource(R.string.cat_input_keys),
+                        summary = inputSummary,
+                        accent = Color(0xFF129B73),
+                        modifier = Modifier.weight(1f),
+                    ) { category = SettingsCategory.INPUT }
+                    SettingsBentoTile(
+                        icon = Icons.Outlined.CloudSync,
+                        title = stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
+                        summary = syncSummary,
+                        accent = Color(0xFF2B91A8),
+                        modifier = Modifier.weight(1f),
+                    ) { category = SettingsCategory.TRANSFER_SYNC }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
             CategoryRow(
                 Icons.Outlined.Info,
                 stringResource(R.string.cat_about_data),
@@ -390,7 +419,7 @@ fun SettingsTab(
                             s.devicePreview,
                         ) { v ->
                             app.updateSettings { it.copy(devicePreview = v) }
-                            if (!v) app.devicePreviews.clear()
+                            if (!v) app.devicePreviews.clearBitmapsOnly()
                         }
                         Toggle(Icons.Outlined.ScreenRotation, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                             app.updateSettings { it.copy(autoRotate = v) }
@@ -2170,6 +2199,58 @@ fun validServer(v: String): Boolean {
     if (port !in 1..65535) return false
     if (host.any { it.isWhitespace() }) return false
     return host.startsWith("[") == host.endsWith("]") && (host.startsWith("[") || !host.contains(':'))
+}
+
+@Composable
+private fun SettingsBentoTile(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    accent: Color = MaterialTheme.colorScheme.primary,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 114.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = if (MaterialTheme.colorScheme.background.red < 0.5f) 0.dp else 1.dp,
+        border = cardBorder(alpha = 0.34f),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(accent.copy(alpha = 0.13f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = accent, modifier = Modifier.size(19.dp))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 @Composable

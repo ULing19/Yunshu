@@ -18,6 +18,7 @@ use airhand_link::controller::{Command, ConnectOptions, ControllerService, Front
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_proto::signal::WatchedDevice;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -152,6 +153,11 @@ fn default_discover_ms() -> u64 {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Cmd {
+    /// 替换在线状态订阅列表，不等网络；快照由 `poll_event` 取。
+    WatchDevices {
+        generation: u32,
+        devices: Vec<WatchedDevice>,
+    },
     /// 连接被控端（阻塞到有结果），回复 `SessionInfo`。`code` 加上 [`ConnectOptions`] 的字段：重连凭证、
     /// 记下的对方公钥、配对码、开始时的画质和声音（和桌面版、网页版一样）
     Connect {
@@ -330,6 +336,24 @@ impl Ctl {
             Err(e) => return err(Problem::failed(format!("bad command: {e}"))),
         };
         let r = match cmd {
+            Cmd::WatchDevices {
+                generation,
+                devices,
+            } => {
+                let events = self.events.clone();
+                self.svc
+                    .watch_devices(generation, devices, move |snapshot| {
+                        events.push(
+                            json!({
+                                "type": "devicePresence",
+                                "generation": snapshot.generation,
+                                "online": snapshot.online,
+                                "offline": snapshot.offline,
+                            })
+                            .to_string(),
+                        );
+                    })
+            }
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
             Cmd::ConnectDirect { addr, opts } => return self.connect_direct(&addr, opts),
             Cmd::DiscoverLan { timeout_ms, hints } => {

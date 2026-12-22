@@ -71,6 +71,7 @@ use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
 use airhand_proto::files::{FileEntry, FileError};
 use airhand_proto::session::{UnlockMethod, UnlockSecret};
+use airhand_proto::signal::{DevicePresence, WatchedDevice};
 use std::collections::HashMap;
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
@@ -214,6 +215,10 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Call {
     AppInfo,
+    WatchDevices {
+        generation: u32,
+        devices: Vec<WatchedDevice>,
+    },
     UnlockSaved { sid: u32, #[serde(default)] manual: bool },
     UnlockConfigured { sid: u32 },
     ConfigureUnlock { sid: u32, secret: Option<UnlockSecret>, options: Option<UnlockOptions> },
@@ -329,6 +334,7 @@ pub enum Out<'a> {
     HostOnline {
         code: u32,
     },
+    DevicePresence(&'a DevicePresence),
     /// 被控端要控制台这边复制的文件：列出目录（答 `fileListed`）
     FileList {
         req: u32,
@@ -771,6 +777,17 @@ impl Console {
         };
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
+            Call::WatchDevices {
+                generation,
+                devices,
+            } => {
+                let out = self.out.clone();
+                self.svc
+                    .watch_devices(generation, devices, move |snapshot| {
+                        let _ = out.json(&Out::DevicePresence(snapshot));
+                    })
+                    .map(|()| Value::Null)
+            }
             Call::UnlockSaved { sid, .. } | Call::UnlockConfigured { sid } | Call::ConfigureUnlock { sid, .. } => {
                 let Some(vault) = self.unlock_vault.clone() else { self.out.reply(req.id, Err(Problem::failed("credential vault unavailable"))); return; };
                 let Some(key) = self.svc.session_host_key(sid) else { self.out.reply(req.id,Err(Problem::NoSession)); return; };

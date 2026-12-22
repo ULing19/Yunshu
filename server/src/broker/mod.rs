@@ -63,11 +63,11 @@ use std::time::{Duration, Instant};
 
 use airhand_link::wire::{read_frame, write_msg};
 use airhand_proto::framing;
-use airhand_proto::signal::{ClientHello, ServerHello, ServerMsg};
+use airhand_proto::signal::{ClientHello, DevicePresence, ServerHello, ServerMsg};
 use airhand_proto::{MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, bail};
 use quinn::{SendStream, VarInt};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
@@ -75,6 +75,7 @@ use crate::codes::{Barrier, Bindings};
 
 mod limits;
 mod lock;
+mod presence;
 mod registry;
 mod relay;
 #[cfg(test)]
@@ -379,6 +380,8 @@ impl Config {
 #[derive(Clone)]
 struct SignalTx {
     tx: mpsc::Sender<ServerMsg>,
+    /// 列表只需要最新快照。大批设备同时变动也不占用 ConnectResult / Incoming 的队列。
+    presence: watch::Sender<DevicePresence>,
     conn: quinn::Connection,
 }
 
@@ -450,6 +453,8 @@ pub struct Broker {
     bindings: Ranked<Bindings>,
     /// 控制码 → 等它上线的控制端
     waiters: Ranked<HashMap<u32, Vec<Waiter>>>,
+    /// 控制码 → 订阅它在线状态的控制端
+    watchers: Ranked<presence::Watchers>,
     /// 猜错控制码（按 [`limiter_key`]）
     failures: Limiter,
     /// 批准了的连接请求（按 [`limiter_key`] 和控制码）
@@ -478,8 +483,22 @@ pub struct Stats {
     pub retired: usize,
 }
 
-async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
-    while let Some(msg) = rx.recv().await {
+async fn writer_loop(
+    mut send: SendStream,
+    mut rx: mpsc::Receiver<ServerMsg>,
+    mut snapshots: watch::Receiver<DevicePresence>,
+) {
+    loop {
+        let msg = tokio::select! {
+            biased;
+            msg = rx.recv() => match msg {
+                Some(msg) => msg,
+                None => break,
+            },
+            Ok(()) = snapshots.changed() => {
+                ServerMsg::DevicePresence(snapshots.borrow_and_update().clone())
+            }
+        };
         if write_msg(&mut send, &msg).await.is_err() {
             break;
         }
@@ -508,6 +527,7 @@ impl Broker {
             next_direct_rendezvous: AtomicU64::new(1),
             bindings: Ranked::new(Rank::Bindings, bindings),
             waiters: Ranked::default_with(Rank::Waiters),
+            watchers: Ranked::default_with(Rank::Watchers),
             failures: Limiter::new(Rank::Failures, limits::FAIL_WINDOW),
             connects: Limiter::new(Rank::Connects, limits::CONNECT_WINDOW),
             new_codes: Limiter::new(Rank::NewCodes, limits::NEW_CODE_WINDOW),
@@ -722,13 +742,15 @@ impl Broker {
         info!(%peer, conn_id, ?role, %name, %os, version, "client connected");
 
         let (tx, rx) = mpsc::channel::<ServerMsg>(64);
+        let (presence, snapshots) = watch::channel(DevicePresence::default());
         let tx = SignalTx {
             tx,
+            presence,
             conn: conn.clone(),
         };
         let writer_conn = conn.clone();
         let writer = tokio::spawn(async move {
-            writer_loop(send, rx).await;
+            writer_loop(send, rx, snapshots).await;
             writer_conn.close(VarInt::from_u32(close::SIGNAL), b"signal writer ended");
         });
         let acceptor = tokio::spawn(self.clone().accept_lanes(conn.clone(), conn_id, role));

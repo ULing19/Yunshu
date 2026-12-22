@@ -103,6 +103,7 @@ import app.airhand.android.ui.ScanDropRoomDialog
 import app.airhand.android.ui.RemoteExplorerDialog
 import app.airhand.android.ui.RemoteTerminalDialog
 import app.airhand.android.ui.SettingsGroupCard
+import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.compactPhoneLayout
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.Dispatchers
@@ -361,46 +362,98 @@ fun TransferTab(
                 ?: devices.firstOrNull { OsKind.of(it.hostOs).let { o -> o != OsKind.ANDROID && o != OsKind.IOS } }
 
             if (desktopTarget != null) {
-                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { explorerTarget = desktopTarget }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                val targetName = desktopTarget.title().ifBlank { Code.format(desktopTarget.code) }
+                Row(
+                    Modifier
+                        .widthIn(max = ContentMaxWidth)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        onClick = { explorerTarget = desktopTarget },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = cardBorder(alpha = 0.4f),
                     ) {
-                        Box(
-                            Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(
-                                Icons.Outlined.FolderOpen,
-                                null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.FolderOpen,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.explorer_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    targetName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "${stringResource(R.string.explorer_title)} · ${desktopTarget.title().ifBlank { Code.format(desktopTarget.code) }}",
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                stringResource(R.string.explorer_open_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(onClick = { terminalTarget = desktopTarget to null }) {
-                            Icon(Icons.Outlined.Terminal, stringResource(R.string.terminal_title))
+                    }
+                    Surface(
+                        onClick = { terminalTarget = desktopTarget to null },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = cardBorder(alpha = 0.4f),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF129B73).copy(alpha = 0.13f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Terminal,
+                                    null,
+                                    tint = Color(0xFF129B73),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.terminal_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    targetName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

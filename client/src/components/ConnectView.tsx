@@ -19,8 +19,10 @@ import {
   IconDrop,
   IconEye,
   IconFolder,
+  IconGrid,
   IconHistory,
   IconKey,
+  IconList,
   IconLock,
   IconMonitor,
   IconMoon,
@@ -32,9 +34,12 @@ import {
   IconSearch,
   IconServer,
   IconShield,
+  IconStar,
   IconTerminal,
   IconWarn,
 } from "./Icons";
+import { DeviceArtwork, inferDeviceKind } from "./DeviceArtwork";
+import { DeviceInspector, type InspectorSelection } from "./DeviceInspector";
 import { DevicePowerDialog, DeviceUnlockDialog } from "./DeviceControlDialogs";
 import { Popover } from "./Popover";
 import { QualityPicker } from "./QualityPicker";
@@ -45,9 +50,12 @@ import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, typ
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 import { applyInvitePayload } from "../lib/inviteDispatch";
 import { IOS } from "../lib/ios";
+import { formatHostShareText, parseQuickTarget } from "../lib/quickParse";
+import { useClipboardSense } from "../lib/clipboardSense";
 import {
   acquirePreviewQueue,
   enqueueDevicePreview,
+  noteLanDiscoveredHosts,
   scheduleDevicePreviews,
   useDevicePreview,
   usePreviewBusy,
@@ -203,6 +211,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
       const hints = (await api.peerDirectHints?.().catch(() => [])) ?? [];
       const hosts = await api.discoverLan(900, hints);
       setLanHosts(hosts);
+      noteLanDiscoveredHosts(hosts);
       setLanScanned(true);
     } catch (ex) {
       setImportNotice({ ok: false, text: problemText(toProblem(ex)) });
@@ -276,9 +285,51 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
   };
 
   const showHostPanel = api.kind === "desktop" && !!tray && (tray.showsHost || tray.serviceMode);
+  const { suggestion: clipSuggestion, dismiss: dismissClip } = useClipboardSense(
+    [tray?.hostCode != null ? String(tray.hostCode) : null],
+    !IOS && !busy,
+    [...(tray?.directAddrs ?? []), ...(app?.directAddrs ?? [])],
+  );
+
+  const applyClipSuggestion = () => {
+    if (!clipSuggestion || busy) return;
+    const tgt = clipSuggestion.target;
+    dismissClip();
+    if (tgt.kind === "direct") {
+      void openSession(formatDirectEndpoint(tgt.addr), presetSettings(preset, codec), {
+        pairing: tgt.pairing ?? null,
+        viewOnly,
+      });
+    } else {
+      void openSession(tgt.code, presetSettings(preset, codec), {
+        pairing: tgt.pairing ?? null,
+        viewOnly,
+      });
+    }
+  };
 
   return (
     <div className={`uu-workbench ${showHostPanel || IOS ? "two-col" : "single-col"}`}>
+      {clipSuggestion && (
+        <div className="clip-sense-bar" role="status">
+          <span className="clip-sense-icon">
+            <IconClipboard size={14} />
+          </span>
+          <span className="clip-sense-text ellipsis">
+            <strong>{t("quick.clipboardTitle")}</strong>
+            <code className="mono">{clipSuggestion.label}</code>
+            {clipSuggestion.hasPairing && <span className="muted small">· {t("quick.clipboardWithPair")}</span>}
+          </span>
+          <div className="clip-sense-actions">
+            <button type="button" className="btn btn-sm btn-primary" onClick={applyClipSuggestion}>
+              {t("quick.connect")}
+            </button>
+            <button type="button" className="icon-btn" aria-label={t("common.close")} onClick={dismissClip}>
+              <IconClose size={13} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <section className="st-card uu-panel uu-connect-panel">
         <div className="uu-panel-head">
@@ -637,14 +688,16 @@ function RecentDeviceButton({
   const preview = useDevicePreview(d);
   const isLive =
     session?.state === "live" ||
-    (showPreview && (preview.status === "online" || preview.status === "locked"));
+    preview.status === "online" ||
+    preview.status === "locked";
   const thumbUrl = showPreview ? preview.imageUrl : null;
+  const title = deviceTitle(d);
   return (
     <button
       type="button"
-      className="recent-device"
+      className={`recent-device ${isLive ? "is-online" : ""}`}
       disabled={disabled}
-      title={[deviceTitle(d), d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
+      title={[title, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
       onClick={onOpen}
     >
       {thumbUrl ? (
@@ -653,13 +706,13 @@ function RecentDeviceButton({
           {isLive && <span className="recent-thumb-dot" />}
         </span>
       ) : (
-        <span className="recent-icon" data-os={osKey(d.os)}>
-          <IconMonitor size={19} />
-          {isLive && <span className="recent-icon-dot" />}
+        <span className={`recent-art-thumb ${isLive ? "online" : ""}`} data-os={osKey(d.os)}>
+          <DeviceArtwork kind={inferDeviceKind(d.os, title)} live={isLive} className="recent-art-svg" />
+          {isLive && <span className="recent-thumb-dot" />}
         </span>
       )}
       <span className="recent-meta">
-        <strong className="ellipsis">{deviceTitle(d)}</strong>
+        <strong className="ellipsis">{title}</strong>
         <span className="ellipsis">
           {session
             ? sessionStateText(session)
@@ -679,10 +732,10 @@ function RecentDevices() {
   const online = useStore((s) => s.server.state === "connected");
   const decoders = useStore((s) => s.decoders);
   const devicePreview = useStore((s) => s.devicePreview);
-  const topRecent = recent.slice(0, 3);
+  const topRecent = recent.slice(0, 6);
   const recentSignature = topRecent.map((d) => `${d.code}:${d.hostKey ?? ""}`).join("|");
   useEffect(() => {
-    if (!devicePreview || topRecent.length === 0) return;
+    if (topRecent.length === 0) return;
     const release = acquirePreviewQueue();
     scheduleDevicePreviews(topRecent, false);
     return release;
@@ -800,6 +853,26 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
               <code className="uu-big-code">{tray.hostCode !== null ? formatCode6(tray.hostCode) : "— — —"}</code>
               {tray.hostCode !== null && (
                 <div className="uu-code-actions">
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    title={t("quick.copyInvite")}
+                    onClick={() => {
+                      const shareText = formatHostShareText({
+                        hostCode: tray.hostCode,
+                        directAddr: tray.directAddrs?.[0] ?? app?.directAddrs?.[0] ?? null,
+                        pairing: tray.pairing,
+                        online: hostState === "connected",
+                        lang: getLang(),
+                      });
+                      if (shareText) {
+                        void writeIosClipboard(shareText).then(() => store.showToast(t("quick.inviteCopied"), true));
+                      }
+                    }}
+                  >
+                    <IconClipboard size={13} />
+                    <span>{t("quick.copyInvite")}</span>
+                  </button>
                   <button type="button" className="chip-btn accent" onClick={onShowQr} title={t("qr.hostTitle")}>
                     <IconQr size={13} />
                     <span>{t("qr.shareHostBtn")}</span>
@@ -970,7 +1043,42 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
 
 type OsFilter = "all" | "win" | "mac" | "linux" | "mobile";
 
-/** 设备列表页：采用和设置中心完全一致的一行一行分组容器（st-card + st-row） */
+const VIEW_MODE_KEY = "yunshu.devices.viewMode.v1";
+const PINNED_DEVICES_KEY = "yunshu.devices.pinned.v1";
+
+function loadViewMode(): "grid" | "list" {
+  try {
+    return localStorage.getItem(VIEW_MODE_KEY) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+function loadPinnedKeys(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_DEVICES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function useWideInspector(): boolean {
+  const [wide, setWide] = useState(() => !IOS && typeof window !== "undefined" && window.innerWidth >= 1080);
+  useEffect(() => {
+    if (IOS || typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 1080px)");
+    const onChange = () => setWide(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return wide;
+}
+
+/** 设备列表页：桌面端 Master-Detail + 柔和云雾网格/列表视图，移动端 2 列视觉 Bento 网格 */
 export function MyDevices({
   onOpen,
   onViewOnly,
@@ -986,12 +1094,20 @@ export function MyDevices({
   const devices = useRemoteDevices();
   const saved = useStore((s) => s.devicesSaved);
   const owner = useStore(s => s.account?.loggedIn ? s.account.userId : undefined);
+  const accountLoggedIn = useStore((s) => !!s.account?.loggedIn);
   const online = useStore((s) => s.server.state === "connected");
   const sessions = useStore((s) => s.sessions);
+  const draft = useStore((s) => s.draft);
+  const decoders = useStore((s) => s.decoders);
   const devicePreview = useStore((s) => s.devicePreview);
   const previewBusy = usePreviewBusy();
+  const wideInspector = useWideInspector();
   const [query, setQuery] = useState("");
+  const [quickInput, setQuickInput] = useState("");
   const [osFilter, setOsFilter] = useState<OsFilter>("all");
+  const [viewMode, setViewMode] = useState<"grid" | "list">(loadViewMode);
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>(loadPinnedKeys);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const [menuCode, setMenuCode] = useState<string | null>(null);
@@ -1027,6 +1143,46 @@ export function MyDevices({
       return {};
     }
   });
+
+  const switchViewMode = (mode: "grid" | "list") => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  };
+
+  const togglePin = (key: string) => {
+    setPinnedKeys((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [key, ...prev];
+      try {
+        localStorage.setItem(PINNED_DEVICES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const rawQuickParsed = parseQuickTarget(quickInput);
+  const quickParsed = rawQuickParsed.kind === "invalid" ? null : rawQuickParsed;
+  const submitQuickConnect = () => {
+    if (!quickParsed || disabled) return;
+    const settings = presetSettings(draft?.preset ?? "balanced", bestCodec(decoders));
+    setQuickInput("");
+    if (quickParsed.kind === "direct") {
+      void openSession(formatDirectEndpoint(quickParsed.addr), settings, {
+        pairing: quickParsed.pairing ?? null,
+        viewOnly: false,
+      });
+    } else {
+      void openSession(quickParsed.code, settings, {
+        pairing: quickParsed.pairing ?? null,
+        viewOnly: false,
+      });
+    }
+  };
 
   const toggleGroupCollapsed = (key: string) => {
     setCollapsedGroups((prev) => {
@@ -1075,15 +1231,14 @@ export function MyDevices({
     return () => clearTimeout(timer);
   }, [powerNotice]);
 
+  // 始终订阅中继在线状态（#372 DevicePresence），即使关闭缩略图开关也能实时显示在线绿点
   const devicesSignature = devices.map((d) => `${d.code}:${d.hostKey ?? ""}`).join("|");
   useEffect(() => {
-    if (!devicePreview) return;
+    if (devices.length === 0) return;
     const release = acquirePreviewQueue();
-    if (devices.length > 0) {
-      scheduleDevicePreviews(devices, false);
-    }
+    scheduleDevicePreviews(devices, false);
     return release;
-  }, [devicePreview, devicesSignature, online]);
+  }, [devicePreview, devicesSignature, online, accountLoggedIn]);
 
   const executePower = async (device: SavedDevice, action: PowerAction) => {
     setConfirmPower(null);
@@ -1209,8 +1364,413 @@ export function MyDevices({
     })),
   ];
 
+  const pinnedSet = new Set(pinnedKeys);
+  const pinnedEntries = unifiedEntries
+    .filter((e) => pinnedSet.has(e.key))
+    .sort((a, b) => pinnedKeys.indexOf(a.key) - pinnedKeys.indexOf(b.key));
+  const normalEntries = unifiedEntries.filter((e) => !pinnedSet.has(e.key));
+
+  const groupedNormal = new Map<string, UnifiedEntry[]>();
+  for (const entry of normalEntries) {
+    const arr = groupedNormal.get(entry.group);
+    if (arr) arr.push(entry);
+    else groupedNormal.set(entry.group, [entry]);
+  }
+  const groupKeys = Array.from(groupedNormal.keys()).sort((a, b) => {
+    if (!a) return 1;
+    if (!b) return -1;
+    return a.localeCompare(b, "zh-CN");
+  });
+
+  const displaySections: { colKey: string; label: string; groupName: string; items: UnifiedEntry[]; isPinned?: boolean }[] = [];
+  if (pinnedEntries.length > 0) {
+    displaySections.push({
+      colKey: "__pinned__",
+      label: t("devices.pinned"),
+      groupName: "",
+      items: pinnedEntries,
+      isPinned: true,
+    });
+  }
+  for (const gKey of groupKeys) {
+    displaySections.push({
+      colKey: gKey || "__ungrouped__",
+      label: gKey || t("devices.ungrouped"),
+      groupName: gKey,
+      items: groupedNormal.get(gKey) ?? [],
+    });
+  }
+
+  const orderedEntries = displaySections.flatMap((s) => s.items);
+  const selectedEntry =
+    (selectedKey ? orderedEntries.find((e) => e.key === selectedKey) : null) ??
+    orderedEntries[0] ??
+    null;
+  const inspectorSelection: InspectorSelection | null = selectedEntry
+    ? selectedEntry.kind === "device"
+      ? { kind: "device", device: selectedEntry.item }
+      : { kind: "ssh", host: selectedEntry.item }
+    : null;
+  const inspectorSession =
+    selectedEntry?.kind === "device" ? open.get(selectedEntry.item.code) : undefined;
+  const inspectorSshTab =
+    selectedEntry?.kind === "ssh"
+      ? sshTabs.find((tab) => tab.profile.id === selectedEntry.item.id || tab.profile.host === selectedEntry.item.host)
+      : undefined;
+  const inspectorDisabled =
+    selectedEntry?.kind === "device"
+      ? disabled || (!online && !canConnectOffline(selectedEntry.item))
+      : false;
+
+  const openEntryNow = (entry: UnifiedEntry) => {
+    if (entry.kind === "device") {
+      const off = disabled || (!online && !canConnectOffline(entry.item));
+      if (!off || open.has(entry.item.code)) onOpen(entry.item);
+    } else {
+      const liveTab = sshTabs.find((tab) => tab.profile.id === entry.item.id || tab.profile.host === entry.item.host);
+      if (liveTab) sshStore.openWorkspace(liveTab.id);
+      else void sshStore.openTab(entry.item);
+    }
+  };
+
+  const renderSshMenu = (h: SshHostProfile) => (
+    <Popover
+      portal
+      className="dropdown"
+      onClose={() => setSshMenuId((cur) => (cur === h.id ? null : cur))}
+    >
+      <button
+        type="button"
+        className="dd-item"
+        onClick={() => {
+          setSshMenuId(null);
+          setGroupEditTarget({ kind: "ssh", host: h });
+          setGroupEditInput(h.group?.trim() || "");
+        }}
+      >
+        <span className="dd-main">
+          <IconFolder size={14} />
+          <span>{h.group ? `分组：${h.group}` : "设置分组"}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="dd-item"
+        onClick={() => {
+          setSshMenuId(null);
+          setSshEditorHost(h);
+        }}
+      >
+        <span className="dd-main">
+          <IconPencil size={14} />
+          <span>编辑主机</span>
+        </span>
+      </button>
+      <div className="dd-sep" />
+      {(["restart", "shutdown"] as const).map((action) => (
+        <button
+          key={action}
+          type="button"
+          className="dd-item"
+          style={action === "shutdown" ? { color: "var(--bad, #ef4444)" } : undefined}
+          onClick={() => {
+            setSshMenuId(null);
+            setSshPowerConfirm({ host: h, action });
+          }}
+        >
+          <span className="dd-main">
+            {action === "restart" ? <IconRefresh size={14} /> : <IconPower size={14} />}
+            <span>{action === "restart" ? t("power.restart") : t("power.shutdown")}</span>
+          </span>
+        </button>
+      ))}
+      <div className="dd-sep" />
+      <button
+        type="button"
+        className="dd-item"
+        style={{ color: "var(--bad, #ef4444)" }}
+        onClick={() => {
+          setSshMenuId(null);
+          sshStore.deleteHost(h.id);
+        }}
+      >
+        <span className="dd-main">
+          <IconClose size={14} />
+          <span>删除主机</span>
+        </span>
+      </button>
+    </Popover>
+  );
+
+  const renderDeviceItem = (entry: Extract<UnifiedEntry, { kind: "device" }>, asCard: boolean) => {
+    const d = entry.item;
+    const props: DeviceItemProps = {
+      d,
+      session: open.get(d.code),
+      disabled: disabled || (!online && !canConnectOffline(d)),
+      editing: editing === d.code,
+      menuOpen: menuCode === d.code,
+      powerBusy,
+      devicePreview,
+      accountLoggedIn,
+      selected: wideInspector && selectedEntry?.key === entry.key,
+      pinned: pinnedSet.has(entry.key),
+      clickToSelect: wideInspector,
+      onSelect: () => setSelectedKey(entry.key),
+      onTogglePin: () => togglePin(entry.key),
+      onToggleMenu: () => setMenuCode((cur) => (cur === d.code ? null : d.code)),
+      onCloseMenu: () => setMenuCode((cur) => (cur === d.code ? null : cur)),
+      onOpen: () => onOpen(d),
+      onViewOnly: () => {
+        setMenuCode(null);
+        onViewOnly(d);
+      },
+      onExplorer: () => {
+        setMenuCode(null);
+        setExplorerTarget(targetFromDevice(d));
+      },
+      onTerminal: () => {
+        setMenuCode(null);
+        setTerminalTarget({ target: targetFromDevice(d) });
+      },
+      onGroup: () => {
+        setMenuCode(null);
+        setGroupEditTarget({ kind: "device", device: d });
+        setGroupEditInput(d.group?.trim() || "");
+      },
+      onPower: (action: PowerAction) => requestPower(d, action),
+      onUnlock: () => {
+        setMenuCode(null);
+        setUnlockDevice(d);
+      },
+      onShare: () => onShare(d),
+      onEdit: (on: boolean) => setEditing(on ? d.code : null),
+      onForget: () => {
+        forgetDevice(d.code);
+        setRemoved(d);
+      },
+    };
+    return asCard ? <DevicePreviewCard key={entry.key} {...props} /> : <DeviceRowItem key={entry.key} {...props} />;
+  };
+
+  const renderSshRow = (entry: Extract<UnifiedEntry, { kind: "ssh" }>) => {
+    const h = entry.item;
+    const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
+    const liveTab = sshTabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
+    const isSel = wideInspector && selectedEntry?.key === entry.key;
+    const isPinned = pinnedSet.has(entry.key);
+    return (
+      <div
+        key={entry.key}
+        className={`st-row device-row-item ${isSel ? "selected" : ""}`}
+        onClick={() => {
+          if (wideInspector) setSelectedKey(entry.key);
+          else if (liveTab) sshStore.openWorkspace(liveTab.id);
+          else void sshStore.openTab(h);
+        }}
+        onDoubleClick={() => {
+          if (liveTab) sshStore.openWorkspace(liveTab.id);
+          else void sshStore.openTab(h);
+        }}
+      >
+        <div className="device-row-left">
+          <span
+            className="avatar"
+            data-os="linux"
+            style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+          >
+            <IconTerminal size={17} />
+          </span>
+          <div className="device-meta">
+            <span className="device-name" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+              {liveTab && (
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: "50%",
+                    background: liveTab.status === "open" ? "var(--good)" : "var(--ok)",
+                    flexShrink: 0,
+                  }}
+                />
+              )}
+              <span className="ellipsis">{h.name}</span>
+              <span
+                style={{
+                  fontSize: 10,
+                  padding: "1px 6px",
+                  borderRadius: 999,
+                  background: net.bg,
+                  color: net.fg,
+                  fontWeight: 600,
+                  flexShrink: 0,
+                }}
+              >
+                {net.label}
+              </span>
+              {h.authType === "none" && (
+                <span style={{ fontSize: 10.5, color: "var(--text-3)", fontWeight: 400 }}>免密</span>
+              )}
+            </span>
+            <span className="device-sub mono">
+              {h.username}@{h.host}:{h.port}
+              {h.jump ? ` ⇢ via ${h.jump.host}` : ""}
+            </span>
+          </div>
+        </div>
+        <div className="device-row-right" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className={`icon-btn pin-row-btn ${isPinned ? "pinned" : ""}`}
+            title={t(isPinned ? "devices.unpin" : "devices.pin")}
+            onClick={() => togglePin(entry.key)}
+          >
+            <IconStar size={14} filled={isPinned} />
+          </button>
+          <div className="menu-anchor">
+            <button
+              type="button"
+              className={`icon-btn ${sshMenuId === h.id ? "on" : ""}`}
+              title="更多操作"
+              onClick={() => setSshMenuId((cur) => (cur === h.id ? null : h.id))}
+            >
+              <IconMore size={15} />
+            </button>
+            {sshMenuId === h.id && renderSshMenu(h)}
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => {
+              if (liveTab) sshStore.openWorkspace(liveTab.id);
+              else void sshStore.openTab(h);
+            }}
+          >
+            {liveTab ? t("devices.sshSwitch") : t("devices.sshTerminal")}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderSshCard = (entry: Extract<UnifiedEntry, { kind: "ssh" }>) => {
+    const h = entry.item;
+    const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
+    const liveTab = sshTabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
+    const isSel = wideInspector && selectedEntry?.key === entry.key;
+    const isPinned = pinnedSet.has(entry.key);
+    return (
+      <article
+        key={entry.key}
+        className={`ssh-bento-card ${liveTab ? "open" : ""} ${isSel ? "selected" : ""}`}
+        onClick={() => {
+          if (wideInspector) setSelectedKey(entry.key);
+          else if (liveTab) sshStore.openWorkspace(liveTab.id);
+          else void sshStore.openTab(h);
+        }}
+        onDoubleClick={() => {
+          if (liveTab) sshStore.openWorkspace(liveTab.id);
+          else void sshStore.openTab(h);
+        }}
+      >
+        <div className="ssh-bento-top">
+          <span className="avatar ssh-bento-avatar" data-os="linux">
+            <IconTerminal size={15} />
+          </span>
+          <div className="ssh-bento-title-wrap">
+            <div className="ssh-bento-name-row">
+              {liveTab && (
+                <span
+                  className="ssh-live-dot"
+                  style={{ background: liveTab.status === "open" ? "var(--good)" : "var(--ok)" }}
+                />
+              )}
+              <strong className="ellipsis">{h.name || h.host}</strong>
+            </div>
+            <div className="ssh-bento-sub mono ellipsis">
+              {h.username}@{h.host}:{h.port}
+            </div>
+          </div>
+          <div className="ssh-bento-icons" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className={`icon-btn pin-row-btn ${isPinned ? "pinned" : ""}`}
+              title={t(isPinned ? "devices.unpin" : "devices.pin")}
+              onClick={() => togglePin(entry.key)}
+            >
+              <IconStar size={13} filled={isPinned} />
+            </button>
+            <div className="menu-anchor">
+              <button
+                type="button"
+                className={`icon-btn ${sshMenuId === h.id ? "on" : ""}`}
+                title="更多操作"
+                onClick={() => setSshMenuId((cur) => (cur === h.id ? null : h.id))}
+              >
+                <IconMore size={14} />
+              </button>
+              {sshMenuId === h.id && renderSshMenu(h)}
+            </div>
+          </div>
+        </div>
+        <div className="ssh-bento-foot" onClick={(e) => e.stopPropagation()}>
+          <div className="ssh-bento-tags">
+            <span className="ssh-net-pill" style={{ background: net.bg, color: net.fg }}>
+              {net.label}
+            </span>
+            {h.authType === "none" && <span className="ssh-tag-muted">免密</span>}
+            {h.jump && <span className="ssh-tag-muted ellipsis">via {h.jump.host}</span>}
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => {
+              if (liveTab) sshStore.openWorkspace(liveTab.id);
+              else void sshStore.openTab(h);
+            }}
+          >
+            {liveTab ? t("devices.sshSwitch") : t("devices.sshTerminal")}
+          </button>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="st-stack">
+      {!IOS && (
+        <form
+          className="quick-connect-strip"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitQuickConnect();
+          }}
+        >
+          <span className="quick-connect-icon">
+            <IconBolt size={14} />
+          </span>
+          <input
+            className="quick-connect-input"
+            value={quickInput}
+            placeholder={t("quick.placeholder")}
+            aria-label={t("quick.placeholder")}
+            spellCheck={false}
+            onChange={(e) => setQuickInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setQuickInput("");
+            }}
+          />
+          {quickParsed && (
+            <span className="quick-connect-badge">
+              {quickParsed.kind === "direct" ? t("connect.modeDirect") : t("connect.modeCode")}
+            </span>
+          )}
+          <button type="submit" className="btn btn-sm btn-primary" disabled={!quickParsed || disabled}>
+            {t("quick.connect")}
+          </button>
+        </form>
+      )}
+
       <div className="uu-dir-toolbar" style={{ flexWrap: "wrap", gap: 8 }}>
         <div className="ws-subtabs" role="tablist">
           {(
@@ -1273,7 +1833,27 @@ export function MyDevices({
               </button>
             </>
           )}
-          {devicePreview && devices.length > 0 && (
+          <div className="view-mode-switch" role="group" aria-label={t("devices.viewGrid")}>
+            <button
+              type="button"
+              className={`view-mode-btn ${viewMode === "grid" ? "active" : ""}`}
+              title={t("devices.viewGrid")}
+              aria-label={t("devices.viewGrid")}
+              onClick={() => switchViewMode("grid")}
+            >
+              <IconGrid size={14} />
+            </button>
+            <button
+              type="button"
+              className={`view-mode-btn ${viewMode === "list" ? "active" : ""}`}
+              title={t("devices.viewList")}
+              aria-label={t("devices.viewList")}
+              onClick={() => switchViewMode("list")}
+            >
+              <IconList size={14} />
+            </button>
+          </div>
+          {devices.length > 0 && (devicePreview || online) && (
             <button
               type="button"
               className={`icon-btn preview-refresh-btn ${previewBusy ? "spinning" : ""}`}
@@ -1292,7 +1872,14 @@ export function MyDevices({
               placeholder={t("devices.search")}
               aria-label={t("devices.search")}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setQuery("");
+                } else if (e.key === "Enter" && query.trim() && orderedEntries.length > 0) {
+                  e.preventDefault();
+                  openEntryNow(orderedEntries[0]);
+                }
+              }}
             />
           </label>
         </div>
@@ -1417,254 +2004,51 @@ export function MyDevices({
           <p className="nt-empty muted small">{t("devices.noMatch")}</p>
         </div>
       ) : (
-        (() => {
-          const grouped = new Map<string, UnifiedEntry[]>();
-          for (const entry of unifiedEntries) {
-            const arr = grouped.get(entry.group);
-            if (arr) arr.push(entry);
-            else grouped.set(entry.group, [entry]);
-          }
-          const keys = Array.from(grouped.keys()).sort((a, b) => {
-            if (!a) return 1;
-            if (!b) return -1;
-            return a.localeCompare(b, "zh-CN");
-          });
-          return keys.map((gKey) => {
-            const items = grouped.get(gKey) ?? [];
-            const colKey = gKey || "__ungrouped__";
-            const collapsed = !qLower && !!collapsedGroups[colKey];
-            const label = gKey || t("devices.ungrouped");
-            return (
-              <section className="st-section" key={colKey}>
-                <div
-                  className="st-section-title"
-                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
-                >
-                  <button
-                    type="button"
-                    className="group-hdr-btn"
-                    aria-expanded={!collapsed}
-                    disabled={!!qLower}
-                    onClick={() => toggleGroupCollapsed(colKey)}
+        <div className={wideInspector ? "desk-devices-split" : "desk-devices-single"}>
+          <div className="desk-devices-main st-stack">
+            {displaySections.map((sec) => {
+              const collapsed = !qLower && !!collapsedGroups[sec.colKey];
+              const groupDevices = sec.items.filter(
+                (e): e is Extract<UnifiedEntry, { kind: "device" }> => e.kind === "device",
+              );
+              const groupSsh = sec.items.filter(
+                (e): e is Extract<UnifiedEntry, { kind: "ssh" }> => e.kind === "ssh",
+              );
+              return (
+                <section className="st-section" key={sec.colKey}>
+                  <div
+                    className="st-section-title"
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
                   >
-                    <span style={{ fontSize: 10.5, opacity: 0.75 }}>{collapsed ? "▸" : "▾"}</span>
-                    <span>{label}</span>
-                    <span className="group-count-pill">{items.length}</span>
-                  </button>
-                  {gKey && (
                     <button
                       type="button"
-                      className="text-btn"
-                      style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5 }}
-                      onClick={() => {
-                        setRenamingGroup(gKey);
-                        setRenameGroupInput(gKey);
-                      }}
+                      className="group-hdr-btn"
+                      aria-expanded={!collapsed}
+                      disabled={!!qLower}
+                      onClick={() => toggleGroupCollapsed(sec.colKey)}
                     >
-                      <IconPencil size={12} />
-                      <span>{t("devices.editGroup")}</span>
+                      <span style={{ fontSize: 10.5, opacity: 0.75 }}>{collapsed ? "▸" : "▾"}</span>
+                      {sec.isPinned && <IconStar size={12} filled />}
+                      <span>{sec.label}</span>
+                      <span className="group-count-pill">{sec.items.length}</span>
                     </button>
-                  )}
-                </div>
-                {!collapsed && (() => {
-                  const groupDevices = items.filter((e): e is Extract<UnifiedEntry, { kind: "device" }> => e.kind === "device");
-                  const groupSsh = items.filter((e): e is Extract<UnifiedEntry, { kind: "ssh" }> => e.kind === "ssh");
-                  const renderDeviceItem = (entry: Extract<UnifiedEntry, { kind: "device" }>, asCard: boolean) => {
-                    const d = entry.item;
-                    const props = {
-                      d,
-                      session: open.get(d.code),
-                      disabled: disabled || (!online && !canConnectOffline(d)),
-                      editing: editing === d.code,
-                      menuOpen: menuCode === d.code,
-                      powerBusy,
-                      onToggleMenu: () => setMenuCode((cur) => (cur === d.code ? null : d.code)),
-                      onCloseMenu: () => setMenuCode((cur) => (cur === d.code ? null : cur)),
-                      onOpen: () => onOpen(d),
-                      onViewOnly: () => {
-                        setMenuCode(null);
-                        onViewOnly(d);
-                      },
-                      onExplorer: () => {
-                        setMenuCode(null);
-                        setExplorerTarget(targetFromDevice(d));
-                      },
-                      onTerminal: () => {
-                        setMenuCode(null);
-                        setTerminalTarget({ target: targetFromDevice(d) });
-                      },
-                      onGroup: () => {
-                        setMenuCode(null);
-                        setGroupEditTarget({ kind: "device", device: d });
-                        setGroupEditInput(d.group?.trim() || "");
-                      },
-                      onPower: (action: PowerAction) => requestPower(d, action),
-                      onUnlock: () => {
-                        setMenuCode(null);
-                        setUnlockDevice(d);
-                      },
-                      onShare: () => onShare(d),
-                      onEdit: (on: boolean) => setEditing(on ? d.code : null),
-                      onForget: () => {
-                        forgetDevice(d.code);
-                        setRemoved(d);
-                      },
-                    };
-                    return asCard ? <DevicePreviewCard key={entry.key} {...props} /> : <DeviceRowItem key={entry.key} {...props} />;
-                  };
-                  const renderSshRow = (entry: Extract<UnifiedEntry, { kind: "ssh" }>) => {
-                    const h = entry.item;
-                    const net = netBadgeStyle(classifyHostNetwork(h.host), dark);
-                    const liveTab = sshTabs.find((tab) => tab.profile.id === h.id || tab.profile.host === h.host);
-                    return (
-                      <div
-                        key={entry.key}
-                        className="st-row device-row-item"
+                    {sec.groupName && (
+                      <button
+                        type="button"
+                        className="text-btn"
+                        style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5 }}
                         onClick={() => {
-                          if (liveTab) sshStore.openWorkspace(liveTab.id);
-                          else void sshStore.openTab(h);
+                          setRenamingGroup(sec.groupName);
+                          setRenameGroupInput(sec.groupName);
                         }}
                       >
-                        <div className="device-row-left">
-                          <span
-                            className="avatar"
-                            data-os="linux"
-                            style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-                          >
-                            <IconTerminal size={17} />
-                          </span>
-                          <div className="device-meta">
-                            <span className="device-name" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                              {liveTab && (
-                                <span
-                                  style={{
-                                    width: 7,
-                                    height: 7,
-                                    borderRadius: "50%",
-                                    background: liveTab.status === "open" ? "var(--good)" : "var(--ok)",
-                                    flexShrink: 0,
-                                  }}
-                                />
-                              )}
-                              <span className="ellipsis">{h.name}</span>
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  padding: "1px 6px",
-                                  borderRadius: 999,
-                                  background: net.bg,
-                                  color: net.fg,
-                                  fontWeight: 600,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {net.label}
-                              </span>
-                              {h.authType === "none" && (
-                                <span style={{ fontSize: 10.5, color: "var(--text-3)", fontWeight: 400 }}>免密</span>
-                              )}
-                            </span>
-                            <span className="device-sub mono">
-                              {h.username}@{h.host}:{h.port}
-                              {h.jump ? ` ⇢ via ${h.jump.host}` : ""}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="device-row-right" onClick={(e) => e.stopPropagation()}>
-                          <div className="menu-anchor">
-                            <button
-                              type="button"
-                              className={`icon-btn ${sshMenuId === h.id ? "on" : ""}`}
-                              title="更多操作"
-                              onClick={() => setSshMenuId((cur) => (cur === h.id ? null : h.id))}
-                            >
-                              <IconMore size={15} />
-                            </button>
-                            {sshMenuId === h.id && (
-                              <Popover
-                                portal
-                                className="dropdown"
-                                onClose={() => setSshMenuId((cur) => (cur === h.id ? null : cur))}
-                              >
-                                <button
-                                  type="button"
-                                  className="dd-item"
-                                  onClick={() => {
-                                    setSshMenuId(null);
-                                    setGroupEditTarget({ kind: "ssh", host: h });
-                                    setGroupEditInput(h.group?.trim() || "");
-                                  }}
-                                >
-                                  <span className="dd-main">
-                                    <IconFolder size={14} />
-                                    <span>{h.group ? `分组：${h.group}` : "设置分组"}</span>
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="dd-item"
-                                  onClick={() => {
-                                    setSshMenuId(null);
-                                    setSshEditorHost(h);
-                                  }}
-                                >
-                                  <span className="dd-main">
-                                    <IconPencil size={14} />
-                                    <span>编辑主机</span>
-                                  </span>
-                                </button>
-                                <div className="dd-sep" />
-                                {(["restart", "shutdown"] as const).map((action) => (
-                                  <button
-                                    key={action}
-                                    type="button"
-                                    className="dd-item"
-                                    style={action === "shutdown" ? { color: "var(--bad, #ef4444)" } : undefined}
-                                    onClick={() => {
-                                      setSshMenuId(null);
-                                      setSshPowerConfirm({ host: h, action });
-                                    }}
-                                  >
-                                    <span className="dd-main">
-                                      {action === "restart" ? <IconRefresh size={14} /> : <IconPower size={14} />}
-                                      <span>{action === "restart" ? t("power.restart") : t("power.shutdown")}</span>
-                                    </span>
-                                  </button>
-                                ))}
-                                <div className="dd-sep" />
-                                <button
-                                  type="button"
-                                  className="dd-item"
-                                  style={{ color: "var(--bad, #ef4444)" }}
-                                  onClick={() => {
-                                    setSshMenuId(null);
-                                    sshStore.deleteHost(h.id);
-                                  }}
-                                >
-                                  <span className="dd-main">
-                                    <IconClose size={14} />
-                                    <span>删除主机</span>
-                                  </span>
-                                </button>
-                              </Popover>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() => {
-                              if (liveTab) sshStore.openWorkspace(liveTab.id);
-                              else void sshStore.openTab(h);
-                            }}
-                          >
-                            {liveTab ? "切回终端" : "SSH 终端"}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  };
-                  if (devicePreview) {
-                    return (
+                        <IconPencil size={12} />
+                        <span>{t("devices.editGroup")}</span>
+                      </button>
+                    )}
+                  </div>
+                  {!collapsed &&
+                    (viewMode === "grid" ? (
                       <div className="device-group-body">
                         {groupDevices.length > 0 && (
                           <div className="device-preview-grid">
@@ -1672,25 +2056,60 @@ export function MyDevices({
                           </div>
                         )}
                         {groupSsh.length > 0 && (
-                          <div className="st-card device-row-list">
-                            {groupSsh.map(renderSshRow)}
+                          <div className="ssh-card-grid">
+                            {groupSsh.map(renderSshCard)}
                           </div>
                         )}
                       </div>
-                    );
-                  }
-                  return (
-                    <div className="st-card device-row-list">
-                      {items.map((entry) =>
-                        entry.kind === "device" ? renderDeviceItem(entry, false) : renderSshRow(entry),
-                      )}
-                    </div>
-                  );
-                })()}
-              </section>
-            );
-          });
-        })()
+                    ) : (
+                      <div className="st-card device-row-list">
+                        {sec.items.map((entry) =>
+                          entry.kind === "device" ? renderDeviceItem(entry, false) : renderSshRow(entry),
+                        )}
+                      </div>
+                    ))}
+                </section>
+              );
+            })}
+          </div>
+
+          {wideInspector && (
+            <DeviceInspector
+              selection={inspectorSelection}
+              session={inspectorSession}
+              sshTab={inspectorSshTab}
+              pinned={selectedEntry ? pinnedSet.has(selectedEntry.key) : false}
+              disabled={inspectorDisabled}
+              powerBusy={powerBusy}
+              onTogglePin={() => {
+                if (selectedEntry) togglePin(selectedEntry.key);
+              }}
+              onOpenDevice={(d) => onOpen(d)}
+              onViewOnly={(d) => onViewOnly(d)}
+              onExplorer={(d) => setExplorerTarget(targetFromDevice(d))}
+              onTerminal={(d) => setTerminalTarget({ target: targetFromDevice(d) })}
+              onGroupDevice={(d) => {
+                setGroupEditTarget({ kind: "device", device: d });
+                setGroupEditInput(d.group?.trim() || "");
+              }}
+              onPowerDevice={(d, action) => requestPower(d, action)}
+              onUnlockDevice={(d) => setUnlockDevice(d)}
+              onShareDevice={(d) => onShare(d)}
+              onRenameDevice={(d) => setEditing(d.code)}
+              onForgetDevice={(d) => {
+                forgetDevice(d.code);
+                setRemoved(d);
+              }}
+              onEditSsh={(h) => setSshEditorHost(h)}
+              onGroupSsh={(h) => {
+                setGroupEditTarget({ kind: "ssh", host: h });
+                setGroupEditInput(h.group?.trim() || "");
+              }}
+              onPowerSsh={(h, action) => setSshPowerConfirm({ host: h, action })}
+              onDeleteSsh={(h) => sshStore.deleteHost(h.id)}
+            />
+          )}
+        </div>
       )}
       {groupEditTarget && (
         <div
@@ -1952,6 +2371,13 @@ interface DeviceItemProps {
   editing: boolean;
   menuOpen: boolean;
   powerBusy: boolean;
+  devicePreview: boolean;
+  accountLoggedIn: boolean;
+  selected: boolean;
+  pinned: boolean;
+  clickToSelect: boolean;
+  onSelect: () => void;
+  onTogglePin: () => void;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
   onOpen: () => void;
@@ -2170,6 +2596,13 @@ function DevicePreviewCard(props: DeviceItemProps) {
     editing,
     menuOpen,
     powerBusy,
+    devicePreview,
+    accountLoggedIn,
+    selected,
+    pinned,
+    clickToSelect,
+    onSelect,
+    onTogglePin,
     onToggleMenu,
     onCloseMenu,
     onOpen,
@@ -2197,6 +2630,9 @@ function DevicePreviewCard(props: DeviceItemProps) {
         ? "locked"
         : "online"
       : preview.status;
+  const isLive = session?.state === "live" || effectiveStatus === "online" || effectiveStatus === "locked";
+  const showImage = devicePreview && !!preview.imageUrl;
+  const canRefreshPreview = devicePreview && (!!d.hostKey || accountLoggedIn);
   const statusLabel =
     session?.state === "live"
       ? t("devices.open")
@@ -2219,9 +2655,18 @@ function DevicePreviewCard(props: DeviceItemProps) {
     onEdit(false);
   };
 
+  const handleCardClick = () => {
+    if (editing) return;
+    if (clickToSelect) {
+      onSelect();
+    } else if (!off) {
+      onOpen();
+    }
+  };
+
   return (
     <article
-      className={`device-card ${session ? "open" : ""} ${off ? "disabled" : ""} ${effectiveStatus === "offline" ? "is-offline" : ""}`}
+      className={`device-card ${session ? "open" : ""} ${selected ? "selected" : ""} ${off ? "disabled" : ""} ${effectiveStatus === "offline" ? "is-offline" : ""}`}
       title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
     >
       <div
@@ -2229,36 +2674,37 @@ function DevicePreviewCard(props: DeviceItemProps) {
         tabIndex={0}
         className={`device-card-stage ${effectiveStatus}`}
         data-os={platform}
-        onClick={() => !off && !editing && onOpen()}
+        onClick={handleCardClick}
+        onDoubleClick={() => !off && !editing && onOpen()}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget || off || editing || !["Enter", " "].includes(e.key)) return;
           e.preventDefault();
           onOpen();
         }}
       >
-        {preview.imageUrl ? (
+        {showImage ? (
           <img
             className="device-card-img"
-            src={preview.imageUrl}
+            src={preview.imageUrl!}
             alt={title}
             draggable={false}
           />
         ) : (
           <div className="device-card-placeholder">
-            <span className="device-card-glyph" data-os={platform}>
-              {effectiveStatus === "locked" ? <IconLock size={20} /> : <IconMonitor size={22} />}
-            </span>
-            <span className="device-card-placeholder-hint">
-              {effectiveStatus === "locked"
-                ? t("devices.statusLocked")
-                : effectiveStatus === "offline"
-                  ? t("devices.previewOfflineHint")
-                  : effectiveStatus === "online"
-                    ? t("devices.previewSleepHint")
-                    : effectiveStatus === "probing"
-                      ? t("devices.statusProbing")
-                      : d.os || fmtCode(d.code)}
-            </span>
+            <DeviceArtwork
+              kind={inferDeviceKind(d.os, title)}
+              live={isLive}
+              className="device-card-artwork"
+            />
+            {effectiveStatus === "locked" || effectiveStatus === "offline" || effectiveStatus === "probing" ? (
+              <span className="device-card-placeholder-hint">
+                {effectiveStatus === "locked"
+                  ? t("devices.statusLocked")
+                  : effectiveStatus === "offline"
+                    ? t("devices.previewOfflineHint")
+                    : t("devices.statusProbing")}
+              </span>
+            ) : null}
           </div>
         )}
         {statusLabel && (
@@ -2267,23 +2713,41 @@ function DevicePreviewCard(props: DeviceItemProps) {
             <span>{statusLabel}</span>
           </span>
         )}
-        {d.hostKey && (
+        <div className="device-card-stage-actions">
           <button
             type="button"
-            className={`device-card-refresh ${effectiveStatus === "probing" ? "spinning" : ""}`}
-            title={t("devices.refreshPreviews")}
-            aria-label={t("devices.refreshPreviews")}
+            className={`device-card-pin ${pinned ? "pinned" : ""}`}
+            title={t(pinned ? "devices.unpin" : "devices.pin")}
+            aria-label={t(pinned ? "devices.unpin" : "devices.pin")}
             onClick={(e) => {
               e.stopPropagation();
-              enqueueDevicePreview(d, true);
+              onTogglePin();
             }}
           >
-            <IconRefresh size={12} />
+            <IconStar size={12} filled={pinned} />
           </button>
-        )}
+          {canRefreshPreview && (
+            <button
+              type="button"
+              className={`device-card-refresh ${effectiveStatus === "probing" ? "spinning" : ""}`}
+              title={t("devices.refreshPreviews")}
+              aria-label={t("devices.refreshPreviews")}
+              onClick={(e) => {
+                e.stopPropagation();
+                enqueueDevicePreview(d, true);
+              }}
+            >
+              <IconRefresh size={12} />
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="device-card-foot" onClick={() => !off && !editing && onOpen()}>
+      <div
+        className="device-card-foot"
+        onClick={handleCardClick}
+        onDoubleClick={() => !off && !editing && onOpen()}
+      >
         <div className="device-row-left">
           <span className="avatar device-card-avatar" data-os={platform}>
             {title.slice(0, 1).toUpperCase()}
@@ -2348,7 +2812,7 @@ function DevicePreviewCard(props: DeviceItemProps) {
                 />
               )}
             </div>
-            <button type="button" className="btn btn-sm btn-primary" disabled={off} onClick={onOpen}>
+            <button type="button" className="btn btn-sm btn-primary device-card-go" disabled={off} onClick={onOpen}>
               <span>{session ? t("devices.open") : t("connect.go")}</span>
             </button>
           </div>
@@ -2365,6 +2829,11 @@ function DeviceRowItem({
   editing,
   menuOpen,
   powerBusy,
+  selected,
+  pinned,
+  clickToSelect,
+  onSelect,
+  onTogglePin,
   onToggleMenu,
   onCloseMenu,
   onOpen,
@@ -2380,16 +2849,27 @@ function DeviceRowItem({
 }: DeviceItemProps) {
   const t = useT();
   useSession(session);
+  const preview = useDevicePreview(d);
   const title = deviceTitle(d);
   const off = disabled && !session;
   const platform = osKey(d.os);
   const supportsPower = session?.state === "live" ? session.supportsPower : ["win", "mac"].includes(platform);
   const isDesktop = osKey(d.os) !== "android" && osKey(d.os) !== "ios";
+  const effectiveStatus =
+    session?.state === "live"
+      ? session.hostLocked
+        ? "locked"
+        : "online"
+      : preview.status;
   const status = session
     ? session.state === "live"
       ? t("devices.open")
       : sessionStateText(session)
-    : relativeTime(d.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
+    : effectiveStatus === "online"
+      ? t("devices.statusOnline")
+      : effectiveStatus === "locked"
+        ? t("devices.statusLocked")
+        : relativeTime(d.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
   const p = d.quality ? matchPreset(d.quality) : null;
   const finish = (value: string | null) => {
     if (value !== null) renameDevice(d.code, value);
@@ -2400,9 +2880,14 @@ function DeviceRowItem({
     <div
       role="button"
       tabIndex={0}
-      className={`st-row device-row-item ${session ? "open" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
+      className={`st-row device-row-item ${session ? "open" : ""} ${selected ? "selected" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
       title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
-      onClick={() => !off && !editing && onOpen()}
+      onClick={() => {
+        if (editing) return;
+        if (clickToSelect) onSelect();
+        else if (!off) onOpen();
+      }}
+      onDoubleClick={() => !off && !editing && onOpen()}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget || off || editing || !["Enter", " "].includes(e.key)) return;
         e.preventDefault();
@@ -2433,7 +2918,15 @@ function DeviceRowItem({
             <span className="device-name">{title}</span>
           )}
           <span className="device-sub">
-            {session && <span className={`dot ${session.state}`} />}
+            {session ? (
+              <span className={`dot ${session.state}`} />
+            ) : effectiveStatus === "online" ? (
+              <span className="dot live" />
+            ) : effectiveStatus === "locked" ? (
+              <span className="dot connecting" />
+            ) : effectiveStatus === "offline" ? (
+              <span className="dot closed" />
+            ) : null}
             <span className="mono">{fmtCode(d.code)}</span>
             {d.os && ` · ${d.os}`}
             {status && ` · ${status}`}
@@ -2445,6 +2938,15 @@ function DeviceRowItem({
       {!editing && (
         <div className="device-row-right" onClick={(e) => e.stopPropagation()}>
           <div className="device-shortcuts">
+            <button
+              type="button"
+              className={`icon-btn pin-row-btn ${pinned ? "pinned" : ""}`}
+              title={t(pinned ? "devices.unpin" : "devices.pin")}
+              aria-label={t(pinned ? "devices.unpin" : "devices.pin")}
+              onClick={onTogglePin}
+            >
+              <IconStar size={14} filled={pinned} />
+            </button>
             <button type="button" className="icon-btn" disabled={off} title={t("viewOnly.enter")}
               aria-label={t("viewOnly.enter")} onClick={onViewOnly}><IconEye size={16} /></button>
             {isDesktop && <>

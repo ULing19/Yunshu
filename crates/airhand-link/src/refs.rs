@@ -118,6 +118,9 @@ fn after(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
+/// 非 LTR 编码器在持续丢包下 4 秒窗口内触发过多次全量 IDR 时的冷却抑制参数
+const NON_LTR_IDR_WINDOW: Duration = Duration::from_secs(4);
+
 /// 一个会话的参考帧（见模块说明）
 #[derive(Debug, Default)]
 pub struct Refs {
@@ -135,6 +138,8 @@ pub struct Refs {
     unreliable: bool,
     /// 恢复只能编关键帧时的第一次报告（见模块说明的"只能编关键帧时"）
     key_gate: KeyframeGate,
+    /// 非 LTR 模式下近期发出的全量关键帧时刻（抑制持续丢包导致的 IDR 风暴）
+    recent_keys: std::collections::VecDeque<Instant>,
 }
 
 impl Refs {
@@ -169,6 +174,14 @@ impl Refs {
             return false;
         }
         if self.usable_slot(decoded).is_none() {
+            if let Some(cooldown) = self.non_ltr_idr_cooldown(now)
+                && self
+                    .recent_keys
+                    .back()
+                    .is_some_and(|&last| now.saturating_duration_since(last) < cooldown)
+            {
+                return false;
+            }
             if immediate {
                 self.key_gate = KeyframeGate::default();
             } else if !self.key_gate.confirm(decoded, now) {
@@ -177,6 +190,32 @@ impl Refs {
         }
         self.pending = Some(decoded);
         true
+    }
+
+    fn non_ltr_idr_cooldown(&mut self, now: Instant) -> Option<Duration> {
+        while self
+            .recent_keys
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) > NON_LTR_IDR_WINDOW)
+        {
+            self.recent_keys.pop_front();
+        }
+        match self.recent_keys.len() {
+            0..=1 => None,
+            2 => Some(Duration::from_millis(900)),
+            _ => Some(Duration::from_millis(1800)),
+        }
+    }
+
+    fn record_keyframe(&mut self, now: Instant) {
+        while self
+            .recent_keys
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) > NON_LTR_IDR_WINDOW)
+        {
+            self.recent_keys.pop_front();
+        }
+        self.recent_keys.push_back(now);
     }
 
     /// 从 `decoded` 恢复用哪个槽位：序号不比它新的、最新的有效槽位（见模块说明的"恢复"）。没有、编码器没照做过时为 `None`
@@ -272,6 +311,7 @@ impl Refs {
                 base: None,
                 at: now,
             });
+            self.record_keyframe(now);
             None
         } else if let Some(i) = plan.recover {
             let base = self.slots.get(i as usize).copied().flatten().map(|s| s.seq);

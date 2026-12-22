@@ -13,12 +13,14 @@ import type {
   Codec,
   Command,
   ConnectOptions,
+  DevicePresence,
   FileEntry,
   FileError,
   Problem,
   ServerState,
   SessionEvent,
   SessionInfo,
+  WatchedDevice,
 } from "./api";
 import { FILE_ERRORS, type LocalFiles } from "./files";
 
@@ -71,6 +73,7 @@ type Incoming =
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
   | { type: "hostOnline"; code: number }
+  | ({ type: "devicePresence" } & DevicePresence)
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
   /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
@@ -120,6 +123,7 @@ export class ConsoleLink {
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
   private onlineListeners = new Set<(code: number) => void>();
+  private presenceListeners = new Set<(p: DevicePresence) => void>();
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
   /** 这里复制的文件（最新的在后面，见 files.ts） */
@@ -323,6 +327,11 @@ export class ConsoleLink {
       case "hostOnline":
         for (const l of this.onlineListeners) l(msg.code);
         return;
+      case "devicePresence":
+        for (const l of this.presenceListeners) {
+          l({ generation: msg.generation, online: msg.online, offline: msg.offline });
+        }
+        return;
       case "fileList":
         void this.answerList(msg.req, msg.path);
         return;
@@ -408,6 +417,16 @@ export class ConsoleLink {
   onHostOnline(cb: (code: number) => void): () => void {
     this.onlineListeners.add(cb);
     return () => void this.onlineListeners.delete(cb);
+  }
+
+  async watchDevices(generation: number, devices: WatchedDevice[]): Promise<void> {
+    if (!this.connected) return;
+    await this.call<void>("watchDevices", { generation, devices });
+  }
+
+  onDevicePresence(cb: (p: DevicePresence) => void): () => void {
+    this.presenceListeners.add(cb);
+    return () => void this.presenceListeners.delete(cb);
   }
 
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView {

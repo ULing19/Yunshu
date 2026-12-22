@@ -257,7 +257,8 @@ fun PhoneSession(
     val frameReady by session.frameReady.collectAsState()
     val live = phase == RemoteSession.Phase.Live && frameReady
     var controlsStarted by remember { mutableStateOf(false) }
-    LaunchedEffect(live) { if (live) controlsStarted = true }
+    val shouldMountControls = phase == RemoteSession.Phase.Live || controlsStarted
+    LaunchedEffect(phase) { if (phase == RemoteSession.Phase.Live) controlsStarted = true }
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
 
     val navBar = if (!inPip && live && settings.navKeys && !WindowInsets.isImeVisible &&
@@ -265,15 +266,16 @@ fun PhoneSession(
     ) 48.dp else 0.dp
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        // 首帧需要已挂载的 Surface。菜单、提示和游戏控件在首帧之后才挂载。
+        // 首帧需要已挂载的 Surface；进入 Live 后在遮罩背后预挂载控件树，消除揭幕瞬间的 UI 主线程尖刺
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().padding(bottom = navBar))
         val covered = SessionStatus(session, big = false, onExit = onExit)
-        if (live || controlsStarted) {
+        if (shouldMountControls) {
             PhoneSessionControls(
                 session, view, kb, landscape, inPip, displayHz, live, covered,
                 onRotate, onPinScreen, onSuspend, onExit,
             )
-        } else if (!inPip) {
+        }
+        if (!inPip && (!shouldMountControls || covered)) {
             BackHandler(onBack = onExit)
         }
     }
@@ -499,7 +501,7 @@ private fun PhoneSessionControls(
         }
     }
 
-    BackHandler(enabled = !inPip && !menu && editor == null) {
+    BackHandler(enabled = !inPip && live && !covered && !menu && editor == null) {
         when {
             keyboard != null -> hideKeyboard()
             virtualMouse && panelAllowed -> mouse = MouseOverlay.COLLAPSED
@@ -564,9 +566,11 @@ private fun PhoneSessionControls(
                         }
                     }
                 }
-                messages.forEach { (key, text) ->
-                    Box(Modifier.padding(horizontal = 44.dp)) {
-                        NoticePill(text) { dismissed = dismissed + key }
+                if (!covered) {
+                    messages.forEach { (key, text) ->
+                        Box(Modifier.padding(horizontal = 44.dp)) {
+                            NoticePill(text) { dismissed = dismissed + key }
+                        }
                     }
                 }
                 if ((os == OsKind.WINDOWS || os == OsKind.MAC) && hostLocked && live && !covered) {

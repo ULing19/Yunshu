@@ -58,6 +58,11 @@ class ControllerClient(
     /** 在等的被控端（6 位控制码）重新上线了 */
     val hostOnline: SharedFlow<String> = _hostOnline.asSharedFlow()
 
+    private val _devicePresence = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
+
+    /** 中继服务器推送的已订阅设备实时在线状态（#372 DevicePresence，key 为 6 位数字控制码） */
+    val devicePresence: StateFlow<Map<Int, Boolean>> = _devicePresence.asStateFlow()
+
     init {
         runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -154,6 +159,7 @@ class ControllerClient(
         if (h == 0L) return
         handle = 0L
         Native.ctlStop(h)
+        _devicePresence.value = emptyMap()
         _server.value = if (settings.value.server.isBlank()) ServerState.Unconfigured else ServerState.Connecting
     }
 
@@ -163,12 +169,37 @@ class ControllerClient(
             if (handle != h) break
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
-                "server" -> if (handle == h) _server.value = ServerState.parse(e.getJSONObject("state"))
+                "server" -> if (handle == h) {
+                    val st = ServerState.parse(e.getJSONObject("state"))
+                    _server.value = st
+                    if (st !is ServerState.Connected) _devicePresence.value = emptyMap()
+                }
                 "hostOnline" -> _hostOnline.tryEmit(e.optInt("code").toString())
+                "devicePresence" -> if (handle == h) {
+                    val next = LinkedHashMap<Int, Boolean>()
+                    e.optJSONArray("online")?.let { arr ->
+                        for (i in 0 until arr.length()) next[arr.optInt(i)] = true
+                    }
+                    e.optJSONArray("offline")?.let { arr ->
+                        for (i in 0 until arr.length()) next[arr.optInt(i)] = false
+                    }
+                    _devicePresence.value = next
+                }
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
                 "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
                 "identity" -> settings.learnIdentity(e.optString("key"))
             }
+        }
+    }
+
+    /** 替换在线状态订阅列表（非阻塞，实时快照通过 [devicePresence] 回传；建议在 IO 线程调用） */
+    fun watchDevices(generation: Int, devices: List<Pair<Int, String>>) {
+        val h = handle
+        if (h == 0L) return
+        runCatching {
+            Native.ctlCall(h, Commands.watchDevices(generation, devices).toString())
+        }.onFailure {
+            Log.w(TAG, "watchDevices failed: ${it.message}")
         }
     }
 

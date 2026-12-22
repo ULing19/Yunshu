@@ -252,24 +252,28 @@ pub fn transport_config() -> TransportConfig {
     // 画面每帧一条（见 airhand_proto::session 的"帧流"），控制台同时开着好几个会话
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(1024));
-    // 与服务端 20s 空闲超时对齐：每 2 秒保活刷新 NAT 映射，容忍 Wi-Fi 漫游/路由瞬时抖动不断线
-    t.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));
+    // 与服务端 30s 空闲超时对齐：每 2 秒保活刷新 NAT 映射，容忍 Wi-Fi 漫游/路由瞬时抖动不断线
+    t.max_idle_timeout(Some(Duration::from_secs(30).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(2)));
     t.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));
     t.receive_window(VarInt::from_u32(64 * 1024 * 1024));
     t.send_window(64 * 1024 * 1024);
     // 限制声音和控制数据报的排队时延。
     t.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
+    // 公网中转固定 1200B MTU 并关闭向上 PMTUD，彻底消除 PPPoE 1492 / IPv6 1280 路径黑洞丢包
+    t.initial_mtu(1200);
+    t.min_mtu(1200);
+    t.mtu_discovery_config(None);
     // 国内直连/单跳中转 RTT 通常在 10–60ms；降低默认 333ms 初始 RTT，加快建连初期 BBR 爬坡与首包重传恢复
     t.initial_rtt(Duration::from_millis(50));
-    // 降低对端延迟 ACK 上限（默认 25ms → 2ms），显著压缩按键小包与单帧尾延迟、加快丢包 PTO 探测恢复
+    // 降低对端延迟 ACK 上限并允许公网单包轻度乱序，防 Wi-Fi/ECMP 乱序误判丢包
     let mut ack_freq = quinn::AckFrequencyConfig::default();
     ack_freq.max_ack_delay(Some(Duration::from_millis(2)));
-    ack_freq.reordering_threshold(VarInt::from_u32(1));
+    ack_freq.reordering_threshold(VarInt::from_u32(2));
     t.ack_frequency_config(Some(ack_freq));
-    // 中转路径提升初始窗口至 64 KiB（默认仅 12 KiB），减少首帧关键帧跨越多个 RTT 的冷启动停顿
+    // 中转路径保持保守 32 KiB 初始窗口，保护小带宽中转与家宽上行不因 BBR 2.885x 启动打满丢包
     let mut bbr = quinn::congestion::BbrConfig::default();
-    bbr.initial_window(64 * 1024);
+    bbr.initial_window(32 * 1024);
     t.congestion_controller_factory(Arc::new(bbr));
     t
 }
@@ -665,6 +669,16 @@ async fn handshake(
             bail!("{} has no usable IP address", cfg.server);
         }
 
+        // Android 底层通过 android_setsocknetwork 将双栈 [::]:0 直接绑定至物理网络，
+        // 不应按不含网关表的 if_addrs 做单栈 IPv4 绑定，以免丢失 IPv6 P2P。
+        #[cfg(target_os = "android")]
+        {
+            if let Some(phys) = discovery.physical {
+                auto_nic = Some(phys.name);
+            }
+            default_route(resolved_addrs)
+        }
+        #[cfg(not(target_os = "android"))]
         // 无论 Clash / Mihomo 是关闭、规则还是全局模式（甚至使用自定义无关键字 TUN 名称），
         // 只要探测到了真实默认网关物理网卡，始终优先双栈绑定物理网卡直连（保留 IPv4 + 公网 IPv6 双栈打洞），
         // 并将系统默认路由置于末尾兜底！

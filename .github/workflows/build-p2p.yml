@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.27"
+        default: "0.9.28"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.27' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.28' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -645,6 +645,20 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.28 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - **彻底修复在线主机不显示预览与跨端在线状态同步**：
+            - 修复被控端在静默 `transferOnly` 会话下未处理 `FsReq::Snapshot` 导致预览静默超时的问题；Windows 预览截图改走约 8ms 零醒屏 GDI 快照路径，不再阻塞在 DXGI 复制器或误唤醒休眠显示器；云同步档案补齐 `hostKey` 字段并支持同账号设备无需本地缓存 `hostKey` 直接静默探测预览。
+            - 接入中继轻量实时在线状态推送协议（`DevicePresence`），全端（Windows / macOS / iOS / Android）实时显示绿点在线/离线/锁屏状态（即使关闭缩略图预览开关也常驻生效），中继确认离线的设备自动跳过探测，连接成功后也支持实时回写最新缩略图。
+          - **全端高利用率柔和云雾多栏布局升级（告别单调长竖排）**：
+            - 桌面端（Windows / macOS）：设备列表升级为 Master-Detail 左右分栏（左侧自适应预览网格/列表 + SSH 2 列 Bento 卡片 + 置顶星标 + 顶部智能速连条，右侧粘性设备检查器集中展示大预览、2×2 快捷工具与 2×2 电源控制）；设置页升级为 2 列高利用率 Bento 网格 + 顶部 3 场景一键预设 + 全局搜索；远程页支持剪贴板目标智能感知与一键复制控制码邀请；会话内新增 `Ctrl+K` / `Cmd+K` 快捷命令面板与 `Ctrl+Alt+Del` 快捷发送。
+            - iOS 与 Android 端：iPhone/Android 设备列表全面升级为 2 列（平板 3 列）柔和视觉 Bento 预览卡片网格（支持网格/列表一键切换）；Android 远程页「最近连接」改为横向滑动 Bento 卡片条，设置首页改为 2×2 云雾宫格，传文件页「远程文件 / 远程终端」改为双列快捷入口；iOS 最近连接同步升级为 2 列紧凑 Bento 网格。
+          - **融合双上游核心稳定性与低延迟优化**：
+            - P2P 与码率控制：接入双端路径收敛与 5 秒防抖断线检测、局域网/直连平滑回退、FEC 队头缓冲上限保护控制面低延迟、以及 Windows 虚拟屏物理显示器阻塞诊断。
+            - 视频编码、渲染与移动首帧：桌面端接入 WebGL2 Lanczos3 锐利下采样缩放、macOS AV1 绿边精准裁切与 VideoToolbox 硬件配置兼容回退、Windows AV1 缩放高度 8 像素对齐、主窗口尺寸记忆与首次绘制前隐藏托盘防白屏；Android 端接入首帧前 GOP 缓存与 2.5s 首帧看门狗、全版本 300ms 渲染保护、屏幕录制队列预排空与 Android 14+ 触控板双指滚动支持。
+          CHANGES
+          fi
           if [ "$v" = 0.9.27 ]; then
             cat >> notes.md <<'CHANGES'
 

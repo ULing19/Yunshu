@@ -60,7 +60,7 @@ import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
-import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
+import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
@@ -1184,11 +1184,6 @@ export class RemoteSession {
     this.applyCursor();
   }
 
-  /** 画面增强的强度：全局设置，只用在正在操作的会话上（多屏总览的缩略图不增强） */
-  private get enhanceLevel(): EnhanceLevel {
-    return this.interactive ? store.get().enhance : "off";
-  }
-
   /**
    * 摆好每一路画面。主窗口：只有一路时和以前一样，画面在显示区域里 1:1 或等比缩放；好几路时按对方的显示器在桌面上的位置
    * 拼在一起、整体缩放到显示区域里（screens.ts），每一路在自己那一块里再 1:1 或等比缩放。
@@ -1215,7 +1210,6 @@ export class RemoteSession {
     // 画面的显示区域（设备像素；原始大小和本地放大时不按窗口缩小）
     const area = this.nativeScale ? null : this.viewport;
     const zoom = this.nativeScale ? this.zoom : 1;
-    const enhance = this.enhanceLevel;
     // 在主窗口里的是第几路；每一路占的那一块（设备像素，相对整个画面的左上角）、整个画面的大小，以及要不要对齐到设备像素
     const main = this.mainStreams;
     let tiles: Rect[] = [];
@@ -1233,12 +1227,12 @@ export class RemoteSession {
         }
       }
       const mode = this.phoneViewport && this.scaleMode !== "native" ? this.scaleMode : "snap";
-      const size = area ? fitSize(fw, fh, area.w, area.h, mode) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom), exact: zoom === 1 };
+      const size = area ? fitSize(fw, fh, area.w, area.h, mode) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom) };
       tiles = [{ x: 0, y: 0, w: size.w, h: size.h }];
       box = size;
-      // 1:1 显示，或者画面增强时 canvas 就是显示的大小（Worker 按同样的算法放大好了）：不能再让浏览器插值
-      snap = size.exact || renderPlan(fw, fh, area, enhance).enhance;
-      this.sendLayout(m, area, enhance);
+      // 固定缩小按解码尺寸乘倍率，不能再按窗口拟合；放大倍率仍由浏览器处理避免超大纹理。
+      const target: Area | null = zoom < 1 ? { w: size.w, h: size.h, fixed: true } : area;
+      snap = this.sendLayout(m, target, size);
     } else if (main.length > 1) {
       const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom, this.fillScreen);
       tiles = placed.tiles;
@@ -1263,7 +1257,7 @@ export class RemoteSession {
         // 这一路的画面还没到：先按它的显示器的宽高比
         const { w: fw, h: fh } = this.frameSize(i);
         size = fitSize(fw, fh, tile.w, tile.h, this.phoneViewport ? "fit" : "snap");
-        this.sendLayout(i, area ? { w: tile.w, h: tile.h } : null, enhance);
+        this.sendLayout(i, area || zoom < 1 ? { w: tile.w, h: tile.h } : null, size);
       }
       st.left = `${(tile.x + Math.floor((tile.w - size.w) / 2)) / dpr}px`;
       st.top = `${(tile.y + Math.floor((tile.h - size.h) / 2)) / dpr}px`;
@@ -1271,8 +1265,8 @@ export class RemoteSession {
       st.height = `${size.h / dpr}px`;
     });
     ss.left = ss.top = "";
-    if (snap && !this.nativeScale) {
-      // 1:1 显示时左上角要落在整数设备像素上：差半个像素浏览器也会插值，文字又糊了
+    if (snap && (!this.nativeScale || zoom < 1)) {
+      // 画布已经是显示大小时左上角要落在整数设备像素上，否则浏览器还会再插值。
       const c = this.screen.getBoundingClientRect();
       const align = (v: number) => (Math.round(v * dpr) - v * dpr) / dpr;
       ss.left = `${align(c.left)}px`;
@@ -1292,11 +1286,10 @@ export class RemoteSession {
     const area = p.viewport;
     if (!c || !area) return;
     const dpr = p.dpr;
-    const enhance = store.get().enhance;
     const display = this.displays.find((x) => x.name === d.name);
     const { w: fw, h: fh } = this.frames[i] ?? (display ? { w: display.width, h: display.height } : this.frameSize(i));
     const size = fitSize(fw, fh, area.w, area.h);
-    this.sendLayout(i, area, enhance);
+    const snap = this.sendLayout(i, area, size);
     const ss = p.screen.style;
     ss.width = `${size.w / dpr}px`;
     ss.height = `${size.h / dpr}px`;
@@ -1306,7 +1299,7 @@ export class RemoteSession {
     st.width = ss.width;
     st.height = ss.height;
     ss.left = ss.top = "";
-    if (size.exact || renderPlan(fw, fh, area, enhance).enhance) {
+    if (snap) {
       const r = p.screen.getBoundingClientRect();
       const align = (v: number) => (Math.round(v * dpr) - v * dpr) / dpr;
       ss.left = `${align(r.left)}px`;
@@ -1322,21 +1315,63 @@ export class RemoteSession {
     return d ? { w: d.width, h: d.height } : { w: 16, h: 9 };
   }
 
-  /** 告诉 Worker 第 stream 路画面怎么显示（变了才发）。不增强时显示区域用不上，不发；开启增强且正在连续缩放窗口时节流防抖避免 OffscreenCanvas 每像素重建 */
-  private sendLayout(stream: number, area: Area | null, enhance: EnhanceLevel) {
-    const shown = enhance === "off" ? null : area;
-    const key = `${shown ? `${shown.w}x${shown.h}` : "-"}/${enhance}`;
-    if (key === this.sentLayouts[stream]) return;
-    if (this.resizing && shown !== null) {
-      clearTimeout(this.enhanceLayoutTimer);
-      this.enhanceLayoutTimer = window.setTimeout(() => {
-        this.enhanceLayoutTimer = undefined;
-        if (!this.disposed) this.layout();
-      }, 80);
-      return;
+  /** 安全截取当前主画布的轻量 JPEG 缩略图，供设备列表实时写回预览（绝不抛异常、自动跳过黑帧） */
+  capturePreviewThumbnail(maxWidth = 360): { dataUrl: string; width: number; height: number } | null {
+    if (this.state !== "live" || this.hostLocked) return null;
+    const f = this.frames[0];
+    const src = this.canvases[0];
+    if (!f || f.w <= 0 || f.h <= 0 || !src) return null;
+    try {
+      const scale = Math.min(1, maxWidth / f.w);
+      const w = Math.max(2, Math.round(f.w * scale));
+      const h = Math.max(2, Math.round(f.h * scale));
+      const tmp = document.createElement("canvas");
+      tmp.width = w;
+      tmp.height = h;
+      const ctx = tmp.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.drawImage(src, 0, 0, w, h);
+      const sample = ctx.getImageData(0, 0, w, h).data;
+      let bright = 0;
+      const step = Math.max(4, Math.floor(sample.length / 400) * 4);
+      let checked = 0;
+      for (let i = 0; i < sample.length; i += step) {
+        checked++;
+        if (sample[i] > 14 || sample[i + 1] > 14 || sample[i + 2] > 14) bright++;
+      }
+      if (checked > 0 && bright / checked < 0.03) return null;
+      const dataUrl = tmp.toDataURL("image/jpeg", 0.72);
+      if (!dataUrl || dataUrl.length < 128) return null;
+      return { dataUrl, width: w, height: h };
+    } catch {
+      return null;
     }
-    this.sentLayouts[stream] = key;
-    this.view.setLayout(stream, shown, enhance);
+  }
+
+  /** area 是传给 Worker 的可用区域，size 是实际显示大小。返回画布是否与显示像素一一对应。 */
+  private sendLayout(stream: number, area: Area | null, size: Area): boolean {
+    const { w, h } = this.frameSize(stream);
+    // 总览缩略图不处理；独立窗口即使主窗口在后台也按自己的尺寸绘制。
+    const active = this.interactive || !!this.canvasHome[stream];
+    const enhance = active ? store.get().enhance : "off";
+    const plan = renderPlan(w, h, active ? area : null, enhance);
+    const shown = plan.enhance ? area : null;
+    const key = shown ? `${shown.w}x${shown.h}/${shown.fixed ? "fixed" : "fit"}/${enhance}` : `-/${enhance}`;
+    if (key !== this.sentLayouts[stream]) {
+      if (this.resizing && shown !== null) {
+        clearTimeout(this.enhanceLayoutTimer);
+        this.enhanceLayoutTimer = window.setTimeout(() => {
+          this.enhanceLayoutTimer = undefined;
+          if (!this.disposed) this.layout();
+        }, 80);
+      } else {
+        this.sentLayouts[stream] = key;
+        this.view.setLayout(stream, shown, enhance);
+      }
+    }
+    const exact = active && plan.w === size.w && plan.h === size.h;
+    this.canvases[stream].style.imageRendering = exact ? "pixelated" : "";
+    return exact;
   }
 
   /** 原始大小（可滚动）显示 */

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
@@ -35,6 +36,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Lan
@@ -62,6 +66,7 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
@@ -111,6 +116,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -282,19 +288,19 @@ fun ConnectTab(
     val phase = session?.phase?.collectAsState()?.value
     val previewEntries by app.devicePreviews.entries.collectAsState()
     val previewBusy by app.devicePreviews.busy.collectAsState()
+    val accountState by app.account.state.collectAsState()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val gridCols = if (screenWidthDp >= 600) 3 else 2
 
-    val previewTargets = remember(devicesOnly, devices) { if (devicesOnly) devices else devices.take(3) }
+    val previewTargets = remember(devicesOnly, devices) { if (devicesOnly) devices else devices.take(6) }
     val devicesKey = remember(previewTargets) { previewTargets.joinToString("|") { "${it.code}:${it.hostKey.orEmpty()}" } }
-    DisposableEffect(settings.devicePreview) {
-        if (settings.devicePreview) {
-            app.devicePreviews.acquire()
-            onDispose { app.devicePreviews.release() }
-        } else {
-            onDispose {}
-        }
+    // 始终订阅中继在线状态（#372 DevicePresence），即使关闭预览缩略图也能实时展示绿点
+    DisposableEffect(Unit) {
+        app.devicePreviews.acquire()
+        onDispose { app.devicePreviews.release() }
     }
-    LaunchedEffect(devicesOnly, settings.devicePreview, devicesKey, server) {
-        if (settings.devicePreview && previewTargets.isNotEmpty()) {
+    LaunchedEffect(devicesOnly, settings.devicePreview, devicesKey, server, accountState.loggedIn) {
+        if (previewTargets.isNotEmpty()) {
             app.devicePreviews.scheduleAll(previewTargets, force = false)
         }
     }
@@ -322,6 +328,12 @@ fun ConnectTab(
     var renamingDeviceGroup by remember { mutableStateOf<String?>(null) }
     val isDark = LocalAirhandDark.current
     val groupPrefs = remember { ctx.getSharedPreferences("airhand_ui_prefs", Context.MODE_PRIVATE) }
+    var useGridMode by remember { mutableStateOf(groupPrefs.getBoolean("devices_grid_mode", true)) }
+    fun toggleViewMode() {
+        val next = !useGridMode
+        useGridMode = next
+        groupPrefs.edit().putBoolean("devices_grid_mode", next).apply()
+    }
     val collapsedDeviceGroups = remember {
         mutableStateMapOf<String, Boolean>().apply {
             val saved = groupPrefs.getStringSet("collapsed_device_groups", emptySet()).orEmpty()
@@ -484,7 +496,9 @@ fun ConnectTab(
                 directAddr.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
             }.distinct()
             try {
-                lanHosts = withContext(Dispatchers.IO) { app.controller.discoverLan(900, hints) }
+                val found = withContext(Dispatchers.IO) { app.controller.discoverLan(900, hints) }
+                lanHosts = found
+                app.devicePreviews.noteLanDiscovered(found)
                 lanScanned = true
             } finally {
                 scanningLan = false
@@ -536,7 +550,15 @@ fun ConnectTab(
                 leading = if (devicesOnly) null else ({ Logo(if (compact) 24.dp else 30.dp) }),
                 actions = {
                     if (devicesOnly) {
-                        val canRefreshPreviews = settings.devicePreview && devices.isNotEmpty()
+                        if (devices.isNotEmpty()) {
+                            IconButton(onClick = { toggleViewMode() }) {
+                                Icon(
+                                    if (useGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                                    contentDescription = null,
+                                )
+                            }
+                        }
+                        val canRefreshPreviews = devices.isNotEmpty() && (settings.devicePreview || server is ServerState.Connected)
                         if (showSshSection || canRefreshPreviews) {
                             IconButton(
                                 onClick = {
@@ -967,87 +989,143 @@ fun ConnectTab(
 
         if (!devicesOnly && devices.isNotEmpty()) {
             item {
-                Row(
-                    Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = 17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(stringResource(R.string.recent_connections), style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = onOpenDevices) {
-                        Text(stringResource(R.string.my_devices))
-                        Icon(Icons.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp))
-                    }
-                }
-                SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
-                    devices.take(3).forEachIndexed { index, device ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(start = 64.dp))
-                        val preview = if (settings.devicePreview) previewEntries[app.devicePreviews.keyOf(device)] else null
-                        val live = sessions.any {
-                            it.phase.value == RemoteSession.Phase.Live &&
-                                (it.code == device.code || (!device.hostKey.isNullOrBlank() && it.hostKey.equals(device.hostKey, ignoreCase = true)))
+                Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 17.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(stringResource(R.string.recent_connections), style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = onOpenDevices) {
+                            Text(stringResource(R.string.my_devices))
+                            Icon(Icons.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp))
                         }
-                        val isOnline = live || preview?.status == DevicePreviewManager.Status.ONLINE || preview?.status == DevicePreviewManager.Status.LOCKED
-                        Row(
-                            Modifier.fillMaxWidth().clickable(enabled = busyCode == null && waitingCode == null) {
-                                connect(device.code, viewOnly = watchOnly)
-                            }.padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            if (preview?.bitmap != null) {
-                                Box(
-                                    Modifier
-                                        .size(width = 50.dp, height = 34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    }
+                    val recentSix = remember(devices) { devices.take(6) }
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(recentSix, key = { "recent-${it.code}" }) { device ->
+                            val preview = previewEntries[app.devicePreviews.keyOf(device)]
+                            val live = sessions.any {
+                                it.phase.value == RemoteSession.Phase.Live &&
+                                    (it.code == device.code || (!device.hostKey.isNullOrBlank() && it.hostKey.equals(device.hostKey, ignoreCase = true)))
+                            }
+                            val isOnline = live ||
+                                preview?.status == DevicePreviewManager.Status.ONLINE ||
+                                preview?.status == DevicePreviewManager.Status.LOCKED
+                            val thumbBmp = if (settings.devicePreview) preview?.bitmap else null
+                            val accent = osAccent(device.hostOs, MaterialTheme.colorScheme.primary)
+                            Surface(
+                                onClick = {
+                                    if (busyCode == null && waitingCode == null) {
+                                        connect(device.code, viewOnly = watchOnly)
+                                    }
+                                },
+                                modifier = Modifier.width(156.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = if (isOnline) {
+                                    androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.36f))
+                                } else {
+                                    cardBorder(alpha = 0.45f)
+                                },
+                            ) {
+                                Column(
+                                    Modifier.padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
-                                    Image(
-                                        bitmap = preview.bitmap.asImageBitmap(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                    if (isOnline) {
-                                        Box(
-                                            Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(3.dp)
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(Brand.good),
-                                        )
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(74.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(
+                                                        accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                                                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    ),
+                                                ),
+                                            ),
+                                    ) {
+                                        if (thumbBmp != null) {
+                                            Image(
+                                                bitmap = thumbBmp.asImageBitmap(),
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),
+                                                modifier = Modifier.align(Alignment.Center).size(34.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        osIcon(device.hostOs),
+                                                        contentDescription = null,
+                                                        tint = accent,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (isOnline) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color(0x990F172A),
+                                                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Box(Modifier.size(5.dp).clip(CircleShape).background(Brand.good))
+                                                    Text(
+                                                        stringResource(if (live) R.string.session_active else R.string.device_status_online),
+                                                        color = Color(0xFFF8FAFC),
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                }
-                            } else {
-                                Box {
-                                    OsAvatar(device.hostOs, 38.dp)
-                                    if (isOnline) {
-                                        Box(
-                                            Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                                .padding(1.5.dp)
-                                                .clip(CircleShape)
-                                                .background(Brand.good),
+                                    Column(Modifier.padding(horizontal = 3.dp, vertical = 1.dp)) {
+                                        Text(
+                                            device.title().ifBlank { Code.format(device.code) },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                        val detail = listOf(device.hostOs.ifBlank { Code.format(device.code) }, Messages.ago(ctx, device.lastUsed))
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · ")
+                                        Text(
+                                            detail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (errorCode == device.code && error != null && code != device.code) {
+                                            Text(
+                                                error.orEmpty(),
+                                                color = MaterialTheme.colorScheme.error,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
-                            Column(Modifier.weight(1f)) {
-                                Text(device.title().ifBlank { Code.format(device.code) },
-                                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val detail = listOf(device.hostOs, Messages.ago(ctx, device.lastUsed))
-                                    .filter { it.isNotBlank() }.joinToString(" · ")
-                                Text(detail, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (errorCode == device.code && error != null && code != device.code) {
-                                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                            Icon(if (watchOnly) Icons.Outlined.Visibility else Icons.Outlined.KeyboardArrowRight,
-                                null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -1332,74 +1410,92 @@ fun ConnectTab(
                         }
                     }
                     if (!collapsed) {
-                        if (settings.devicePreview && dList.isNotEmpty()) {
-                            dList.forEach { d ->
-                                item(key = "dev-preview-${d.code}") {
-                                    val liveSess = sessions.firstOrNull {
-                                        it.phase.value == RemoteSession.Phase.Live &&
-                                            (it.code == d.code || (!d.hostKey.isNullOrBlank() && it.hostKey.equals(d.hostKey, ignoreCase = true)))
-                                    }
-                                    val preview = previewEntries[app.devicePreviews.keyOf(d)]
-                                    DevicePreviewCard(
-                                        d = d,
-                                        preview = preview,
-                                        liveSession = liveSess,
-                                        connecting = busyCode == d.code,
-                                        waiting = waitingCode == d.code,
-                                        error = if (errorCode == d.code && code != d.code) error else null,
-                                        onRefreshPreview = { app.devicePreviews.scheduleOne(d, force = true) },
-                                        onClick = {
-                                            if (waitingCode == d.code || busyCode == d.code) return@DevicePreviewCard
-                                            connect(d.code, monitorMode = false, viewOnly = false)
-                                        },
-                                        onViewOnly = {
-                                            if (waitingCode == d.code || busyCode == d.code) return@DevicePreviewCard
-                                            connect(d.code, monitorMode = false, viewOnly = true)
-                                        },
-                                        onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                            {
-                                                if (waitingCode == d.code || busyCode == d.code) return@DevicePreviewCard
-                                                connect(d.code, monitorMode = true)
+                        if (useGridMode && dList.isNotEmpty()) {
+                            val gridRows = dList.chunked(gridCols)
+                            gridRows.forEachIndexed { rowIdx, rowItems ->
+                                item(key = "dev-grid-$colKey-$rowIdx-${rowItems.first().code}") {
+                                    Row(
+                                        modifier = Modifier
+                                            .widthIn(max = ContentMaxWidth)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        rowItems.forEach { d ->
+                                            val liveSess = sessions.firstOrNull {
+                                                it.phase.value == RemoteSession.Phase.Live &&
+                                                    (it.code == d.code || (!d.hostKey.isNullOrBlank() && it.hostKey.equals(d.hostKey, ignoreCase = true)))
                                             }
-                                        } else {
-                                            null
-                                        },
-                                        onCancel = { app.endSession() },
-                                        onRename = { renaming = d },
-                                        onGroup = { groupingDevice = d },
-                                        onUnlock = if (OsKind.of(d.hostOs) in setOf(OsKind.WINDOWS, OsKind.MAC)) ({ unlocking = d }) else null,
-                                        onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                            { explorerDevice = d }
-                                        } else {
-                                            null
-                                        },
-                                        onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
-                                            { terminalDevice = d to null }
-                                        } else {
-                                            null
-                                        },
-                                        onPower = if (PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
-                                            { action ->
-                                                if (action == "lock") {
-                                                    executeDevicePower(d, action)
+                                            val preview = previewEntries[app.devicePreviews.keyOf(d)]
+                                            val canRefresh = !d.hostKey.isNullOrBlank() || (accountState.enabled && accountState.loggedIn)
+                                            DevicePreviewCard(
+                                                d = d,
+                                                modifier = Modifier.weight(1f),
+                                                preview = preview,
+                                                liveSession = liveSess,
+                                                showScreenshot = settings.devicePreview,
+                                                canRefreshPreview = canRefresh,
+                                                connecting = busyCode == d.code,
+                                                waiting = waitingCode == d.code,
+                                                error = if (errorCode == d.code && code != d.code) error else null,
+                                                onRefreshPreview = { app.devicePreviews.scheduleOne(d, force = true) },
+                                                onClick = {
+                                                    if (waitingCode == d.code || busyCode == d.code) return@DevicePreviewCard
+                                                    connect(d.code, monitorMode = false, viewOnly = false)
+                                                },
+                                                onViewOnly = {
+                                                    if (waitingCode == d.code || busyCode == d.code) return@DevicePreviewCard
+                                                    connect(d.code, monitorMode = false, viewOnly = true)
+                                                },
+                                                onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                                    {
+                                                        if (waitingCode == d.code || busyCode == d.code) return@DevicePreviewCard
+                                                        connect(d.code, monitorMode = true)
+                                                    }
                                                 } else {
-                                                    confirmingPower = d to action
-                                                }
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onCopy = {
-                                            app.clipboard.write(Code.format(d.code))
-                                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                                        },
-                                        onShareQr = { sharingDevice = d },
-                                        onDelete = { deleting = d },
-                                    )
+                                                    null
+                                                },
+                                                onCancel = { app.endSession() },
+                                                onRename = { renaming = d },
+                                                onGroup = { groupingDevice = d },
+                                                onUnlock = if (OsKind.of(d.hostOs) in setOf(OsKind.WINDOWS, OsKind.MAC)) ({ unlocking = d }) else null,
+                                                onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                                    { explorerDevice = d }
+                                                } else {
+                                                    null
+                                                },
+                                                onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                                                    { terminalDevice = d to null }
+                                                } else {
+                                                    null
+                                                },
+                                                onPower = if (PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
+                                                    { action ->
+                                                        if (action == "lock") {
+                                                            executeDevicePower(d, action)
+                                                        } else {
+                                                            confirmingPower = d to action
+                                                        }
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onCopy = {
+                                                    app.clipboard.write(Code.format(d.code))
+                                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                                                },
+                                                onShareQr = { sharingDevice = d },
+                                                onDelete = { deleting = d },
+                                            )
+                                        }
+                                        repeat(gridCols - rowItems.size) {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                    }
                                 }
                             }
                         }
-                        val rowDevices = if (settings.devicePreview) emptyList() else dList
+                        val rowDevices = if (useGridMode) emptyList() else dList
                         if (rowDevices.isNotEmpty() || sList.isNotEmpty()) {
                             item(key = "unified-grp-body-$colKey") {
                                 SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
@@ -1413,8 +1509,31 @@ fun ConnectTab(
                                             )
                                         }
                                         rendered++
+                                        val liveSess = sessions.firstOrNull {
+                                            it.phase.value == RemoteSession.Phase.Live &&
+                                                (it.code == d.code || (!d.hostKey.isNullOrBlank() && it.hostKey.equals(d.hostKey, ignoreCase = true)))
+                                        }
+                                        val preview = previewEntries[app.devicePreviews.keyOf(d)]
+                                        val rowStatus = when {
+                                            liveSess != null -> DevicePreviewManager.Status.ONLINE
+                                            else -> preview?.status ?: DevicePreviewManager.Status.IDLE
+                                        }
+                                        val rowBadge = when {
+                                            liveSess != null -> stringResource(R.string.session_active)
+                                            rowStatus == DevicePreviewManager.Status.ONLINE -> stringResource(R.string.device_status_online)
+                                            rowStatus == DevicePreviewManager.Status.LOCKED -> stringResource(R.string.device_status_locked)
+                                            rowStatus == DevicePreviewManager.Status.OFFLINE -> stringResource(R.string.device_status_offline)
+                                            else -> null
+                                        }
+                                        val rowBadgeColor = when {
+                                            liveSess != null || rowStatus == DevicePreviewManager.Status.ONLINE -> Brand.good
+                                            rowStatus == DevicePreviewManager.Status.LOCKED -> Brand.warn
+                                            else -> MaterialTheme.colorScheme.outline
+                                        }
                                         DeviceRow(
                                             d = d,
+                                            statusBadge = rowBadge,
+                                            statusColor = rowBadgeColor,
                                             connecting = busyCode == d.code,
                                             waiting = waitingCode == d.code,
                                             error = if (errorCode == d.code && code != d.code) error else null,
@@ -2038,8 +2157,11 @@ private fun EmptyDevices() {
 @Composable
 private fun DevicePreviewCard(
     d: SavedDevice,
+    modifier: Modifier = Modifier,
     preview: DevicePreviewManager.Entry?,
     liveSession: RemoteSession?,
+    showScreenshot: Boolean,
+    canRefreshPreview: Boolean,
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
@@ -2065,11 +2187,7 @@ private fun DevicePreviewCard(
         liveSession != null -> DevicePreviewManager.Status.ONLINE
         else -> preview?.status ?: DevicePreviewManager.Status.IDLE
     }
-    val bmp = preview?.bitmap
-    val showStage = bmp != null ||
-        status == DevicePreviewManager.Status.ONLINE ||
-        status == DevicePreviewManager.Status.LOCKED ||
-        status == DevicePreviewManager.Status.PROBING
+    val bmp = if (showScreenshot) preview?.bitmap else null
     val accent = osAccent(d.hostOs, MaterialTheme.colorScheme.primary)
     val pillColor = when {
         liveSession != null || status == DevicePreviewManager.Status.ONLINE -> Brand.good
@@ -2085,157 +2203,285 @@ private fun DevicePreviewCard(
         status == DevicePreviewManager.Status.OFFLINE -> stringResource(R.string.device_status_offline)
         else -> null
     }
+    var menu by remember { mutableStateOf(false) }
 
     Surface(
-        modifier = Modifier
-            .widthIn(max = ContentMaxWidth)
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 5.dp),
-        shape = RoundedCornerShape(22.dp),
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = if (liveSession != null) {
-            androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.45f))
-        } else {
-            cardBorder(alpha = 0.5f)
+        border = when {
+            liveSession != null -> androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.48f))
+            status == DevicePreviewManager.Status.ONLINE -> androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.28f))
+            else -> cardBorder(alpha = 0.5f)
         },
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            if (showStage) {
-                val stageHeight = if (bmp != null) 156.dp else 86.dp
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, top = 10.dp)
-                        .height(stageHeight)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    accent.copy(alpha = if (isDark) 0.18f else 0.11f),
-                                    MaterialTheme.colorScheme.surfaceContainerHigh,
-                                ),
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                accent.copy(alpha = if (isDark) 0.19f else 0.12f),
+                                MaterialTheme.colorScheme.surfaceContainerHigh,
                             ),
-                        )
-                        .clickable(onClick = onClick),
-                ) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = d.title(),
-                            contentScale = ContentScale.Crop,
-                            alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.45f else 1f,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Column(
-                            Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(13.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.8f),
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        if (status == DevicePreviewManager.Status.LOCKED) Icons.Outlined.Lock else osIcon(d.hostOs),
-                                        contentDescription = null,
-                                        tint = accent,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                            if (status == DevicePreviewManager.Status.ONLINE) {
-                                Text(
-                                    stringResource(R.string.device_preview_sleep_hint),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                    if (pillText != null) {
+                        ),
+                    ),
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = d.title(),
+                        contentScale = ContentScale.Crop,
+                        alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.45f else 1f,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Column(
+                        Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Surface(
-                            shape = CircleShape,
-                            color = Color(0x990F172A),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(pillColor),
-                                )
-                                Text(
-                                    pillText,
-                                    color = Color(0xFFF8FAFC),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-                    if (!d.hostKey.isNullOrBlank()) {
-                        Surface(
-                            onClick = onRefreshPreview,
-                            shape = CircleShape,
-                            color = Color(0x880F172A),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .size(28.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer.copy(
+                                alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.55f else 0.85f,
+                            ),
+                            modifier = Modifier.size(36.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (status == DevicePreviewManager.Status.PROBING) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 1.8.dp,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Outlined.Refresh,
-                                        contentDescription = stringResource(R.string.device_refresh_previews),
-                                        tint = Color(0xFFF8FAFC),
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
+                                Icon(
+                                    if (status == DevicePreviewManager.Status.LOCKED) Icons.Outlined.Lock else osIcon(d.hostOs),
+                                    contentDescription = null,
+                                    tint = if (status == DevicePreviewManager.Status.OFFLINE) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else accent,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                        if (d.hostOs.isNotBlank()) {
+                            Text(
+                                d.hostOs,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (pillText != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x990F172A),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(5.5.dp)
+                                    .clip(CircleShape)
+                                    .background(pillColor),
+                            )
+                            Text(
+                                pillText,
+                                color = Color(0xFFF8FAFC),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                if (showScreenshot && canRefreshPreview) {
+                    Surface(
+                        onClick = onRefreshPreview,
+                        shape = CircleShape,
+                        color = Color(0x880F172A),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(24.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (status == DevicePreviewManager.Status.PROBING) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 1.6.dp,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = stringResource(R.string.device_refresh_previews),
+                                    tint = Color(0xFFF8FAFC),
+                                    modifier = Modifier.size(13.dp),
+                                )
                             }
                         }
                     }
                 }
             }
-            DeviceRow(
-                d = d,
-                statusBadge = if (!showStage) pillText else null,
-                statusColor = pillColor,
-                connecting = connecting,
-                waiting = waiting,
-                error = error,
-                onClick = onClick,
-                onViewOnly = onViewOnly,
-                onMonitor = onMonitor,
-                onCancel = onCancel,
-                onRename = onRename,
-                onGroup = onGroup,
-                onUnlock = onUnlock,
-                onExplorer = onExplorer,
-                onTerminal = onTerminal,
-                onPower = onPower,
-                onCopy = onCopy,
-                onShareQr = onShareQr,
-                onDelete = onDelete,
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(start = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        d.title().ifBlank { Code.format(d.code) },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    when {
+                        waiting -> Text(
+                            stringResource(R.string.device_waiting),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Brand.warnText(isDark),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        error != null -> Text(
+                            error,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        else -> Text(
+                            Code.format(d.code),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (connecting || waiting) {
+                    TextButton(
+                        onClick = onCancel,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text(stringResource(R.string.cancel), fontSize = 11.5.sp)
+                    }
+                } else {
+                    Box {
+                        IconButton(
+                            onClick = { menu = true },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.MoreVert,
+                                stringResource(R.string.more),
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.view_only_enter)) },
+                                leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
+                                onClick = { menu = false; onViewOnly() },
+                            )
+                            if (onMonitor != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.connect_second_monitor)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Monitor, null) },
+                                    onClick = { menu = false; onMonitor() },
+                                )
+                            }
+                            if (onExplorer != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.explorer_title)) },
+                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                                    onClick = { menu = false; onExplorer() },
+                                )
+                            }
+                            if (onTerminal != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.terminal_title)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
+                                    onClick = { menu = false; onTerminal() },
+                                )
+                            }
+                            if (onPower != null) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.power_lock)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                    onClick = { menu = false; onPower("lock") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.power_sleep)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Bedtime, null) },
+                                    onClick = { menu = false; onPower("sleep") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.power_restart)) },
+                                    leadingIcon = { Icon(Icons.Outlined.RestartAlt, null) },
+                                    onClick = { menu = false; onPower("restart") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.power_shutdown), color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = { menu = false; onPower("shutdown") },
+                                )
+                                HorizontalDivider()
+                            }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.device_rename)) },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                onClick = { menu = false; onRename() },
+                            )
+                            if (onUnlock != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(if (OsKind.of(d.hostOs) == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)) },
+                                    leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
+                                    onClick = { menu = false; onUnlock() },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(if (d.group.isNullOrBlank()) "设置分组" else "分组：${d.group}") },
+                                leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                                onClick = { menu = false; onGroup() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(if (':' in d.code) R.string.copy else R.string.copy_code)) },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                onClick = { menu = false; onCopy() },
+                            )
+                            if (Code.parse(d.code) != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.qr_share_device)) },
+                                    leadingIcon = { Icon(Icons.Outlined.QrCode2, null) },
+                                    onClick = { menu = false; onShareQr() },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.delete)) },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
+                                onClick = { menu = false; onDelete() },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

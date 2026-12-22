@@ -47,7 +47,9 @@ import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
+import { SessionCommandPalette, type PaletteCommand } from "./SessionCommandPalette";
 import { targetFromSession } from "../lib/remoteTools";
+import { updatePreviewFromSession } from "../lib/devicePreview";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive, phone = false }: { s: RemoteSession; interactive: boolean; phone?: boolean }) {
@@ -72,6 +74,7 @@ export function CanvasHost({ s, interactive, phone = false }: { s: RemoteSession
 type Combo = { label: MsgKey; keys: string[] };
 
 const WINDOWS_COMBOS: Combo[] = [
+  { label: "combo.ctrlAltDel", keys: ["ControlLeft", "AltLeft", "Delete"] },
   { label: "combo.snip", keys: ["MetaLeft", "ShiftLeft", "KeyS"] },
   { label: "combo.captureWindow", keys: ["AltLeft", "PrintScreen"] },
   { label: "combo.saveScreenshot", keys: ["MetaLeft", "PrintScreen"] },
@@ -200,6 +203,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState<{ open: boolean; cwd?: string }>({ open: false });
+  const [paletteOpen, setPaletteOpen] = useState(false);
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
   const [nativeDropPaths, setNativeDropPaths] = useState<string[]>([]);
@@ -260,12 +264,100 @@ export function SessionView({ s }: { s: RemoteSession }) {
     setUnlockSid(null);
     setExplorerOpen(false);
     setTerminalOpen({ open: false });
+    setPaletteOpen(false);
     setMenu(null);
     setRailOpen(false);
   }, [s, s.sid, allowInput, initialMode]);
 
+  // 活跃会话切换/卸载时，若开启预览且未锁屏，将当前画面即时写回内存级设备预览缓存
+  useEffect(() => {
+    return () => {
+      if (!store.get().devicePreview || s.state !== "live" || s.hostLocked) return;
+      const snap = s.capturePreviewThumbnail();
+      if (snap) {
+        updatePreviewFromSession({ code: s.code, hostKey: s.hostKey }, snap.dataUrl, snap.width, snap.height);
+      }
+    };
+  }, [s]);
+
+  // 桌面端会话内 Ctrl+K / Cmd+K 呼出快捷命令面板
+  useEffect(() => {
+    if (IOS) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  const paletteCommands: PaletteCommand[] = [
+    {
+      id: "fullscreen",
+      label: t(immersive ? "session.exitFullscreen" : "session.fullscreen"),
+      keywords: "fullscreen 全屏",
+      icon: immersive ? <IconShrink size={15} /> : <IconExpand size={15} />,
+      run: () => void toggleFullscreen(),
+    },
+    {
+      id: "view-only",
+      label: t("viewOnly.toggle"),
+      hint: s.viewOnly ? "ON" : "OFF",
+      keywords: "view only 仅观看",
+      icon: <IconEye size={15} />,
+      run: toggleViewOnly,
+    },
+    {
+      id: "audio",
+      label: t(s.audioEnabled ? "session.soundMuted" : "session.sound"),
+      keywords: "audio sound mute 声音 静音",
+      icon: s.audioEnabled ? <IconVolumeOff size={15} /> : <IconVolume size={15} />,
+      run: () => s.setAudioEnabled(!s.audioEnabled),
+    },
+    ...(live && !s.viewOnly && isDesktopHost
+      ? [
+          {
+            id: "explorer",
+            label: t("explorer.title"),
+            keywords: "files explorer 文件",
+            icon: <IconFolder size={15} />,
+            run: openExplorer,
+          },
+          {
+            id: "terminal",
+            label: t("terminal.title"),
+            keywords: "terminal shell 终端",
+            icon: <IconTerminal size={15} />,
+            run: openTerminal,
+          },
+        ]
+      : []),
+    ...(live && s.supportsPower && !s.viewOnly
+      ? [
+          {
+            id: "power",
+            label: t("power.menu"),
+            keywords: "power lock sleep restart shutdown 锁屏 睡眠 重启 关机",
+            icon: <IconPower size={15} />,
+            run: power,
+          },
+        ]
+      : []),
+    {
+      id: "close",
+      label: t("session.close"),
+      keywords: "disconnect close 断开 关闭",
+      icon: <IconClose size={15} />,
+      danger: true,
+      run: () => closeTab(s.id),
+    },
+  ];
+
   const supportsTextFocus = s.hostPlatform === "windows" || s.hostPlatform === "mac";
-  const dialogOpen = explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null;
+  const dialogOpen = explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null || paletteOpen;
   const inputCovered = dialogOpen || menu !== null;
   useEffect(() => {
     const closeAutomatic = () => setKeyboard(current => current?.automatic ? null : current);
@@ -1200,6 +1292,16 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {powerOpen && live && s.supportsPower && !s.viewOnly && (
           <DevicePowerDialog device={title} action={confirmPower} choose={triggerPower} send={action => void runPower(action)}
             close={() => { setPowerOpen(false); setConfirmPower(null); s.focus(); }} />
+        )}
+        {!IOS && (
+          <SessionCommandPalette
+            open={paletteOpen}
+            commands={paletteCommands}
+            onClose={() => {
+              setPaletteOpen(false);
+              s.focus();
+            }}
+          />
         )}
         {allowInput && pointerMode !== "touch" && s.sid !== null && <VirtualPointer
           key={s.id + "-" + s.sid + "-" + pointerMode}

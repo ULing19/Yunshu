@@ -29,31 +29,32 @@ pub(crate) fn transport() -> TransportConfig {
     transport_for(PathKind::P2p)
 }
 
-/// 按路径类别定制传输参数：Tailscale 网段强制锁定 1200B MTU 并关闭 PMTUD 向上探测，避免 1280 MTU 黑洞。
+/// 按路径类别定制传输参数：
+/// - LAN：5ms 初始 RTT、1ms 最大 ACK 延迟、512 KiB 初始窗口，消除内网首帧慢启动；
+/// - WAN / Tailscale：固定 1200B MTU 并关闭向上 PMTUD 防 PPPoE/IPv6 黑洞、`reordering_threshold(2)` 防单包乱序误判、48 KiB 初始窗口保护家宽上行。
 pub(crate) fn transport_for(kind: PathKind) -> TransportConfig {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(VarInt::from_u32(0));
     t.max_concurrent_uni_streams(VarInt::from_u32(256));
-    t.max_idle_timeout(Some(Duration::from_secs(15).try_into().unwrap()));
+    t.max_idle_timeout(Some(Duration::from_secs(25).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(1)));
-    t.initial_rtt(Duration::from_millis(50));
+    let is_lan = kind == PathKind::Lan;
+    t.initial_rtt(Duration::from_millis(if is_lan { 5 } else { 50 }));
     t.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));
     t.receive_window(VarInt::from_u32(64 * 1024 * 1024));
     t.send_window(64 * 1024 * 1024);
     t.datagram_send_buffer_size(crate::net::DATAGRAM_SEND_BUFFER);
     let mut ack_freq = quinn::AckFrequencyConfig::default();
-    ack_freq.max_ack_delay(Some(Duration::from_millis(2)));
-    ack_freq.reordering_threshold(VarInt::from_u32(1));
+    ack_freq.max_ack_delay(Some(Duration::from_millis(if is_lan { 1 } else { 2 })));
+    ack_freq.reordering_threshold(VarInt::from_u32(if is_lan { 1 } else { 2 }));
     t.ack_frequency_config(Some(ack_freq));
-    if kind == PathKind::Tailscale {
+    if !is_lan {
         t.initial_mtu(1200);
         t.min_mtu(1200);
         t.mtu_discovery_config(None);
     }
-    // 默认 10*MTU (~12 KiB) 会让首帧 IDR 与切入直连后的前几帧被迫经历 4-6 个 RTT 慢启动；
-    // 提升至 128 KiB 配合应用层 FlowState Warm-Start (8 Mbps 起步) 既不撑爆路由又消除首帧 CWND 饥饿
     let mut bbr = quinn::congestion::BbrConfig::default();
-    bbr.initial_window(128 * 1024);
+    bbr.initial_window(if is_lan { 512 * 1024 } else { 48 * 1024 });
     t.congestion_controller_factory(Arc::new(bbr));
     t
 }

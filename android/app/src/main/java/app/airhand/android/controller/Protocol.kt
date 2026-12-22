@@ -273,6 +273,21 @@ object Commands {
             if (hints.isNotEmpty()) put("hints", JSONArray(hints))
         }
 
+    /** 订阅已配对设备的实时在线状态（#372 DevicePresence；无有效重连凭证的条目跳过） */
+    fun watchDevices(generation: Int, devices: List<Pair<Int, String>>): JSONObject {
+        val arr = JSONArray()
+        for ((code, resumeHex) in devices) {
+            val resumeJson = Resume.toJson(resumeHex)
+            if (resumeJson is JSONArray) {
+                arr.put(JSONObject().put("code", code).put("resume", resumeJson))
+            }
+        }
+        return JSONObject()
+            .put("cmd", "watchDevices")
+            .put("generation", generation)
+            .put("devices", arr)
+    }
+
     /** 连接选项（`ConnectOptions`） */
     fun options(
         resume: String?,

@@ -833,38 +833,49 @@ pub fn snapshot_primary_jpeg(max_width: u16, quality: u8) -> Result<Option<(Vec<
     let frame = if let Some(existing) = try_existing_primary_frame() {
         existing
     } else {
-        #[cfg(target_os = "macos")]
+        #[cfg(windows)]
         {
-            if !super::macos::screen_allowed() {
+            // Windows 静默预览直接走 GDI 瞬时抓取（~8ms），不启动 DXGI 采集线程、绝不触发 NudgeWake 唤醒熄屏显示器
+            let Some(f) = super::dpi_aware(dxgi::snapshot_primary_gdi)? else {
                 return Ok(None);
-            }
-            let awake = super::macos::displays()
-                .first()
-                .is_some_and(|d| !objc2_core_graphics::CGDisplayIsAsleep(d.id));
-            if !awake {
-                return Ok(None);
-            }
+            };
+            f
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(windows))]
         {
-            if displays().is_empty() {
-                return Ok(None);
+            #[cfg(target_os = "macos")]
+            {
+                if !super::macos::screen_allowed() {
+                    return Ok(None);
+                }
+                let awake = super::macos::displays()
+                    .first()
+                    .is_some_and(|d| !objc2_core_graphics::CGDisplayIsAsleep(d.id));
+                if !awake {
+                    return Ok(None);
+                }
             }
+            #[cfg(not(target_os = "macos"))]
+            {
+                if displays().is_empty() {
+                    return Ok(None);
+                }
+            }
+            let sub = subscribe(0, 5, max_w, false);
+            let (seq, _) = sub
+                .slot()
+                .wait_change(0, u64::MAX, Duration::from_millis(1200), false);
+            let got = if seq > 0 {
+                sub.slot().try_newer(0, false).map(|(_, f)| f)
+            } else {
+                None
+            };
+            drop(sub);
+            let Some(f) = got else {
+                return Ok(None);
+            };
+            f
         }
-        let sub = subscribe(0, 5, max_w, false);
-        let (seq, _) = sub
-            .slot()
-            .wait_change(0, u64::MAX, Duration::from_millis(1200), false);
-        let got = if seq > 0 {
-            sub.slot().try_newer(0, false).map(|(_, f)| f)
-        } else {
-            None
-        };
-        drop(sub);
-        let Some(f) = got else {
-            return Ok(None);
-        };
-        f
     };
 
     let pixels = frame.pixels()?;

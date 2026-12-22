@@ -86,14 +86,17 @@ use airhand_proto::media;
 use airhand_proto::session::{
     ClientDisplayPref, ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
-use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
+use airhand_proto::signal::{
+    ClientMsg, DevicePresence, MAX_WATCHED_DEVICES, ResumeToken, ServerMsg, SessionGrant,
+    WatchedDevice, connect_outcome,
+};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use quinn::{Connection, Endpoint};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant as TokioInstant;
 use tracing::{debug, info, warn};
@@ -178,6 +181,12 @@ pub enum Frontend {
 
 /// 服务器通知：控制码为 `code` 的被控端重新上线了，在等它的会话（[`Problem::HostOffline`]）现在重连
 pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
+
+struct DeviceWatch {
+    generation: u32,
+    devices: Vec<WatchedDevice>,
+    notify: Arc<dyn Fn(&DevicePresence) + Send + Sync>,
+}
 
 fn default_true() -> bool {
     true
@@ -450,6 +459,8 @@ struct Inner {
     next_req: AtomicU32,
     next_sid: AtomicU32,
     host_online: HostOnline,
+    /// 与具体的信令连接无关。替换订阅不等待网络；掉线期间只保留最后一份。
+    devices: watch::Sender<Option<DeviceWatch>>,
 }
 
 pub struct ControllerService {
@@ -551,9 +562,29 @@ impl ControllerService {
             next_req: AtomicU32::new(0),
             next_sid: AtomicU32::new(0),
             host_online,
+            devices: watch::Sender::new(None),
         });
         let task = rt.spawn(run(inner.clone(), report));
         Self { inner, task }
+    }
+
+    /// 替换本服务器上订阅的设备。与等待重连的会话无关；空列表取消订阅。
+    /// 界面在服务器断开时清除快照，重连后的快照仍带着当前的 `generation`。
+    pub fn watch_devices(
+        &self,
+        generation: u32,
+        devices: Vec<WatchedDevice>,
+        notify: impl Fn(&DevicePresence) + Send + Sync + 'static,
+    ) -> Result<(), Problem> {
+        if devices.len() > MAX_WATCHED_DEVICES {
+            return Err(Problem::failed("too many watched devices"));
+        }
+        self.inner.devices.send_replace(Some(DeviceWatch {
+            generation,
+            devices,
+            notify: Arc::new(notify),
+        }));
+        Ok(())
     }
 
     /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）。
@@ -1738,9 +1769,28 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
 
     let mut send = sig.send;
     let mut recv = sig.recv;
+    let mut devices = inner.devices.subscribe();
+    if devices
+        .borrow()
+        .as_ref()
+        .is_some_and(|w| !w.devices.is_empty())
+    {
+        devices.mark_changed();
+    }
     let inner = inner.clone();
     let writer = async move {
-        while let Some(m) = rx.recv().await {
+        loop {
+            let m = tokio::select! {
+                m = rx.recv() => match m {
+                    Some(m) => m,
+                    None => break,
+                },
+                Ok(()) = devices.changed() => {
+                    let current = devices.borrow_and_update();
+                    let Some(w) = current.as_ref() else { continue };
+                    ClientMsg::WatchDevices { generation: w.generation, devices: w.devices.clone() }
+                }
+            };
             write_msg(&mut send, &m).await?;
         }
         anyhow::Ok(())
@@ -1771,6 +1821,17 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 ServerMsg::HostOnline { code } => {
                     info!(code, "a host we were waiting for is back");
                     (inner.host_online)(code);
+                }
+                ServerMsg::DevicePresence(snapshot) => {
+                    let notify = inner
+                        .devices
+                        .borrow()
+                        .as_ref()
+                        .filter(|w| w.generation == snapshot.generation)
+                        .map(|w| w.notify.clone());
+                    if let Some(notify) = notify {
+                        notify(&snapshot);
+                    }
                 }
                 other => warn!("ignoring server message: {other:?}"),
             }

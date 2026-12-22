@@ -248,6 +248,14 @@ pub enum ClientMsg {
         #[cbor(n(0), with = "minicbor::bytes")]
         secret: [u8; 16],
     },
+    /// 控制端的设备列表。空列表取消订阅；每次替换换一个 `generation`，以便丢弃在途的旧快照。
+    #[n(5)]
+    WatchDevices {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        devices: Vec<WatchedDevice>,
+    },
 }
 
 /// Account-scoped room identifier and encryption key, returned over pinned TLS.
@@ -271,6 +279,36 @@ impl std::fmt::Debug for AccountRoom {
 
 /// 重连凭证（见模块说明）。对客户端来说是不透明的，原样带回即可
 pub type ResumeToken = [u8; 16];
+
+/// 每条控制端连接的订阅上限，独立于等重连的会话数。
+pub const MAX_WATCHED_DEVICES: usize = 128;
+
+#[derive(Encode, Decode, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub struct WatchedDevice {
+    #[n(0)]
+    pub code: u32,
+    #[cbor(n(1), with = "minicbor::bytes")]
+    pub resume: ResumeToken,
+}
+
+impl std::fmt::Debug for WatchedDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchedDevice")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 没有列出的控制码状态未知（例如凭证作废、无法验证）。不向控制端返回任何凭证。
+#[derive(Encode, Decode, Serialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct DevicePresence {
+    #[n(0)]
+    pub generation: u32,
+    #[n(1)]
+    pub online: Vec<u32>,
+    #[n(2)]
+    pub offline: Vec<u32>,
+}
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reclaim {
@@ -379,6 +417,9 @@ pub enum ServerMsg {
         #[n(0)]
         rendezvous_id: u64,
     },
+    /// [`ClientMsg::WatchDevices`] 当前订阅的完整快照。
+    #[n(6)]
+    DevicePresence(#[n(0)] DevicePresence),
 }
 
 impl ServerMsg {

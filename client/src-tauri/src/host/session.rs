@@ -671,7 +671,65 @@ impl Desktop {
         Ok(())
     }
 
-    /// 告诉控制端麦克风现在怎么样（和上次说的一样就不说了）
+    /// 处理远端文件浏览与主屏低分辨率加密预览快照（正常会话与 `transfer_only` 静默轻量会话共用）
+    fn spawn_fs_request(out: &Outbox, req_id: u32, req: airhand_proto::remote::FsReq) {
+    let out = out.clone();
+    match req {
+        airhand_proto::remote::FsReq::Snapshot { max_width, quality } => {
+            tokio::task::spawn_blocking(move || {
+                let resp = if virtual_display::is_privacy_active() {
+                    airhand_proto::remote::FsResp::Snapshot {
+                        data: Vec::new(),
+                        width: 0,
+                        height: 0,
+                        locked: false,
+                    }
+                } else {
+                    #[cfg(windows)]
+                    let locked = super::desktop::is_session_locked();
+                    #[cfg(target_os = "macos")]
+                    let locked = super::macos::screen_locked() == Some(true);
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    let locked = false;
+                    if locked {
+                        airhand_proto::remote::FsResp::Snapshot {
+                            data: Vec::new(),
+                            width: 0,
+                            height: 0,
+                            locked: true,
+                        }
+                    } else {
+                        match capture::snapshot_primary_jpeg(max_width, quality) {
+                            Ok(Some((data, width, height))) => {
+                                airhand_proto::remote::FsResp::Snapshot {
+                                    data,
+                                    width,
+                                    height,
+                                    locked: false,
+                                }
+                            }
+                            _ => airhand_proto::remote::FsResp::Snapshot {
+                                data: Vec::new(),
+                                width: 0,
+                                height: 0,
+                                locked: false,
+                            },
+                        }
+                    }
+                };
+                let _ = out.send(&HostMsg::Fs { req_id, resp });
+            });
+        }
+        other => {
+            tokio::task::spawn_blocking(move || {
+                let resp = fs::handle_fs(other);
+                let _ = out.send(&HostMsg::Fs { req_id, resp });
+            });
+        }
+    }
+}
+
+/// 告诉控制端麦克风现在怎么样（和上次说的一样就不说了）
     fn send_mic(&mut self, status: mic::Status) -> Result<()> {
         if self.mic.sent.as_ref() == Some(&status) {
             return Ok(());
@@ -1112,11 +1170,7 @@ impl Platform for Desktop {
                     power::execute_action(action);
                 }
                 Request::Fs { req_id, req } => {
-                    let out = self.out.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let resp = fs::handle_fs(req);
-                        let _ = out.send(&HostMsg::Fs { req_id, resp });
-                    });
+                    Self::spawn_fs_request(&self.out, req_id, req);
                 }
                 Request::Term(ctrl) => {
                     self.terms.handle(ctrl, &self.out);
@@ -1319,60 +1373,7 @@ impl Platform for Desktop {
                 power::execute_action(action);
             }
             Request::Fs { req_id, req } => {
-                let out = self.out.clone();
-                match req {
-                    airhand_proto::remote::FsReq::Snapshot { max_width, quality } => {
-                        tokio::task::spawn_blocking(move || {
-                            let resp = if virtual_display::is_privacy_active() {
-                                airhand_proto::remote::FsResp::Snapshot {
-                                    data: Vec::new(),
-                                    width: 0,
-                                    height: 0,
-                                    locked: false,
-                                }
-                            } else {
-                                #[cfg(windows)]
-                                let locked = super::desktop::is_session_locked();
-                                #[cfg(target_os = "macos")]
-                                let locked = super::macos::screen_locked() == Some(true);
-                                #[cfg(not(any(windows, target_os = "macos")))]
-                                let locked = false;
-                                if locked {
-                                    airhand_proto::remote::FsResp::Snapshot {
-                                        data: Vec::new(),
-                                        width: 0,
-                                        height: 0,
-                                        locked: true,
-                                    }
-                                } else {
-                                    match capture::snapshot_primary_jpeg(max_width, quality) {
-                                        Ok(Some((data, width, height))) => {
-                                            airhand_proto::remote::FsResp::Snapshot {
-                                                data,
-                                                width,
-                                                height,
-                                                locked: false,
-                                            }
-                                        }
-                                        _ => airhand_proto::remote::FsResp::Snapshot {
-                                            data: Vec::new(),
-                                            width: 0,
-                                            height: 0,
-                                            locked: false,
-                                        },
-                                    }
-                                }
-                            };
-                            let _ = out.send(&HostMsg::Fs { req_id, resp });
-                        });
-                    }
-                    other => {
-                        tokio::task::spawn_blocking(move || {
-                            let resp = fs::handle_fs(other);
-                            let _ = out.send(&HostMsg::Fs { req_id, resp });
-                        });
-                    }
-                }
+                Self::spawn_fs_request(&self.out, req_id, req);
             }
             Request::Term(ctrl) => {
                 self.terms.handle(ctrl, &self.out);

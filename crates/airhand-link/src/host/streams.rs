@@ -623,7 +623,7 @@ impl HostStreams {
                 OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                     link: link.clone(),
                     session_id,
-                    paths,
+                    paths: paths.clone(),
                     datagrams,
                     echoes,
                     feed: inbox.feed.clone(),
@@ -637,6 +637,7 @@ impl HostStreams {
         };
         let reader = OwnedTask(tokio::spawn(read_all(Readers {
             session_id,
+            paths: Some(paths.clone()),
             control,
             bulk,
             files: Some(files.clone()),
@@ -727,6 +728,7 @@ const ECHO_QUEUE: usize = 8;
 /// 读任务要的东西
 struct Readers {
     session_id: u64,
+    paths: Option<Paths>,
     control: Merge,
     bulk: Merge,
     /// 剪贴板文件处理端。
@@ -754,6 +756,7 @@ struct Readers {
 async fn read_all(r: Readers) -> Result<()> {
     let Readers {
         session_id,
+        paths,
         mut control,
         mut bulk,
         files,
@@ -770,6 +773,8 @@ async fn read_all(r: Readers) -> Result<()> {
     // Ping 和输入都是"晚到了多久"的样本（见 InputClock）
     let clock = Mutex::new(InputClock::default());
     let dgrams = async {
+        let mut last_ack_seq: [Option<u32>; airhand_proto::MAX_STREAMS as usize] =
+            [None; airhand_proto::MAX_STREAMS as usize];
         while let Some((via, d)) = datagrams.recv().await {
             let Some(m) = open_datagram::<ControllerDatagram>(&mut opener, &d) else {
                 continue;
@@ -780,11 +785,28 @@ async fn read_all(r: Readers) -> Result<()> {
                 }
                 // 没有直连时没人收（也不会有回声），丢掉就是了
                 ControllerDatagram::Echo { t } => {
+                    if via == Via::Direct
+                        && let Some(p) = &paths
+                    {
+                        p.note_direct_rx();
+                    }
                     let _ = echoes.try_send((via, t));
                 }
-                ControllerDatagram::Ack { .. }
-                | ControllerDatagram::Lost { .. }
-                | ControllerDatagram::Report { .. } => {}
+                ControllerDatagram::Ack { stream, seq, .. } => {
+                    // 仅当直连上收到推进序号的真实帧 ACK 时才刷新直连活跃时间，
+                    // 既防高码率下探针丢包误回退，又不破坏单向黑洞（host -> controller 断流）的故障切换。
+                    if let Some(slot) = last_ack_seq.get_mut(stream as usize)
+                        && slot.is_none_or(|prev| seq.wrapping_sub(prev) as i32 > 0)
+                    {
+                        *slot = Some(seq);
+                        if via == Via::Direct
+                            && let Some(p) = &paths
+                        {
+                            p.note_direct_rx();
+                        }
+                    }
+                }
+                ControllerDatagram::Lost { .. } | ControllerDatagram::Report { .. } => {}
             }
             express.datagram(m);
         }
@@ -1210,6 +1232,7 @@ mod tests {
         let express = Express::new(|_| {});
         let reader = tokio::spawn(read_all(Readers {
             session_id: 1,
+            paths: None,
             control,
             bulk,
             files: None,
@@ -1303,6 +1326,7 @@ mod tests {
             let (_input_tx, input_rx) = mpsc::channel(1);
             let reader = tokio::spawn(read_all(Readers {
                 session_id: 1,
+                paths: None,
                 control,
                 bulk,
                 files: None,

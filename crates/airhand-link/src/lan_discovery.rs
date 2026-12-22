@@ -357,6 +357,13 @@ pub async fn discover_tailscale_peer_ips(hints: &[String]) -> (Vec<IpAddr>, Vec<
         }
     }
 
+    if self_ts_ip.is_none() && self_ts_ip_v6.is_none() {
+        return (
+            ts_peers.into_iter().collect(),
+            lan_peers.into_iter().take(64).collect(),
+        );
+    }
+
     // 1. 并发探测 Quad100 `/api/data`（获取 TailnetName 用于 MagicDNS，跨平台含无 Root Android）与桌面端 `tailscale status --json`
     let quad100 = SocketAddr::from((QUAD100, 80));
     let quad_probe = async {

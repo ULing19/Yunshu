@@ -28,6 +28,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -86,6 +87,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private val content = RectF()
     private val metrics = resources.displayMetrics
     private val density = metrics.density
+    private val viewConfig = ViewConfiguration.get(context)
+    private val touchSlop = viewConfig.scaledTouchSlop.toFloat()
 
     /** 只看画面（电视）：不处理触摸、不发送输入 */
     var interactive = true
@@ -187,14 +190,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             override fun toggleScreenPin() = host.onToggleScreenPin()
         },
         timers = timers,
-        slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+        slop = touchSlop,
         density = density,
         xdpi = metrics.xdpi.takeIf { it > 72f } ?: (density * 160f),
         ydpi = metrics.ydpi.takeIf { it > 72f } ?: (density * 160f),
         frameDriver = frameDriver,
     )
-
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
     /** 游戏按钮可以放的地方：视图去掉刘海，留一点边（[updateGameArea]） */
     private val gameGeo = GameGeometry(density)
@@ -626,6 +627,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     override fun onCapturedPointerEvent(e: MotionEvent): Boolean {
         if (!interactive || !externalPointerToRemote) return false
+        if (touchpadScroll(e)) return true
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             scroll(e)
             return true
@@ -755,6 +757,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             pointerTouchpad.cancel()
             return false
         }
+        if (externalPointerToRemote && touchpadScroll(e)) return true
         val fromMouse = isPointerMouse(e)
         if (fromMouse) swipeWheel.pointerAt(e.x, e.y)
         if (!fromMouse && swipeWheel.touch(e.actionMasked, e.x, e.y, e.eventTime, swipeLike(e))) return true
@@ -974,7 +977,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!interactive || !externalPointerToRemote || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
+        if (!interactive || !externalPointerToRemote) {
+            return super.onGenericMotionEvent(e)
+        }
+        if (touchpadScroll(e)) return true
+        if (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
             return super.onGenericMotionEvent(e)
         }
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
@@ -1074,6 +1081,29 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private fun scroll(e: MotionEvent) =
         wheelBy(e.getAxisValue(MotionEvent.AXIS_HSCROLL), e.getAxisValue(MotionEvent.AXIS_VSCROLL), e.eventTime)
+
+    private fun touchpadScroll(e: MotionEvent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        return handleTouchpadScroll(e.actionMasked, e.classification) {
+            if (editor == null) scrollDistances(e)
+        }
+    }
+
+    /** 每次采样的滚动距离是像素增量（向右 / 向下为正）。按系统滚轮每格的像素数换算，保留小数。 */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun scrollDistances(e: MotionEvent) {
+        val h = viewConfig.scaledHorizontalScrollFactor
+        val v = viewConfig.scaledVerticalScrollFactor
+        fun sample(x: Float, y: Float, t: Long) {
+            if (x != 0f || y != 0f) wheelBy(x / h, -y / v, t)
+        }
+        val xAxis = MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE
+        val yAxis = MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE
+        for (i in 0 until e.historySize) {
+            sample(e.getHistoricalAxisValue(xAxis, i), e.getHistoricalAxisValue(yAxis, i), e.getHistoricalEventTime(i))
+        }
+        sample(e.getAxisValue(xAxis), e.getAxisValue(yAxis), e.eventTime)
+    }
 
     private fun wheelBy(h: Float, v: Float, time: Long) {
         val (dx, dy) = wheel.steps(h, v, time) ?: return
@@ -1733,4 +1763,15 @@ internal class SwipeWheel(
         /** 合成的滑动从鼠标指针所在的位置开始，留 1 像素的余量 */
         private const val POINTER_SLOP_PX = 1f
     }
+}
+
+/**
+ * Android 14 起，实体触控板的双指滚动可以是鼠标来源的 DOWN → MOVE → UP。
+ * x / y 是系统合成的手指位置，不是指针位置，整串都要吃掉。真正的 ACTION_SCROLL 仍按滚轮处理。
+ */
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+internal inline fun handleTouchpadScroll(action: Int, classification: Int, onMove: () -> Unit): Boolean {
+    if (classification != MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE || action == MotionEvent.ACTION_SCROLL) return false
+    if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) onMove()
+    return true
 }

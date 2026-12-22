@@ -867,6 +867,17 @@ export interface UnlockOptions {
   submit: boolean;
 }
 
+export interface WatchedDevice {
+  code: number;
+  resume: ResumeToken;
+}
+
+export interface DevicePresence {
+  generation: number;
+  online: number[];
+  offline: number[];
+}
+
 export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
   readonly kind: "desktop" | "web";
@@ -899,6 +910,10 @@ export interface Backend {
   discoverLan(timeoutMs?: number, hints?: string[]): Promise<DiscoveredHost[]>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
+  /** 向中转服务器订阅设备列表在线状态（旧服务器静默忽略） */
+  watchDevices(generation: number, devices: WatchedDevice[]): Promise<void>;
+  /** 订阅服务器推送的设备在线状态快照。返回取消订阅的函数 */
+  onDevicePresence(cb: (p: DevicePresence) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   resumeConsole?(): void;

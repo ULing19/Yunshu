@@ -378,6 +378,9 @@ pub struct DeviceProfile {
     pub platform: String,
     #[serde(default)]
     pub host_code: Option<String>,
+    /// 本机作为被控端的 Noise 公钥十六进制（供同账号其他端无需手连即可发起加密预览探测与直连验证）
+    #[serde(default)]
+    pub host_key: Option<String>,
     #[serde(default)]
     pub host_os: String,
     #[serde(default)]
@@ -1454,7 +1457,7 @@ pub fn select_devices(
                 alias: None,
                 name: prof.device_name.clone(),
                 os: prof.host_os.clone(),
-                host_key: None,
+                host_key: prof.host_key.clone(),
                 last_used: prof.updated_at.min(now_ms()),
                 swap_ctrl_command: false,
                 mouse: None,
@@ -1788,12 +1791,20 @@ pub fn build_local_profile(
         Vec::new()
     };
 
+    #[cfg(target_os = "ios")]
+    let host_key: Option<String> = None;
+    #[cfg(not(target_os = "ios"))]
+    let host_key = crate::config::host_security().key.map(|k| {
+        airhand_link::secure::hex(airhand_link::secure::Identity::from_private(k).public())
+    });
+
     DeviceProfile {
         profile_id: cfg.profile_id.clone(),
         changed_settings: account_sync_mode().then(|| frontend.changed_settings.clone()),
         device_name: hostname,
         platform: current_platform().to_string(),
         host_code,
+        host_key,
         host_os,
         updated_at: now_ms(),
         server: if locked {
