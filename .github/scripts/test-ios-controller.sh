@@ -372,7 +372,16 @@ PY
     if grep -Fq "Yunshu $mode input round trip" "$fixture/host.log"; then break; fi
     sleep 0.25
   done
-  grep -Fq "Yunshu $mode input round trip" "$fixture/host.log"
+  if ! grep -Fq "Yunshu $mode input round trip" "$fixture/host.log"; then
+    echo "::error::Missing $mode input round trip in host.log" >&2
+    echo "=== host.log (tail) ===" >&2
+    tail -n 80 "$fixture/host.log" >&2 || true
+    echo "=== $mode-app-stderr.log (tail) ===" >&2
+    tail -n 80 "$fixture/$mode-app-stderr.log" >&2 || true
+    echo "=== relay.log (tail) ===" >&2
+    tail -n 40 "$fixture/relay.log" >&2 || true
+    exit 1
+  fi
   echo "$mode direct media, H.264 decode and input round trip verified"
   curl --fail --silent --show-error "http://$fixture_host:$(cat "$fixture/auth.port")/__test/stats" > "$fixture/$mode-stats-after.json"
   python3 - "$stats_before" "$fixture/$mode-stats-after.json" "$mode" <<'PY'

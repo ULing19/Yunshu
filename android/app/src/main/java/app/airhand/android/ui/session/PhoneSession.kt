@@ -1,6 +1,7 @@
 package app.airhand.android.ui.session
 
 import android.content.res.Configuration
+import app.airhand.android.core.PathKind
 import app.airhand.android.ui.hudPathLabelRes
 import app.airhand.android.ui.pathLabelRes
 import androidx.activity.compose.BackHandler
@@ -2908,7 +2909,8 @@ private fun SessionInfoSection(session: RemoteSession) {
     val stats by session.stats.collectAsState()
     val directDiag by session.directDiag.collectAsState()
     val retrying by session.directRetrying.collectAsState()
-    val isRelayed = session.directAddr == null && (stats == null || (!stats!!.direct && stats!!.pathKind == app.airhand.android.core.PathKind.RELAY))
+    val st = stats
+    val isRelayed = session.directAddr == null && (st == null || (!st.direct && st.pathKind == PathKind.RELAY))
     val probing = retrying || directDiag?.stage in setOf("probing", "disco", "birthday")
     Column(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         safety?.let {
