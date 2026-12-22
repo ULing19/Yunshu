@@ -164,6 +164,9 @@ class AirhandApp : Application() {
         ssh = app.airhand.android.ui.SshTerminalManager(this)
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
+        if (account.enabled) {
+            startLeaseRefreshBridge()
+        }
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -193,6 +196,17 @@ class AirhandApp : Application() {
         }
     }
 
+    private fun startLeaseRefreshBridge() {
+        appScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val requested = runCatching { Native.awaitLeaseRefreshRequest(30_000) }.getOrDefault(false)
+                if (requested && account.enabled && account.isAuthenticatedLocal()) {
+                    runCatching { account.verifySession() }
+                }
+            }
+        }
+    }
+
     private fun startAccountVerification() {
         if (!account.enabled || !account.state.value.loggedIn) return
         sessionPollJob?.cancel()
@@ -204,7 +218,7 @@ class AirhandApp : Application() {
                     if (!isActive || account.syncScope !== scope || !verified.loggedIn) break
                     if (!verified.offlineGrace) scandrop.refreshAccountRoom()
                 }
-                delay(60_000L)
+                delay(40_000L)
             }
         }
     }
@@ -413,12 +427,15 @@ class AirhandApp : Application() {
         }
         _session.value?.setBackground(true)
         _sessionSuspended.value = false
+        val normalizedAddr = if (':' !in addr) "$addr:4434" else addr
         val s = RemoteSession(
             this,
             code = addr,
             resume = null,
             initialViewOnly = viewOnly || monitorMode,
-            hostKey = devices.get(addr)?.hostKey ?: devices.findByHostKey(hostKey)?.hostKey,
+            hostKey = devices.get(addr)?.hostKey
+                ?: devices.get(normalizedAddr)?.hostKey
+                ?: devices.findByHostKey(hostKey)?.hostKey,
             pairing = pairing,
             monitorMode = monitorMode,
             initialExtend = initialExtend,

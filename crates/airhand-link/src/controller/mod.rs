@@ -561,9 +561,44 @@ impl ControllerService {
     pub async fn connect(
         &self,
         code: &str,
-        mut opts: ConnectOptions,
+        opts: ConnectOptions,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
+    ) -> Result<SessionInfo, Problem> {
+        let can_account_refresh = opts.pairing.as_deref().is_none_or(|s| s.trim().is_empty())
+            && opts.host_key.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if can_account_refresh && crate::account_pairing::needs_refresh() {
+            let _ = crate::account_pairing::refresh_now(false).await;
+        }
+        let mut frontend = Some(frontend);
+        match self
+            .connect_once(code, opts.clone(), ui.clone(), &mut frontend)
+            .await
+        {
+            Err(Problem::PairingRequired)
+                if can_account_refresh
+                    && crate::account_pairing::required()
+                    && frontend.is_some() =>
+            {
+                let before = crate::account_pairing::current_fingerprint();
+                let _ = crate::account_pairing::refresh_now(true).await;
+                let after = crate::account_pairing::current_fingerprint();
+                if after.is_some() && after != before {
+                    self.connect_once(code, opts, ui, &mut frontend).await
+                } else {
+                    Err(Problem::PairingRequired)
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn connect_once(
+        &self,
+        code: &str,
+        mut opts: ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: &mut Option<Frontend>,
     ) -> Result<SessionInfo, Problem> {
         let deadline = TokioInstant::now() + CONNECT_BUDGET;
         // Leave time for an authorized relay even when multiple interfaces are unreachable.
@@ -624,7 +659,14 @@ impl ControllerService {
 
                     let code = airhand_proto::format_code(parsed_code);
                     let resume = opts.resume.unwrap_or([0; 16]);
-                    return Ok(self.finish_direct_session(dialed, link, code, resume, ui, frontend));
+                    return Ok(self.finish_direct_session(
+                        dialed,
+                        link,
+                        code,
+                        resume,
+                        ui,
+                        frontend.take().expect("frontend available"),
+                    ));
                 }
             }
         }
@@ -736,7 +778,7 @@ impl ControllerService {
                             airhand_proto::format_code(parsed_code),
                             opts.resume.unwrap_or([0; 16]),
                             ui,
-                            frontend,
+                            frontend.take().expect("frontend available"),
                         ));
                     }
                 }
@@ -746,8 +788,11 @@ impl ControllerService {
                 _ => {}
             }
         }
-        match tokio::time::timeout_at(deadline, self.connect_via_relay(code, opts, ui, frontend, rendezvous_host))
-            .await
+        match tokio::time::timeout_at(
+            deadline,
+            self.connect_via_relay(code, opts, ui, frontend, rendezvous_host),
+        )
+        .await
         {
             Ok(result) => result,
             Err(_) => Err(Problem::ServerTimeout),
@@ -798,7 +843,7 @@ impl ControllerService {
         code: &str,
         opts: ConnectOptions,
         ui: Arc<dyn SessionUi>,
-        frontend: Frontend,
+        frontend: &mut Option<Frontend>,
         rendezvous_host: Option<[u8; 32]>,
     ) -> Result<SessionInfo, Problem> {
         let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
@@ -947,7 +992,7 @@ impl ControllerService {
                 }
             })),
         });
-        let (mode, clipboard) = match frontend {
+        let (mode, clipboard) = match frontend.take().expect("frontend available") {
             Frontend::Desktop { clipboard, sync } => {
                 let enabled = Arc::new(AtomicBool::new(sync));
                 let mode = session::Mode::Desktop {
@@ -1033,7 +1078,43 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
-        let (initiator, init) = self.direct_request(&opts)?;
+        let can_account_refresh = opts.pairing.as_deref().is_none_or(|s| s.trim().is_empty())
+            && opts.host_key.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if can_account_refresh && crate::account_pairing::needs_refresh() {
+            let _ = crate::account_pairing::refresh_now(false).await;
+        }
+        let mut frontend = Some(frontend);
+        match self
+            .connect_direct_once(addr, &opts, ui.clone(), &mut frontend)
+            .await
+        {
+            Err(Problem::PairingRequired)
+                if can_account_refresh
+                    && crate::account_pairing::required()
+                    && frontend.is_some() =>
+            {
+                let before = crate::account_pairing::current_fingerprint();
+                let _ = crate::account_pairing::refresh_now(true).await;
+                let after = crate::account_pairing::current_fingerprint();
+                if after.is_some() && after != before {
+                    self.connect_direct_once(addr, &opts, ui, &mut frontend)
+                        .await
+                } else {
+                    Err(Problem::PairingRequired)
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn connect_direct_once(
+        &self,
+        addr: &str,
+        opts: &ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: &mut Option<Frontend>,
+    ) -> Result<SessionInfo, Problem> {
+        let (initiator, init) = self.direct_request(opts)?;
         let (dialed, link) = tokio::time::timeout(CONNECT_BUDGET, async {
             let dialed = direct_listen::dial_direct(addr, init).await?;
             let link = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
@@ -1046,7 +1127,14 @@ impl ControllerService {
 
         let resume = opts.resume.unwrap_or([0; 16]);
         let peer_addr = dialed.conn.remote_address().to_string();
-        Ok(self.finish_direct_session(dialed, link, peer_addr, resume, ui, frontend))
+        Ok(self.finish_direct_session(
+            dialed,
+            link,
+            peer_addr,
+            resume,
+            ui,
+            frontend.take().expect("frontend available"),
+        ))
     }
 
     fn direct_request(

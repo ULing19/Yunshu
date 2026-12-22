@@ -12,6 +12,7 @@ struct BroadcastAuthorization: Codable {
 
     private static let invitation = "broadcast-invitation.json"
     private static let authorization = "broadcast-id.json"
+    private static let leaseFile = "broadcast-lease.json"
     static let lifetime: TimeInterval = 90
 
     static func issue(server: String, fingerprint: String, expires: TimeInterval, pairingLease: String?,
@@ -20,6 +21,7 @@ struct BroadcastAuthorization: Codable {
                                              expires: expires, server: server, fingerprint: fingerprint, pairingLease: pairingLease)
         let encoder = JSONEncoder()
         try encoder.encode(permit.id).write(to: directory.appendingPathComponent(authorization), options: [.atomic, .completeFileProtection])
+        updateLease(pairingLease, in: directory)
         do {
             try encoder.encode(permit).write(to: directory.appendingPathComponent(invitation), options: [.atomic, .completeFileProtection])
         } catch {
@@ -49,8 +51,25 @@ struct BroadcastAuthorization: Codable {
         }
     }
 
+    static func updateLease(_ lease: String?, in directory: URL = SharedStore.dir) {
+        let url = directory.appendingPathComponent(leaseFile)
+        guard let lease, !lease.isEmpty, currentID(in: directory) != nil else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try? Data(lease.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
+    static func currentLease(in directory: URL = SharedStore.dir) -> String? {
+        guard currentID(in: directory) != nil,
+              let data = try? Data(contentsOf: directory.appendingPathComponent(leaseFile)),
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else { return nil }
+        return text
+    }
+
     static func revoke(in directory: URL = SharedStore.dir) {
-        for name in [authorization, invitation] {
+        for name in [authorization, invitation, leaseFile] {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
     }

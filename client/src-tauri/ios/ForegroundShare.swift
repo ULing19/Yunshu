@@ -283,6 +283,11 @@ public func yunshuIOSForegroundShareStart(_ server: UnsafePointer<CChar>?, _ fin
 @_cdecl("yunshu_ios_foreground_share_stop")
 public func yunshuIOSForegroundShareStop() { YunshuForegroundShare.shared.stop() }
 
+@_cdecl("yunshu_ios_update_broadcast_lease")
+public func yunshuIOSUpdateBroadcastLease(_ lease: UnsafePointer<CChar>?) {
+    BroadcastAuthorization.updateLease(lease.map { String(cString: $0) })
+}
+
 @MainActor
 @_cdecl("yunshu_ios_foreground_share_state")
 public func yunshuIOSForegroundShareState(_ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int) -> Int32 {

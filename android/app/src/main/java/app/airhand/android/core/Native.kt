@@ -16,6 +16,7 @@ object Native {
 
     @JvmStatic external fun init(logFilter: String)
     @JvmStatic external fun setAccountLease(json: String?, sessionExpiry: Long)
+    @JvmStatic external fun awaitLeaseRefreshRequest(timeoutMs: Int): Boolean
     @JvmStatic external fun protocolVersion(): Int
     /** 更新 Android 底层非 VPN 物理网络句柄（`Network.getNetworkHandle()`，0 表示清除） */
     @JvmStatic external fun setPhysicalNetwork(networkHandle: Long)

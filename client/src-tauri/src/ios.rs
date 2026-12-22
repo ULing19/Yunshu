@@ -14,6 +14,7 @@ unsafe extern "C" {
         chinese: i32,
     ) -> i32;
     fn yunshu_ios_foreground_share_stop();
+    fn yunshu_ios_update_broadcast_lease(lease: *const std::ffi::c_char);
     fn yunshu_ios_foreground_share_state(buffer: *mut u8, capacity: usize) -> i32;
     fn yunshu_ios_foreground_share_command(op: *const std::ffi::c_char) -> i32;
     fn yunshu_ios_scan_qr(
@@ -86,9 +87,23 @@ fn on_main_thread<T: Send + 'static>(app: AppHandle, operation: impl FnOnce() ->
         .map_err(|error| format!("iOS screen sharing did not respond: {error}"))
 }
 
+pub(crate) fn update_broadcast_lease(
+    lease: Option<&airhand_link::account_pairing::AccountLease>,
+) {
+    let cstr = lease
+        .and_then(|value| serde_json::to_vec(value).ok())
+        .and_then(|value| std::ffi::CString::new(value).ok());
+    unsafe {
+        yunshu_ios_update_broadcast_lease(cstr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()));
+    }
+}
+
 #[tauri::command]
 async fn ios_share_start(app: AppHandle) -> Result<(), String> {
     let _guard = ACCOUNT_SYNC_GATE.lock().await;
+    if airhand_link::account_pairing::needs_refresh() {
+        let _ = tokio::task::spawn_blocking(account::verify_session).await;
+    }
     let expires = account::broadcast_expiry().ok_or("Sign in before sharing this device")?;
     let lease = airhand_link::account_pairing::subscribe().borrow().as_ref()
         .and_then(|value| serde_json::to_vec(value).ok())
@@ -460,6 +475,9 @@ async fn save_download(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
 pub fn run() {
     if config::auth_required() {
         airhand_link::account_pairing::require_account();
+        airhand_link::account_pairing::register_refresher(Some(std::sync::Arc::new(|| {
+            let _ = account::verify_session();
+        })));
     }
     // Link the shared Swift host ABI into Tauri's single Rust static library.
     debug_assert_eq!(airhand_ios::ah_protocol_version(), airhand_proto::SIGNAL_VERSION as i32);

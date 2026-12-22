@@ -512,16 +512,31 @@ fn write_session(session: &AccountSession) -> Result<()> {
 
 // Only the authenticated /v1/me response can install a lease. Keep it out
 // of AccountSession, saved accounts and the WebView's AccountState.
-fn save_verified_session(session: &AccountSession, response: &Value) -> Result<()> {
+fn save_verified_session(
+    session: &AccountSession,
+    response: &Value,
+    server_now_ms: Option<i64>,
+) -> Result<()> {
     write_session(session)?;
-    let lease = response.get("pairing_lease")
+    let lease = response
+        .get("pairing_lease")
         .and_then(|value| serde_json::from_value::<AccountLease>(value.clone()).ok())
-        .map(|lease| lease.limit_to(session.expires_at));
+        .map(|lease| {
+            let anchored = match server_now_ms {
+                Some(srv_ms) => lease.anchor_server_clock(srv_ms),
+                None => lease,
+            };
+            anchored.limit_to(session.expires_at)
+        });
+    #[cfg(target_os = "ios")]
+    crate::ios::update_broadcast_lease(lease.as_ref());
     account_pairing::set_active(lease);
     Ok(())
 }
 
 fn save_new_login(session: &AccountSession) -> Result<()> {
+    #[cfg(target_os = "ios")]
+    crate::ios::update_broadcast_lease(None);
     account_pairing::set_active(None);
     write_session(session)?;
     crate::ACCOUNT_VERIFY_NOW.notify_one();
@@ -608,6 +623,8 @@ fn replace_session_file(temporary: &std::path::Path, destination: &std::path::Pa
 }
 
 fn remove_session() {
+    #[cfg(target_os = "ios")]
+    crate::ios::update_broadcast_lease(None);
     account_pairing::set_active(None);
     let active_user_id = active_session_user_id_from_disk();
     let removed_active = match session_path() {
@@ -734,7 +751,8 @@ pub fn switch_saved_account(user_id: &str) -> Result<AccountState> {
         bail!("AUTH:session_expired");
     }
 
-    let (status, value) = request_json("GET", "/v1/me", Some(&snapshot.access_token), None)?;
+    let (status, value, server_now_ms) =
+        request_json_with_date("GET", "/v1/me", Some(&snapshot.access_token), None)?;
     let mut verified = snapshot.clone();
     if status != 200 || !apply_verification(&mut verified, &value, now_ms()) {
         if status == 401 || status == 403 {
@@ -749,7 +767,7 @@ pub fn switch_saved_account(user_id: &str) -> Result<AccountState> {
     if latest.access_token != snapshot.access_token || latest.user_id != snapshot.user_id {
         bail!("AUTH:account_changed");
     }
-    save_verified_session(&verified, &value)?;
+    save_verified_session(&verified, &value, server_now_ms)?;
     Ok(AccountState::from_session(&verified, false))
 }
 
@@ -782,6 +800,54 @@ fn api_base() -> Result<String> {
     Ok(base)
 }
 
+/// 解析标准 RFC 7231 HTTP `Date` 头（如 `Tue, 22 Dec 2026 04:15:30 GMT`）为 UTC 毫秒时间戳，
+/// 供账号配对租约抵消设备本地时钟偏差。
+fn parse_http_date_ms(raw: &str) -> Option<i64> {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let day: i64 = parts[1].parse().ok()?;
+    let month: i64 = match parts[2] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[3].parse().ok()?;
+    let mut hms = parts[4].split(':');
+    let hour: i64 = hms.next()?.parse().ok()?;
+    let min: i64 = hms.next()?.parse().ok()?;
+    let sec: i64 = hms.next()?.parse().ok()?;
+    if !(1..=31).contains(&day)
+        || !(1970..=2200).contains(&year)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    // Howard Hinnant civil-from-days inverse algorithm (UTC days since 1970-01-01)
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m_adj = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hour * 3_600 + min * 60 + sec.min(59);
+    secs.checked_mul(1_000)
+}
+
 /// 发送 JSON HTTP 请求：先无代理直连，仅当网络/连接失败时回退系统代理（兼容 Clash/Mihomo 与公司代理）
 pub(crate) fn request_json(
     method: &str,
@@ -789,13 +855,23 @@ pub(crate) fn request_json(
     bearer: Option<&str>,
     body: Option<&Value>,
 ) -> Result<(u16, Value)> {
+    let (status, val, _) = request_json_with_date(method, path, bearer, body)?;
+    Ok((status, val))
+}
+
+fn request_json_with_date(
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    body: Option<&Value>,
+) -> Result<(u16, Value, Option<i64>)> {
     let base = api_base()?;
     let url = format!("{base}{path}");
     let payload = body.map(|v| serde_json::to_string(v)).transpose()?;
 
     let dev_name_hdr = url_encode_component(&current_device_name());
     let platform_hdr = current_platform_str();
-    let send_once = |agent: &ureq::Agent| -> Result<(u16, String)> {
+    let send_once = |agent: &ureq::Agent| -> Result<(u16, String, Option<i64>)> {
         let mut resp = match method {
             "GET" => {
                 let mut r = agent
@@ -824,6 +900,11 @@ pub(crate) fn request_json(
             other => bail!("unsupported method {other}"),
         };
         let status = resp.status().as_u16();
+        let server_now_ms = resp
+            .headers()
+            .get("date")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_http_date_ms);
         // Keep the status even for an oversized or malformed body. In particular, a
         // 401/403 must never turn into an offline-grace success.
         let text = resp
@@ -832,10 +913,10 @@ pub(crate) fn request_json(
             .limit(1024 * 1024)
             .read_to_string()
             .unwrap_or_default();
-        Ok((status, text))
+        Ok((status, text, server_now_ms))
     };
 
-    let (status, text) = match send_once(&direct_agent()) {
+    let (status, text, server_now_ms) = match send_once(&direct_agent()) {
         Ok(res) => res,
         Err(_) => match send_once(&system_proxy_agent()) {
             Ok(res) => res,
@@ -843,7 +924,7 @@ pub(crate) fn request_json(
         },
     };
     let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    Ok((status, val))
+    Ok((status, val, server_now_ms))
 }
 
 /// 把服务端错误码转换成稳定前缀消息，方便前端按中英文精准提示
@@ -1353,7 +1434,7 @@ pub fn verify_session() -> AccountState {
     let Some(snapshot) = load_session() else {
         return AccountState::logged_out(None);
     };
-    let result = request_json("GET", "/v1/me", Some(&snapshot.access_token), None);
+    let result = request_json_with_date("GET", "/v1/me", Some(&snapshot.access_token), None);
     let _g = SESSION_LOCK.lock().unwrap();
     let Some(mut session) = read_session() else {
         return AccountState::logged_out(None);
@@ -1364,9 +1445,9 @@ pub fn verify_session() -> AccountState {
     }
     let now = now_ms();
     let notice = match result {
-        Ok((200, val)) => {
+        Ok((200, val, server_now_ms)) => {
             if apply_verification(&mut session, &val, now) {
-                if save_verified_session(&session, &val).is_ok() {
+                if save_verified_session(&session, &val, server_now_ms).is_ok() {
                     return AccountState::from_session(&session, false);
                 }
                 "AUTH:storage_error".to_string()
@@ -1376,13 +1457,13 @@ pub fn verify_session() -> AccountState {
                 "AUTH:invalid_response".to_string()
             }
         }
-        Err(_) | Ok((408 | 429 | 500..=599, _)) => {
+        Err(_) | Ok((408 | 429 | 500..=599, _, _)) => {
             if offline_valid(&session, now) {
                 return AccountState::from_session(&session, true);
             }
             "AUTH:network_error".to_string()
         }
-        Ok((status, val)) => map_api_error(status, &val),
+        Ok((status, val, _)) => map_api_error(status, &val),
     };
     remove_session();
     AccountState::logged_out(Some(notice))
@@ -1695,5 +1776,21 @@ mod tests {
     fn encodes_query_component_safely() {
         assert_eq!(url_encode_component("abc-123_XYZ"), "abc-123_XYZ");
         assert_eq!(url_encode_component("a+b=c&d"), "a%2Bb%3Dc%26d");
+    }
+
+    #[test]
+    fn parses_rfc7231_http_date_header() {
+        assert_eq!(parse_http_date_ms("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            parse_http_date_ms("Thu, 29 Feb 2024 12:00:00 GMT"),
+            Some(1_709_208_000_000)
+        );
+        assert_eq!(
+            parse_http_date_ms("Tue, 22 Dec 2026 04:15:30 GMT"),
+            Some(1_797_912_930_000)
+        );
+        assert_eq!(parse_http_date_ms(""), None);
+        assert_eq!(parse_http_date_ms("not-a-date"), None);
+        assert_eq!(parse_http_date_ms("Thu, 32 Jan 2026 00:00:00 GMT"), None);
     }
 }

@@ -20,7 +20,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
             return
         }
         // Never share the account's access token with the extension.
-        if let lease = permit.pairingLease {
+        var lastLease = permit.pairingLease
+        if let lease = lastLease {
             lease.withCString { ah_broadcast_account($0) }
         } else {
             ah_broadcast_account(nil)
@@ -34,6 +35,16 @@ final class SampleHandler: RPBroadcastSampleHandler {
             if BroadcastAuthorization.currentID() != id || Date().timeIntervalSince1970 >= expires {
                 self.runner.stop()
                 self.finish(L.t("share_stopped_by_user"))
+                return
+            }
+            let latestLease = BroadcastAuthorization.currentLease()
+            if latestLease != lastLease {
+                lastLease = latestLease
+                if let lease = latestLease {
+                    lease.withCString { ah_broadcast_account($0) }
+                } else {
+                    ah_broadcast_account(nil)
+                }
             }
         }
         authorizationTimer = timer

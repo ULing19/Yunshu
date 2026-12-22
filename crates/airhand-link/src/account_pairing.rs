@@ -2,15 +2,20 @@
 //! account service and a local, authenticated app process receive the keys.
 //! A remote peer sees a MAC over one specific Noise initiation.
 
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ring::hmac;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::secure::unhex32;
+
+const MAX_LEASE_TTL_MS: i64 = 150_000;
+const REFRESH_MARGIN_MS: i64 = 35_000;
+const REFRESH_TIMEOUT: Duration = Duration::from_millis(3_500);
+const FORCE_REFRESH_COOLDOWN: Duration = Duration::from_millis(1_500);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct AccountLease {
@@ -25,9 +30,18 @@ impl std::fmt::Debug for AccountLease {
     }
 }
 
+#[derive(Clone)]
+enum Refresher {
+    Sync(Arc<dyn Fn() + Send + Sync>),
+    Signal(Arc<dyn Fn() + Send + Sync>),
+}
+
 static ACTIVE: LazyLock<watch::Sender<Option<AccountLease>>> =
     LazyLock::new(|| watch::channel(None).0);
 static REQUIRED: AtomicBool = AtomicBool::new(false);
+static REFRESHER: LazyLock<Mutex<Option<Refresher>>> = LazyLock::new(Mutex::default);
+static REFRESH_GATE: LazyLock<AsyncMutex<Option<(Instant, Option<String>)>>> =
+    LazyLock::new(|| AsyncMutex::new(None));
 
 /// Called before starting the controller or host, including the Windows agent.
 /// A missing or expired lease must never switch an account build to open mode.
@@ -46,6 +60,20 @@ fn now_ms() -> i64 {
 }
 
 impl AccountLease {
+    /// 用服务端 HTTP `Date` 响应头把 `expires_at` 折算到本机时钟，消除端侧时钟偏差导致的租约误判或早过期。
+    pub fn anchor_server_clock(mut self, server_now_ms: i64) -> Self {
+        self.anchor_server_clock_at(server_now_ms, now_ms());
+        self
+    }
+
+    fn anchor_server_clock_at(&mut self, server_now_ms: i64, local_now_ms: i64) {
+        if let Some(ttl) = self.expires_at.checked_sub(server_now_ms)
+            && (1..=MAX_LEASE_TTL_MS).contains(&ttl)
+        {
+            self.expires_at = local_now_ms.saturating_add(ttl);
+        }
+    }
+
     pub fn limit_to(mut self, session_expiry: i64) -> Self {
         self.expires_at = self.expires_at.min(session_expiry);
         self
@@ -53,7 +81,7 @@ impl AccountLease {
 
     fn keys(&self, now: i64) -> Option<[[u8; 32]; 2]> {
         let remaining = self.expires_at.checked_sub(now)?;
-        if !(1..=150_000).contains(&remaining) {
+        if !(1..=MAX_LEASE_TTL_MS).contains(&remaining) {
             return None;
         }
         Some([unhex32(&self.current)?, unhex32(&self.previous)?])
@@ -89,6 +117,86 @@ impl AccountLease {
 
 pub fn set_active(lease: Option<AccountLease>) {
     ACTIVE.send_replace(lease.filter(|value| value.keys(now_ms()).is_some()));
+}
+
+/// 注册同步按需刷新回调：在握手前租约缺失/临近过期，或被控端因休眠/Doze/密钥轮转未命中时单飞调用 `/v1/me`。
+pub fn register_refresher(refresher: Option<Arc<dyn Fn() + Send + Sync>>) {
+    *REFRESHER.lock().unwrap() = refresher.map(Refresher::Sync);
+}
+
+/// 注册非阻塞信号型刷新回调（如 Windows `--agent` 经命名管道唤醒托盘、Android JNI 唤醒 Kotlin 线程），
+/// 回调本身仅发出刷新信号，由本异步函数直接等待 `ACTIVE` 通道收到新租约，避免在阻塞线程内调用 `block_on`。
+pub fn register_signal_refresher(refresher: Option<Arc<dyn Fn() + Send + Sync>>) {
+    *REFRESHER.lock().unwrap() = refresher.map(Refresher::Signal);
+}
+
+/// 当前进程需要账号同源鉴权，但内存租约为空、已过期或剩余不足 35 秒时返回 true。
+pub fn needs_refresh() -> bool {
+    if !required() {
+        return false;
+    }
+    let now = now_ms();
+    match ACTIVE.borrow().as_ref() {
+        Some(lease) => match lease.expires_at.checked_sub(now) {
+            Some(rem) if rem > REFRESH_MARGIN_MS && rem <= MAX_LEASE_TTL_MS => false,
+            _ => true,
+        },
+        None => true,
+    }
+}
+
+/// 返回当前有效租约的主键指纹（仅用于判断刷新后租约是否发生变化，绝不外泄密钥）。
+pub(crate) fn current_fingerprint() -> Option<String> {
+    let now = now_ms();
+    ACTIVE
+        .borrow()
+        .as_ref()
+        .and_then(|lease| lease.keys(now).map(|_| lease.current.clone()))
+}
+
+/// 单飞触发一次按需租约刷新（并发握手合并为一次 `/v1/me` 请求，最多等待 3.5 秒）。
+/// 返回刷新完成后当前是否持有合法未过期租约。
+pub(crate) async fn refresh_now(force: bool) -> bool {
+    if !required() {
+        return false;
+    }
+    if !force && !needs_refresh() {
+        return true;
+    }
+    let mut last_done = REFRESH_GATE.lock().await;
+    if !force && !needs_refresh() {
+        return true;
+    }
+    if force
+        && let Some((at, ref fp)) = *last_done
+        && at.elapsed() < FORCE_REFRESH_COOLDOWN
+        && fp.is_some()
+        && current_fingerprint().as_ref() == fp.as_ref()
+    {
+        return true;
+    }
+    let refresher = REFRESHER.lock().unwrap().clone();
+    let Some(refresher) = refresher else {
+        return current_fingerprint().is_some();
+    };
+    match refresher {
+        Refresher::Sync(f) => {
+            let _ = tokio::time::timeout(
+                REFRESH_TIMEOUT,
+                tokio::task::spawn_blocking(move || f()),
+            )
+            .await;
+        }
+        Refresher::Signal(f) => {
+            let mut rx = ACTIVE.subscribe();
+            let _ = rx.borrow_and_update();
+            f();
+            let _ = tokio::time::timeout(REFRESH_TIMEOUT, rx.changed()).await;
+        }
+    }
+    let fp = current_fingerprint();
+    *last_done = Some((Instant::now(), fp.clone()));
+    fp.is_some()
 }
 
 /// The Windows tray and its host agent run in different processes.
@@ -139,5 +247,16 @@ mod tests {
         assert!(first.limit_to(2_000).proof_at(b"hello", 2_000).is_none());
         assert!(lease("--", "aa").proof_at(b"hello", 1_000).is_none());
         assert!(!format!("{next:?}").contains(&next.current));
+
+        // 时钟偏差折算：即使设备墙钟比服务器慢 5 分钟，锚定服务端时间后租约仍保持有效 120s TTL
+        let mut skewed = AccountLease {
+            current: "ab".repeat(32),
+            previous: "aa".repeat(32),
+            expires_at: 1_000_000 + 120_000,
+        };
+        assert!(skewed.proof_at(b"hello", 1_000_000 - 300_000).is_none());
+        skewed.anchor_server_clock_at(1_000_000, 1_000_000 - 300_000);
+        assert!(skewed.proof_at(b"hello", 1_000_000 - 300_000).is_some());
+        assert!(skewed.proof_at(b"hello", 1_000_000 - 300_000 + 120_000).is_none());
     }
 }

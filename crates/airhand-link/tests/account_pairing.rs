@@ -149,4 +149,35 @@ async fn only_confirmed_same_account_known_devices_skip_the_pin() {
         connect(&me, &host, a, None, None).await,
         Err(Problem::PairingRequired)
     ));
+
+    // Host lease expired/stale during sleep or Doze: on-demand refresher restores the same-account
+    // lease and completes Known admission without asking for a pairing code, while a different
+    // account still fails with PairingRequired.
+    host.requires_account = true;
+    account_pairing::register_refresher(Some(std::sync::Arc::new(|| activate(Some("ab")))));
+    assert_eq!(
+        connect(&me, &host, a, None, None).await.unwrap(),
+        Admission::Known
+    );
+    assert_eq!(
+        connect(&me, &host, a, Some("99"), None).await.unwrap(),
+        Admission::Known
+    );
+    assert!(matches!(
+        connect(&me, &host, b, None, None).await,
+        Err(Problem::PairingRequired)
+    ));
+    // Signal refresher (Windows --agent IPC / Android JNI): non-blocking signal updates lease on a
+    // separate thread while refresh_now awaits watch::Receiver::changed() asynchronously.
+    account_pairing::register_signal_refresher(Some(std::sync::Arc::new(|| {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            activate(Some("ab"));
+        });
+    })));
+    assert_eq!(
+        connect(&me, &host, a, None, None).await.unwrap(),
+        Admission::Known
+    );
+    account_pairing::register_refresher(None);
 }

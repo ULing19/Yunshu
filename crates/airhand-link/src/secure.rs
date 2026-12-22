@@ -754,11 +754,19 @@ impl Initiator {
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
         if pattern != Pattern::Pairing && account_pairing::required() {
-            let authenticated = pattern == Pattern::Known
+            let mut authenticated = pattern == Pattern::Known
                 && verdict.account_proof.as_deref().is_some_and(|proof| {
                     account_pairing::active()
                         .is_some_and(|lease| lease.accepts(hs.get_handshake_hash(), proof))
                 });
+            if !authenticated
+                && pattern == Pattern::Known
+                && let Some(proof) = verdict.account_proof.as_deref()
+                && account_pairing::refresh_now(true).await
+                && let Some(lease) = account_pairing::active()
+            {
+                authenticated = lease.accepts(hs.get_handshake_hash(), proof);
+            }
             if !authenticated {
                 return Err(Problem::PairingRequired.into());
             }
@@ -961,7 +969,7 @@ where
     let compatible = intro.version == SESSION_VERSION;
     // Use one lease snapshot for both directions. Account changes during
     // negotiation must never mix the old controller and the new host.
-    let account_proof = init.proof.as_deref().and_then(|proof| {
+    let mut account_proof = init.proof.as_deref().and_then(|proof| {
         let binding = handshake::account_pairing_binding(&init, &secured.peer, me.public())?;
         let lease = account_pairing::active()?;
         if !lease.accepts(&binding, proof) {
@@ -969,6 +977,21 @@ where
         }
         lease.proof(hs.get_handshake_hash())
     });
+    // 若已配对设备发来了同账号 proof，但本机因休眠/Android Doze/时间窗边界/服务重启导致租约过期或慢一拍，
+    // 立即单飞刷新一次 /v1/me 再校验；跨账号设备仍必然失败并要求配对码。
+    if compatible
+        && pattern == Pattern::Known
+        && p.gate.is_known(&secured.peer)
+        && p.gate.account_binding_required()
+        && account_proof.is_none()
+        && let Some(proof) = init.proof.as_deref()
+        && let Some(binding) = handshake::account_pairing_binding(&init, &secured.peer, me.public())
+        && account_pairing::refresh_now(true).await
+        && let Some(lease) = account_pairing::active()
+        && lease.accepts(&binding, proof)
+    {
+        account_proof = lease.proof(hs.get_handshake_hash());
+    }
     let admission = if !compatible {
         None
     } else if pattern == Pattern::Pairing {

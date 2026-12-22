@@ -12,7 +12,7 @@ pub use airhand_mobile::{ctl, files, hex, host, queue, rt, unhex};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, Once};
 use std::time::Duration;
 
 use airhand_proto::session::Codec;
@@ -28,6 +28,16 @@ use host::Host;
 static NEXT: AtomicI64 = AtomicI64::new(1);
 static CTLS: LazyLock<Mutex<HashMap<i64, Arc<Ctl>>>> = LazyLock::new(Mutex::default);
 static HOSTS: LazyLock<Mutex<HashMap<i64, Arc<Host>>>> = LazyLock::new(Mutex::default);
+static LEASE_REFRESH_STATE: LazyLock<(Mutex<(u64, u64)>, Condvar)> =
+    LazyLock::new(|| (Mutex::new((0, 0)), Condvar::new()));
+static LEASE_REFRESHER_REGISTERED: Once = Once::new();
+
+fn signal_lease_refresh() {
+    let (lock, cv) = &*LEASE_REFRESH_STATE;
+    let mut state = lock.lock().unwrap();
+    state.0 = state.0.wrapping_add(1);
+    cv.notify_all();
+}
 
 fn ctl(h: jlong) -> Option<Arc<Ctl>> {
     CTLS.lock().unwrap().get(&h).cloned()
@@ -159,10 +169,42 @@ pub extern "system" fn Java_app_airhand_android_core_Native_setAccountLease(
 ) {
     use airhand_link::account_pairing::{self, AccountLease};
     account_pairing::require_account();
+    LEASE_REFRESHER_REGISTERED.call_once(|| {
+        account_pairing::register_signal_refresher(Some(Arc::new(signal_lease_refresh)));
+    });
     let lease = get_string(&mut env, &json)
         .and_then(|value| serde_json::from_str::<AccountLease>(&value).ok())
         .map(|lease| lease.limit_to(session_expiry));
     account_pairing::set_active(lease);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_awaitLeaseRefreshRequest(
+    _: JNIEnv,
+    _: JClass,
+    timeout_ms: jint,
+) -> jboolean {
+    guard(JNI_FALSE, || {
+        let (lock, cv) = &*LEASE_REFRESH_STATE;
+        let wait = timeout(timeout_ms);
+        let mut state = lock.lock().unwrap();
+        if state.1 != state.0 {
+            state.1 = state.0;
+            return JNI_TRUE;
+        }
+        if wait.is_zero() {
+            return JNI_FALSE;
+        }
+        let (mut state, _) = cv
+            .wait_timeout_while(state, wait, |s| s.1 == s.0)
+            .unwrap();
+        if state.1 != state.0 {
+            state.1 = state.0;
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

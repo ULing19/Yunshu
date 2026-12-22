@@ -64,6 +64,19 @@ fn pipe_name(session: u32) -> String {
 pub struct AgentStatus {
     pub host: HostStatus,
     pub autostart: bool,
+    /// 被控端在同账号租约过期/错配时递增，提示托盘立刻刷新一次 `/v1/me` 并回传新租约
+    #[serde(default)]
+    pub lease_refresh_seq: u64,
+}
+
+static LEASE_REFRESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LEASE_REFRESH_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// 供 `--agent` 进程注册给 `account_pairing::register_signal_refresher`：
+/// 非阻塞递增序号并经命名管道唤醒托盘立即拉取新租约，由 `account_pairing::refresh_now` 异步等待回填。
+pub fn request_lease_refresh() {
+    LEASE_REFRESH_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    LEASE_REFRESH_NOTIFY.notify_waiters();
 }
 
 fn default_true() -> bool {
@@ -309,6 +322,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent, owner: 
         let status = AgentStatus {
             host: hub_rx.borrow_and_update().host.clone(),
             autostart: *auto_rx.borrow_and_update(),
+            lease_refresh_seq: LEASE_REFRESH_SEQ.load(std::sync::atomic::Ordering::Acquire),
         };
         if last.as_ref() != Some(&status) {
             send_line(&mut w, &status).await?;
@@ -317,6 +331,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent, owner: 
         tokio::select! {
             r = hub_rx.changed() => r?,
             r = auto_rx.changed() => r?,
+            _ = LEASE_REFRESH_NOTIFY.notified() => {},
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
@@ -645,6 +660,7 @@ async fn talk(
     for msg in first.into_iter().flatten() {
         send_line(&mut w, &msg).await?;
     }
+    let mut last_refresh_seq = 0u64;
     loop {
         tokio::select! {
             changed = leases.changed(), if account_pairing::required() => {
@@ -655,6 +671,10 @@ async fn talk(
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 let st: AgentStatus = serde_json::from_str(&line)?;
+                if st.lease_refresh_seq > last_refresh_seq {
+                    last_refresh_seq = st.lease_refresh_seq;
+                    crate::ACCOUNT_VERIFY_NOW.notify_one();
+                }
                 *seen_running = true;
                 hub.send_modify(|s| {
                     s.host = st.host;

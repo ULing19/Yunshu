@@ -1816,7 +1816,7 @@ fn start_account_verification(app: &AppHandle) {
             }
             tokio::select! {
                 _ = ACCOUNT_VERIFY_NOW.notified() => {},
-                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {},
+                _ = tokio::time::sleep(std::time::Duration::from_secs(40)) => {},
             }
         }
     });
@@ -2509,6 +2509,11 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     if let Some(code) = host::virtual_display::cli() {
         std::process::exit(code);
+    }
+    if config::auth_required() {
+        airhand_link::account_pairing::register_refresher(Some(std::sync::Arc::new(|| {
+            let _ = account::verify_session();
+        })));
     }
     init_logging();
     // Windows：为所有用户安装的 Airhand 由系统服务运行被控端；仅为当前用户安装的（没有系统服务）和调试构建直接运行时

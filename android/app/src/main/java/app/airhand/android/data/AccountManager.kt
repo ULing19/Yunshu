@@ -163,8 +163,20 @@ class AccountManager(
         onAccountChanged(userId)
     }
 
-    private fun installLease(response: JSONObject, session: StoredSession) {
-        Native.setAccountLease(response.optJSONObject("pairing_lease")?.toString(), session.expiresAt)
+    private fun installLease(response: JSONObject, session: StoredSession, serverDateMs: Long? = null) {
+        val lease = response.optJSONObject("pairing_lease")
+        val normalized = if (lease != null && serverDateMs != null && serverDateMs > 0L) {
+            val rawExpires = lease.optLong("expires_at", 0L)
+            val ttl = rawExpires - serverDateMs
+            if (ttl in 1L..150_000L) {
+                JSONObject(lease.toString()).put("expires_at", System.currentTimeMillis() + ttl)
+            } else {
+                lease
+            }
+        } else {
+            lease
+        }
+        Native.setAccountLease(normalized?.toString(), session.expiresAt)
     }
 
     fun hasSavedSession(): Boolean = loadSession() != null
@@ -203,7 +215,7 @@ class AccountManager(
                 ?: readSessionFrom(file)?.takeIf { it.userId == cleanUserId }
         } ?: error("AUTH:account_not_found")
 
-        val (code, response) = requestJson("GET", "/v1/me", bearer = snapshot.accessToken)
+        val (code, response, serverDateMs) = requestJsonWithDate("GET", "/v1/me", bearer = snapshot.accessToken)
         val confirmedUserId = if (code == 200) AccountValidation.identity(response) else null
         if (code != 200 || confirmedUserId != cleanUserId) {
             if (code == 401 || code == 403) {
@@ -232,7 +244,7 @@ class AccountManager(
                 error("AUTH:account_changed")
             }
             saveSession(verified)
-            installLease(response, verified)
+            installLease(response, verified, serverDateMs)
             _state.value
         }
     }
@@ -449,6 +461,12 @@ class AccountManager(
         }
     }
 
+    private data class JsonResponse(
+        val code: Int,
+        val json: JSONObject,
+        val serverDateMs: Long?,
+    )
+
     private fun requestJson(
         method: String,
         path: String,
@@ -457,6 +475,18 @@ class AccountManager(
         headers: Map<String, String> = emptyMap(),
         readTimeoutMs: Int = REQUEST_TIMEOUT_MS,
     ): Pair<Int, JSONObject> {
+        val resp = requestJsonWithDate(method, path, bearer, body, headers, readTimeoutMs)
+        return resp.code to resp.json
+    }
+
+    private fun requestJsonWithDate(
+        method: String,
+        path: String,
+        bearer: String? = null,
+        body: JSONObject? = null,
+        headers: Map<String, String> = emptyMap(),
+        readTimeoutMs: Int = REQUEST_TIMEOUT_MS,
+    ): JsonResponse {
         require(baseUrl.isNotEmpty()) { "AUTH:not_configured" }
         val url = URL("$baseUrl$path")
         val payload = body?.toString()?.toByteArray(Charsets.UTF_8)
@@ -466,7 +496,7 @@ class AccountManager(
         val devNameEncoded = runCatching { URLEncoder.encode(devName, "UTF-8").replace("+", "%20") }
             .getOrDefault("Android")
 
-        fun execute(direct: Boolean): Pair<Int, String> {
+        fun execute(direct: Boolean): Triple<Int, String, Long?> {
             val conn = if (direct) {
                 DirectNetwork.openConnection(url)
             } else {
@@ -491,6 +521,7 @@ class AccountManager(
             }
             try {
                 val code = conn.responseCode
+                val serverDateMs = conn.date.takeIf { it > 0L }
                 val stream = runCatching { conn.inputStream }.getOrElse { conn.errorStream }
                 val text = if (stream != null) {
                     runCatching {
@@ -507,13 +538,13 @@ class AccountManager(
                         }
                     }.getOrDefault("")
                 } else ""
-                return code to text
+                return Triple(code, text, serverDateMs)
             } finally {
                 conn.disconnect()
             }
         }
 
-        val (code, text) = try {
+        val (code, text, serverDateMs) = try {
             execute(direct = true)
         } catch (first: Exception) {
             try {
@@ -523,7 +554,7 @@ class AccountManager(
             }
         }
         val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
-        return code to json
+        return JsonResponse(code, json, serverDateMs)
     }
 
     private fun parseAndStoreSession(res: JSONObject): AccountState {
@@ -835,7 +866,7 @@ class AccountManager(
         if (!enabled) return AccountState(enabled = false, loggedIn = true)
         val snapshot = loadSession()
         val response = snapshot?.let {
-            runCatching { requestJson("GET", "/v1/me", bearer = it.accessToken) }.getOrNull()
+            runCatching { requestJsonWithDate("GET", "/v1/me", bearer = it.accessToken) }.getOrNull()
         }
         val result = synchronized(lock) {
             val current = loadSession()
@@ -845,8 +876,9 @@ class AccountManager(
                 }
             } else if (current.accessToken == snapshot?.accessToken) {
                 val now = System.currentTimeMillis()
-                val code = response?.first
-                val body = response?.second ?: JSONObject()
+                val code = response?.code
+                val body = response?.json ?: JSONObject()
+                val serverDateMs = response?.serverDateMs
                 val id = AccountValidation.identity(body, current.userId)
                 val failure = when {
                     code == 200 && id != null -> {
@@ -858,7 +890,7 @@ class AccountManager(
                         )
                         if (runCatching {
                             saveSession(updated)
-                            installLease(body, updated)
+                            installLease(body, updated, serverDateMs)
                         }.isSuccess) null else "AUTH:storage_error"
                     }
                     code == 200 && body.opt("disabled") == true -> "AUTH:user_disabled"
