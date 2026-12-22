@@ -383,6 +383,15 @@ fun SettingsTab(
                     SettingsGroupCard {
                         Item(Icons.Outlined.DarkMode, stringResource(R.string.theme_mode), themeModeName(s.themeMode)) { dialog = "themeMode" }
                         Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
+                        Toggle(
+                            Icons.Outlined.PhotoLibrary,
+                            stringResource(R.string.device_preview_setting),
+                            stringResource(R.string.device_preview_setting_desc),
+                            s.devicePreview,
+                        ) { v ->
+                            app.updateSettings { it.copy(devicePreview = v) }
+                            if (!v) app.devicePreviews.clear()
+                        }
                         Toggle(Icons.Outlined.ScreenRotation, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                             app.updateSettings { it.copy(autoRotate = v) }
                         }

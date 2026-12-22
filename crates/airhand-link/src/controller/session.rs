@@ -265,6 +265,9 @@ pub enum SessionEvent {
         /// Host explicitly advertises support for remote power actions. Older peers default to false.
         #[serde(default)]
         supports_power: bool,
+        /// Host supports encrypted low-res desktop preview snapshots (`FsReq::Snapshot`).
+        #[serde(default)]
+        supports_preview: bool,
     },
     /// 第 `stream` 路画面的编码器（重新）建好了
     Encoder {
@@ -886,6 +889,8 @@ pub(super) async fn run(
                 HostMsg::Hello(h) => {
                     input_dgram.set_enabled(h.caps & CAP_INPUT_DATAGRAM != 0);
                     let supports_power = desktop_power_available(h.platform, h.caps);
+                    let supports_preview =
+                        h.caps & airhand_proto::session::CAP_SCREEN_PREVIEW != 0;
                     power_available.store(supports_power, Ordering::Release);
                     let max_streams = h.max_streams();
                     let shown = shown_or_current(h.shown, h.current_display);
@@ -903,6 +908,7 @@ pub(super) async fn run(
                         touch: h.touch,
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
                         supports_power,
+                        supports_preview,
                     });
                 }
                 HostMsg::Displays {
@@ -1466,11 +1472,13 @@ mod tests {
             touch: true,
             actions: vec![SystemAction::Back, SystemAction::QuickSettings],
             supports_power: true,
+            supports_preview: true,
         };
         let v = serde_json::to_value(&h).unwrap();
         assert_eq!(v["platform"], json!("android"));
         assert_eq!(v["touch"], json!(true));
         assert_eq!(v["supportsPower"], json!(true));
+        assert_eq!(v["supportsPreview"], json!(true));
         assert_eq!(v["actions"], json!(["back", "quickSettings"]));
         assert_eq!(v["codecs"], json!(["h265"]));
         assert_eq!((&v["shown"], &v["maxStreams"]), (&json!([0]), &json!(1)));

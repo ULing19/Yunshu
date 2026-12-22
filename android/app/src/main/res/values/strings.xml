@@ -54,6 +54,14 @@
     <string name="device_search">Search name, group, system or address</string>
     <string name="device_no_match">No matching devices</string>
     <string name="device_filter_all">All</string>
+    <string name="device_preview_setting">Preload online device previews</string>
+    <string name="device_preview_setting_desc">Silently load encrypted thumbnails for online same-account devices without waking sleeping screens</string>
+    <string name="device_refresh_previews">Refresh previews</string>
+    <string name="device_status_online">Online</string>
+    <string name="device_status_locked">Online · Locked</string>
+    <string name="device_status_offline">Offline</string>
+    <string name="device_status_probing">Checking</string>
+    <string name="device_preview_sleep_hint">Display asleep or preview unavailable</string>
     <string name="device_filter_mobile">Mobile</string>
     <string name="device_ungrouped">Ungrouped</string>
     <string name="device_edit_group">Edit group</string>

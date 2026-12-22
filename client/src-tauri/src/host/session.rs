@@ -23,9 +23,9 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     CAP_CONTENT_ADAPTIVE, CAP_DIRECT_SINGLE_CRYPTO, CAP_HDR10, CAP_HIGH_RES_WHEEL,
-    CAP_INPUT_DATAGRAM, CAP_POWER_ACTIONS, CAP_TRANSFER_ONLY, CAP_VIDEO_FEC, DisplayInfo, ExtendState, HostHello,
-    HostMsg, MicState, Notice, PrivacyState, QualitySettings, StreamView, VirtualDisplaySpec,
-    stricter_short,
+    CAP_INPUT_DATAGRAM, CAP_POWER_ACTIONS, CAP_SCREEN_PREVIEW, CAP_TRANSFER_ONLY, CAP_VIDEO_FEC,
+    DisplayInfo, ExtendState, HostHello, HostMsg, MicState, Notice, PrivacyState, QualitySettings,
+    StreamView, VirtualDisplaySpec, stricter_short,
 };
 
 const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
@@ -35,7 +35,8 @@ const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
     | CAP_HIGH_RES_WHEEL
     | CAP_DIRECT_SINGLE_CRYPTO
     | CAP_TRANSFER_ONLY
-    | if cfg!(any(windows, target_os = "macos")) { CAP_POWER_ACTIONS } else { 0 };
+    | if cfg!(any(windows, target_os = "macos")) { CAP_POWER_ACTIONS } else { 0 }
+    | CAP_SCREEN_PREVIEW;
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -1319,10 +1320,59 @@ impl Platform for Desktop {
             }
             Request::Fs { req_id, req } => {
                 let out = self.out.clone();
-                tokio::task::spawn_blocking(move || {
-                    let resp = fs::handle_fs(req);
-                    let _ = out.send(&HostMsg::Fs { req_id, resp });
-                });
+                match req {
+                    airhand_proto::remote::FsReq::Snapshot { max_width, quality } => {
+                        tokio::task::spawn_blocking(move || {
+                            let resp = if virtual_display::is_privacy_active() {
+                                airhand_proto::remote::FsResp::Snapshot {
+                                    data: Vec::new(),
+                                    width: 0,
+                                    height: 0,
+                                    locked: false,
+                                }
+                            } else {
+                                #[cfg(windows)]
+                                let locked = super::desktop::is_session_locked();
+                                #[cfg(target_os = "macos")]
+                                let locked = super::macos::screen_locked() == Some(true);
+                                #[cfg(not(any(windows, target_os = "macos")))]
+                                let locked = false;
+                                if locked {
+                                    airhand_proto::remote::FsResp::Snapshot {
+                                        data: Vec::new(),
+                                        width: 0,
+                                        height: 0,
+                                        locked: true,
+                                    }
+                                } else {
+                                    match capture::snapshot_primary_jpeg(max_width, quality) {
+                                        Ok(Some((data, width, height))) => {
+                                            airhand_proto::remote::FsResp::Snapshot {
+                                                data,
+                                                width,
+                                                height,
+                                                locked: false,
+                                            }
+                                        }
+                                        _ => airhand_proto::remote::FsResp::Snapshot {
+                                            data: Vec::new(),
+                                            width: 0,
+                                            height: 0,
+                                            locked: false,
+                                        },
+                                    }
+                                }
+                            };
+                            let _ = out.send(&HostMsg::Fs { req_id, resp });
+                        });
+                    }
+                    other => {
+                        tokio::task::spawn_blocking(move || {
+                            let resp = fs::handle_fs(other);
+                            let _ = out.send(&HostMsg::Fs { req_id, resp });
+                        });
+                    }
+                }
             }
             Request::Term(ctrl) => {
                 self.terms.handle(ctrl, &self.out);

@@ -387,14 +387,16 @@ export type FsReq =
   | { op: "write"; path: string; offset: number; data: string; truncate: boolean }
   | { op: "mkdir"; path: string }
   | { op: "delete"; path: string }
-  | { op: "rename"; from: string; to: string };
+  | { op: "rename"; from: string; to: string }
+  | { op: "snapshot"; maxWidth: number; quality: number };
 
 export type FsResp =
   | { kind: "roots"; roots: FsRoot[]; home: string; sep: string }
   | { kind: "listing"; path: string; parent?: string | null; entries: FsEntry[] }
   | { kind: "data"; data: string; offset: number; total: number; eof: boolean }
   | { kind: "ok"; written: number }
-  | { kind: "err"; message: string };
+  | { kind: "err"; message: string }
+  | { kind: "snapshot"; data: string; width: number; height: number; locked?: boolean };
 
 export type TermCtrl =
   | { op: "open"; termId: number; cols: number; rows: number; cwd?: string | null; shell?: string | null; elevated?: boolean }
@@ -426,6 +428,7 @@ export type SessionEvent =
       type: "hello";
       hostname: string;
       supportsPower?: boolean;
+      supportsPreview?: boolean;
       os: string;
       version: string;
       displays: DisplayInfo[];

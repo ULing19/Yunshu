@@ -54,6 +54,14 @@
     <string name="device_search">搜索名称、分组、系统或地址</string>
     <string name="device_no_match">没有匹配的设备</string>
     <string name="device_filter_all">全部</string>
+    <string name="device_preview_setting">在线设备预载预览画面</string>
+    <string name="device_preview_setting_desc">打开设备列表时为同账号在线设备静默加载加密缩略图，不唤醒休眠屏幕</string>
+    <string name="device_refresh_previews">刷新预览</string>
+    <string name="device_status_online">在线</string>
+    <string name="device_status_locked">在线 · 已锁屏</string>
+    <string name="device_status_offline">离线</string>
+    <string name="device_status_probing">检测中</string>
+    <string name="device_preview_sleep_hint">屏幕休眠或暂不支持缩略图</string>
     <string name="device_filter_mobile">手机/平板</string>
     <string name="device_ungrouped">未分类</string>
     <string name="device_edit_group">编辑分组</string>

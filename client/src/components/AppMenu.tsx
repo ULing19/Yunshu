@@ -33,6 +33,7 @@ import { problemText, updateProblemText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { formatScanDropServerInvite, formatWebDavInvite, parseAnyInvite } from "../lib/qrInvite";
 import { exportFrontendPrefs, serverStatus, store, useStore, type SettingsTab } from "../lib/store";
+import { clearDevicePreviews } from "../lib/devicePreview";
 import { THEME_MODES, type ThemeMode } from "../lib/theme";
 import { AccountSettingsTab } from "./AccountSettingsTab";
 import {
@@ -398,6 +399,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const app = useStore((s) => s.app);
   const tray = useStore((s) => s.tray);
   const autoClipboardSync = useStore((s) => s.autoClipboardSync);
+  const devicePreview = useStore((s) => s.devicePreview);
   const muteHostAudio = useStore((s) => s.muteHostAudio);
   const localCursor = useStore((s) => s.localCursor);
   const autoKeyboard = useStore((s) => s.autoKeyboard);
@@ -409,6 +411,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const autoStartId = useId();
   const floatId = useId();
   const clipSyncId = useId();
+  const devicePreviewId = useId();
   const muteHostId = useId();
   const localCursorId = useId();
   const showStatsId = useId();
@@ -434,6 +437,23 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
           <div className="st-row">
             <span className="st-row-label">{t("menu.language")}</span>
             <LangSwitch />
+          </div>
+          <div className="st-row">
+            <label className="st-row-main" htmlFor={devicePreviewId}>
+              <span className="st-row-title">{t("devices.previewSetting")}</span>
+              <span className="st-row-hint">{t("devices.previewSettingHint")}</span>
+            </label>
+            <input
+              id={devicePreviewId}
+              type="checkbox"
+              className="switch"
+              checked={devicePreview}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                store.setDevicePreview(enabled);
+                if (!enabled) clearDevicePreviews();
+              }}
+            />
           </div>
           {!IOS && (
             <div className="st-row">

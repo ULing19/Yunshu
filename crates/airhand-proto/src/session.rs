@@ -622,6 +622,8 @@ pub const CAP_DIRECT_SINGLE_CRYPTO: u32 = 1 << 5;
 pub const CAP_TRANSFER_ONLY: u32 = 1 << 6;
 /// Host can execute remote power actions (lock, sleep, restart, shutdown).
 pub const CAP_POWER_ACTIONS: u32 = 1 << 7;
+/// Host can return an encrypted low-res JPEG desktop preview over `FsReq::Snapshot`.
+pub const CAP_SCREEN_PREVIEW: u32 = 1 << 8;
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0

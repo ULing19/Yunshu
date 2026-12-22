@@ -53,6 +53,8 @@ pub(crate) struct Phone {
     broadcasts: Option<broadcast::Receiver<Encoded>>,
     /// 控制端确认了握手时在列表里显示的（[`Platform::confirmed`]）
     publish: Option<(std::net::IpAddr, Admitted)>,
+    /// 轻量静默探测/传文件会话：不订阅视频音频、不打扰本机用户弹窗
+    transfer_only: bool,
 }
 
 impl Phone {
@@ -75,6 +77,7 @@ impl Phone {
             audio: senders.audio,
             broadcasts: None,
             publish: None,
+            transfer_only: false,
         }
     }
 }
@@ -86,8 +89,10 @@ impl Drop for Phone {
         self.shared.action_feedback.lock().unwrap().remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
-        self.shared
-            .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        if !self.transfer_only {
+            self.shared
+                .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        }
     }
 }
 
@@ -161,12 +166,17 @@ impl Platform for Phone {
 
     /// 控制端确认了握手：这时才在列表里显示它（Kotlin 随之提醒本机用户）。会话这时已经开始了（看得到画面）
     fn confirmed(&mut self) {
+        if self.transfer_only {
+            let _ = self.publish.take();
+            return;
+        }
         if let Some((ip, admitted)) = self.publish.take() {
             self.shared.admitted(self.id, ip, &admitted);
         }
     }
 
     async fn start(&mut self, start: Start) -> Result<()> {
+        self.transfer_only = start.caps & airhand_proto::session::CAP_TRANSFER_ONLY != 0;
         let sh = &self.shared;
         // 先订阅再读现在的状态：之后的变化都会收到，之前的都在 Hello 里
         self.broadcasts = Some(sh.broadcast.subscribe());
@@ -176,19 +186,39 @@ impl Platform for Phone {
                 hostname: info.hostname.clone(),
                 os: info.os.clone(),
                 version: info.version.clone(),
-                displays: info.displays.clone(),
+                displays: if self.transfer_only {
+                    Vec::new()
+                } else {
+                    info.displays.clone()
+                },
                 current_display: 0,
-                codecs: info.codecs.clone(),
+                codecs: if self.transfer_only {
+                    Vec::new()
+                } else {
+                    info.codecs.clone()
+                },
                 platform: info.platform,
-                touch: info.touch,
-                actions: info.actions.clone(),
+                touch: !self.transfer_only && info.touch,
+                actions: if self.transfer_only {
+                    Vec::new()
+                } else {
+                    info.actions.clone()
+                },
                 // 只有一块屏幕：一路画面
-                shown: vec![0],
-                streams: 1,
+                shown: if self.transfer_only {
+                    Vec::new()
+                } else {
+                    vec![0]
+                },
+                streams: if self.transfer_only { 0 } else { 1 },
                 caps: airhand_proto::session::CAP_INPUT_DATAGRAM
                     | airhand_proto::session::CAP_VIDEO_FEC
-                    | airhand_proto::session::CAP_DIRECT_SINGLE_CRYPTO,
+                    | airhand_proto::session::CAP_DIRECT_SINGLE_CRYPTO
+                    | airhand_proto::session::CAP_TRANSFER_ONLY,
             }))?;
+            if self.transfer_only {
+                return Ok(());
+            }
             // iOS 本来就只能看（系统不允许注入触摸），不是缺了什么权限
             if !info.input && info.platform != airhand_proto::session::Platform::Ios {
                 self.out

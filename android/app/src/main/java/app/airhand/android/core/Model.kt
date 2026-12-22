@@ -178,6 +178,8 @@ data class HostHello(
     val actions: List<SystemAction>,
     /** 主机明确声明支持 lock / sleep / restart / shutdown。旧版仅 Windows 默认为支持。 */
     val supportsPower: Boolean = platform == OsKind.WINDOWS,
+    /** 主机支持经 `FsReq::Snapshot` 返回加密低分辨率桌面缩略图。 */
+    val supportsPreview: Boolean = false,
 )
 
 /** 系统操作，与 Rust 的 `airhand_proto::session::SystemAction` 对应（JSON 里的名字是 camelCase） */

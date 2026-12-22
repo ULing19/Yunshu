@@ -465,6 +465,7 @@ object WebDavSync {
             .put("adaptiveResolution", s.adaptiveResolution)
             .put("autoPrivacy", s.autoPrivacy)
             .put("showStats", s.showStats)
+            .put("devicePreview", s.devicePreview)
             .put("localCursor", s.localCursor)
             .put("autoClipboardSync", s.enableClipboardSync)
             .put("themeMode", s.themeMode.id)
@@ -1026,6 +1027,7 @@ object WebDavSync {
                     adaptiveResolution = shared.optBoolean("adaptiveResolution", next.adaptiveResolution),
                     autoPrivacy = shared.optBoolean("autoPrivacy", next.autoPrivacy),
                     showStats = shared.optBoolean("showStats", next.showStats),
+                    devicePreview = shared.optBoolean("devicePreview", next.devicePreview),
                     localCursor = shared.optBoolean("localCursor", next.localCursor),
                 )
             }

@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.26"
+        default: "0.9.27"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.26' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.27' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -645,6 +645,17 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.27 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - **在线设备预载加密预览画面（Windows / macOS / iOS / Android 全端支持，可选开关）**：
+            - 协议新增 `CAP_SCREEN_PREVIEW` 能力位与 `FsReq::Snapshot` / `FsResp::Snapshot` 端到端加密低分辨率 JPEG 缩略图指令，桌面被控端内置 SIMD 快速缩放与 10 秒单飞缓存。
+            - 隐私与低功耗保护：仅对已配对（同账号）设备通过 `transferOnly` 静默轻量连接探测，绝不唤醒休眠显示器、绝不突破防窥屏、锁屏主机直接回报锁屏态且不抓屏、手机被控端静默放行不打扰，支持跨端云同步开关（桌面/iOS 位于「设置 → 通用」，Android 位于「设置 → 画面与声音」，默认开启可随时关闭）。
+          - **设备列表升级与全端细节雕琢**：
+            - Windows / macOS / iOS 设备列表升级为自适应柔和预览卡片网格（含在线/锁屏/检测中/离线状态胶囊、悬停刷新与单步快捷菜单），SSH / Linux 服务器保持紧凑列表行；Android 设备列表支持在线设备缩略图预览卡片、离线自动收拢紧凑行与顶栏一键刷新。
+            - 远程页「最近连接」同步展示已缓存迷你缩略图与实时在线绿点，统一设备工具栏按钮高度、卡片副标题单行收敛与移动端离线卡片紧凑展示。
+          CHANGES
+          fi
           if [ "$v" = 0.9.26 ]; then
             cat >> notes.md <<'CHANGES'
 

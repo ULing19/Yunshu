@@ -138,6 +138,8 @@ data class Settings(
     val navKeys: Boolean = true,
     /** 远程画面上方显示状态信息（走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧） */
     val showStats: Boolean = false,
+    /** 设备列表是否为同账号在线设备静默预载加密预览画面（可选设置，不唤醒休眠屏幕） */
+    val devicePreview: Boolean = true,
     /** 手机上的远程画面跟着手机的方向（重力感应）横 / 竖；关掉时跟着对方的画面走。菜单里都可以手动换 */
     val autoRotate: Boolean = true,
     /**
@@ -279,6 +281,7 @@ data class Settings(
         .put("tvScale", tvScale.id)
         .put("navKeys", navKeys)
         .put("showStats", showStats)
+        .put("devicePreview", devicePreview)
         .put("autoRotate", autoRotate)
         .put("localCursorDuringDrag", localCursor)
         .put("reverseWheel", reverseWheel)
@@ -382,6 +385,7 @@ data class Settings(
                 tvScale = ScaleMode.of(o.optStringOrNull("tvScale")),
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),
+                devicePreview = o.optBoolean("devicePreview", d.devicePreview),
                 autoRotate = o.optBoolean("autoRotate", d.autoRotate),
                 // 旧版默认叠画两个光标，也会把默认值写入配置。升级后从单光标开始。
                 localCursor = o.optBoolean("localCursorDuringDrag", d.localCursor),

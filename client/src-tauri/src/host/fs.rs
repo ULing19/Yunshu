@@ -30,6 +30,12 @@ pub fn handle_fs(req: FsReq) -> FsResp {
         FsReq::Mkdir { path } => make_dir(&path),
         FsReq::Delete { path } => delete_path(&path),
         FsReq::Rename { from, to } => rename_path(&from, &to),
+        FsReq::Snapshot { .. } => FsResp::Snapshot {
+            data: Vec::new(),
+            width: 0,
+            height: 0,
+            locked: false,
+        },
     }
 }
 

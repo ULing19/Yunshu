@@ -948,6 +948,7 @@ class RemoteSession(
                     actions = e.optJSONArray("actions").strings().mapNotNull { SystemAction.fromWire(it) },
                     supportsPower = if (e.has("supportsPower")) e.optBoolean("supportsPower")
                         else OsKind.fromWire(e.optString("platform")) == OsKind.WINDOWS,
+                    supportsPreview = e.optBoolean("supportsPreview", false),
                 )
                 hello.value = h
                 displays.value = h.displays

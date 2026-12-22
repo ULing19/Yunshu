@@ -81,6 +81,10 @@ class AirhandApp : Application() {
     lateinit var ssh: app.airhand.android.ui.SshTerminalManager
         private set
 
+    /** 设备列表在线状态与加密缩略图预载管理器 */
+    lateinit var devicePreviews: app.airhand.android.core.DevicePreviewManager
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
@@ -162,6 +166,7 @@ class AirhandApp : Application() {
         backgroundTransfer = app.airhand.android.core.BackgroundTransferManager(this)
         terminal = app.airhand.android.ui.LiveTerminalManager(this)
         ssh = app.airhand.android.ui.SshTerminalManager(this)
+        devicePreviews = app.airhand.android.core.DevicePreviewManager(this)
         app.airhand.android.core.ClipFiles.cleanupDropCache(this)
         app.airhand.android.core.TransferNotification.refresh(this)
         if (account.enabled) {
@@ -256,6 +261,7 @@ class AirhandApp : Application() {
         endAllSessions()
         if (::terminal.isInitialized) terminal.close()
         if (::ssh.isInitialized) ssh.closeAll()
+        if (::devicePreviews.isInitialized) devicePreviews.clear()
         backgroundTransfer.disconnect()
         HostService.stop(this)
         scandrop.disconnect()
@@ -578,6 +584,9 @@ class AirhandApp : Application() {
         }
         if (old.transferNotificationPinned != now.transferNotificationPinned) {
             app.airhand.android.core.TransferNotification.refresh(this)
+        }
+        if (old.devicePreview && !now.devicePreview && ::devicePreviews.isInitialized) {
+            devicePreviews.clear()
         }
         if (old.webdavAutoSync != now.webdavAutoSync ||
             old.webdavAutoSyncIntervalMin != now.webdavAutoSyncIntervalMin ||
