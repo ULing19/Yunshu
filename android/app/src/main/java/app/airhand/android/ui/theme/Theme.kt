@@ -2,7 +2,9 @@ package app.airhand.android.ui.theme
 
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -16,24 +18,25 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.airhand.android.data.ThemeMode
 
 val LocalAirhandDark = staticCompositionLocalOf { true }
 
-/** 品牌色与磨砂浮层令牌：支持深色极光玻璃与浅色清爽毛砂双主题自适应 */
+/** 品牌色与柔和磨砂浮层令牌：深色暮蓝灰与浅色云雾白双主题自适应 */
 object Brand {
-    val c1 = Color(0xFF1464DB)
-    val c2 = Color(0xFF1474E1)
-    val c3 = Color(0xFF19B8D5)
-    val accent = Color(0xFF85BCFF)
-    val good = Color(0xFF35D49A)
-    val goodLight = Color(0xFF057A55)
-    val warn = Color(0xFFF5B84A)
-    val warnLight = Color(0xFFB45309)
-    val bad = Color(0xFFFF5D6C)
-    val badLight = Color(0xFFBE123C)
+    val c1 = Color(0xFF5B89F4)
+    val c2 = Color(0xFF4B77E5)
+    val c3 = Color(0xFF4EB6D8)
+    val accent = Color(0xFF86B1FF)
+    val good = Color(0xFF4CD3A5)
+    val goodLight = Color(0xFF129B73)
+    val warn = Color(0xFFF5C16C)
+    val warnLight = Color(0xFFC47714)
+    val bad = Color(0xFFF27C8D)
+    val badLight = Color(0xFFD44D63)
     fun goodText(dark: Boolean): Color = if (dark) good else goodLight
     fun warnText(dark: Boolean): Color = if (dark) warn else warnLight
     fun badText(dark: Boolean): Color = if (dark) bad else badLight
@@ -71,54 +74,62 @@ object Brand {
 
 private val Dark = darkColorScheme(
     primary = Brand.accent,
-    onPrimary = Color(0xFF062647),
-    primaryContainer = Color(0xFF193959),
-    onPrimaryContainer = Color(0xFFDDEEFF),
+    onPrimary = Color(0xFF0B254A),
+    primaryContainer = Color(0xFF213658),
+    onPrimaryContainer = Color(0xFFE1ECFF),
     secondary = Brand.c3,
-    onSecondary = Color(0xFF00363D),
-    secondaryContainer = Color(0xFF173A45),
-    onSecondaryContainer = Color(0xFFB8EEF7),
-    background = Color(0xFF0D1421),
-    onBackground = Color(0xFFEEF3FA),
-    surface = Color(0xFF0D1421),
-    onSurface = Color(0xFFEEF3FA),
-    surfaceVariant = Color(0xFF191E2C),
-    onSurfaceVariant = Color(0xFFB8C0D6),
-    surfaceContainerLowest = Color(0xFF06080D),
-    surfaceContainerLow = Color(0xFF101928),
-    surfaceContainer = Color(0xFF151F30),
-    surfaceContainerHigh = Color(0xFF1F2C40),
-    surfaceContainerHighest = Color(0xFF26364B),
-    outline = Color(0xFF3C445B),
-    outlineVariant = Color(0xFF252C3F),
+    onSecondary = Color(0xFF06343C),
+    secondaryContainer = Color(0xFF1D3844),
+    onSecondaryContainer = Color(0xFFC6EFF7),
+    background = Color(0xFF121722),
+    onBackground = Color(0xFFEEF2FA),
+    surface = Color(0xFF121722),
+    onSurface = Color(0xFFEEF2FA),
+    surfaceVariant = Color(0xFF1D2433),
+    onSurfaceVariant = Color(0xFFAEB8CC),
+    surfaceContainerLowest = Color(0xFF0D111A),
+    surfaceContainerLow = Color(0xFF151B28),
+    surfaceContainer = Color(0xFF1A2130),
+    surfaceContainerHigh = Color(0xFF222B3E),
+    surfaceContainerHighest = Color(0xFF2A354C),
+    outline = Color(0xFF424D66),
+    outlineVariant = Color(0xFF283145),
     error = Brand.bad,
     onError = Color.White,
-    errorContainer = Color(0xFF4A1A22),
-    onErrorContainer = Color(0xFFFFDADC),
+    errorContainer = Color(0xFF47202A),
+    onErrorContainer = Color(0xFFFFDDE2),
 )
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF115FC9),
+    primary = Color(0xFF4774E6),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDDEBFF),
-    onPrimaryContainer = Color(0xFF00105B),
-    secondary = Color(0xFF00838F),
-    secondaryContainer = Color(0xFFCCF2F7),
-    onSecondaryContainer = Color(0xFF002024),
-    background = Color(0xFFF3F6FA),
-    onBackground = Color(0xFF111420),
-    surface = Color(0xFFF3F6FA),
-    onSurface = Color(0xFF111420),
-    surfaceVariant = Color(0xFFE6EAF4),
-    onSurfaceVariant = Color(0xFF3F4A60),
+    primaryContainer = Color(0xFFE6EEFF),
+    onPrimaryContainer = Color(0xFF1B3A7A),
+    secondary = Color(0xFF2B91A8),
+    secondaryContainer = Color(0xFFDEF4F8),
+    onSecondaryContainer = Color(0xFF0D3C47),
+    background = Color(0xFFF5F7FB),
+    onBackground = Color(0xFF1E293B),
+    surface = Color(0xFFF5F7FB),
+    onSurface = Color(0xFF1E293B),
+    surfaceVariant = Color(0xFFEAEFF7),
+    onSurfaceVariant = Color(0xFF526077),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFFBFCFF),
+    surfaceContainerLow = Color(0xFFF9FAFD),
     surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFEEF3FA),
-    surfaceContainerHighest = Color(0xFFE4E8F3),
-    outline = Color(0xFF6B748C),
-    outlineVariant = Color(0xFFD5DCEB),
-    error = Color(0xFFBE123C),
+    surfaceContainerHigh = Color(0xFFEEF2F9),
+    surfaceContainerHighest = Color(0xFFE6ECF7),
+    outline = Color(0xFF7B879E),
+    outlineVariant = Color(0xFFDCE3F0),
+    error = Color(0xFFD44D63),
+)
+
+private val SoftShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 val Mono = FontFamily.Monospace
@@ -147,6 +158,7 @@ fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () 
     CompositionLocalProvider(LocalAirhandDark provides dark) {
         MaterialTheme(
             colorScheme = if (dark) Dark else Light,
+            shapes = SoftShapes,
             typography = base.copy(
                 headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
                 titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),

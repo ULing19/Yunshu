@@ -12,7 +12,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,13 +70,14 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -555,11 +555,11 @@ fun ConnectTab(
                     .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = cardBorder(),
             ) {
-                Column(Modifier.padding(16.dp)) {
+                Column(Modifier.padding(18.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
@@ -601,11 +601,10 @@ fun ConnectTab(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    // 精简现代三分段栏（带图标）：连接码 | 直连 | SSH 终端
+                    // 柔和无描边三分段栏：连接码 | 直连 | SSH 终端
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -631,9 +630,9 @@ fun ConnectTab(
                                 )
                                 Surface(
                                     onClick = { if (busyCode == null) connectMode = idx },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     color = bg,
-                                    shadowElevation = if (selected) 2.dp else 0.dp,
+                                    shadowElevation = if (selected) 1.dp else 0.dp,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Row(
@@ -708,12 +707,12 @@ fun ConnectTab(
                             trailingIcon = {
                                 Surface(
                                     onClick = { if (!scanningLan && busyCode == null) scanLanHosts() },
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
                                     modifier = Modifier.padding(end = 6.dp),
                                 ) {
                                     Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -734,15 +733,20 @@ fun ConnectTab(
                                     }
                                 }
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (lanHosts.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column {
@@ -794,7 +798,7 @@ fun ConnectTab(
                                                 )
                                             }
                                             Surface(
-                                                shape = RoundedCornerShape(6.dp),
+                                                shape = CircleShape,
                                                 color = MaterialTheme.colorScheme.secondaryContainer,
                                             ) {
                                                 Text(
@@ -803,7 +807,7 @@ fun ConnectTab(
                                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                                     maxLines = 1,
                                                     softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                                 )
                                             }
                                         }
@@ -865,14 +869,14 @@ fun ConnectTab(
                             }
                         } else {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = {
                                         if (direct) connectDirect(directAddr, monitorMode = true)
                                         else connect(code, monitorMode = true)
                                     },
                                     enabled = ready,
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
                                     if (!compact) {
@@ -890,7 +894,7 @@ fun ConnectTab(
                                         if (direct) connectDirect(directAddr) else connect(code, viewOnly = watchOnly)
                                     },
                                     enabled = ready,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(16.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
@@ -1000,9 +1004,8 @@ fun ConnectTab(
                             val selected = osFilter == id
                             Surface(
                                 onClick = { osFilter = id },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                             ) {
                                 Text(
                                     label,
@@ -1011,7 +1014,7 @@ fun ConnectTab(
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                 )
                             }
                         }
@@ -1026,7 +1029,13 @@ fun ConnectTab(
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
                         placeholder = { Text(stringResource(R.string.device_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                        ),
                         modifier = Modifier
                             .widthIn(max = ContentMaxWidth)
                             .fillMaxWidth()
@@ -1105,7 +1114,7 @@ fun ConnectTab(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
-                                        Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                        Surface(color = netBg, shape = CircleShape) {
                                             Text(
                                                 if (peer.tailscaleSsh) "TS 免密" else netLabel,
                                                 color = netFg,
@@ -1113,7 +1122,7 @@ fun ConnectTab(
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
                                         peer.rttMs?.let {
@@ -1349,7 +1358,7 @@ fun ConnectTab(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false),
                                                 )
-                                                Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                                Surface(color = netBg, shape = CircleShape) {
                                                     Text(
                                                         netLabel,
                                                         color = netFg,
@@ -1357,11 +1366,11 @@ fun ConnectTab(
                                                         fontWeight = FontWeight.SemiBold,
                                                         maxLines = 1,
                                                         softWrap = false,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                     )
                                                 }
                                                 if (activeCount > 0) {
-                                                    Surface(color = if (isDark) Color(0xFF14532D) else Color(0xFFDCFCE7), shape = RoundedCornerShape(5.dp)) {
+                                                    Surface(color = if (isDark) Color(0xFF14532D) else Color(0xFFDCFCE7), shape = CircleShape) {
                                                         Text(
                                                             "运行中($activeCount)",
                                                             color = if (isDark) Color(0xFF86EFAC) else Color(0xFF15803D),
@@ -1369,7 +1378,7 @@ fun ConnectTab(
                                                             fontWeight = FontWeight.SemiBold,
                                                             maxLines = 1,
                                                             softWrap = false,
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                         )
                                                     }
                                                 }
@@ -1797,7 +1806,7 @@ private fun ActiveSessionCard(name: String, os: String, monitorMode: Boolean, se
             .widthIn(max = ContentMaxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1823,7 +1832,7 @@ private fun ServerProblemCard(text: String, onOpenSettings: (() -> Unit)?) {
             .widthIn(max = ContentMaxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
     ) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2176,13 +2185,13 @@ internal fun QualityDeck(
         presetInterpolatedSpecText(pos, specs)
     }
     val accent by animateColorAsState(presetAccentColor(displayPreset, isDark), label = "qualityAccent")
-    val wellBg = if (isDark) Color(0xFF0B111E).copy(alpha = 0.64f) else Color(0xFFE0E8F8).copy(alpha = 0.78f)
+    val wellBg = if (isDark) Color(0xFF20283A) else Color(0xFFE9EFF9)
     val wellBorder = if (dragging) {
-        accent.copy(alpha = 0.52f)
+        accent.copy(alpha = 0.44f)
     } else if (isDark) {
-        Color.White.copy(alpha = 0.12f)
+        Color.White.copy(alpha = 0.06f)
     } else {
-        Color(0xFF0F172A).copy(alpha = 0.10f)
+        Color(0xFF1E293B).copy(alpha = 0.04f)
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -2203,8 +2212,7 @@ internal fun QualityDeck(
                     )
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
-                        border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.26f)),
+                        color = accent.copy(alpha = if (isDark) 0.17f else 0.11f),
                         modifier = Modifier.graphicsLayer {
                             val s = 1f + press * 0.045f
                             scaleX = s
@@ -2216,7 +2224,7 @@ internal fun QualityDeck(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = accent,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -2226,7 +2234,6 @@ internal fun QualityDeck(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = accent.copy(alpha = if (isDark) 0.14f else 0.09f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.28f else 0.20f)),
                     modifier = Modifier.graphicsLayer {
                         val s = 1f + press * 0.035f
                         scaleX = s
@@ -2239,7 +2246,7 @@ internal fun QualityDeck(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = accent,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
                     )
                 }
             }

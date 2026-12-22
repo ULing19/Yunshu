@@ -317,13 +317,13 @@ export function SshQuickConnectPanel() {
       {/* Tailscale 可 SSH 服务器自动发现区（无冗余输入框，直接按节点名展示与一键连接） */}
       <div
         style={{
-          borderRadius: 12,
-          border: "1px solid var(--line)",
+          borderRadius: 18,
+          border: "none",
           background: "var(--well)",
-          padding: "10px 12px",
+          padding: "12px 14px",
           display: "flex",
           flexDirection: "column",
-          gap: 8,
+          gap: 9,
         }}
       >
         <div className="ssh-quick-discovery-head">
@@ -888,12 +888,12 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
               width: "min(400px, 92vw)",
               background: "var(--surface-modal)",
               color: "var(--text)",
-              border: "1px solid var(--line-3)",
-              borderRadius: 14,
-              padding: 18,
+              border: "1px solid var(--line)",
+              borderRadius: 24,
+              padding: 22,
               display: "flex",
               flexDirection: "column",
-              gap: 10,
+              gap: 12,
               textAlign: "left",
             }}
           >
@@ -974,12 +974,12 @@ export function SshDevicesSection({ searchQuery = "" }: { searchQuery?: string }
               width: "min(380px, 92vw)",
               background: "var(--surface-modal)",
               color: "var(--text)",
-              border: "1px solid var(--line-3)",
-              borderRadius: 14,
-              padding: 18,
+              border: "1px solid var(--line)",
+              borderRadius: 24,
+              padding: 22,
               display: "flex",
               flexDirection: "column",
-              gap: 10,
+              gap: 12,
               textAlign: "left",
             }}
           >
@@ -1134,8 +1134,8 @@ export function GlobalSshDock() {
           overflow: "hidden",
           background: "var(--surface-card)",
           color: "var(--text)",
-          border: IOS ? "none" : "1px solid var(--line-3)",
-          borderRadius: IOS ? 0 : expanded ? 8 : 14,
+          border: IOS ? "none" : "1px solid var(--line)",
+          borderRadius: IOS ? 0 : expanded ? 14 : 22,
           boxShadow: IOS ? "none" : "var(--shadow)",
         }}
       >
@@ -1166,10 +1166,11 @@ export function GlobalSshDock() {
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 6,
-                    padding: "5px 8px 5px 10px",
-                    borderRadius: 8,
-                    border: `1px solid ${isActive ? "var(--accent)" : "var(--line-2)"}`,
-                    background: isActive ? "var(--surface-card)" : "var(--glass-1)",
+                    padding: "5px 8px 5px 11px",
+                    borderRadius: 999,
+                    border: "none",
+                    background: isActive ? "var(--surface-card)" : "transparent",
+                    boxShadow: isActive ? "0 2px 8px rgba(15, 23, 42, 0.08)" : "none",
                     color: isActive ? "var(--text)" : "var(--text-2)",
                     fontSize: 12,
                     cursor: "pointer",
@@ -1986,10 +1987,10 @@ function SftpSideDrawer({ tabId, onCd }: { tabId: string; onCd: (path: string) =
               alignItems: "center",
               justifyContent: "space-between",
               gap: 6,
-              padding: "5px 8px",
-              borderRadius: 6,
+              padding: "6px 10px",
+              borderRadius: 10,
               background: "var(--surface-card)",
-              border: "1px solid var(--line)",
+              border: "none",
               fontSize: 12,
               cursor: entry.isDir ? "pointer" : "default",
             }}
@@ -2099,9 +2100,9 @@ export function SshHostEditorModal({
           width: "min(520px, 92vw)",
           background: "var(--surface-modal)",
           color: "var(--text)",
-          border: "1px solid var(--line-3)",
-          borderRadius: 16,
-          padding: 20,
+          border: "1px solid var(--line)",
+          borderRadius: 24,
+          padding: 24,
           display: "flex",
           flexDirection: "column",
           gap: 14,
@@ -2112,11 +2113,11 @@ export function SshHostEditorModal({
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <div
               style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: "var(--glass-2)",
-                border: "1px solid var(--line-2)",
+                width: 36,
+                height: 36,
+                borderRadius: 12,
+                background: "color-mix(in srgb, var(--accent) 13%, transparent)",
+                border: "none",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -2288,10 +2289,10 @@ export function SshHostEditorModal({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            padding: "8px 12px",
-            borderRadius: 10,
+            padding: "10px 14px",
+            borderRadius: 14,
             background: "var(--well)",
-            border: "1px solid var(--line)",
+            border: "none",
             fontSize: 12.5,
             color: "var(--text-2)",
             cursor: "pointer",
@@ -2306,7 +2307,7 @@ export function SshHostEditorModal({
           />
         </label>
         {useJump && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 12, borderRadius: 10, background: "var(--well)", border: "1px solid var(--line)" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 14, borderRadius: 14, background: "var(--well)", border: "none" }}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 84px", gap: 8 }}>
               <input value={jumpHost} onChange={(e) => setJumpHost(e.target.value)} placeholder="跳板机 Host" className="sp-input mono" style={{ height: 34 }} />
               <input value={jumpPort} onChange={(e) => setJumpPort(e.target.value)} placeholder="22" className="sp-input mono" style={{ height: 34 }} />
@@ -2339,14 +2340,13 @@ export function SshHostEditorModal({
             display: "flex",
             justifyContent: "flex-end",
             gap: 8,
-            paddingTop: 10,
-            borderTop: "1px solid var(--line)",
+            paddingTop: 6,
           }}
         >
           <button type="button" className="btn" onClick={onClose}>
             取消
           </button>
-          <button type="button" className="btn" onClick={() => save(false)}>
+          <button type="button" className="btn btn-tonal" onClick={() => save(false)}>
             仅保存
           </button>
           <button type="button" className="btn btn-primary" disabled={!host.trim()} onClick={() => save(true)}>

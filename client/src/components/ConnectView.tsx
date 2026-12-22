@@ -43,7 +43,7 @@ import { RemoteTerminalModal } from "./RemoteTerminalModal";
 import { netBadgeStyle, SshHostEditorModal, SshQuickConnectPanel, useIsDarkTheme } from "./SshWorkspace";
 import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, type SshHostProfile } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
-import { applyInvitePayload, scanAndApplyIosQr } from "../lib/inviteDispatch";
+import { applyInvitePayload } from "../lib/inviteDispatch";
 import { IOS } from "../lib/ios";
 
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
@@ -289,16 +289,6 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {IOS && (
-              <button
-                type="button"
-                className="chip-btn accent"
-                onClick={() => void scanAndApplyIosQr()}
-              >
-                <IconQr size={13} />
-                <span>{t("qr.scanBtn")}</span>
-              </button>
-            )}
             <button
               type="button"
               className={`chip-btn ${importOpen ? "accent" : ""}`}
@@ -600,7 +590,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
                 </label>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
                   {!viewOnly && (
-                    <button type="button" className="btn btn-sm" disabled={!canStart} onClick={connectAsMonitor}>
+                    <button type="button" className="btn btn-tonal uu-monitor-btn" disabled={!canStart} onClick={connectAsMonitor}>
                       <IconMonitor size={15} />
                       <span>{t("connect.asMonitor")}</span>
                     </button>
@@ -1600,12 +1590,12 @@ export function MyDevices({
               width: "min(400px, 92vw)",
               background: "var(--surface-modal)",
               color: "var(--text)",
-              border: "1px solid var(--line-3)",
-              borderRadius: 14,
-              padding: 18,
+              border: "1px solid var(--line)",
+              borderRadius: 24,
+              padding: 22,
               display: "flex",
               flexDirection: "column",
-              gap: 10,
+              gap: 12,
               textAlign: "left",
             }}
           >
@@ -1693,12 +1683,12 @@ export function MyDevices({
               width: "min(380px, 92vw)",
               background: "var(--surface-modal)",
               color: "var(--text)",
-              border: "1px solid var(--line-3)",
-              borderRadius: 14,
-              padding: 18,
+              border: "1px solid var(--line)",
+              borderRadius: 24,
+              padding: 22,
               display: "flex",
               flexDirection: "column",
-              gap: 10,
+              gap: 12,
               textAlign: "left",
             }}
           >

@@ -378,13 +378,13 @@ fun AuthScreen(
         }
     }
 
-    val fieldShape = RoundedCornerShape(14.dp)
+    val fieldShape = RoundedCornerShape(16.dp)
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color(0xFFFAFBFD),
-        unfocusedContainerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color(0xFFF6F8FC),
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f),
-        focusedBorderColor = MaterialTheme.colorScheme.primary,
-        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+        unfocusedBorderColor = Color.Transparent,
     )
 
     Box(
@@ -484,10 +484,6 @@ fun AuthScreen(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.09f),
-                    border = BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.20f),
-                    ),
                 ) {
                     Row(
                         Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -539,10 +535,11 @@ fun AuthScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    OutlinedButton(
+                                    FilledTonalButton(
                                         enabled = switchingAccount == null && !submitting,
                                         onClick = { switchSavedAccount(saved.userId) },
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                     ) {
                                         Text(
                                             if (switchingAccount == saved.userId) {
@@ -562,13 +559,13 @@ fun AuthScreen(
 
                 // 主登录卡片
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(26.dp),
                     color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
                     border = BorderStroke(
-                        1.dp,
-                        if (isDark) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+                        0.75.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                     ),
-                    shadowElevation = if (isDark) 0.dp else 8.dp,
+                    shadowElevation = if (isDark) 0.dp else 6.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -605,9 +602,9 @@ fun AuthScreen(
                                 )
                             }
                         } else {
-                            // 双栏精致胶囊切换器（避免三栏挤压文字）
+                            // 柔和悬浮胶囊切换器
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -625,23 +622,17 @@ fun AuthScreen(
                                     tabs.forEach { (tVal, resId) ->
                                         val selected = tab == tVal
                                         Surface(
-                                            shape = RoundedCornerShape(11.dp),
+                                            shape = RoundedCornerShape(12.dp),
                                             color = if (selected) {
-                                                if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White
+                                                if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White
                                             } else {
                                                 Color.Transparent
                                             },
-                                            border = if (selected) {
-                                                BorderStroke(
-                                                    1.dp,
-                                                    if (isDark) Brand.accent.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.06f),
-                                                )
-                                            } else null,
-                                            shadowElevation = if (selected && !isDark) 2.dp else 0.dp,
+                                            shadowElevation = if (selected && !isDark) 1.dp else 0.dp,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(40.dp)
-                                                .clip(RoundedCornerShape(11.dp))
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .clickable { switchTab(tVal) },
                                         ) {
                                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -671,9 +662,8 @@ fun AuthScreen(
                             exit = fadeOut() + shrinkVertically(),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.errorContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -702,9 +692,8 @@ fun AuthScreen(
                             exit = fadeOut() + shrinkVertically(),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = goodColor.copy(alpha = if (isDark) 0.16f else 0.10f),
-                                border = BorderStroke(1.dp, goodColor.copy(alpha = 0.32f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -925,16 +914,8 @@ fun AuthScreen(
                                 color = if (alsoSetPassword) {
                                     MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f)
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (alsoSetPassword) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                                    },
-                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(fieldShape)
@@ -1047,8 +1028,8 @@ fun AuthScreen(
 
                         Spacer(Modifier.height(2.dp))
 
-                        // 品牌渐变主操作按钮
-                        val ctaShape = RoundedCornerShape(15.dp)
+                        // 柔和渐变主操作按钮
+                        val ctaShape = RoundedCornerShape(16.dp)
                         Button(
                             onClick = { submit() },
                             enabled = !submitting,

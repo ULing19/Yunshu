@@ -61,7 +61,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -192,11 +191,11 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = cardBorder(),
             ) {
-                Column(Modifier.padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier
                             .size(60.dp)
@@ -220,7 +219,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                     }
                     Spacer(Modifier.height(18.dp))
-                    Button(onClick = { start() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Button(onClick = { start() }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
                         Text(stringResource(R.string.share_start), style = MaterialTheme.typography.titleSmall)
                     }
                 }
@@ -485,7 +484,7 @@ private fun UnifiedHostPanel(
                 FilledTonalButton(
                     onClick = onShowQr,
                     enabled = code != null,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = CircleShape,
                 ) {
                     Icon(Icons.Outlined.QrCode2, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
@@ -527,9 +526,8 @@ private fun UnifiedHostPanel(
 
             // 配对码与已配对管理行
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = cardBorder(alpha = 0.55f),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 8.dp)) {
@@ -592,21 +590,24 @@ private fun UnifiedHostPanel(
 
             // 底部控制操作栏：更换控制码 + 停止共享
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onNewCode,
-                    modifier = Modifier.weight(1f).height(44.dp),
-                    shape = RoundedCornerShape(13.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(16.dp),
                     enabled = server == ServerState.Connected,
                 ) {
                     Icon(Icons.Outlined.Refresh, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.share_new_code_button), maxLines = 1)
                 }
-                Button(
+                FilledTonalButton(
                     onClick = onStop,
-                    modifier = Modifier.weight(1f).height(44.dp),
-                    shape = RoundedCornerShape(13.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
                 ) {
                     Text(stringResource(R.string.share_stop), maxLines = 1)
                 }
@@ -648,7 +649,7 @@ private fun PermissionRow(
                 modifier = Modifier.padding(12.dp),
             )
         } else {
-            FilledTonalButton(onClick = onAction) { Text(action) }
+            FilledTonalButton(onClick = onAction, shape = CircleShape) { Text(action) }
         }
     }
 }
@@ -659,6 +660,7 @@ private fun AccessibilityGuide(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
         icon = { Icon(Icons.Outlined.TouchApp, null) },
         title = { Text(stringResource(R.string.a11y_guide_title)) },
         text = {

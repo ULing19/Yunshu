@@ -96,31 +96,30 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
 /** 平板/横屏内容区最大宽度，避免卡片在大屏上被拉成一整条 */
 val ContentMaxWidth: Dp = 680.dp
 
-/** 统一的细描边卡片边框：浅色/深色模式下都提供清晰层级边界 */
+/** 轻柔极细描边：仅作微弱层级提示，避免生硬线框感 */
 @Composable
-fun cardBorder(alpha: Float = 0.78f): BorderStroke =
-    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = alpha))
+fun cardBorder(alpha: Float = 0.42f): BorderStroke =
+    BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = alpha))
 
 fun osAccent(os: String?, fallback: Color): Color = when (OsKind.of(os)) {
-    OsKind.WINDOWS -> Color(0xFF3B82F6)
-    OsKind.MAC -> Color(0xFF8B5CF6)
-    OsKind.LINUX -> Color(0xFFF59E0B)
-    OsKind.ANDROID -> Color(0xFF10B981)
-    OsKind.IOS -> Color(0xFF6366F1)
+    OsKind.WINDOWS -> Color(0xFF4A78E8)
+    OsKind.MAC -> Color(0xFF8B6CEC)
+    OsKind.LINUX -> Color(0xFFD98A2B)
+    OsKind.ANDROID -> Color(0xFF129B73)
+    OsKind.IOS -> Color(0xFF6372F1)
     OsKind.UNKNOWN -> fallback
 }
 
-/** 设备图标（按系统），圆角方徽章 + 系统主题色 */
+/** 设备图标（按系统），无描边柔和色调圆角徽章 */
 @Composable
 fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color? = null) {
     val accent = tint ?: osAccent(os, MaterialTheme.colorScheme.primary)
-    val shape = RoundedCornerShape(size * 0.30f)
+    val shape = RoundedCornerShape(size * 0.34f)
     Box(
         Modifier
             .size(size)
             .clip(shape)
-            .background(accent.copy(alpha = 0.13f))
-            .border(1.dp, accent.copy(alpha = 0.24f), shape),
+            .background(accent.copy(alpha = 0.13f)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(osIcon(os), null, tint = accent, modifier = Modifier.size(size * 0.52f))
@@ -175,11 +174,10 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     Surface(
         shape = CircleShape,
         color = dotColor.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.28f)),
         modifier = (if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier)
             .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
     ) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
             Spacer(Modifier.width(7.dp))
             Text(
@@ -238,11 +236,11 @@ fun SettingsGroupCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = cardBorder(),
     ) {
-        Column(Modifier.padding(vertical = 4.dp), content = content)
+        Column(Modifier.padding(vertical = 5.dp), content = content)
     }
 }
 
@@ -329,35 +327,35 @@ fun CodeInput(
                         val active = i == value.length && enabled
                         val filled = c != null
                         val targetBorder = when {
-                            isError -> MaterialTheme.colorScheme.error
-                            active -> MaterialTheme.colorScheme.primary
-                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                            else -> MaterialTheme.colorScheme.outlineVariant
+                            isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.72f)
+                            active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.68f)
+                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                            else -> Color.Transparent
                         }
                         val targetFill = when {
                             isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-                            active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)
-                            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                            active -> MaterialTheme.colorScheme.surfaceContainer
+                            filled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
                         }
                         val border by animateColorAsState(
                             targetValue = targetBorder,
-                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            animationSpec = tween(200, easing = FastOutSlowInEasing),
                             label = "codeSlotBorder",
                         )
                         val fill by animateColorAsState(
                             targetValue = targetFill,
-                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            animationSpec = tween(200, easing = FastOutSlowInEasing),
                             label = "codeSlotFill",
                         )
-                        val slotShape = RoundedCornerShape(14.dp)
+                        val slotShape = RoundedCornerShape(16.dp)
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(58.dp)
                                 .clip(slotShape)
                                 .background(fill)
-                                .border(if (active || isError) 1.8.dp else 1.dp, border, slotShape),
+                                .border(if (active || isError) 1.6.dp else 1.dp, border, slotShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -394,6 +392,7 @@ fun EditTextDialog(
     val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
         title = { Text(title) },
         text = {
             Column {
@@ -405,6 +404,7 @@ fun EditTextDialog(
                     singleLine = singleLine,
                     isError = error != null,
                     supportingText = (error ?: supporting)?.let { { Text(it) } },
+                    shape = RoundedCornerShape(15.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { if (error == null) onSave(text.text) }),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
@@ -434,6 +434,7 @@ fun ConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
         title = { Text(title) },
         text = { Text(text) },
         confirmButton = {
@@ -457,6 +458,7 @@ fun <T> ChoiceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {

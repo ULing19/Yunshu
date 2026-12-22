@@ -321,8 +321,8 @@ fun TransferTab(
                 actions = {
                     FilledTonalButton(
                         onClick = { showPairModal = true },
-                        shape = RoundedCornerShape(11.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
@@ -544,7 +544,7 @@ fun TransferTab(
                                 }
                             },
                             enabled = canSend,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(15.dp),
                             contentPadding = actionPadding,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -560,13 +560,13 @@ fun TransferTab(
                                 }
                             },
                             enabled = canSend,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(15.dp),
                             contentPadding = actionPadding,
                             modifier = Modifier.weight(1f),
                         ) {
                             TransferAction(Icons.Outlined.PhotoLibrary, R.string.transfer_notif_action_image, R.string.transfer_photos, stacked)
                         }
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
                                 val clip = app.clipboard.read()
                                 if (clip.isNullOrBlank()) {
@@ -616,7 +616,7 @@ fun TransferTab(
                                 }
                             },
                             enabled = canSend,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(15.dp),
                             contentPadding = actionPadding,
                             modifier = Modifier.weight(1f),
                         ) {

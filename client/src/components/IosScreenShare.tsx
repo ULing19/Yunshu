@@ -230,13 +230,13 @@ export function IosScreenShare() {
 
           <div className="ios-share-actions">
             {running || state.awaitingBroadcast ? (
-              <button type="button" className="btn btn-sm btn-danger-soft" onClick={() => void stop()}>
+              <button type="button" className="btn btn-danger-soft" onClick={() => void stop()}>
                 {t(running ? "iosShare.stop" : "confirm.cancel")}
               </button>
             ) : (
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
+                className="btn btn-primary"
                 disabled={starting}
                 onClick={() => void start()}
               >
@@ -246,7 +246,7 @@ export function IosScreenShare() {
             {displayCode && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-tonal"
                 disabled={cmdBusy !== null}
                 onClick={() => void runCommand("newCode")}
               >
@@ -257,7 +257,7 @@ export function IosScreenShare() {
             {state.pairedCount > 0 && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 disabled={cmdBusy !== null}
                 onClick={() => void runCommand("forgetPaired")}
               >

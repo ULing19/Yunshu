@@ -16,7 +16,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2161,12 +2160,12 @@ fun validServer(v: String): Boolean {
 @Composable
 private fun CategoryRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
-    val badgeShape = RoundedCornerShape(12.dp)
+    val badgeShape = RoundedCornerShape(14.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = cardBorder(),
     ) {
@@ -2183,10 +2182,9 @@ private fun CategoryRow(icon: ImageVector, title: String, summary: String, onCli
             leadingContent = {
                 Box(
                     Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(badgeShape)
-                        .background(accent.copy(alpha = 0.11f))
-                        .border(1.dp, accent.copy(alpha = 0.22f), badgeShape),
+                        .background(accent.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))

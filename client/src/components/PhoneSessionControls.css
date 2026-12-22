@@ -291,15 +291,15 @@
   min-height: 0;
   max-height: 100%;
   padding-bottom: var(--safe-bottom);
-  border-radius: 28px 28px 0 0;
+  border-radius: 30px 30px 0 0;
   overflow: hidden;
   color: var(--text);
-  background: color-mix(in srgb, var(--bg) 85%, transparent);
-  border: 1px solid var(--edge-2);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  border: 1px solid var(--edge);
   border-bottom: 0;
   -webkit-backdrop-filter: var(--blur);
   backdrop-filter: var(--blur);
-  box-shadow: var(--shadow), var(--sheen);
+  box-shadow: var(--shadow);
   outline: none;
 }
 .phone-grip {
@@ -334,11 +334,12 @@
 }
 .phone-sheet > header { border-bottom: 1px solid var(--line); }
 .phone-sheet[data-page=main] > header {
-  padding: 5px 6px 5px 10px;
+  padding: 6px 8px 6px 12px;
   margin-inline: 16px;
-  border: 1px solid var(--edge-2);
-  border-radius: 20px;
-  background: var(--glass-2);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-soft);
 }
 .phone-sheet > header > strong { flex: 1; text-align: center; font-size: 16px; }
 .phone-sheet > header button, .phone-sheet > footer button {
@@ -347,10 +348,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 14px;
+  border-radius: 999px;
   font-weight: 600;
+  transition: transform 0.16s var(--ease-out), background 0.18s var(--ease-out);
 }
-.phone-sheet > header button:active, .phone-sheet > footer button:active { background: var(--hover-2); }
+.phone-sheet > header button:active, .phone-sheet > footer button:active {
+  background: var(--hover-2);
+  transform: scale(0.96);
+}
 .phone-back svg { transform: rotate(90deg); }
 .phone-sheet > header .phone-peer {
   flex: 1;
@@ -397,32 +402,34 @@
 .phone-modes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-radius: 15px;
-  padding: 3px;
+  border-radius: 16px;
+  padding: 4px;
   margin-bottom: 12px;
   background: var(--well);
 }
 .phone-modes button {
   font-size: 13px;
   min-height: 42px;
-  border-radius: 12px;
+  border-radius: 13px;
   font-weight: 550;
   color: var(--text-2);
+  transition: background 0.18s var(--ease-out), color 0.18s var(--ease-out), transform 0.15s var(--ease-out);
 }
 .phone-modes button[aria-pressed=true] {
-  background: var(--brand);
-  color: white;
-  box-shadow: var(--shadow-soft);
+  background: var(--surface-card);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(24, 42, 76, 0.10);
 }
 .phone-actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 .phone-primary {
   padding-bottom: 14px;
   margin-bottom: 14px;
-  border-bottom: 1px solid var(--edge-2);
+  border-bottom: 1px solid var(--line);
 }
 .phone-actions button {
   display: flex;
@@ -431,38 +438,46 @@
   align-items: center;
   gap: 7px;
   min-height: 84px;
-  padding: 10px 5px;
-  border-radius: 18px;
-  border: 1px solid var(--edge-2);
+  padding: 10px 6px;
+  border-radius: 20px;
+  border: 1px solid transparent;
   font-size: 12.5px;
   line-height: 1.25;
   font-weight: 500;
-  background: var(--glass-2);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-soft);
+  transition:
+    transform 0.16s var(--ease-out),
+    background 0.18s var(--ease-out),
+    color 0.18s var(--ease-out);
+}
+.phone-actions button:active {
+  transform: scale(0.955);
 }
 :root[data-theme=light] .phone-actions button:not(:active):not([aria-pressed=true]):not(.phone-danger) {
-  background: rgb(255 255 255 / 84%);
+  background: rgb(255 255 255 / 92%);
 }
 .phone-actions button svg {
   width: 40px;
   height: 40px;
   padding: 10px;
-  border-radius: 13px;
-  background: var(--glass-3);
+  border-radius: 14px;
+  background: var(--well);
 }
 .phone-actions button[aria-pressed=true], .phone-actions button:active {
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .phone-actions button[aria-pressed=true] svg { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .phone-actions .phone-danger {
   color: var(--bad);
-  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface-card));
 }
 .phone-actions .phone-danger svg { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .phone-sheet > footer { padding: 10px 14px 12px; border-top: 1px solid var(--line); }
-.phone-sheet > footer button { gap: 6px; flex: 1; background: var(--glass-2); }
+.phone-sheet > footer button { gap: 6px; flex: 1; background: var(--well); }
 .phone-sheet > footer .phone-danger { color: var(--bad); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .phone-sheet[data-page=disconnect] .phone-danger { color: #fff; background: var(--danger); }
 

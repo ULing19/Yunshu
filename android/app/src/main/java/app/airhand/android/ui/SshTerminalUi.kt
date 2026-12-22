@@ -63,6 +63,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,6 +71,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -166,23 +168,23 @@ private fun rememberSshPalette(): SshPalette {
     return if (isDark) {
         SshPalette(
             isDark = true,
-            bg = Color(0xFF0D1117),
-            bar = Color(0xFF161B22),
-            subBar = Color(0xFF11161D),
-            card = Color(0xFF21262D),
-            border = Color(0xFF30363D),
-            accent = Color(0xFF3B82F6),
-            accentBg = Color(0xFF1E3A5F),
-            accentFg = Color(0xFF93C5FD),
-            good = Color(0xFF22C55E),
-            goodBg = Color(0xFF14532D),
-            goodFg = Color(0xFF86EFAC),
-            danger = Color(0xFFEF4444),
-            dangerBg = Color(0xFF3F1D24),
-            dangerFg = Color(0xFFFCA5A5),
-            text = Color(0xFFE6EDF3),
-            muted = Color(0xFF8B949E),
-            ghost = Color(0xFF6E7681),
+            bg = Color(0xFF121722),
+            bar = Color(0xFF1A2130),
+            subBar = Color(0xFF161C2A),
+            card = Color(0xFF232C40),
+            border = Color(0xFF313C54),
+            accent = Color(0xFF5B89F4),
+            accentBg = Color(0xFF213659),
+            accentFg = Color(0xFF9AC0FF),
+            good = Color(0xFF4CD3A5),
+            goodBg = Color(0xFF193C32),
+            goodFg = Color(0xFF8BE5C4),
+            danger = Color(0xFFF27C8D),
+            dangerBg = Color(0xFF3E222B),
+            dangerFg = Color(0xFFFCA5B2),
+            text = Color(0xFFEEF3FA),
+            muted = Color(0xFF94A3BD),
+            ghost = Color(0xFF6B7B99),
         )
     } else {
         SshPalette(
@@ -1266,6 +1268,13 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
         editorOpen = true
     }
 
+    val softFieldColors = OutlinedTextFieldDefaults.colors(
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+        unfocusedBorderColor = Color.Transparent,
+        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+    )
+
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(
             value = quickTarget,
@@ -1281,24 +1290,25 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                 )
             },
             textStyle = TextStyle(fontFamily = Mono, fontSize = 13.5.sp),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = softFieldColors,
             modifier = Modifier.fillMaxWidth(),
         )
 
-        // 精简分段式认证选择器
+        // 柔和浮动胶囊式认证选择器
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("password" to "密码", "none" to "Tailscale 免密", "key" to "私钥").forEach { (k, label) ->
                     val sel = quickAuth == k
                     Surface(
                         onClick = { quickAuth = k },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (sel) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
+                        shadowElevation = if (sel) 1.dp else 0.dp,
                         modifier = Modifier.weight(1f),
                     ) {
                         Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
@@ -1306,7 +1316,7 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                 label,
                                 fontSize = 12.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -1324,7 +1334,8 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                 visualTransformation = PasswordVisualTransformation(),
                 label = { Text("SSH 密码", maxLines = 1, softWrap = false) },
                 placeholder = { Text("输入登录密码", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = softFieldColors,
                 modifier = Modifier.fillMaxWidth(),
             )
         } else if (quickAuth == "key") {
@@ -1335,19 +1346,19 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                 label = { Text("OpenSSH 私钥 PEM", maxLines = 1, softWrap = false) },
                 placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                 textStyle = TextStyle(fontFamily = Mono, fontSize = 11.5.sp),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = softFieldColors,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
         // Tailscale / 局域网 SSH 扫描与一键连接区
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1370,18 +1381,18 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                     peers.size.toString(),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
                                 )
                             }
                         }
                     }
                     Surface(
                         onClick = { if (!scanning) triggerScan() },
-                        shape = RoundedCornerShape(9.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1416,13 +1427,12 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                             val (netLabel, netBg, netFg) = sshNetColors(peer.network, isDark)
                             Surface(
                                 onClick = { oneClickPeer(peer) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -1430,7 +1440,7 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                         Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(if (peer.sshOpen) Color(0xFF22C55E) else MaterialTheme.colorScheme.outline),
+                                            .background(if (peer.sshOpen) Color(0xFF4CD3A5) else MaterialTheme.colorScheme.outline),
                                     )
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(
@@ -1445,7 +1455,7 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
-                                            Surface(color = netBg, shape = RoundedCornerShape(5.dp)) {
+                                            Surface(color = netBg, shape = CircleShape) {
                                                 Text(
                                                     if (peer.tailscaleSsh) "TS 免密" else netLabel,
                                                     color = netFg,
@@ -1453,7 +1463,7 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                 )
                                             }
                                             peer.rttMs?.let { rtt ->
@@ -1463,7 +1473,7 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                                     fontSize = 10.sp,
                                                     maxLines = 1,
                                                     softWrap = false,
-                                                    color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                                                    color = if (isDark) Color(0xFF4CD3A5) else Color(0xFF0E9F72),
                                                 )
                                             }
                                         }
@@ -1481,7 +1491,7 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                         )
                                     }
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = CircleShape,
                                         color = if (peer.sshOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                                     ) {
                                         Text(
@@ -1489,7 +1499,7 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
                                             color = if (peer.sshOpen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                         )
                                     }
                                 }
@@ -1501,13 +1511,13 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = {
                     editingHost = null
                     editorOpen = true
                 },
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.height(46.dp),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.height(48.dp),
             ) {
                 Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
                 Spacer(Modifier.width(4.dp))
@@ -1516,8 +1526,8 @@ fun SshConnectTabPanel(mgr: SshTerminalManager) {
             Button(
                 onClick = { connectQuick() },
                 enabled = quickTarget.trim().isNotEmpty(),
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.weight(1f).height(46.dp),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
             ) {
                 Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -3127,6 +3137,7 @@ fun SshHostEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
         title = { Text(if (initial != null) "编辑 SSH 主机" else "添加 SSH 主机") },
         text = {
             Column(
@@ -3223,11 +3234,11 @@ private fun SshKeyChip(
         else -> pal.text
     }
     val border = when {
-        accent -> pal.accent.copy(alpha = 0.6f)
-        danger -> pal.danger.copy(alpha = 0.45f)
-        else -> pal.border
+        accent -> BorderStroke(1.dp, pal.accent.copy(alpha = 0.42f))
+        danger -> BorderStroke(1.dp, pal.danger.copy(alpha = 0.36f))
+        else -> null
     }
-    Surface(onClick = onClick, shape = RoundedCornerShape(8.dp), color = bg, border = BorderStroke(1.dp, border)) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(10.dp), color = bg, border = border) {
         Text(
             text = label,
             color = fg,
@@ -3236,7 +3247,7 @@ private fun SshKeyChip(
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
 }
