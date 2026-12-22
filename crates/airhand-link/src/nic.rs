@@ -132,8 +132,16 @@ pub fn is_container_or_virtual_name(name: &str) -> bool {
         "virtualbox",
         "vmware",
         "npcap",
+        "awdl",
+        "llw",
+        "anpi",
+        "bridge",
+        "feth",
+        "vmenet",
+        "gif0",
+        "stf0",
     ];
-    VIRTUAL_KEYWORDS.iter().any(|k| lower.contains(k))
+    VIRTUAL_KEYWORDS.iter().any(|k| lower.contains(k)) || lower == "ap1"
 }
 
 fn is_usable_unicast(ip: IpAddr) -> bool {
@@ -231,6 +239,99 @@ fn default_gateway_interfaces() -> (HashMap<u32, GatewayMetric>, std::collection
     (out, tun_indices)
 }
 
+#[cfg(windows)]
+fn windows_v4_default_gateways() -> Vec<(u32, u32, Ipv4Addr)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_TABLE2,
+    };
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+
+    let mut out = Vec::new();
+    let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+    let status = unsafe { GetIpForwardTable2(AF_INET, &mut table) };
+    if status != 0 || table.is_null() {
+        return out;
+    }
+    unsafe {
+        let count = (*table).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+        for row in rows {
+            if row.DestinationPrefix.PrefixLength != 0 {
+                continue;
+            }
+            let nh = Ipv4Addr::from(u32::from_be(row.NextHop.Ipv4.sin_addr.S_un.S_addr));
+            if nh.is_unspecified() || nh.is_loopback() || is_fake_ip(IpAddr::V4(nh)) {
+                continue;
+            }
+            out.push((row.Metric, row.InterfaceIndex, nh));
+        }
+        FreeMibTable(table.cast());
+    }
+    out.sort_unstable_by_key(|&(metric, idx, _)| (metric, idx));
+    out
+}
+
+/// 枚举真实物理局域网 IPv4 接口及其默认网关 `(local_lan_v4, gateway_v4)`（彻底绕开代理 TUN Fake-IP 与虚拟网卡）。
+/// 供 UPnP SSDP 组播接口绑定、RFC 6886 NAT-PMP 与 RFC 6887 PCP 直接向真实家用路由器申请端口映射。
+pub(crate) fn physical_lan_v4_gateways() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut phys_by_idx: HashMap<u32, Ipv4Addr> = HashMap::new();
+    let mut phys_lans: Vec<Ipv4Addr> = Vec::new();
+    for iface in ifaces.iter().filter(|i| i.is_oper_up()) {
+        if iface.is_p2p()
+            || is_tun_proxy_name(&iface.name)
+            || is_mesh_vpn_name(&iface.name)
+            || is_container_or_virtual_name(&iface.name)
+        {
+            continue;
+        }
+        if let IpAddr::V4(v4) = iface.ip().to_canonical()
+            && v4.is_private()
+            && !v4.is_loopback()
+            && !v4.is_link_local()
+            && !is_fake_ip(IpAddr::V4(v4))
+        {
+            if let Some(idx) = iface.index {
+                phys_by_idx.entry(idx).or_insert(v4);
+            }
+            if !phys_lans.contains(&v4) {
+                phys_lans.push(v4);
+            }
+        }
+    }
+
+    let mut out: Vec<(Ipv4Addr, Ipv4Addr)> = Vec::new();
+    #[cfg(windows)]
+    {
+        for (_, idx, gw) in windows_v4_default_gateways() {
+            if let Some(&lan_ip) = phys_by_idx.get(&idx)
+                && gw.is_private()
+                && !out.contains(&(lan_ip, gw))
+            {
+                out.push((lan_ip, gw));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = phys_by_idx;
+
+    for lan_ip in phys_lans {
+        let o = lan_ip.octets();
+        let gw1 = Ipv4Addr::new(o[0], o[1], o[2], 1);
+        if gw1 != lan_ip && !out.contains(&(lan_ip, gw1)) {
+            out.push((lan_ip, gw1));
+        }
+        let gw254 = Ipv4Addr::new(o[0], o[1], o[2], 254);
+        if gw254 != lan_ip && !out.contains(&(lan_ip, gw254)) {
+            out.push((lan_ip, gw254));
+        }
+    }
+    out.truncate(6);
+    out
+}
+
 #[cfg(not(windows))]
 fn default_gateway_interfaces() -> (HashMap<u32, GatewayMetric>, std::collections::HashSet<u32>) {
     (HashMap::new(), std::collections::HashSet::new())
@@ -318,10 +419,18 @@ fn discover_from_with_tuns(
             || lower.starts_with("eth")
             || lower.starts_with("enp")
             || lower.starts_with("eno")
+            || lower == "en0"
         {
             0
-        } else {
+        } else if lower.contains("wi-fi")
+            || lower.contains("wifi")
+            || lower.contains("wlan")
+            || lower == "en1"
+            || lower.starts_with("pdp_ip")
+        {
             1
+        } else {
+            2
         };
         let entry = by_name.entry(iface.name.clone()).or_insert(Candidate {
             name: iface.name.clone(),
@@ -339,7 +448,13 @@ fn discover_from_with_tuns(
         if ip.is_ipv4() {
             entry.v4.get_or_insert(route);
         } else {
-            entry.v6.get_or_insert(route);
+            let is_global = matches!(ip, IpAddr::V6(v6) if crate::direct::stun::is_global_v6(v6));
+            let cur_global = entry
+                .v6
+                .is_some_and(|r| matches!(r.ip, IpAddr::V6(v6) if crate::direct::stun::is_global_v6(v6)));
+            if entry.v6.is_none() || (is_global && !cur_global) {
+                entry.v6 = Some(route);
+            }
         }
         entry.has_gw |= has_gw;
         entry.metric = entry.metric.min(metric);
@@ -831,5 +946,40 @@ mod tests {
         let ips = parse_dns_a_response(&resp, 0x1234);
         assert_eq!(ips, vec![Ipv4Addr::new(203, 0, 113, 42)]);
         assert!(parse_dns_a_response(&resp, 0x9999).is_empty());
+    }
+
+    #[test]
+    fn excludes_apple_virtual_nics_and_prefers_global_ipv6_over_ula() {
+        use if_addrs::Ifv6Addr;
+        let v6_iface = |name: &str, ip: &str, index: u32| Interface {
+            name: name.to_owned(),
+            addr: IfAddr::V6(Ifv6Addr {
+                ip: ip.parse().unwrap(),
+                netmask: std::net::Ipv6Addr::UNSPECIFIED,
+                prefixlen: 64,
+                broadcast: None,
+            }),
+            index: Some(index),
+            oper_status: IfOperStatus::Up,
+            is_p2p: false,
+            #[cfg(windows)]
+            adapter_name: name.to_owned(),
+        };
+
+        let ifaces = vec![
+            v4_iface("bridge100", "192.168.64.1", 1, false),
+            v4_iface("awdl0", "169.254.10.1", 2, false),
+            v4_iface("ap1", "192.168.2.1", 3, false),
+            v4_iface("anpi0", "192.168.3.1", 4, false),
+            v4_iface("en0", "192.168.1.88", 5, false),
+            v6_iface("en0", "fd00::88", 5),
+            v6_iface("en0", "2001:db8::88", 5),
+        ];
+        // macOS/Linux 下 gateways 为空时仍必须精准选中 en0 且优先全局公网 IPv6
+        let d = discover_from(&ifaces, &HashMap::new(), "relay.airhand.dev:4433");
+        let phys = d.physical.expect("should select en0 over Apple virtual bridges");
+        assert_eq!(phys.name, "en0");
+        assert_eq!(phys.v4.unwrap().ip, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 88)));
+        assert_eq!(phys.v6.unwrap().ip, "2001:db8::88".parse::<IpAddr>().unwrap());
     }
 }

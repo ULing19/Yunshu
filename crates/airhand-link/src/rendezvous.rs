@@ -63,7 +63,7 @@ pub(crate) async fn host(
         let _punch = probe.punch_candidates(candidates);
         write_frame(&mut noise_out, &keys.sealer.seal(&minicbor::to_vec(true)?)?).await?;
         noise_out.shutdown().await?;
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(3200)).await;
         Ok::<_, anyhow::Error>(())
     };
     let outbound = async {
@@ -89,7 +89,7 @@ pub(crate) async fn host(
         sent?;
         result
     };
-    tokio::time::timeout(Duration::from_secs(6), async {
+    tokio::time::timeout(Duration::from_secs(8), async {
         tokio::select! {r=exchange => r, r=inbound => r}
     })
     .await??;

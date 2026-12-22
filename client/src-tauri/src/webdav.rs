@@ -2785,7 +2785,7 @@ mod tests {
         let make = |name: &str, password: &str, updated_at: i64| crate::ssh::StoredSshHost {
             id: "shared-host".into(),
             name: name.into(),
-            host: "100.112.145.42".into(),
+            host: "100.64.0.42".into(),
             port: 22,
             username: "root".into(),
             auth_type: "password".into(),

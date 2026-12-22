@@ -42,6 +42,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(14);
 /// 未收到 Disco 时启动阶段 2 生日悖论的延迟（已检测到硬对称 NAT 时提前触发）
 const BIRTHDAY_DELAY_NORMAL: Duration = Duration::from_millis(1200);
 const BIRTHDAY_DELAY_HARD_NAT: Duration = Duration::from_millis(400);
+/// 若阶段 1 已收到 Disco 但该路径 QUIC 握手持续未完成（例如单向通/MTU 黑洞），额外宽限这么久后仍启动阶段 2 突破
+const BIRTHDAY_GRACE_AFTER_DISCO: Duration = Duration::from_millis(2400);
 /// Disco Ping 每隔这么久发一轮，发这么多轮（首轮 0ms+40ms 双连发抢先打开 NAT3 洞口）
 const PUNCH_EVERY: Duration = Duration::from_millis(100);
 const PUNCHES: usize = 60;
@@ -69,8 +71,10 @@ pub struct DirectHub {
     endpoint: Endpoint,
     punch: Punch,
     relay: Connection,
-    /// 主 socket 被代理 TUN 绕行绑定到物理网卡时，额外开启未绑定物理网卡的辅助 socket 专责 Tailscale Mesh 直连
-    mesh: Option<(Endpoint, Punch)>,
+    bypasses_route: bool,
+    arriving: Arc<Semaphore>,
+    /// 主 socket 绑定物理网卡时，动态按需开启未绑定系统路由的辅助 socket，承接 Tailscale 与次物理网段局域网直连
+    mesh: Mutex<Option<(Endpoint, Punch, OwnedTask<()>)>>,
     cert: Cert,
     state: Mutex<HubState>,
     /// 有会话开始等控制端了
@@ -117,64 +121,23 @@ impl DirectHub {
             || endpoint
                 .local_addr()
                 .is_ok_and(|a| !a.ip().is_unspecified());
-        let mesh = if bypasses_route
-            && !relay.remote_address().ip().is_loopback()
-            && super::has_tailscale_route()
-        {
-            let mesh_cfg = tls::server_config_for(&cert, PathKind::Tailscale)
-                .map_err(std::io::Error::other);
-            match mesh_cfg.and_then(|cfg| {
-                super::bind_system_route(super::TAILSCALE_V4).and_then(
-                    |(sock, mpunch, runtime)| {
-                        Endpoint::new_with_abstract_socket(
-                            quinn::EndpointConfig::default(),
-                            Some(cfg),
-                            sock,
-                            runtime,
-                        )
-                        .map(|ep| (ep, mpunch))
-                    },
-                )
-            }) {
-                Ok(pair) => {
-                    if let Ok(addr) = pair.0.local_addr() {
-                        info!(%addr, "started secondary unbound Tailscale direct socket");
-                    }
-                    Some(pair)
-                }
-                Err(e) => {
-                    debug!("couldn't start secondary Tailscale direct socket: {e:#}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let arriving = Arc::new(Semaphore::new(MAX_ARRIVING));
         let hub = Arc::new(Self {
             endpoint: endpoint.clone(),
             punch: punch.clone(),
             relay: relay.clone(),
-            mesh,
+            bypasses_route,
+            arriving: arriving.clone(),
+            mesh: Mutex::default(),
             cert,
             state: Mutex::default(),
             expected: Notify::new(),
         });
+        hub.ensure_mesh(&[]);
         let primary_ep = hub.endpoint.clone();
-        let mesh_ep = hub.mesh.as_ref().map(|(ep, _)| ep.clone());
         let hub_primary = hub.clone();
-        let hub_mesh = hub.clone();
         let task = OwnedTask(tokio::spawn(async move {
-            let arriving = Arc::new(Semaphore::new(MAX_ARRIVING));
-            let mesh_fut = async {
-                if let Some(ep) = mesh_ep {
-                    hub_mesh.accept_on(&ep, &arriving).await;
-                }
-                std::future::pending::<()>().await;
-            };
-            tokio::select! {
-                _ = hub_primary.accept_on(&primary_ep, &arriving) => {}
-                _ = mesh_fut => {}
-            }
+            hub_primary.accept_on(&primary_ep, &arriving).await;
         }));
         if !relay.remote_address().ip().is_loopback()
             && let Ok(local) = endpoint.local_addr()
@@ -185,25 +148,88 @@ impl DirectHub {
                 endpoint.clone(),
                 super::canonical(relay.remote_address()),
             );
-            if local.ip().is_unspecified() {
+            if local.ip().is_unspecified() || super::is_private_lan_v4(local.ip()) {
                 super::upnp::spawn_prefetch(local.port());
             }
         }
         Ok((hub, task))
     }
 
+    /// 按需动态拉起未绑定物理网卡的系统路由辅助 socket：
+    /// 即使软件启动后再开启 Tailscale、或电脑插着网线又开了 Wi-Fi 热点，也能在下一轮直连立即打通！
+    pub(super) fn ensure_mesh(self: &Arc<Self>, peer_addrs: &[SocketAddr]) {
+        if !self.bypasses_route || self.relay.remote_address().ip().is_loopback() {
+            return;
+        }
+        if self.mesh.lock().unwrap().is_some() {
+            return;
+        }
+        let peer_has_ts = peer_addrs
+            .iter()
+            .any(|a| classify_peer(super::canonical(*a)) == PathKind::Tailscale);
+        let need_mesh = peer_has_ts || super::has_tailscale_route() || super::has_multi_lan_subnets();
+        if !need_mesh {
+            return;
+        }
+        let mesh_cfg = tls::server_config_for(&self.cert, PathKind::Tailscale)
+            .map_err(std::io::Error::other);
+        let created = mesh_cfg.and_then(|cfg| {
+            super::bind_system_route(super::TAILSCALE_V4).and_then(|(sock, mpunch, runtime)| {
+                Endpoint::new_with_abstract_socket(
+                    quinn::EndpointConfig::default(),
+                    Some(cfg),
+                    sock,
+                    runtime,
+                )
+                .map(|ep| (ep, mpunch))
+            })
+        });
+        match created {
+            Ok((ep, mpunch)) => {
+                let mut guard = self.mesh.lock().unwrap();
+                if guard.is_some() {
+                    ep.close(0u32.into(), b"dup");
+                    return;
+                }
+                if let Ok(addr) = ep.local_addr() {
+                    info!(%addr, "started secondary unbound Tailscale/multi-LAN direct socket");
+                }
+                let accept_hub = self.clone();
+                let accept_ep = ep.clone();
+                let arriving = self.arriving.clone();
+                let accept_task = OwnedTask(tokio::spawn(async move {
+                    accept_hub.accept_on(&accept_ep, &arriving).await;
+                }));
+                *guard = Some((ep, mpunch, accept_task));
+            }
+            Err(e) => {
+                debug!("couldn't start secondary Tailscale/multi-LAN direct socket: {e:#}");
+            }
+        }
+    }
+
     pub(super) fn mesh_port(&self) -> Option<u16> {
         self.mesh
+            .lock()
+            .unwrap()
             .as_ref()
-            .and_then(|(ep, _)| ep.local_addr().ok().map(|a| a.port()))
+            .and_then(|(ep, _, _)| ep.local_addr().ok().map(|a| a.port()))
     }
 
-    pub(super) fn mesh_endpoint(&self) -> Option<&Endpoint> {
-        self.mesh.as_ref().map(|(ep, _)| ep)
+    pub(super) fn mesh_endpoint(&self) -> Option<Endpoint> {
+        self.mesh
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(ep, _, _)| ep.clone())
     }
 
-    pub(super) fn mesh_punch(&self) -> Option<&Punch> {
-        self.mesh.as_ref().map(|(_, p)| p)
+    pub(super) fn mesh_punch(&self) -> Option<Punch> {
+        self.mesh
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(_, p, _)| p.clone())
     }
 
     pub(super) fn offering(self: &Arc<Self>) -> Offering {
@@ -300,6 +326,7 @@ pub(crate) async fn run(mut s: Session) {
         round += 1;
         let started = StdInstant::now();
         let hub = s.link.hub.clone();
+        hub.ensure_mesh(&[]);
         let ours = candidates(
             &hub.endpoint,
             &hub.punch,
@@ -397,7 +424,9 @@ async fn establish(
     .ok()
     .flatten()?;
     let hub = s.link.hub.clone();
-    let addrs = usable_with_mesh(&answer.addrs, &hub.endpoint, hub.mesh_endpoint());
+    hub.ensure_mesh(&answer.addrs);
+    let mesh_ep = hub.mesh_endpoint();
+    let addrs = usable_with_mesh(&answer.addrs, &hub.endpoint, mesh_ep.as_ref());
     info!(
         session_id = s.session_id,
         round,
@@ -462,27 +491,49 @@ async fn punch_and_accept_with_mesh(
     } else {
         BIRTHDAY_DELAY_NORMAL
     };
-    let send_punch = |to: SocketAddr| -> &Punch {
-        if classify_peer(to) == PathKind::Tailscale
-            && let Some(mp) = hub.mesh_punch()
+    let mesh_punch = hub.mesh_punch();
+    let send_punches = |to: SocketAddr, native: bool, stun: bool| {
+        let kind = classify_peer(to);
+        if kind == PathKind::Tailscale
+            && let Some(mp) = mesh_punch.as_ref()
         {
-            mp
-        } else {
-            &hub.punch
+            if native {
+                mp.send_disco_ping(to, &host_cert, round, true, false);
+            }
+            if stun {
+                mp.send_disco_ping_stun(to, &host_cert, round, true, false);
+            }
+            return;
+        }
+        if native {
+            hub.punch.send_disco_ping(to, &host_cert, round, true, false);
+        }
+        if stun {
+            hub.punch
+                .send_disco_ping_stun(to, &host_cert, round, true, false);
+        }
+        if kind == PathKind::Lan
+            && let Some(mp) = mesh_punch.as_ref()
+        {
+            if native {
+                mp.send_disco_ping(to, &host_cert, round, true, false);
+            }
+            if stun {
+                mp.send_disco_ping_stun(to, &host_cert, round, true, false);
+            }
         }
     };
 
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         // 立刻发首轮双格式认证 Disco Ping（原生高熵 + RFC 5389 STUN 伪装），抢先撕开被控端 NAT3/防火墙洞口
         for &a in addrs {
-            let p = send_punch(a);
-            p.send_disco_ping(a, &host_cert, round, true, false);
-            p.send_disco_ping_stun(a, &host_cert, round, true, false);
+            send_punches(a, true, true);
         }
 
         let mut punch_targets: Vec<SocketAddr> = addrs.to_vec();
         let mut known_set: HashSet<SocketAddr> = addrs.iter().copied().collect();
         let mut disco_seen = false;
+        let mut birthday_deferred = false;
         let mut birthday_started = false;
         let mut punch_count: usize = 1;
         let mut birthday_task: JoinSet<Result<(Connection, RecvStream, Endpoint)>> = JoinSet::new();
@@ -514,13 +565,13 @@ async fn punch_and_accept_with_mesh(
                     }
                 }
 
-                Some(ev) = async {
+                Some((ev, from_mesh)) = async {
                     match mesh_disco_rx.as_mut() {
                         Some(m) => tokio::select! {
-                            v = disco_rx.recv() => v,
-                            v = m.recv() => v,
+                            v = disco_rx.recv() => v.map(|e| (e, false)),
+                            v = m.recv() => v.map(|e| (e, true)),
                         },
-                        None => disco_rx.recv().await,
+                        None => disco_rx.recv().await.map(|e| (e, false)),
                     }
                 } => {
                     let (peer, supports_mask, from_aux, kind_label) = match ev {
@@ -542,12 +593,17 @@ async fn punch_and_accept_with_mesh(
                             kind = kind_label,
                             supports_mask,
                             from_aux,
+                            from_mesh,
                             prflx = is_prflx,
                             "host verified P2P pinhole via Disco"
                         );
                     }
                     disco_seen = true;
-                    let p = send_punch(peer);
+                    let p = if from_mesh {
+                        mesh_punch.as_ref().unwrap_or(&hub.punch)
+                    } else {
+                        &hub.punch
+                    };
                     if supports_mask {
                         p.enable_mask_for(peer);
                     }
@@ -561,14 +617,12 @@ async fn punch_and_accept_with_mesh(
                 _ = &mut punch_sleep, if punch_count < PUNCHES => {
                     punch_count += 1;
                     for &a in &punch_targets {
-                        let p = send_punch(a);
                         if punch_count <= 3 {
-                            p.send_disco_ping(a, &host_cert, round, true, false);
-                            p.send_disco_ping_stun(a, &host_cert, round, true, false);
+                            send_punches(a, true, true);
                         } else if punch_count.is_multiple_of(2) {
-                            p.send_disco_ping_stun(a, &host_cert, round, true, false);
+                            send_punches(a, false, true);
                         } else {
-                            p.send_disco_ping(a, &host_cert, round, true, false);
+                            send_punches(a, true, false);
                         }
                     }
                     punch_sleep
@@ -577,13 +631,22 @@ async fn punch_and_accept_with_mesh(
                 }
 
                 _ = &mut birthday_sleep, if !birthday_started => {
+                    if disco_seen && !birthday_deferred {
+                        // 阶段 1 已收到 Disco 但 QUIC 尚未完成：短暂宽限后再决定是否启动阶段 2，防止坏/单向路径永久压制生日悖论
+                        birthday_deferred = true;
+                        birthday_sleep
+                            .as_mut()
+                            .reset(Instant::now() + BIRTHDAY_GRACE_AFTER_DISCO);
+                        continue;
+                    }
                     birthday_started = true;
-                    if !disco_seen && !peer_pubs.is_empty() {
+                    if !peer_pubs.is_empty() {
                         info!(
                             round,
                             targets = ?peer_pubs,
                             hard_symmetric,
-                            "Stage 1 Disco quiet, starting Stage 2 Birthday Paradox NAT4 punch on host"
+                            disco_seen,
+                            "starting Stage 2 Birthday Paradox NAT4 punch on host"
                         );
                         let p = hub.punch.clone();
                         let c = hub.cert.clone_cert();

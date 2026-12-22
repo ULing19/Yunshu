@@ -472,12 +472,12 @@ pub struct SessionInfo {
     pub safety: String,
 }
 
-const CONNECT_BUDGET: Duration = Duration::from_secs(10);
+const CONNECT_BUDGET: Duration = Duration::from_secs(12);
 const DIRECT_DISCOVERY_BUDGET: Duration = Duration::from_millis(1500);
 const DIRECT_DISCOVERY_REPLY_WINDOW: Duration = Duration::from_millis(350);
-const LAN_DIAL_BUDGET: Duration = Duration::from_millis(2200);
-const P2P_DIAL_BUDGET: Duration = Duration::from_secs(3);
-const RELAY_RESERVE: Duration = Duration::from_millis(1800);
+const LAN_DIAL_BUDGET: Duration = Duration::from_millis(2400);
+const P2P_DIAL_BUDGET: Duration = Duration::from_millis(3800);
+const RELAY_RESERVE: Duration = Duration::from_secs(2);
 
 fn is_direct_transport_failure(error: &anyhow::Error) -> bool {
     if error
@@ -685,9 +685,12 @@ impl ControllerService {
             };
             live.tx.try_send(start).map_err(|_| server_gone())?;
             let relay = live.conn.remote_address();
+            let relay_masked = live.punch.relay_is_masked();
             let mut connector = None;
             let candidates = async {
-                connector = direct_listen::DirectConnector::new(relay).await.ok();
+                connector = direct_listen::DirectConnector::new(relay, relay_masked)
+                    .await
+                    .ok();
                 match &connector {
                     Some(connector) => connector.candidates(relay).await,
                     None => Vec::new(),
@@ -781,7 +784,7 @@ impl ControllerService {
         }
         let (initiator, init) = self.direct_request(opts)?;
         let dial =
-            direct_listen::dial_candidates(addrs, init, connector, Duration::from_millis(1500));
+            direct_listen::dial_candidates(addrs, init, connector, Duration::from_millis(2400));
         match tokio::time::timeout_at(deadline, dial).await {
             Err(_) => Ok(None),
             Ok(Err(error)) if is_direct_transport_failure(&error) => Ok(None),
@@ -903,6 +906,7 @@ impl ControllerService {
         let (offers_tx, offers) = mpsc::channel(4);
         let answer = tx.clone();
         let diag_ui = ui.clone();
+        let recent_inner = self.inner.clone();
         let direct = direct::controller::run(direct::controller::Session {
             endpoint: live.endpoint.clone(),
             punch: live.punch.clone(),
@@ -933,6 +937,14 @@ impl ControllerService {
                     peer: d.peer,
                     detail: d.detail,
                 });
+            })),
+            on_connected: Some(Box::new(move |addr, kind| {
+                if matches!(kind, direct::PathKind::Lan | direct::PathKind::Tailscale) {
+                    let mut recent = recent_inner.recent_direct.lock().unwrap();
+                    recent.retain(|(key, _)| *key != peer);
+                    recent.push_front((peer, direct::canonical(addr).ip()));
+                    recent.truncate(50);
+                }
             })),
         });
         let (mode, clipboard) = match frontend {

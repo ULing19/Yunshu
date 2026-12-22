@@ -110,6 +110,99 @@ pub(super) fn private_lan_v4s(
     out
 }
 
+/// 提取物理网卡上的公网单播 IPv6 地址（`2000::/3`，排除代理 TUN 与容器/虚拟机网卡），
+/// 确保 Windows/macOS 在 Clash/Mihomo TUN 接管默认路由时仍能优先通告真实公网 IPv6。
+pub(super) fn global_v6s(
+    interfaces: &[Interface],
+    port: u16,
+    limit: usize,
+) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    if port == 0 || limit == 0 {
+        return out;
+    }
+    let mut seen = BTreeSet::new();
+    for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+        if !physical_lan_interface(iface) {
+            continue;
+        }
+        if let IpAddr::V6(v6) = iface.ip().to_canonical()
+            && super::stun::is_global_v6(v6)
+            && super::usable_ip(IpAddr::V6(v6))
+        {
+            let addr = SocketAddr::new(IpAddr::V6(v6), port);
+            if seen.insert(addr) {
+                out.push(addr);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 判断本机是否存在多个不同物理局域网私网 IPv4 子网（例如同时插网线 + 开 Wi-Fi 热点 / USB 共享），
+/// 此时主 socket 若被 `IP_UNICAST_IF` 绑在单一默认网关物理网卡上，需启用未绑定的系统路由辅助 socket 承接次网段局域网直连。
+pub(super) fn has_multi_lan_subnets(interfaces: &[Interface]) -> bool {
+    let mut subnets = BTreeSet::new();
+    for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+        if !physical_lan_interface(iface) {
+            continue;
+        }
+        if let IpAddr::V4(v4) = iface.ip().to_canonical()
+            && v4.is_private()
+            && !v4.is_loopback()
+            && !v4.is_link_local()
+            && super::usable_ip(IpAddr::V4(v4))
+        {
+            let o = v4.octets();
+            subnets.insert([o[0], o[1], o[2]]);
+            if subnets.len() >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 提取除 `primary_ip` 之外的其他物理局域网私网 IPv4 地址（配合未绑定辅助 `mesh_port` 实现多网卡局域网零中转直连）。
+pub(super) fn secondary_lan_v4s(
+    interfaces: &[Interface],
+    primary_ip: Option<IpAddr>,
+    port: u16,
+    limit: usize,
+) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    if port == 0 || limit == 0 {
+        return out;
+    }
+    let primary_v4 = primary_ip.and_then(|ip| match ip.to_canonical() {
+        IpAddr::V4(v4) => Some(v4),
+        _ => None,
+    });
+    let mut seen = BTreeSet::new();
+    for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+        if !physical_lan_interface(iface) {
+            continue;
+        }
+        if let IpAddr::V4(v4) = iface.ip().to_canonical()
+            && v4.is_private()
+            && super::usable_ip(IpAddr::V4(v4))
+            && primary_v4 != Some(v4)
+        {
+            let addr = SocketAddr::new(IpAddr::V4(v4), port);
+            if seen.insert(addr) {
+                out.push(addr);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn physical_lan_interface(iface: &Interface) -> bool {
     !iface.is_p2p() && !is_mesh_vpn_iface(&iface.name) && !is_junk_virtual_iface(&iface.name)
 }
@@ -172,7 +265,7 @@ fn is_mesh_vpn_iface(name: &str) -> bool {
 }
 
 /// 过滤代理 TUN（Clash/Mihomo/Sing-box/Wintun/Surge/utun 等）和容器/虚拟机桥接网卡，避免浪费直连候选槽位
-fn is_junk_virtual_iface(name: &str) -> bool {
+pub(crate) fn is_junk_virtual_iface(name: &str) -> bool {
     if is_mesh_vpn_iface(name) {
         return false;
     }
