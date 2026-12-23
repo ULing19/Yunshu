@@ -4,7 +4,7 @@
 //! 被控端就知道每条路的往返时延（和画面一样要经过中转的两段、中转本身）。每条路取最近 [`SAMPLES`] 次
 //! （约 6 秒）里**最小**的：这是路本身的时延。画面走的那条路上难免排一点队（码率控制允许几十毫秒），
 //! 拿排着队的时延去和闲着的那条比，就会换过去、那边又排上队、再换回来；排队归码率控制管（`crate::flow`），
-//! 选路只看路本身。
+//! 仅当两条路都有新探测结果、健康中转连续三次快过直连 100ms 以上时，才因延迟切走。
 //!
 //! * 直连有探测回声时优先走直连，首次需要量出稳定 RTT，之前掉线后需等 [`HOLD_AFTER_LOSS`]；
 //! * 直连 [`dead_after`] 没有回声（断了，或者堵死了），马上换回中转，并且说明在途的帧丢了
@@ -40,7 +40,7 @@ const STABLE_DIRECT_RESET: Duration = Duration::from_secs(30);
 const DIRECT_DEGRADED_RTT_RATIO: f64 = 1.5;
 const DIRECT_DEGRADED_RTT_PAD_MS: f64 = 25.0;
 const RELAY_ADVANTAGE_MS: f64 = 100.0;
-const ROUTE_ADVANTAGE_TICKS: u8 = 3;
+const ROUTE_ADVANTAGE_SAMPLES: u8 = 3;
 
 /// 一条路这么久没有回声/双向活跃确认就算断了：至少 5 秒（约 20 轮探测，过滤 Android Wi-Fi 后台扫描与公网瞬时突发），
 /// 往返时延长的路按 10 个往返算，上限 8 秒保证真正黑洞时及时切回中转
@@ -61,6 +61,8 @@ pub struct Switch {
 struct Path {
     rtts: VecDeque<f64>,
     last: Option<Instant>,
+    // ACK 只能证明路径活跃，不能替代新的 RTT 测量。
+    last_sample: Option<Instant>,
 }
 
 impl Path {
@@ -69,6 +71,7 @@ impl Path {
             self.rtts.pop_front();
         }
         self.rtts.push_back(rtt_ms);
+        self.last_sample = Some(now);
         self.last = Some(now);
     }
 
@@ -92,7 +95,12 @@ impl Path {
         self.rtts.back().copied()
     }
 
-    /// 最近有回声
+    fn fresh_sample(&self, now: Instant) -> bool {
+        self.last_sample
+            .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_EVERY * 3)
+    }
+
+    /// 最近有回声或真实数据
     fn alive(&self, now: Instant) -> bool {
         self.last
             .is_some_and(|t| now.saturating_duration_since(t) < dead_after(self.rtt()))
@@ -115,7 +123,8 @@ pub struct Selector {
     direct_since: Option<Instant>,
     /// 连续非正常掉直连次数（用于指数退避防抖，防止每 5 秒反复横跳）
     loss_streak: usize,
-    faster_relay_ticks: u8,
+    faster_relay_samples: u8,
+    last_comparison: Option<Instant>,
 }
 
 impl Default for Selector {
@@ -136,11 +145,12 @@ impl Selector {
             used_direct: false,
             direct_since: None,
             loss_streak: 0,
-            faster_relay_ticks: 0,
+            faster_relay_samples: 0,
+            last_comparison: None,
         }
     }
 
-    /// 局域网或超低延迟 P2P 首轮探测 <= 12ms 时，第 1 个 Echo 即可触发快速切换
+    /// 局域网或超低延迟 P2P 首轮探测 <= 15ms 时，第 1 个 Echo 即可触发快速切换
     pub fn can_fast_switch_lan(&self) -> bool {
         self.direct_kind != PathKind::Relay
             && !self.used_direct
@@ -185,7 +195,7 @@ impl Selector {
         let hold = HOLD_BACKOFF[self.loss_streak.min(HOLD_BACKOFF.len() - 1)];
         self.loss_streak = self.loss_streak.saturating_add(1);
         self.direct_since = None;
-        self.faster_relay_ticks = 0;
+        self.faster_relay_samples = 0;
         self.hold_until = Some(now + hold);
     }
 
@@ -226,9 +236,7 @@ impl Selector {
     }
 
     fn relay_is_fresh_and_healthy(&self, now: Instant) -> bool {
-        self.relay
-            .last
-            .is_some_and(|last| now.saturating_duration_since(last) <= PROBE_EVERY * 3)
+        self.relay.fresh_sample(now)
             && self
                 .relay
                 .latest_rtt()
@@ -248,16 +256,23 @@ impl Selector {
     }
 
     fn faster_relay_fallback(&mut self, now: Instant) -> Option<Switch> {
-        if self.relay_is_materially_faster(now) {
-            self.faster_relay_ticks = self.faster_relay_ticks.saturating_add(1);
-        } else {
-            self.faster_relay_ticks = 0;
+        if !self.direct.fresh_sample(now) || !self.relay_is_materially_faster(now) {
+            self.faster_relay_samples = 0;
+            return None;
         }
-        if self.faster_relay_ticks < ROUTE_ADVANTAGE_TICKS {
+        // 两路的回声异步到达。定时器重复执行时，同一个慢样本只能计一次。
+        if self.direct.last_sample <= self.last_comparison
+            || self.relay.last_sample <= self.last_comparison
+        {
+            return None;
+        }
+        self.last_comparison = Some(now);
+        self.faster_relay_samples += 1;
+        if self.faster_relay_samples < ROUTE_ADVANTAGE_SAMPLES {
             return None;
         }
 
-        self.faster_relay_ticks = 0;
+        self.faster_relay_samples = 0;
         self.direct_since = None;
         self.recovered_since = None;
         self.media = Via::Relay;
@@ -286,21 +301,17 @@ impl Selector {
                 return None;
             }
             Via::Relay => {
-                if self.direct_is_degraded() {
-                    self.recovered_since = None;
-                    return None;
-                }
-                let fresh = self
-                    .direct
-                    .last
-                    .is_some_and(|last| now.saturating_duration_since(last) <= PROBE_EVERY * 3);
-                if !fresh || (self.direct.rtt().is_none() && !self.can_fast_switch_lan()) {
+                if !self.direct.fresh_sample(now)
+                    || (self.direct.rtt().is_none() && !self.can_fast_switch_lan())
+                {
                     self.recovered_since = None;
                     return None;
                 }
                 // Preserve P2P preference when paths are close, but don't move media to a
                 // consistently much slower direct route and then bounce back on the next probes.
-                if self.relay_is_materially_faster(now) {
+                if self.relay_is_materially_faster(now)
+                    || (self.relay_is_fresh_and_healthy(now) && self.direct_is_degraded())
+                {
                     self.recovered_since = None;
                     return None;
                 }
@@ -318,7 +329,8 @@ impl Selector {
         self.recovered_since = None;
         if to == Via::Direct {
             self.direct_since = Some(now);
-            self.faster_relay_ticks = 0;
+            self.faster_relay_samples = 0;
+            self.last_comparison = Some(now);
         } else if lost {
             self.note_loss(now);
         } else {
@@ -392,6 +404,43 @@ mod tests {
         let mut now = Instant::now();
         assert!(run(&mut s, &mut now, 5, Some(50.0), Some(250.0)).is_empty());
         assert_eq!(s.media(), Via::Relay);
+    }
+
+    #[test]
+    fn one_slow_echo_does_not_count_as_three_probes() {
+        for missing_direct in [true, false] {
+            let mut s = Selector::default();
+            let mut now = Instant::now();
+            run(&mut s, &mut now, 3, Some(40.0), Some(25.0));
+            run(&mut s, &mut now, 1, Some(40.0), Some(300.0));
+            for _ in 0..4 {
+                now += PROBE_EVERY;
+                s.touch(Via::Direct, now);
+                if missing_direct {
+                    s.sample(Via::Relay, 40.0, now);
+                } else {
+                    s.sample(Via::Direct, 300.0, now);
+                }
+                assert_eq!(s.decide(now), None);
+            }
+            assert_eq!(s.media(), Via::Direct);
+            assert!(run(&mut s, &mut now, 2, Some(40.0), Some(300.0)).is_empty());
+            assert_eq!(
+                run(&mut s, &mut now, 1, Some(40.0), Some(300.0)),
+                [to(Via::Relay, false)]
+            );
+        }
+    }
+
+    #[test]
+    fn third_echo_jitter_does_not_block_the_only_media_path() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        run(&mut s, &mut now, 2, None, Some(35.0));
+        assert_eq!(
+            run(&mut s, &mut now, 1, None, Some(210.0)),
+            [to(Via::Direct, false)]
+        );
     }
 
     #[test]
