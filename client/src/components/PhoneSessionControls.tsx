@@ -434,8 +434,11 @@ export function PhoneSessionControls({
     s.encoder?.codec.toUpperCase(),
   ].filter(Boolean).join(" · ");
 
+  const isNegotiatingDirect = !stats.direct &&
+    (s.directDiag?.stage === "probing" || s.directDiag?.stage === "disco" || s.directDiag?.stage === "birthday");
   const hudSummary = [
     path,
+    isNegotiatingDirect ? t("hud.retryingDirect") : null,
     stats.rttMs != null ? `${Math.round(stats.rttMs)}ms` : null,
     stats.fps > 0 ? `${Math.round(stats.fps)}fps` : null,
     stats.kbps > 0 ? `${(stats.kbps / 1000).toFixed(1)}M` : null,

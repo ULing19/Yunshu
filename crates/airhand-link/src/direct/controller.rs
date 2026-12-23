@@ -35,8 +35,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(14);
 const LEGACY_WAVE1_DELAY: Duration = Duration::from_millis(450);
 /// 第二波伪装 QUIC 回退延迟（应对远端单侧校园网 DPI 且 Disco 丢包的极端场景）
 const LEGACY_WAVE2_DELAY: Duration = Duration::from_millis(1100);
-/// 未收到 Disco 时启动阶段 2 生日悖论的延迟（已检测到硬对称 NAT 时提前触发）
-const BIRTHDAY_DELAY_NORMAL: Duration = Duration::from_millis(1200);
+/// 公网候选没有收到 Disco 时尽早启动多端口探测，减少 relay 阶段等待。
+const BIRTHDAY_DELAY_NORMAL: Duration = Duration::from_millis(500);
 const BIRTHDAY_DELAY_HARD_NAT: Duration = Duration::from_millis(400);
 /// 若阶段 1 已收到 Disco 但 QUIC 握手持续未成（例如单向通/IPv6 MTU 黑洞），宽限这么久后仍启动全候选回退与阶段 2 突破
 const BIRTHDAY_GRACE_AFTER_DISCO: Duration = Duration::from_millis(2400);
