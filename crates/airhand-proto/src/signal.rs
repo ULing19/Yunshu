@@ -191,6 +191,9 @@ pub enum ClientMsg {
         init: Vec<u8>,
         #[n(4)]
         relay_token: Option<RelayToken>,
+        /// Opt in to a bounded P2P bootstrap after this authenticated lookup.
+        #[n(5)]
+        assist_lookup: Option<u32>,
     },
     /// Starts a short E2E-only rendezvous. The relay forwards bounded opaque
     /// Noise handshake bytes and never creates a media/session grant.
@@ -471,6 +474,9 @@ pub struct SessionGrant {
     /// 服务器看到的控制端自己的地址（见模块说明的"公网地址"）
     #[n(4)]
     pub observed: SocketAddr,
+    /// Only a short media window is available. Move to a direct path or stop.
+    #[n(5)]
+    pub assisted: Option<bool>,
 }
 
 open_enum! {
@@ -502,6 +508,7 @@ mod tests {
     fn relay_token_is_transparent_on_wire_and_redacted_from_diagnostics() {
         let marker = "private-test-marker";
         let msg = ClientMsg::Connect {
+            assist_lookup: None,
             req_id: 1,
             code: 0,
             resume: None,

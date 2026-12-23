@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use airhand_link::wire::read_msg;
@@ -169,6 +169,17 @@ pub(super) struct HostConn<'a> {
     pub(super) name: &'a str,
     pub(super) os: &'a str,
     pub(super) tx: &'a SignalTx,
+}
+
+/// Per signal connection. A completed bidirectional exchange is only a
+/// prerequisite for bootstrap, never a substitute for peer authentication.
+struct AssistTicket {
+    request_id: u32,
+    code: u32,
+    account: String,
+    host: u64,
+    started: Instant,
+    exchanged: Arc<AtomicBool>,
 }
 
 impl Broker {
@@ -511,6 +522,7 @@ impl Broker {
         };
         // 这条连接在等哪些被控端上线（最早的在前面）
         let mut waiting: Vec<u32> = Vec::new();
+        let mut tickets = std::collections::VecDeque::<AssistTicket>::new();
         let mut subscription = Subscription::new(self, conn_id);
         let mut next_watch = Instant::now();
         let result = async {
@@ -541,16 +553,16 @@ impl Broker {
                         // Check before looking up a code or registering an offline waiter.
                         // A verified account can rendezvous without a relay grant.
                         let verified = match account_token {
-                            Some(token) => self.verify_account(token.to_string()).await.is_some(),
-                            None => false,
+                            Some(token) => self.verify_account(token.to_string()).await,
+                            None => None,
                         };
-                        if !verified {
+                        let Some(account) = verified else {
                             let _ = tx.send(ServerMsg::DirectRendezvousStarted {
                                 req_id: *req_id,
                                 error: Some(ConnectError::AccountRequired),
                             });
                             continue;
-                        }
+                        };
                         let result = self.start_direct_lookup(
                             &ctrl,
                             *req_id,
@@ -559,6 +571,16 @@ impl Broker {
                             init,
                             &mut waiting,
                         );
+                        let result = result.map(|mut ticket| {
+                            if account.assist_allowed {
+                                ticket.account = account.id;
+                                tickets.retain(|t| t.request_id != *req_id);
+                                if tickets.len() == super::DIRECT_RENDEZVOUS_MAX_PER_CONTROLLER {
+                                    tickets.pop_front();
+                                }
+                                tickets.push_back(ticket);
+                            }
+                        });
                         if matches!(result, Err(Denied::Unknown)) {
                             self.record_failure(ctrl.ip);
                             tokio::time::sleep(Duration::from_millis(400)).await;
@@ -590,6 +612,7 @@ impl Broker {
                     resume,
                     init,
                     relay_token,
+                    assist_lookup,
                 } = msg
                 else {
                     warn!(%peer, "invalid message from controller");
@@ -599,13 +622,29 @@ impl Broker {
                 if init.len() > MAX_MSG {
                     bail!("an oversized handshake message");
                 }
-                let result = if self
-                    .relay_allowed(relay_token.map(|token| token.to_string()))
-                    .await
-                {
-                    self.connect(&ctrl, code, resume, init, &mut waiting)
-                } else {
-                    Err(Denied::DirectRequired)
+                // Consume once, even on rejection. Revalidate the account on
+                // Connect so revocation during a slow direct dial takes effect.
+                let ticket = assist_lookup.and_then(|id| {
+                    let index = tickets.iter().position(|t| t.request_id == id)?;
+                    tickets.remove(index)
+                });
+                let account = match relay_token {
+                    Some(token) => self.verify_account(token.to_string()).await,
+                    None => None,
+                };
+                let result = match account {
+                    Some(a) if a.relay_allowed => {
+                        self.connect(&ctrl, code, resume, init, &mut waiting, None)
+                    }
+                    Some(a) if a.assist_allowed && !init.is_empty() => match ticket {
+                        Some(t) if t.code == code && t.account == a.id
+                            && t.started.elapsed() < Duration::from_secs(15)
+                            && t.exchanged.load(Ordering::Acquire) => {
+                            self.connect(&ctrl, code, resume, init, &mut waiting, Some(t.host))
+                        }
+                        _ => Err(Denied::DirectRequired),
+                    },
+                    _ => Err(Denied::DirectRequired),
                 };
                 if let Err(denied) = result {
                     if denied == Denied::Unknown {
@@ -638,7 +677,7 @@ impl Broker {
         resume: Option<ResumeToken>,
         init: &[u8],
         waiting: &mut Vec<u32>,
-    ) -> Result<(), Denied> {
+    ) -> Result<AssistTicket, Denied> {
         use super::*;
         if init.is_empty() || init.len() > DIRECT_RENDEZVOUS_MAX_FRAME_BYTES {
             return Err(Denied::Limited);
@@ -677,6 +716,7 @@ impl Broker {
                 init: init.to_vec(),
             })
             .map_err(|_| Denied::Unknown)?;
+        let exchanged = Arc::new(AtomicBool::new(false));
         state.by_id.insert(
             id,
             DirectRendezvous {
@@ -688,11 +728,20 @@ impl Broker {
                 started: Instant::now(),
                 total_bytes: init.len(),
                 frames: 1,
+                controller_replied: false,
+                exchanged: exchanged.clone(),
             },
         );
         state.by_controller.insert((ctrl.conn_id, request_id), id);
         self.connects.hit((ctrl.ip, code));
-        Ok(())
+        Ok(AssistTicket {
+            request_id,
+            code,
+            account: String::new(),
+            host: host.conn_id,
+            started: Instant::now(),
+            exchanged,
+        })
     }
 
     fn rendezvous_frame(&self, conn_id: u64, ref_id: u64, from_host: bool, frame: Option<Vec<u8>>) {
@@ -732,6 +781,11 @@ impl Broker {
                 })
             };
             if sent.is_ok() {
+                if !from_host {
+                    r.controller_replied = true;
+                } else if r.controller_replied && r.frames >= 6 {
+                    r.exchanged.store(true, Ordering::Release);
+                }
                 return;
             }
         }
@@ -797,8 +851,14 @@ impl Broker {
         resume: Option<ResumeToken>,
         init: Vec<u8>,
         waiting: &mut Vec<u32>,
+        assisted_host: Option<u64>,
     ) -> Result<SessionGrant, Denied> {
         let hosts = self.hosts.lock();
+        if let Some(expected) = assisted_host
+            && hosts.get(&code).map(|host| host.conn_id) != Some(expected)
+        {
+            return Err(Denied::DirectRequired);
+        }
         let host = self.checked_host(&hosts, ctrl, code, resume, waiting)?;
         let source = (ctrl.ip, code);
         // 预占一个会话槽位（超过上限时随之归还）
@@ -812,6 +872,7 @@ impl Broker {
             (ctrl.conn_id, ctrl.tx.conn.clone()),
             slot,
             label.clone(),
+            assisted_host.is_some(),
         ));
         let incoming = ServerMsg::Incoming {
             session_id,
@@ -836,6 +897,7 @@ impl Broker {
         self.connects.hit(source);
         info!(session_id, "{label}: session created");
         Ok(SessionGrant {
+            assisted: assisted_host.map(|_| true),
             session_id,
             host_name: host.name.clone(),
             host_os: host.os.clone(),

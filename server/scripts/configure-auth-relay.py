@@ -129,7 +129,7 @@ def main():
     updates = [(auth, patch_auth(auth.read_text(encoding="utf-8"))), (cli, patch_cli(cli.read_text(encoding="utf-8")))]
     with tempfile.TemporaryDirectory(prefix="yunshu-relay-check-") as directory:
         for index, (target, content) in enumerate(updates):
-            candidate = Path(directory) / ("server.mjs" if index == 0 else "airhand-allowlist")
+            candidate = Path(directory) / ("server.mjs" if index == 0 else "yunshu-allowlist")
             candidate.write_text(content, encoding="utf-8")
             subprocess.run(["node", "--check", str(candidate)] if index == 0 else ["bash", "-n", str(candidate)], check=True)
         if not args.apply:

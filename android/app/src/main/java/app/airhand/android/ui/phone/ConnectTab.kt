@@ -297,14 +297,16 @@ fun ConnectTab(
     val previewEntries by app.devicePreviews.entries.collectAsState()
     val previewBusy by app.devicePreviews.busy.collectAsState()
     val accountState by app.account.state.collectAsState()
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val config = LocalConfiguration.current
+    val screenWidthDp = config.screenWidthDp
     val isTablet = screenWidthDp >= 720
-    val devicesMaxWidth = if (isTablet) 1120.dp else ContentMaxWidth
-    val gridCols = when {
-        screenWidthDp >= 960 -> 4
-        screenWidthDp >= 600 -> 3
-        else -> 2
-    }
+    val devicesMaxWidth = if (isTablet) 1360.dp else ContentMaxWidth
+    val connectMaxWidth = if (isTablet) 920.dp else ContentMaxWidth
+    val contentDp = screenWidthDp.coerceAtMost(devicesMaxWidth.value.toInt()) - 32
+    val minCardDp = (204 * config.fontScale.coerceIn(1f, 1.35f)).toInt()
+    val gridCols = ((contentDp + 10) / (minCardDp + 10)).coerceIn(2, 6)
+    val recentCols = ((contentDp + 10) / 178).coerceIn(3, 6)
+    val recentWidth = if (isTablet) ((contentDp + 10) / recentCols - 10).dp else 156.dp
 
     val previewTargets = remember(devicesOnly, devices) { if (devicesOnly) devices else devices.take(6) }
     val devicesKey = remember(previewTargets) { previewTargets.joinToString("|") { "${it.code}:${it.hostKey.orEmpty()}" } }
@@ -551,6 +553,16 @@ fun ConnectTab(
         devices.count { OsKind.of(it.hostOs).let { k -> k == OsKind.ANDROID || k == OsKind.IOS } }
     }
     val totalCount = devices.size + app.ssh.hosts.size
+    // Keep an active empty filter reachable when a peer disappears.
+    val allLabel = stringResource(R.string.device_filter_all)
+    val mobileLabel = stringResource(R.string.device_filter_mobile)
+    val filters = buildList {
+        add("all" to "$allLabel ($totalCount)")
+        if (winCount > 0 || osFilter == "win") add("win" to "Windows ($winCount)")
+        if (macCount > 0 || osFilter == "mac") add("mac" to "macOS ($macCount)")
+        if (linuxCount > 0 || osFilter == "linux") add("linux" to "Linux ($linuxCount)")
+        if (mobileCount > 0 || osFilter == "mobile") add("mobile" to "$mobileLabel ($mobileCount)")
+    }
     val showSshSection = osFilter == "all" || osFilter == "linux"
 
     LazyColumn(
@@ -633,7 +645,7 @@ fun ConnectTab(
                 )
                 Card(
                 Modifier
-                    .widthIn(max = ContentMaxWidth)
+                    .widthIn(max = connectMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(26.dp),
@@ -641,7 +653,7 @@ fun ConnectTab(
                 elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.5.dp),
                 border = cardBorder(alpha = if (isDark) 0.42f else 0.34f),
             ) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = if (isTablet) 12.dp else 18.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1111,7 +1123,7 @@ fun ConnectTab(
 
         if (!devicesOnly && devices.isNotEmpty()) {
             item {
-                Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
+                Column(Modifier.widthIn(max = devicesMaxWidth).fillMaxWidth()) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 17.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1146,7 +1158,7 @@ fun ConnectTab(
                                         connect(device.code, viewOnly = watchOnly)
                                     }
                                 },
-                                modifier = Modifier.width(156.dp),
+                                modifier = Modifier.width(recentWidth),
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainer,
                                 border = if (isOnline) {
@@ -1283,13 +1295,6 @@ fun ConnectTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val filters = listOf(
-                                    "all" to "${stringResource(R.string.device_filter_all)} ($totalCount)",
-                                    "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
-                                    "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
-                                    "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
-                                    "mobile" to "${stringResource(R.string.device_filter_mobile)} ($mobileCount)",
-                                )
                                 filters.forEach { (id, label) ->
                                     val selected = osFilter == id
                                     Surface(
@@ -1322,7 +1327,7 @@ fun ConnectTab(
                                     unfocusedBorderColor = Color.Transparent,
                                     focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                                 ),
-                                modifier = Modifier.width(260.dp),
+                                modifier = Modifier.width((contentDp / 3).coerceIn(212, 320).dp),
                             )
                         }
                     }
@@ -1337,13 +1342,6 @@ fun ConnectTab(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val filters = listOf(
-                                "all" to "${stringResource(R.string.device_filter_all)} ($totalCount)",
-                                "win" to if (winCount > 0) "Windows ($winCount)" else "Windows",
-                                "mac" to if (macCount > 0) "macOS ($macCount)" else "macOS",
-                                "linux" to if (linuxCount > 0) "Linux ($linuxCount)" else "Linux",
-                                "mobile" to "${stringResource(R.string.device_filter_mobile)} ($mobileCount)",
-                            )
                             filters.forEach { (id, label) ->
                                 val selected = osFilter == id
                                 Surface(
@@ -1389,7 +1387,7 @@ fun ConnectTab(
 
             if (showSshSection && discoveredSsh.isNotEmpty()) {
                 item {
-                    SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth).padding(top = 4.dp, bottom = 6.dp)) {
+                    SettingsGroupCard(modifier = Modifier.widthIn(max = devicesMaxWidth).padding(top = 4.dp, bottom = 6.dp)) {
                         discoveredSsh.forEachIndexed { idx, peer ->
                             if (idx > 0) {
                                 HorizontalDivider(
@@ -1511,7 +1509,7 @@ fun ConnectTab(
                 item { EmptyDevices() }
             } else if (filteredDevices.isEmpty() && filteredSsh.isEmpty()) {
                 item {
-                    SettingsGroupCard(modifier = Modifier.widthIn(max = ContentMaxWidth)) {
+                    SettingsGroupCard(modifier = Modifier.widthIn(max = devicesMaxWidth)) {
                         Text(
                             stringResource(R.string.device_no_match),
                             style = MaterialTheme.typography.bodyMedium,
@@ -1593,8 +1591,12 @@ fun ConnectTab(
                     }
                     if (!collapsed) {
                         if (useGridMode && dList.isNotEmpty()) {
-                            val singlePhoneHero = dList.size == 1 && gridCols == 2
-                            val effectiveCols = if (singlePhoneHero) 1 else gridCols
+                            val singlePhoneHero = dList.size == 1 && screenWidthDp < 600
+                            val effectiveCols = when {
+                                singlePhoneHero -> 1
+                                dList.size < gridCols -> dList.size.coerceAtLeast(if (gridCols >= 5) 3 else 2)
+                                else -> gridCols
+                            }
                             val gridRows = dList.chunked(effectiveCols)
                             gridRows.forEachIndexed { rowIdx, rowItems ->
                                 item(key = "dev-grid-$colKey-$rowIdx-${rowItems.first().code}") {

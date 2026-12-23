@@ -116,6 +116,7 @@ async fn open_session(
     write_msg(
         &mut sig.send,
         &ClientMsg::Connect {
+            assist_lookup: None,
             relay_token: None,
             req_id,
             code,
@@ -173,6 +174,7 @@ async fn e2e_roundtrip() {
     write_msg(
         &mut sig.send,
         &ClientMsg::Connect {
+            assist_lookup: None,
             relay_token: None,
             req_id: 1,
             code: wrong,

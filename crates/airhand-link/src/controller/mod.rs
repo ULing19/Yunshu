@@ -784,7 +784,7 @@ impl ControllerService {
                     // A separate session handshake follows address negotiation.
                     // Reuse the entered PIN only inside this call and pin the
                     // authenticated host even if we fall back to the relay.
-                    rendezvous_host = Some(key);
+                    rendezvous_host = Some((key, req_id));
                     opts.host_key = Some(secure::hex(&key));
                     let until = (TokioInstant::now() + P2P_DIAL_BUDGET).min(direct_deadline);
                     let addrs = addrs
@@ -865,8 +865,10 @@ impl ControllerService {
             return Ok(None);
         }
         let (initiator, init) = self.direct_request(opts)?;
-        let dial =
-            direct_listen::dial_candidates(addrs, init, connector, Duration::from_millis(2400));
+        // Use the full rendezvous budget on slow Wi-Fi, while preserving
+        // the outer deadline reserved for assisted negotiation.
+        let remaining = deadline.saturating_duration_since(TokioInstant::now());
+        let dial = direct_listen::dial_candidates(addrs, init, connector, remaining);
         match tokio::time::timeout_at(deadline, dial).await {
             Err(_) => Ok(None),
             Ok(Err(error)) if is_direct_transport_failure(&error) => Ok(None),
@@ -881,7 +883,7 @@ impl ControllerService {
         opts: ConnectOptions,
         ui: Arc<dyn SessionUi>,
         frontend: &mut Option<Frontend>,
-        rendezvous_host: Option<[u8; 32]>,
+        rendezvous_host: Option<([u8; 32], u32)>,
     ) -> Result<SessionInfo, Problem> {
         let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
         let pairing = match opts.pairing.as_deref().map(str::trim) {
@@ -905,7 +907,7 @@ impl ControllerService {
             intro: &intro,
         })
         .map_err(Problem::failed)?;
-        if let Some(key) = rendezvous_host {
+        if let Some((key, _)) = rendezvous_host {
             initiator.pin_rendezvous_host(key);
         }
         let resume = opts.resume;
@@ -940,6 +942,7 @@ impl ControllerService {
         let _request = RequestGuard(live.pending.clone(), req_id);
         live.tx
             .try_send(ClientMsg::Connect {
+                assist_lookup: rendezvous_host.map(|(_, id)| id),
                 relay_token: self.inner.cfg.account_token(),
                 req_id,
                 code,
@@ -1043,6 +1046,7 @@ impl ControllerService {
         let input_dgram = link.input_dgram.clone();
         let power_available = Arc::new(AtomicBool::new(false));
         let io = session::SessionIo {
+            assisted: grant.assisted == Some(true),
             power_available: power_available.clone(),
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),
@@ -1284,6 +1288,7 @@ impl ControllerService {
         let nic = None;
         let power_available = Arc::new(AtomicBool::new(false));
         let io = session::SessionIo {
+            assisted: false,
             power_available: power_available.clone(),
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),

@@ -2425,7 +2425,22 @@ select.sp-input option {
 }
 .connect-actions { justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .watch-option { min-height: 36px; cursor: pointer; white-space: nowrap; color: var(--text-2); }
-.connect-actions .uu-connect-btn { flex: 1 1 132px; }
+.connect-buttons {
+  display: flex;
+  flex: 1 1 210px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.connect-actions .uu-connect-btn { flex: 1 1 110px; }
+.connect-buttons .uu-monitor-btn, .connect-buttons .uu-connect-btn {
+  min-width: 0;
+  padding-inline: 12px;
+}
+@media (max-width: 460px) {
+  .connect-actions .connect-buttons { flex-basis: 100%; }
+  .connect-buttons .uu-monitor-btn { flex: 1 1 100px; }
+}
 .uu-connect-btn {
   flex: none;
   min-height: 46px;
@@ -7799,10 +7814,63 @@ html[data-os="win"] .settings-modal {
 .ws-page-inner:has(.uu-workbench.two-col) {
   max-width: 1120px;
 }
-.uu-workbench.two-col {
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
-  gap: 18px;
-  align-items: start;
+@media (min-width: 941px) {
+  .uu-workbench.two-col {
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+    gap: 18px;
+    align-items: start;
+  }
+}
+
+/* Size cards from the available workspace, including a docked inspector. */
+@media (min-width: 721px) {
+  .device-preview-grid,
+  .desk-devices-split .device-preview-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 222px), 1fr));
+    gap: 12px;
+  }
+  .device-preview-grid:has(> :nth-child(2):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 888px;
+  }
+  .device-preview-grid:has(> :only-child) {
+    grid-template-columns: minmax(0, 440px);
+  }
+  .device-card { min-width: 0; padding: 8px; gap: 8px; container-type: inline-size; }
+  @container (max-width: 270px) {
+    .device-card-foot .device-card-avatar { display: none; }
+    .device-card-foot .device-card-go { display: none; }
+  }
+  .device-card-foot { min-width: 0; gap: 6px; }
+  .uu-workbench.single-col .recent-list,
+  .os-ios .uu-workbench .recent-list {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr));
+  }
+  .recent-device { padding: 12px; gap: 10px; }
+}
+@media (min-width: 820px) {
+  .os-ios .ws-page-inner:has(.uu-workbench.two-col) { max-width: 1200px; }
+  .os-ios .uu-workbench.two-col:not(:has(.recent-section)) {
+    max-width: 720px;
+    width: 100%;
+    margin-inline: auto;
+  }
+  .os-ios .uu-workbench.two-col:has(.recent-section) {
+    grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  .os-ios .uu-workbench .recent-section { grid-column: 2; padding-top: 4px; }
+  .os-ios .uu-workbench .recent-list { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .os-ios .uu-workbench .recent-device { padding: 10px 12px; }
+  .os-ios .uu-workbench .uu-panel-head { padding: 16px 16px 0; }
+  .os-ios .uu-workbench .uu-panel-body { padding: 14px 16px; gap: 12px; }
+  .os-ios .uu-workbench .uu-panel-foot { padding: 12px 16px; }
+  .os-ios .dp-studio-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .os-ios .ws-page { padding: 14px 18px 18px; }
+}
+@media (min-width: 960px) {
+  .os-ios .st-col-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .uu-dir-search {
   min-width: 220px;
@@ -7827,8 +7895,8 @@ html[data-os="win"] .settings-modal {
     grid-template-columns: 1fr;
   }
 }
-.os-ios .st-col-split {
-  grid-template-columns: 1fr;
+@media (max-width: 959px) {
+  .os-ios .st-col-split { grid-template-columns: 1fr; }
 }
 
 /* 会话内 Ctrl+K / Cmd+K 快捷命令面板 */

@@ -87,9 +87,11 @@ use lock::{Rank, Ranked};
 use registry::{HostConn, HostEntry, Reserved, Waiter};
 use relay::Session;
 
+#[cfg(test)]
 type AuthFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
 
 trait RelayAuthorizer: Send + Sync {
+    #[cfg(test)]
     fn allowed(&self, token: Option<String>) -> AuthFuture;
     fn account(
         &self,
@@ -243,6 +245,7 @@ impl HttpRelayAuthorizer {
         }
         Some(VerifiedAccount {
             id,
+            assist_allowed: value.get("relay_allowed").and_then(|v| v.as_bool()) == Some(false),
             relay_allowed: value.get("relay_allowed").and_then(|value| value.as_bool())
                 == Some(true),
         })
@@ -252,9 +255,11 @@ impl HttpRelayAuthorizer {
 struct VerifiedAccount {
     id: String,
     relay_allowed: bool,
+    assist_allowed: bool,
 }
 
 impl RelayAuthorizer for HttpRelayAuthorizer {
+    #[cfg(test)]
     fn allowed(&self, token: Option<String>) -> AuthFuture {
         let Some(token) = token else {
             return Box::pin(async { false });
@@ -320,6 +325,7 @@ impl RelayAuthorizer for TestRelayAuthorizer {
             verified.then(|| VerifiedAccount {
                 id: "test-account".to_owned(),
                 relay_allowed,
+                assist_allowed: !relay_allowed,
             })
         })
     }
@@ -402,6 +408,8 @@ struct DirectRendezvous {
     started: Instant,
     total_bytes: usize,
     frames: u8,
+    controller_replied: bool,
+    exchanged: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -585,13 +593,6 @@ impl Broker {
             relay_allowed: Some(account.relay_allowed),
             ws_ticket: Some(format!("{payload}.{mac_hex}")),
         })
-    }
-
-    async fn relay_allowed(&self, token: Option<String>) -> bool {
-        matches!(
-            timeout(AUTH_TIMEOUT, self.relay_authorizer.allowed(token)).await,
-            Ok(true)
-        )
     }
 
     /// 周期性清理过期数据。

@@ -657,7 +657,7 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
                     onChange={(event) => store.patchDraft({ viewOnly: event.target.checked })} />
                   {t("viewOnly.enter")}
                 </label>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                <div className="connect-buttons">
                   {!viewOnly && (
                     <button type="button" className="btn btn-tonal uu-monitor-btn" disabled={!canStart} onClick={connectAsMonitor}>
                       <IconMonitor size={15} />

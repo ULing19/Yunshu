@@ -383,6 +383,7 @@ let autoSyncTimer: number | undefined;
 let periodicSyncTimer: number | undefined;
 let retryDelay = 3000;
 let syncQueue: Promise<unknown> = Promise.resolve();
+let queuedAuto: Promise<boolean> | undefined;
 
 export function resetAccountScopedData() {
   accountDataRevision++;
@@ -393,6 +394,7 @@ export function resetAccountScopedData() {
   saveRetry = autoSyncTimer = periodicSyncTimer = undefined;
   retryDelay = 3000;
   syncQueue = Promise.resolve();
+  queuedAuto = undefined;
   store.setDevices([], false);
   if (IOS) {
     clearTimeout(identityRetry);
@@ -464,7 +466,13 @@ type SyncOperation = "auto" | "sync" | "backup" | "restore" | "pull";
 
 /** Serialize manual, automatic and watch operations. Only finished pulls advance the watch. */
 export function runCloudSync(kind: SyncOperation, scope: AccountDataScope): Promise<boolean> {
-  const run = syncQueue.then(async () => {
+  if (!isCurrentAccountDataScope(scope)) return Promise.resolve(false);
+  // Only merge pending automatic uploads. Once a request begins, later
+  // edits need a fresh snapshot. A manual operation is an ordering barrier.
+  if (kind === "auto" && queuedAuto) return queuedAuto;
+  if (kind !== "auto") queuedAuto = undefined;
+  const run: Promise<boolean> = syncQueue.then(async () => {
+    if (queuedAuto === run) queuedAuto = undefined;
     const dav = api.webdav;
     if (!dav || !isCurrentAccountDataScope(scope)) return false;
     const userId = scope.userId ?? undefined;
@@ -505,6 +513,7 @@ export function runCloudSync(kind: SyncOperation, scope: AccountDataScope): Prom
     }
     return isCurrentAccountDataScope(scope);
   });
+  if (kind === "auto") queuedAuto = run;
   syncQueue = run.catch(() => false);
   return run;
 }
@@ -553,15 +562,34 @@ export function watchAccountSync(dav: WebDavApi, userId: string) {
   let retryDelay = 2500;
   let revision: string | null = null;
   let profileRevisions: Record<string, string> = {};
-  const pause = (milliseconds: number) =>
-    new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+  let wakeRetry: (() => void) | undefined;
+  const pause = (milliseconds: number) => new Promise<void>((resolve) => {
+    const resume = () => {
+      clearTimeout(timer);
+      wakeRetry = undefined;
+      resolve();
+    };
+    const timer = window.setTimeout(resume, milliseconds);
+    wakeRetry = resume;
+  });
+  const resumeRetry = () => {
+    if (current() && !document.hidden) wakeRetry?.();
+  };
+  window.addEventListener("online", resumeRetry);
+  document.addEventListener("visibilitychange", resumeRetry);
 
   const watchAccount = async () => {
     while (current()) {
       try {
+        const started = Date.now();
         const snapshot = await dav.watch(revision, userId);
         if (!current()) return;
-        if (revision === snapshot.revision) continue;
+        if (revision === snapshot.revision) {
+          // A proxy returning the same snapshot immediately must not spin.
+          retryDelay = 2500;
+          if (Date.now() - started < 1000) await pause(1000);
+          continue;
+        }
         const config = await dav.loadConfig(userId);
         if (!current()) return;
 
@@ -591,6 +619,9 @@ export function watchAccountSync(dav: WebDavApi, userId: string) {
   void watchAccount();
   return () => {
     active = false;
+    window.removeEventListener("online", resumeRetry);
+    document.removeEventListener("visibilitychange", resumeRetry);
+    wakeRetry?.();
   };
 }
 

@@ -89,6 +89,7 @@ class AirhandApp : Application() {
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
     private var accountSyncWatchJob: Job? = null
+    private val syncWake = MutableStateFlow(Any())
     private var sessionPollJob: Job? = null
     @Volatile private var inForeground = false
     private val scheduleLock = Any()
@@ -130,6 +131,7 @@ class AirhandApp : Application() {
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         if (BuildConfig.AUTH_URL.isNotBlank()) Native.setAccountLease(null, 0L)
         app.airhand.android.core.DirectNetwork.install(this) {
+            syncWake.value = Any()
             if (::controller.isInitialized) controller.onPhysicalNetworkChanged()
             HostService.onPhysicalNetworkChanged()
             for (s in _sessions.value) {
@@ -182,6 +184,7 @@ class AirhandApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 inForeground = true
+                syncWake.value = Any()
                 if (account.isAuthenticatedLocal()) {
                     controller.setForeground(true)
                     backgroundTransfer.setForeground(true)
@@ -284,14 +287,30 @@ class AirhandApp : Application() {
         accountSyncWatchJob = appScope.launch {
             var revision: String? = null
             var profileRevisions: Map<String, String> = emptyMap()
+            var retryMs = 2_500L
+            suspend fun retry(wake: Any) {
+                // Resume immediately on a route change or foreground event,
+                // including one that arrived while the request was in flight.
+                val woke = kotlinx.coroutines.withTimeoutOrNull(retryMs) {
+                    syncWake.first { it !== wake }
+                }
+                retryMs = if (woke != null) 2_500L else (retryMs * 2).coerceAtMost(60_000L)
+            }
             while (isActive && account.syncScope === scope) {
+                val wake = syncWake.value
+                val started = android.os.SystemClock.elapsedRealtime()
                 val result = account.watchRepoChange(revision)
                 if (!isActive || account.syncScope !== scope) break
                 if (result.isFailure) {
-                    delay(3_000L)
+                    retry(wake)
                     continue
                 }
                 val snapshot = result.getOrThrow()
+                if (snapshot.revision == revision) {
+                    retryMs = 2_500L
+                    if (android.os.SystemClock.elapsedRealtime() - started < 1_000L) delay(1_000L)
+                    continue
+                }
                 val ownProfileId = settings.value.webdavProfileId
                 val remoteChanged = (snapshot.profileRevisions.keys + profileRevisions.keys).any { id ->
                     id != ownProfileId && profileRevisions[id] != snapshot.profileRevisions[id]
@@ -299,10 +318,11 @@ class AirhandApp : Application() {
                 val initial = revision == null
                 if (initial || (snapshot.revision != revision && remoteChanged && snapshot.revision != "\"missing\"")) {
                     if (!runWebDavAutoSyncNow(scope, upload = initial)) {
-                        delay(3_000L)
+                        retry(wake)
                         continue
                     }
                 }
+                retryMs = 2_500L
                 revision = snapshot.revision
                 profileRevisions = snapshot.profileRevisions
             }

@@ -72,18 +72,32 @@
   !insertmacro IsShortcutTarget "${LINK}" "$INSTDIR\${MAINBINARYNAME}.exe"
   Pop $ShortcutTargetMatches
   ${If} $ShortcutTargetMatches = 1
+    ; An in-place update may briefly remove icons\yunshu.ico. Use the
+    ; installed executable's icon and leave arguments and AppUserModelID alone.
+    Push $0
+    Push $1
+    Push $2
+    StrCpy $0 0
+    StrCpy $1 0
     !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
     ${If} $0 P<> 0
       ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
       ${If} $1 P<> 0
-        ${IPersistFile::Load} $1 '("${LINK}", ${STGM_READWRITE})'
-        ${IShellLink::SetIconLocation} $0 '(w "$INSTDIR\icons\yunshu.ico", i 0)'
-        ${IPersistFile::Save} $1 '("${LINK}",1)'
+        ${IPersistFile::Load} $1 '("${LINK}", ${STGM_READWRITE}).r2'
+        ${If} $2 = 0
+          ${IShellLink::SetIconLocation} $0 '("$INSTDIR\${MAINBINARYNAME}.exe", 0).r2'
+          ${If} $2 = 0
+            ${IPersistFile::Save} $1 '("${LINK}",1).r2'
+          ${EndIf}
+        ${EndIf}
         ${IUnknown::Release} $1 ""
       ${EndIf}
       ${IUnknown::Release} $0 ""
     ${EndIf}
-    System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "${LINK}", p 0)'
+    Pop $2
+    Pop $1
+    Pop $0
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x2005, w "${LINK}", p 0)'
   ${EndIf}
 !macroend
 

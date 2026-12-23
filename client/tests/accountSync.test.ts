@@ -10,12 +10,18 @@ function harness(storage = new Map<string, string>(), ios = false) {
   const ok = { ok: true, message: "sync_ok", syncedAt: 1, profiles: [] };
   const dav: any = { loadConfig: async () => config, sync: async () => ok };
   const timers: (() => void)[] = [];
+  const listeners = new Map<string, () => void>();
+  const events = {
+    addEventListener(name: string, callback: () => void) { listeners.set(name, callback); },
+    removeEventListener(name: string) { listeners.delete(name); },
+  };
   const context: any = {
+    listeners,
     IOS: ios,
     console: { warn() {} },
-    document: { hidden: false },
-    window: { setTimeout: (callback: () => void) => timers.push(callback) },
-    clearTimeout, clearInterval,
+    document: { ...events, hidden: false },
+    window: { ...events, setTimeout: (callback: () => void) => timers.push(callback) },
+    clearTimeout() {}, clearInterval,
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
@@ -235,4 +241,33 @@ test("iOS keeps only the newest local identity in the active account", async () 
   h.context.invoke = async () => { throw new Error("temporarily unavailable"); };
   await assert.rejects(h.context.readIosShareState(), /temporarily unavailable/);
   assert.equal(h.store.get().iosHost.code, "222222");
+});
+
+test("queued autos collapse without swallowing later edits or crossing a manual sync", async () => {
+  const h = harness();
+  h.login("A");
+  let calls = 0;
+  h.dav.sync = async () => { calls++; return h.ok; };
+  await Promise.all([h.run("auto"), h.run("auto"), h.run("sync"), h.run("auto"), h.run("auto")]);
+  assert.equal(calls, 3);
+});
+
+test("a network recovery wakes the same watch and a stopped watch releases its listeners", async () => {
+  const h = harness();
+  h.login("A");
+  let calls = 0;
+  h.dav.watch = async () => {
+    if (++calls === 1) throw new Error("offline");
+    return { revision: "same", profileRevisions: {} };
+  };
+  const stop = h.watch(h.dav, "A");
+  await tick();
+  assert.equal(calls, 1);
+  h.context.listeners.get("online")();
+  await tick();
+  assert.equal(calls, 3);
+  stop();
+  await tick();
+  assert.equal(h.context.listeners.size, 0);
+  assert.equal(calls, 3);
 });

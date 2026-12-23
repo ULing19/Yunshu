@@ -39,6 +39,7 @@ fn signal_and_handshake_layout() {
     );
     golden(
         ClientMsg::Connect {
+            assist_lookup: None,
             relay_token: None,
             req_id: 7,
             code: 123456,

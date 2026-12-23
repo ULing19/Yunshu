@@ -352,6 +352,7 @@ mod tests {
         };
         let client = vec![
             ClientMsg::Connect {
+                assist_lookup: None,
                 relay_token: None,
                 req_id: 4,
                 code: 123_456,
@@ -359,6 +360,7 @@ mod tests {
                 init: vec![1, 2, 3],
             },
             ClientMsg::Connect {
+                assist_lookup: None,
                 relay_token: None,
                 req_id: 5,
                 code: 654_321,
@@ -386,6 +388,7 @@ mod tests {
             ServerMsg::connect_result(
                 5,
                 Ok(SessionGrant {
+                    assisted: None,
                     session_id: 1,
                     host_name: "PC".into(),
                     host_os: "Windows".into(),
@@ -621,6 +624,7 @@ mod tests {
                 rekey: false,
             },
             ClientMsg::Connect {
+                assist_lookup: None,
                 relay_token: None,
                 req_id: 4,
                 code: 123_456,

@@ -310,6 +310,64 @@ async fn account_authorization_outage_rejects_a_token_bearing_connect() {
 }
 
 #[tokio::test]
+async fn assisted_connect_requires_a_fresh_matching_exchange_and_rechecks_account() {
+    let (broker, cfg) = start_cfg_with_authorizer(
+        test_config(None),
+        Arc::new(super::TestRelayAuthorizer(false)),
+    ).await;
+    let (mut host, id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let attempt = async |ctrl: &mut Signal, token: &str, lookup: u32| {
+        write_msg(&mut ctrl.send, &ClientMsg::Connect {
+            req_id: 8, code: id.code, init: vec![1], resume: None,
+            relay_token: Some(token.to_owned().into()), assist_lookup: Some(lookup),
+        }).await.unwrap();
+        let ServerMsg::ConnectResult { grant, error, .. } = next(ctrl).await else { panic!() };
+        connect_outcome(grant, error)
+    };
+    let token = super::TEST_ACCOUNT_TOKEN;
+    assert_eq!(attempt(&mut ctrl, token, 7).await.unwrap_err(), ConnectError::DirectRequired);
+    for req_id in 1..=3 {
+        write_msg(&mut ctrl.send, &ClientMsg::DirectRendezvousStart {
+            req_id, code: id.code, init: vec![1], resume: None,
+            account_token: Some(token.to_owned().into()),
+        }).await.unwrap();
+        assert!(matches!(next(&mut ctrl).await, ServerMsg::DirectRendezvousStarted { error: None, .. }));
+        let start: ServerMsg = read_msg(&mut host.recv, MAX_SIGNAL_MSG, &mut Vec::new()).await.unwrap().unwrap();
+        let ServerMsg::DirectRendezvousStart { rendezvous_id, .. } = start else { panic!() };
+        if req_id == 1 {
+            assert_eq!(attempt(&mut ctrl, token, req_id).await.unwrap_err(), ConnectError::DirectRequired);
+            continue;
+        }
+        for i in 0..5 {
+            if i % 2 == 0 {
+                write_msg(&mut host.send, &ClientMsg::DirectRendezvousHostData {
+                    rendezvous_id, data: vec![1],
+                }).await.unwrap();
+                assert!(matches!(next(&mut ctrl).await, ServerMsg::DirectRendezvousData { .. }));
+            } else {
+                write_msg(&mut ctrl.send, &ClientMsg::DirectRendezvousData {
+                    req_id, data: vec![2],
+                }).await.unwrap();
+                assert!(matches!(next(&mut host).await, ServerMsg::DirectRendezvousHostData { .. }));
+            }
+        }
+        if req_id == 2 {
+            assert_eq!(attempt(&mut ctrl, "revoked", req_id).await.unwrap_err(), ConnectError::DirectRequired);
+            assert_eq!(broker.stats().sessions, 0);
+            continue;
+        }
+        let grant = attempt(&mut ctrl, token, req_id).await.unwrap();
+        assert_eq!(grant.assisted, Some(true));
+        assert_eq!(attempt(&mut ctrl, token, req_id).await.unwrap_err(), ConnectError::DirectRequired);
+        let mut file = open_lane(&ctrl.conn, grant.session_id, SessionLane::File).await.unwrap();
+        let _ = file.write_all(&[1]).await;
+        assert!(timeout(Duration::from_secs(2), file.stopped()).await.unwrap().unwrap().is_some());
+        assert_eq!(broker.relayed_file_bytes(), 0);
+    }
+}
+
+#[tokio::test]
 async fn private_lookup_requires_current_login_but_not_a_relay_grant() {
     let (url, http) = mock_auth_service(vec![
         (401, "Unauthorized", "{}"),
@@ -754,6 +812,7 @@ async fn ask_with_token(
     write_msg(
         &mut ctrl.send,
         &ClientMsg::Connect {
+            assist_lookup: None,
             req_id,
             code,
             resume,

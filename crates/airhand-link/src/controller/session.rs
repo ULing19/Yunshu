@@ -612,6 +612,7 @@ impl Arrivals {
 }
 
 pub(super) struct SessionIo {
+    pub assisted: bool,
     pub power_available: Arc<AtomicBool>,
     /// 控制通道：发送的一半、加密（已经发过确认，计数接着往下数）
     pub control: (SendStream, Sealer),
@@ -668,6 +669,7 @@ pub(super) async fn run(
     rx: super::queue::Receiver,
 ) {
     let SessionIo {
+        assisted,
         power_available,
         control: (send, sealer),
         bulk: (bulk_send, bulk_rx, bulk_sealer),
@@ -702,6 +704,23 @@ pub(super) async fn run(
     };
     let files_in = files.clone();
     let files_out = files.clone();
+    // Do not leave a frozen, apparently live UI when the media window ends.
+    let assist_paths = paths.clone();
+    let assist_expired = async move {
+        if !assisted {
+            return std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        loop {
+            if assist_paths.direct().is_none() {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                if assist_paths.direct().is_none() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
     let mic_paths = paths.clone();
     let paths_reader = paths.clone();
     let paths_ticker = paths.clone();
@@ -1226,6 +1245,7 @@ pub(super) async fn run(
         std::future::pending::<()>().await
     };
     let result: Result<()> = tokio::select! {
+        () = assist_expired => Err(Problem::DirectRequired.into()),
         r = reader => r,
         r = ticker => r,
         _ = repeater => Ok(()),

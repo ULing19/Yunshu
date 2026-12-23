@@ -428,6 +428,9 @@ impl DirectProbe {
             }
         }
         candidates.retain(|addr| ipv6 || addr.is_ipv4());
+        // Multi-homed tablets often return many LAN and IPv6 privacy
+        // addresses. Keep a slot for each usable route before the wire cap.
+        candidates = ordered_candidates(candidates);
         candidates.truncate(32);
         candidates
     }
@@ -523,7 +526,9 @@ fn ordered_candidates(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
         .filter(|addr| seen.insert(*addr))
     {
         let kind = classify_peer(addr);
-        if first.iter().any(|a| classify_peer(*a) == kind) {
+        if first.iter().any(|a: &SocketAddr| {
+            classify_peer(*a) == kind && a.is_ipv4() == addr.is_ipv4()
+        }) {
             rest.push(addr);
         } else {
             first.push(addr);
@@ -1099,6 +1104,21 @@ mod tests {
             ordered_candidates(vec![lan, other, duplicate, mesh, wan, other]),
             vec![lan, mesh, wan, other],
         );
+    }
+
+    #[test]
+    fn first_dial_batch_includes_both_public_families_on_a_busy_tablet() {
+        let mut addrs: Vec<SocketAddr> = (1..45)
+            .map(|i| format!("[2001:db8::{i}]:4434").parse().unwrap())
+            .collect();
+        let v4 = "203.0.113.4:4434".parse().unwrap();
+        let lan = "192.168.1.15:4434".parse().unwrap();
+        let mesh = "100.84.7.8:4434".parse().unwrap();
+        addrs.extend([lan, mesh, v4]);
+        let ordered = ordered_candidates(addrs);
+        assert!(ordered[..4].contains(&v4));
+        assert!(ordered[..4].contains(&lan));
+        assert!(ordered[..4].contains(&mesh));
     }
 
     #[tokio::test]
