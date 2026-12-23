@@ -37,6 +37,10 @@ const HOLD_BACKOFF: [Duration; 4] = [
 ];
 /// 在直连上连续稳定运行超过这么久，重置连续掉线退避计数
 const STABLE_DIRECT_RESET: Duration = Duration::from_secs(30);
+const DIRECT_DEGRADED_RTT_RATIO: f64 = 1.5;
+const DIRECT_DEGRADED_RTT_PAD_MS: f64 = 25.0;
+const RELAY_ADVANTAGE_MS: f64 = 100.0;
+const ROUTE_ADVANTAGE_TICKS: u8 = 3;
 
 /// 一条路这么久没有回声/双向活跃确认就算断了：至少 5 秒（约 20 轮探测，过滤 Android Wi-Fi 后台扫描与公网瞬时突发），
 /// 往返时延长的路按 10 个往返算，上限 8 秒保证真正黑洞时及时切回中转
@@ -111,6 +115,7 @@ pub struct Selector {
     direct_since: Option<Instant>,
     /// 连续非正常掉直连次数（用于指数退避防抖，防止每 5 秒反复横跳）
     loss_streak: usize,
+    faster_relay_ticks: u8,
 }
 
 impl Default for Selector {
@@ -131,6 +136,7 @@ impl Selector {
             used_direct: false,
             direct_since: None,
             loss_streak: 0,
+            faster_relay_ticks: 0,
         }
     }
 
@@ -179,6 +185,7 @@ impl Selector {
         let hold = HOLD_BACKOFF[self.loss_streak.min(HOLD_BACKOFF.len() - 1)];
         self.loss_streak = self.loss_streak.saturating_add(1);
         self.direct_since = None;
+        self.faster_relay_ticks = 0;
         self.hold_until = Some(now + hold);
     }
 
@@ -209,26 +216,91 @@ impl Selector {
         }
     }
 
+    fn direct_is_degraded(&self) -> bool {
+        self.direct
+            .latest_rtt()
+            .zip(self.direct.rtt())
+            .is_some_and(|(latest, baseline)| {
+                latest > baseline * DIRECT_DEGRADED_RTT_RATIO + DIRECT_DEGRADED_RTT_PAD_MS
+            })
+    }
+
+    fn relay_is_fresh_and_healthy(&self, now: Instant) -> bool {
+        self.relay
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) <= PROBE_EVERY * 3)
+            && self
+                .relay
+                .latest_rtt()
+                .zip(self.relay.rtt())
+                .is_some_and(|(latest, baseline)| {
+                    latest <= baseline * DIRECT_DEGRADED_RTT_RATIO + DIRECT_DEGRADED_RTT_PAD_MS
+                })
+    }
+
+    fn relay_is_materially_faster(&self, now: Instant) -> bool {
+        self.relay_is_fresh_and_healthy(now)
+            && self
+                .direct
+                .latest_rtt()
+                .zip(self.relay.latest_rtt())
+                .is_some_and(|(direct, relay)| relay + RELAY_ADVANTAGE_MS < direct)
+    }
+
+    fn faster_relay_fallback(&mut self, now: Instant) -> Option<Switch> {
+        if self.relay_is_materially_faster(now) {
+            self.faster_relay_ticks = self.faster_relay_ticks.saturating_add(1);
+        } else {
+            self.faster_relay_ticks = 0;
+        }
+        if self.faster_relay_ticks < ROUTE_ADVANTAGE_TICKS {
+            return None;
+        }
+
+        self.faster_relay_ticks = 0;
+        self.direct_since = None;
+        self.recovered_since = None;
+        self.media = Via::Relay;
+        Some(Switch {
+            to: Via::Relay,
+            lost: false,
+        })
+    }
+
     /// 每次探测之后看一看要不要换路
     pub fn decide(&mut self, now: Instant) -> Option<Switch> {
         let direct_alive = self.direct.alive(now);
         let (to, lost) = match self.media {
             Via::Direct if !direct_alive => (Via::Relay, true),
             Via::Direct => {
+                if let Some(switch) = self.faster_relay_fallback(now) {
+                    return Some(switch);
+                }
                 if self.direct_since.is_some_and(|since| {
                     now.saturating_duration_since(since) >= STABLE_DIRECT_RESET
                 }) {
                     self.loss_streak = 0;
                 }
-                // A live direct path stays preferred. Relay is a recovery path for loss.
+                // Keep healthy direct preferred. Fall back only after a fresh, healthy relay
+                // proves materially faster for several consecutive probes.
                 return None;
             }
             Via::Relay => {
+                if self.direct_is_degraded() {
+                    self.recovered_since = None;
+                    return None;
+                }
                 let fresh = self
                     .direct
                     .last
                     .is_some_and(|last| now.saturating_duration_since(last) <= PROBE_EVERY * 3);
                 if !fresh || (self.direct.rtt().is_none() && !self.can_fast_switch_lan()) {
+                    self.recovered_since = None;
+                    return None;
+                }
+                // Preserve P2P preference when paths are close, but don't move media to a
+                // consistently much slower direct route and then bounce back on the next probes.
+                if self.relay_is_materially_faster(now) {
                     self.recovered_since = None;
                     return None;
                 }
@@ -246,6 +318,7 @@ impl Selector {
         self.recovered_since = None;
         if to == Via::Direct {
             self.direct_since = Some(now);
+            self.faster_relay_ticks = 0;
         } else if lost {
             self.note_loss(now);
         } else {
@@ -258,6 +331,83 @@ impl Selector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn degraded_direct_falls_back_to_healthier_relay_then_recovers() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        assert_eq!(
+            run(&mut s, &mut now, 3, Some(150.0), Some(50.0)),
+            [to(Via::Direct, false)]
+        );
+
+        assert!(run(&mut s, &mut now, 1, Some(150.0), Some(1200.0)).is_empty());
+        assert!(run(&mut s, &mut now, 1, Some(150.0), Some(50.0)).is_empty());
+        assert!(run(&mut s, &mut now, 2, Some(150.0), Some(1200.0)).is_empty());
+        assert_eq!(
+            run(&mut s, &mut now, 1, Some(150.0), Some(1200.0)),
+            [to(Via::Relay, false)]
+        );
+        assert_eq!(s.media(), Via::Relay);
+
+        assert!(run(&mut s, &mut now, 4, Some(150.0), Some(1200.0)).is_empty());
+        assert!(run(&mut s, &mut now, 8, Some(150.0), Some(50.0)).is_empty());
+        assert_eq!(
+            run(&mut s, &mut now, 1, Some(150.0), Some(50.0)),
+            [to(Via::Direct, false)]
+        );
+    }
+
+    #[test]
+    fn direct_stays_selected_when_relay_is_not_materially_better() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        assert_eq!(
+            run(&mut s, &mut now, 3, Some(250.0), Some(50.0)),
+            [to(Via::Direct, false)]
+        );
+        assert!(run(&mut s, &mut now, 20, Some(1150.0), Some(1200.0)).is_empty());
+        assert_eq!(s.media(), Via::Direct);
+    }
+
+    #[test]
+    fn a_stably_high_latency_direct_path_yields_to_a_materially_faster_relay() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        assert_eq!(
+            run(&mut s, &mut now, 3, None, Some(250.0)),
+            [to(Via::Direct, false)]
+        );
+        assert!(run(&mut s, &mut now, 4, Some(50.0), Some(250.0)).is_empty());
+        assert_eq!(
+            run(&mut s, &mut now, 1, Some(50.0), Some(250.0)),
+            [to(Via::Relay, false)]
+        );
+        assert_eq!(s.media(), Via::Relay);
+    }
+
+    #[test]
+    fn a_known_faster_relay_prevents_switching_to_a_slower_direct_path() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        assert!(run(&mut s, &mut now, 5, Some(50.0), Some(250.0)).is_empty());
+        assert_eq!(s.media(), Via::Relay);
+    }
+
+    #[test]
+    fn degraded_direct_without_relay_permission_stays_direct() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        assert!(run(&mut s, &mut now, 2, None, Some(50.0)).is_empty());
+        assert_eq!(s.media(), Via::Relay);
+        assert_eq!(
+            run(&mut s, &mut now, 1, None, Some(50.0)),
+            [to(Via::Direct, false)]
+        );
+        assert_eq!(s.media(), Via::Direct);
+        assert!(run(&mut s, &mut now, 12, None, Some(1200.0)).is_empty());
+        assert_eq!(s.media(), Via::Direct);
+    }
 
     /// 按 [`PROBE_EVERY`] 往前走，两条路各回一次声（`None`：没有回声），返回这期间的换路
     fn run(
@@ -326,14 +476,14 @@ mod tests {
         }
     }
 
-    /// 直连仍有回应时继续优先直连；持续失联才切回中转
+    /// 中继没有持续快出 100ms 时继续使用直连，避免链路切换抖动。
     #[test]
-    fn a_live_direct_path_stays_preferred_regardless_of_relay_rtt() {
+    fn direct_stays_selected_when_relay_is_not_materially_faster() {
         let mut s = Selector::default();
         let mut now = Instant::now();
         run(&mut s, &mut now, 3, Some(50.0), Some(20.0));
         assert_eq!(s.media(), Via::Direct);
-        assert!(run(&mut s, &mut now, SAMPLES + 16, Some(20.0), Some(200.0)).is_empty());
+        assert!(run(&mut s, &mut now, SAMPLES + 16, Some(20.0), Some(110.0)).is_empty());
         assert_eq!(s.media(), Via::Direct);
     }
 

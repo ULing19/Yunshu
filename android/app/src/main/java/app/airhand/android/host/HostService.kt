@@ -137,11 +137,17 @@ class HostService : Service() {
             return
         }
         handle = h
+        InputService.setTextInputFocusListener { active ->
+            if (handle == h) runCatching {
+                Native.hostCall(h, JSONObject().put("op", "textInputFocus").put("active", active).toString())
+            }
+        }
         saved?.let { c -> HostState.update { it.copy(code = c.code.toString()) } }
         thread(name = "airhand-host-events", isDaemon = true) { pump(h) }
     }
 
     private fun stopNative() {
+        InputService.setTextInputFocusListener(null)
         val h = handle
         handle = 0L
         if (h != 0L) Native.hostStop(h)

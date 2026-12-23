@@ -356,7 +356,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
     },
   ];
 
-  const supportsTextFocus = s.hostPlatform === "windows" || s.hostPlatform === "mac";
+  const supportsTextFocus = s.hostPlatform === "windows" || s.hostPlatform === "mac" || s.hostPlatform === "android";
   const dialogOpen = explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null || paletteOpen;
   const inputCovered = dialogOpen || menu !== null;
   useEffect(() => {
