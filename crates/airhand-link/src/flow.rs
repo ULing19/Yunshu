@@ -603,6 +603,17 @@ impl FlowState {
                 stream_loss = Some(1.0 - clean.powf(1.0 / self.packets_per_frame));
             }
         }
+        // If FEC recovered the dropped shards into complete frames and the
+        // direct path has almost no queue, random Wi-Fi loss is already
+        // masked. Keep its raw loss signal for parity sizing, but do not cut
+        // encoder bitrate as if the path were congested. Real frame stalls
+        // and queue growth still take the congestion response below.
+        if report.fec_recovered > 0
+            && stream_loss.is_some_and(|loss| loss == 0.0)
+            && self.standing_queue_ms() < 12.0
+        {
+            fec_loss = None;
+        }
         if let Some(loss) = match (stream_loss, fec_loss) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
@@ -1571,6 +1582,33 @@ mod tests {
         assert_eq!(f.state.lock().unwrap().inflight(), 0);
         // 之后的增量帧参考关键帧
         assert_eq!(f.sent_frame(100, false, f.plan(0), None).1, Some(key));
+    }
+
+    #[test]
+    fn recovered_random_fec_loss_keeps_rate_only_when_the_queue_is_clean() {
+        let report = VideoReport {
+            frames: 60,
+            stalled: 0,
+            raw_shards_recv: 300,
+            raw_shards_lost: 100,
+            fec_recovered: 30,
+        };
+        let now = Instant::now();
+        let mut wireless = FlowState::default();
+        wireless.rate = Rate::new(8000);
+        wireless.feedback(report, now);
+        assert_eq!(wireless.bitrate_kbps(), 8000);
+        assert!(wireless.raw_loss_rate() > LOSS_HIGH);
+
+        let mut congested = FlowState::default();
+        congested.rate = Rate::new(8000);
+        congested.samples.push_back(Sample {
+            arrived: 0,
+            before: 0,
+            queue: 20.0,
+        });
+        congested.feedback(report, now);
+        assert!(congested.bitrate_kbps() < 8000);
     }
 
     /// 丢包：超过 LOSS_HIGH 降（每 LOSS_CUT_EVERY 最多一次），LOSS_LOW 到 LOSS_HIGH 之间不再加，少了照常加

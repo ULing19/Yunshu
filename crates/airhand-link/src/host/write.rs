@@ -111,6 +111,18 @@ fn direct_write_timeout(srtt_ms: f64) -> Duration {
 }
 const DIRECT_TIMEOUT_STREAK_TO_BREAK: u8 = 2;
 const MAX_CROSS_PATH_PARITY_BYTES: usize = 8 * 1024;
+
+fn cross_path_parity_eligible(
+    enabled: bool,
+    raw_loss: f64,
+    standing_queue_ms: f64,
+    relay_datagram_size: Option<usize>,
+) -> bool {
+    enabled
+        && standing_queue_ms < 12.0
+        && (0.03..0.35).contains(&raw_loss)
+        && relay_datagram_size.is_some_and(|size| size >= datagram::MAX)
+}
 /// 300ms 重叠期直连已发出时，中转冗余副本的开流/写入上限：中转慢时直接放弃副本，绝不阻塞主循环或杀会话
 const RELAY_MIRROR_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -241,13 +253,14 @@ async fn try_write_fec(
         return Ok(false);
     }
     let relay = paths.relay();
-    // 仅在直连存在明显非拥塞随机丢包（3% <= raw_loss < 8%）、队列极干净（standing < 12ms）且未熔断时，
-    // 才按需走中转跨路径 RS 校验，防止小带宽中转被冗余校验片灌满。
-    let mut cross_path = paths.cross_path_parity_enabled()
-        && standing_queue_ms < 12.0
-        && raw_loss >= 0.03
-        && raw_loss < 0.08
-        && relay.max_datagram_size().is_some_and(|m| m >= datagram::MAX);
+    // 低排队高丢包说明 Wi-Fi/公网 UDP 随机丢包，借用授权且预算受限的中转发送 RS 校验片。
+    // 排队增加时收回校验，避免把拥塞链路和中转队列推得更高。
+    let mut cross_path = cross_path_parity_eligible(
+        paths.cross_path_parity_enabled(),
+        raw_loss,
+        standing_queue_ms,
+        relay.max_datagram_size(),
+    );
     // 跨路径 RS 协同时强制按中转保守 MTU (1000B) 对齐；单直连态按链路类型动态放宽（LAN 1360B / Tailscale 1120B / P2P 1200B）
     let target_max = match kind {
         PathKind::Lan => datagram::LAN_DIRECT_MAX,
@@ -273,7 +286,7 @@ async fn try_write_fec(
     let max_shard = max_dgram - overhead;
     let raw_ratio = fec::adaptive_parity_ratio_attributed(raw_loss, standing_queue_ms, srtt_ms);
     let parity_ratio = if cross_path {
-        raw_ratio.clamp(0.15, 0.25)
+        raw_ratio.clamp(0.15, 0.50)
     } else {
         raw_ratio
     };
@@ -624,6 +637,15 @@ mod tests {
     use airhand_proto::media;
     use airhand_proto::session::Codec;
     use tokio::time::Instant;
+
+    #[test]
+    fn cross_path_parity_covers_high_random_loss_on_a_clean_direct_path() {
+        assert!(cross_path_parity_eligible(true, 0.265, 5.0, Some(datagram::MAX)));
+        assert!(!cross_path_parity_eligible(true, 0.265, 16.0, Some(datagram::MAX)));
+        assert!(!cross_path_parity_eligible(false, 0.265, 5.0, Some(datagram::MAX)));
+        assert!(!cross_path_parity_eligible(true, 0.36, 5.0, Some(datagram::MAX)));
+        assert!(!cross_path_parity_eligible(true, 0.265, 5.0, Some(datagram::MAX - 1)));
+    }
 
     /// 一帧画面（带长度前缀的明文，写任务收的那种）
     fn video(seq: u32, key: bool, reference: Option<u32>, size: usize) -> Bytes {

@@ -164,6 +164,27 @@ test("Closed before connect reply cannot resurrect SID, erase reason or remember
   assert.deepEqual(h.calls, [["disconnect", 7]]);
 });
 
+test("运行中调整画质会立即发送新的分辨率上限和帧率", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  Object.assign(s, {
+    sid: 7,
+    state: "live",
+    visible: true,
+    viewOnly: false,
+    settings: { fps: 30, bitrateKbps: 4000, maxShort: 720, adaptive: true, codec: "h264" },
+    input: { mode: "auto" },
+  });
+  s.updateSettings({ ...s.settings, fps: 60, maxShort: 1440 });
+  assert.deepEqual(plain(h.calls.at(-1)), ["settings", 7, {
+    fps: 60,
+    bitrateKbps: 4000,
+    maxShort: 1440,
+    adaptive: true,
+    codec: "h264",
+  }]);
+});
+
 test("按显示区域请求分辨率：空闲时马上发，连续变化时停下来再发，原始大小时不限", () => {
   const h = sessionHarness();
   const s = h.session;
