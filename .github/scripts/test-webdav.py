@@ -9,6 +9,7 @@ import json
 import base64
 import hmac
 import sys
+import time
 
 
 class FixtureServer(ThreadingHTTPServer):
@@ -153,8 +154,16 @@ class AccountService(QuietHandler):
             return
         if path == "/v1/me":
             FixtureState.profile_gets += 1
+            # Account-enabled clients require the same-account pairing lease on
+            # every authenticated profile refresh, including after app resume.
+            pairing_lease = {
+                "current": "11" * 32,
+                "previous": "22" * 32,
+                "expires_at": int(time.time() * 1000) + 120_000,
+            }
             self.json_reply(200, {"id": "ios-simulator-test-user", "phone": "13800000000",
-                                  "password_set": True, "relay_allowed": False})
+                                  "password_set": True, "relay_allowed": False,
+                                  "pairing_lease": pairing_lease})
             return
         if path.startswith("/v1/repo/"):
             FixtureState.repo_gets += 1
