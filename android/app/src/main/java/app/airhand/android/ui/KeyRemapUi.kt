@@ -32,7 +32,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -93,7 +92,7 @@ fun KeyRemapSection(
         headlineContent = { Text(stringResource(R.string.capture_physical_esc)) },
         supportingContent = { Text(stringResource(R.string.capture_physical_esc_desc)) },
         trailingContent = {
-            Switch(
+            YunshuSwitch(
                 checked = settings.capturePhysicalEsc,
                 onCheckedChange = { v -> onUpdate { it.copy(capturePhysicalEsc = v) } },
             )

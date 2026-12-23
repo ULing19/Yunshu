@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Pin
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -509,47 +510,73 @@ fun AuthScreen(
                 if (accountState.savedAccounts.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(24.dp),
+                        color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        shadowElevation = if (isDark) 0.dp else 4.dp,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
                                 stringResource(R.string.auth_saved_accounts_title),
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             accountState.savedAccounts.forEach { saved ->
-                                Row(
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.72f else 0.78f),
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        saved.phone.takeIf { it.isNotBlank() }?.let(AccountManager::maskPhone)
-                                            ?: saved.userId.take(16),
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    FilledTonalButton(
-                                        enabled = switchingAccount == null && !submitting,
-                                        onClick = { switchSavedAccount(saved.userId) },
-                                        shape = CircleShape,
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
+                                        Box(
+                                            Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.2f else 0.12f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Smartphone,
+                                                null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                         Text(
-                                            if (switchingAccount == saved.userId) {
-                                                stringResource(R.string.connecting)
-                                            } else {
-                                                stringResource(R.string.auth_switch_account)
-                                            },
+                                            saved.phone.takeIf { it.isNotBlank() }?.let(AccountManager::maskPhone)
+                                                ?: saved.userId.take(16),
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                        FilledTonalButton(
+                                            enabled = switchingAccount == null && !submitting,
+                                            onClick = { switchSavedAccount(saved.userId) },
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                if (switchingAccount == saved.userId) {
+                                                    stringResource(R.string.connecting)
+                                                } else {
+                                                    stringResource(R.string.auth_switch_account)
+                                                },
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -604,58 +631,20 @@ fun AuthScreen(
                                 )
                             }
                         } else {
-                            // 柔和悬浮胶囊切换器
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    val tabs = listOf(
-                                        AndroidAuthTab.QR to R.string.auth_tab_qr,
-                                        AndroidAuthTab.SMS to R.string.auth_tab_sms_short,
-                                        AndroidAuthTab.PASSWORD to R.string.auth_tab_password,
-                                    )
-                                    tabs.forEach { (tVal, resId) ->
-                                        val selected = tab == tVal
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) {
-                                                if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            shadowElevation = if (selected && !isDark) 1.dp else 0.dp,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(40.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { switchTab(tVal) },
-                                        ) {
-                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    stringResource(resId),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (selected) {
-                                                        if (isDark) Color.White else MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            // 弹簧滑动悬浮胶囊切换器
+                            val authTabs = listOf(
+                                AndroidAuthTab.QR to YunshuSegment(stringResource(R.string.auth_tab_qr), Icons.Outlined.QrCode2),
+                                AndroidAuthTab.SMS to YunshuSegment(stringResource(R.string.auth_tab_sms_short), Icons.Outlined.Pin),
+                                AndroidAuthTab.PASSWORD to YunshuSegment(stringResource(R.string.auth_tab_password), Icons.Outlined.Lock),
+                            )
+                            val activeAuthIdx = authTabs.indexOfFirst { it.first == tab }.coerceAtLeast(0)
+                            YunshuSegmentedBar(
+                                items = authTabs.map { it.second },
+                                selectedIndex = activeAuthIdx,
+                                onSelect = { idx -> switchTab(authTabs[idx].first) },
+                                showIcons = !compactPhoneLayout(),
+                                height = 44.dp,
+                            )
                         }
 
                         AnimatedVisibility(

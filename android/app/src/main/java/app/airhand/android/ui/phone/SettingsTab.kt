@@ -109,7 +109,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
@@ -2340,7 +2340,7 @@ private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolea
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },
         leadingContent = { Icon(icon, null) },
-        trailingContent = { Switch(checked = value, onCheckedChange = onChange) },
+        trailingContent = { YunshuSwitch(checked = value, onCheckedChange = onChange) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()

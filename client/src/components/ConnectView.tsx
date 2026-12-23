@@ -362,40 +362,51 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
         </div>
 
         <div className="uu-panel-body">
-          <div className="segmented connect-modes">
-            <button
-              type="button"
-              className={connectMode === "relay" ? "active" : ""}
-              aria-pressed={connectMode === "relay"}
-              disabled={busy}
-              onClick={() => setConnectMode("relay")}
-            >
-              <IconBolt size={14} />
-              <span>{t("connect.modeCode")}</span>
-            </button>
-            <button
-              type="button"
-              className={connectMode === "direct" ? "active" : ""}
-              aria-pressed={connectMode === "direct"}
-              disabled={busy}
-              onClick={() => setConnectMode("direct")}
-            >
-              <IconServer size={14} />
-              <span>{t("connect.modeLan")}</span>
-            </button>
-            {api.kind !== "web" && (
-              <button
-                type="button"
-                className={connectMode === "ssh" ? "active" : ""}
-                aria-pressed={connectMode === "ssh"}
-                disabled={busy}
-                onClick={() => setConnectMode("ssh")}
+          {(() => {
+            const showSsh = api.kind !== "web";
+            const segCount = showSsh ? 3 : 2;
+            const segIdx = connectMode === "direct" ? 1 : connectMode === "ssh" && showSsh ? 2 : 0;
+            return (
+              <div
+                className="segmented connect-modes sliding"
+                style={{ "--seg-count": segCount, "--seg-idx": segIdx } as React.CSSProperties}
               >
-                <IconTerminal size={14} />
-                <span>{t("connect.modeSsh")}</span>
-              </button>
-            )}
-          </div>
+                <span className="seg-thumb" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={connectMode === "relay" ? "active" : ""}
+                  aria-pressed={connectMode === "relay"}
+                  disabled={busy}
+                  onClick={() => setConnectMode("relay")}
+                >
+                  <IconBolt size={14} />
+                  <span>{t("connect.modeCode")}</span>
+                </button>
+                <button
+                  type="button"
+                  className={connectMode === "direct" ? "active" : ""}
+                  aria-pressed={connectMode === "direct"}
+                  disabled={busy}
+                  onClick={() => setConnectMode("direct")}
+                >
+                  <IconServer size={14} />
+                  <span>{t("connect.modeLan")}</span>
+                </button>
+                {showSsh && (
+                  <button
+                    type="button"
+                    className={connectMode === "ssh" ? "active" : ""}
+                    aria-pressed={connectMode === "ssh"}
+                    disabled={busy}
+                    onClick={() => setConnectMode("ssh")}
+                  >
+                    <IconTerminal size={14} />
+                    <span>{t("connect.modeSsh")}</span>
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           {connectMode === "ssh" ? (
             <SshQuickConnectPanel />

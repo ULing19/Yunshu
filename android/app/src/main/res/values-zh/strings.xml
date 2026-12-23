@@ -1109,6 +1109,10 @@
     <string name="auth_err_captcha_expired">人机验证已过期，请重新验证</string>
     <string name="auth_err_rate_limited">请求过于频繁，请稍后再试</string>
     <string name="auth_err_network">无法连接认证服务器，请检查网络后重试</string>
+    <string name="auth_err_invalid_response">认证服务返回异常，请检查网络或稍后重试</string>
+    <string name="auth_err_account_changed">本地账号状态已变更，请重新选择或登录</string>
+    <string name="auth_err_account_not_found">未找到本地保存的该账号会话，请重新登录</string>
+    <string name="auth_err_storage">无法安全保存登录凭据，请稍后重试</string>
     <string name="auth_err_generic">操作失败，请稍后重试</string>
     <string name="auth_captcha_title">安全验证 · 人机核验</string>
     <string name="auth_captcha_hint">向右拖动滑块完成拼图</string>

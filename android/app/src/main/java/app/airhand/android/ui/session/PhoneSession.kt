@@ -120,7 +120,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -2022,7 +2022,7 @@ private fun SwapCtrlCommand(session: RemoteSession) {
     ListItem(
         headlineContent = { Text(stringResource(R.string.swap_ctrl_command)) },
         supportingContent = { Text(stringResource(R.string.swap_ctrl_command_desc)) },
-        trailingContent = { Switch(checked = on, onCheckedChange = session::setSwapCtrlCommand) },
+        trailingContent = { YunshuSwitch(checked = on, onCheckedChange = session::setSwapCtrlCommand) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -2616,7 +2616,7 @@ private fun ToggleRow(title: String, desc: String, checked: Boolean, enabled: Bo
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
+        trailingContent = { YunshuSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -2687,7 +2687,7 @@ private fun Privacy(
         supportingContent = {
             Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
         },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable) },
+        trailingContent = { YunshuSwitch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -2772,7 +2772,7 @@ private fun ExtendDisplay(session: RemoteSession, os: OsKind) {
             Text(hint, color = if (s == ExtendState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
         },
         trailingContent = {
-            Switch(
+            YunshuSwitch(
                 checked = s.active,
                 onCheckedChange = { on -> session.setExtend(if (on) currentSpec else null) },
                 enabled = s.usable,

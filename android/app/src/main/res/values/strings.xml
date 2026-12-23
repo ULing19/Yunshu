@@ -1115,6 +1115,10 @@
     <string name="auth_err_captcha_expired">Verification expired — please try again</string>
     <string name="auth_err_rate_limited">Too many requests — please try again shortly</string>
     <string name="auth_err_network">Cannot reach auth server — check your network</string>
+    <string name="auth_err_invalid_response">Unexpected response from auth server — check your network and retry</string>
+    <string name="auth_err_account_changed">Local account state changed — please select or sign in again</string>
+    <string name="auth_err_account_not_found">Saved account session not found — please sign in again</string>
+    <string name="auth_err_storage">Failed to store login credentials safely — please try again</string>
     <string name="auth_err_generic">Action failed — please try again</string>
     <string name="auth_captcha_title">Human Verification</string>
     <string name="auth_captcha_hint">Slide right to complete the puzzle</string>

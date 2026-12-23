@@ -51,7 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -647,7 +647,7 @@ private fun MonitorSettingsSheet(
             }
             ListItem(
                 headlineContent = { Text(stringResource(R.string.show_stats)) },
-                trailingContent = { Switch(checked = showStats, onCheckedChange = onShowStats) },
+                trailingContent = { YunshuSwitch(checked = showStats, onCheckedChange = onShowStats) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -656,7 +656,7 @@ private fun MonitorSettingsSheet(
             )
             ListItem(
                 headlineContent = { Text(stringResource(R.string.play_audio)) },
-                trailingContent = { Switch(checked = audioOn, onCheckedChange = session::setAudio) },
+                trailingContent = { YunshuSwitch(checked = audioOn, onCheckedChange = session::setAudio) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier
                     .fillMaxWidth()

@@ -326,7 +326,11 @@ function PairPanel({ snap, load, onSettings, onTransfer }: {
         </div>
       )}
       {serverUri && (
-        <div className="segmented sd-qr-switch">
+        <div
+          className="segmented sd-qr-switch sliding"
+          style={{ "--seg-count": 2, "--seg-idx": room ? 0 : 1 } as React.CSSProperties}
+        >
+          <span className="seg-thumb" aria-hidden="true" />
           <button type="button" className={room ? "active" : ""} aria-pressed={room} onClick={() => setShowServer(false)}>
             {t("sd.qrRoom")}
           </button>
@@ -858,7 +862,16 @@ export function EmbeddedDropPanel({
               </div>
               <div className="dp-history-tools">
                 {snap.records.length > 0 && (
-                  <div className="segmented dp-filter-seg">
+                  <div
+                    className="segmented dp-filter-seg sliding"
+                    style={
+                      {
+                        "--seg-count": 3,
+                        "--seg-idx": recordFilter === "all" ? 0 : recordFilter === "in" ? 1 : 2,
+                      } as React.CSSProperties
+                    }
+                  >
+                    <span className="seg-thumb" aria-hidden="true" />
                     {(["all", "in", "out"] as const).map((f) => (
                       <button
                         key={f}
@@ -1323,7 +1336,12 @@ export function ScanDropWindow() {
       {/* 分段导航：文件传输 / 扫码配对 */}
       {tab !== "settings" && (
         <div className="sd-tabs">
-          <div className="segmented" role="tablist">
+          <div
+            className="segmented sliding"
+            role="tablist"
+            style={{ "--seg-count": 2, "--seg-idx": tab === "transfer" ? 0 : 1 } as React.CSSProperties}
+          >
+            <span className="seg-thumb" aria-hidden="true" />
             <button
               type="button"
               role="tab"

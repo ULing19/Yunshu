@@ -7,11 +7,17 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -68,7 +74,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -181,6 +186,9 @@ import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.compactPhoneLayout
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
+import app.airhand.android.ui.YunshuSegment
+import app.airhand.android.ui.YunshuSegmentedBar
+import app.airhand.android.ui.YunshuSwitch
 import app.airhand.android.ui.DiscoveredSshPeer
 import app.airhand.android.ui.SshConnectTabPanel
 import app.airhand.android.ui.SshHostEditorDialog
@@ -613,19 +621,54 @@ fun ConnectTab(
 
         if (!devicesOnly) {
             item {
+                val modeIcon = when (connectMode) {
+                    1 -> Icons.Outlined.Lan
+                    2 -> Icons.Outlined.Terminal
+                    else -> Icons.Outlined.Bolt
+                }
+                val modeSegments = listOf(
+                    YunshuSegment(stringResource(R.string.connect_mode_relay), Icons.Outlined.Bolt),
+                    YunshuSegment(stringResource(R.string.connect_mode_direct), Icons.Outlined.Lan),
+                    YunshuSegment("SSH", Icons.Outlined.Terminal),
+                )
                 Card(
                 Modifier
                     .widthIn(max = ContentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(26.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                border = cardBorder(),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.5.dp),
+                border = cardBorder(alpha = if (isDark) 0.42f else 0.34f),
             ) {
-                Column(Modifier.padding(18.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.24f else 0.14f),
+                                            Brand.accent.copy(alpha = if (isDark) 0.14f else 0.08f),
+                                        ),
+                                    ),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(modeIcon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                stringResource(R.string.connect_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                             Text(
                                 when (connectMode) {
                                     1 -> stringResource(R.string.connect_direct_hint)
@@ -639,7 +682,7 @@ fun ConnectTab(
                             )
                         }
                         if (connectMode == 0 && busyCode == null && clipHasText) {
-                            TextButton(
+                            Surface(
                                 onClick = {
                                     val found = Code.find(app.clipboard.read())
                                     if (found != null) {
@@ -649,11 +692,24 @@ fun ConnectTab(
                                         scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
                                     }
                                 },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.10f),
                             ) {
-                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.connect_paste))
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        stringResource(R.string.connect_paste),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                         if (busyCode == null && !BuildConfig.LOCK_SERVERS && BuildConfig.AUTH_URL.isBlank()) {
@@ -665,65 +721,28 @@ fun ConnectTab(
                             }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    // 柔和无描边三分段栏：连接码 | 直连 | SSH 终端
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            val tabs = listOf(
-                                Triple(0, stringResource(R.string.connect_mode_relay), Icons.Outlined.Bolt),
-                                Triple(1, stringResource(R.string.connect_mode_direct), Icons.Outlined.Lan),
-                                Triple(2, "SSH", Icons.Outlined.Terminal),
-                            )
-                            tabs.forEach { (idx, label, icon) ->
-                                val selected = connectMode == idx
-                                val bg by animateColorAsState(
-                                    targetValue = if (selected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
-                                    label = "modeBg",
-                                )
-                                val fg by animateColorAsState(
-                                    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    label = "modeFg",
-                                )
-                                Surface(
-                                    onClick = { if (busyCode == null) connectMode = idx },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = bg,
-                                    shadowElevation = if (selected) 1.dp else 0.dp,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 4.dp, vertical = 9.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (!compact) Icon(icon, null, tint = fg, modifier = Modifier.size(15.dp))
-                                        Text(
-                                            label,
-                                            color = fg,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    if (connectMode == 2) {
+                    Spacer(Modifier.height(14.dp))
+                    // 弹簧滑动三分段栏：连接码 | 局域网/TS | SSH
+                    YunshuSegmentedBar(
+                        items = modeSegments,
+                        selectedIndex = connectMode,
+                        onSelect = { idx -> if (busyCode == null) connectMode = idx },
+                        enabled = busyCode == null,
+                        showIcons = !compact,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    AnimatedContent(
+                        targetState = connectMode,
+                        transitionSpec = {
+                            fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(120, easing = FastOutSlowInEasing))
+                        },
+                        label = "connectModePanel",
+                    ) { mode ->
+                    Column(Modifier.fillMaxWidth()) {
+                    if (mode == 2) {
                         SshConnectTabPanel(app.ssh)
-                    } else if (connectMode == 0) {
+                    } else if (mode == 0) {
                         CodeInput(
                             value = code,
                             onValueChange = {
@@ -896,31 +915,115 @@ fun ConnectTab(
                             )
                         }
                     }
+                    }
+                    }
                     if (connectMode != 2) {
                         val direct = connectMode == 1
                         val ready = if (direct) directAddr.isNotBlank() else Code.parse(code) != null
                         val pending = busyCode ?: waitingCode
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
                         QualityDeck(activePreset, settings.codec, enabled = pending == null) { chosen ->
                             app.updateSettings { it.copy(preset = chosen.id) }
                         }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            if (!direct) {
-                                TextButton(
-                                    enabled = pending == null && !scanningLan,
-                                    onClick = { connectMode = 1; scanLanHosts() },
-                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.72f else 0.78f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (!direct) {
+                                    Surface(
+                                        onClick = {
+                                            if (pending == null && !scanningLan) {
+                                                connectMode = 1
+                                                scanLanHosts()
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Search,
+                                                null,
+                                                Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                stringResource(R.string.connect_nearby),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Lan,
+                                            null,
+                                            Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            stringResource(R.string.connect_mode_direct),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(enabled = pending == null) { watchOnly = !watchOnly }
+                                        .padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(Icons.Outlined.Search, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(stringResource(R.string.connect_nearby), maxLines = 1)
+                                    if (!compact) {
+                                        Icon(
+                                            Icons.Outlined.Visibility,
+                                            null,
+                                            Modifier.size(15.dp),
+                                            tint = if (watchOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        stringResource(R.string.view_only_enter),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (watchOnly) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (watchOnly) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                    YunshuSwitch(
+                                        checked = watchOnly,
+                                        enabled = pending == null,
+                                        onCheckedChange = { watchOnly = it },
+                                    )
                                 }
                             }
-                            Spacer(Modifier.weight(1f))
-                            Text(stringResource(R.string.view_only_enter), style = MaterialTheme.typography.labelLarge)
-                            Spacer(Modifier.width(8.dp))
-                            Switch(checked = watchOnly, enabled = pending == null, onCheckedChange = { watchOnly = it })
                         }
+                        Spacer(Modifier.height(12.dp))
                         if (pending != null) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -963,12 +1066,25 @@ fun ConnectTab(
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
+                                    if (!compact) {
+                                        Icon(
+                                            if (watchOnly) Icons.Outlined.Visibility else Icons.Outlined.Bolt,
+                                            null,
+                                            Modifier.size(17.dp),
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                    }
                                     val label = when {
                                         watchOnly -> R.string.view_only_enter
                                         direct && !compact -> R.string.connect_direct_go
                                         else -> R.string.connect
                                     }
-                                    Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        stringResource(label),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }

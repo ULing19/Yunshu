@@ -215,10 +215,13 @@ class AccountManager(
                 ?: readSessionFrom(file)?.takeIf { it.userId == cleanUserId }
         } ?: error("AUTH:account_not_found")
 
-        val (code, response, serverDateMs) = requestJsonWithDate("GET", "/v1/me", bearer = snapshot.accessToken)
-        val confirmedUserId = if (code == 200) AccountValidation.identity(response) else null
-        if (code != 200 || confirmedUserId != cleanUserId) {
-            if (code == 401 || code == 403) {
+        val resp = requestJsonWithDate("GET", "/v1/me", bearer = snapshot.accessToken)
+        val code = resp.code
+        val response = resp.json
+        val serverDateMs = resp.serverDateMs
+        val confirmedUserId = if (code == 200 && resp.validJson) AccountValidation.identity(response) else null
+        if (code != 200 || !resp.validJson || confirmedUserId != cleanUserId) {
+            if (isExplicitAuthRejection(code, response, resp.validJson)) {
                 synchronized(lock) {
                     if (readSessionFrom(targetFile)?.accessToken == snapshot.accessToken) {
                         runCatching { AtomicFile(targetFile).delete() }
@@ -226,7 +229,13 @@ class AccountManager(
                     }
                 }
             }
-            error(if (code == 200) "AUTH:account_changed" else mapApiError(code, response))
+            error(
+                when {
+                    code == 200 && !resp.validJson -> "AUTH:invalid_response"
+                    code == 200 -> "AUTH:account_changed"
+                    else -> mapApiError(code, response)
+                },
+            )
         }
 
         val now = System.currentTimeMillis()
@@ -253,19 +262,21 @@ class AccountManager(
     fun watchRepoChange(revision: String?): Result<RepoChangeSnapshot> = runCatching {
         val snapshot = loadSession() ?: error("AUTH:unauthorized")
         val validRevision = AccountValidation.repoRevision(revision)
-        val (code, response) = requestJson(
+        val resp = requestJsonWithDate(
             "GET",
             "/v1/repo/changes",
             bearer = snapshot.accessToken,
             headers = validRevision?.let { mapOf("If-None-Match" to it) } ?: emptyMap(),
             readTimeoutMs = REPO_WATCH_TIMEOUT_MS,
         )
-        if (code == 401 || code == 403) {
+        val code = resp.code
+        val response = resp.json
+        if (isExplicitAuthRejection(code, response, resp.validJson)) {
             val notice = mapApiError(code, response)
             revokeIfCurrent(snapshot.accessToken, notice)
             error(notice)
         }
-        if (code != 200) error(mapApiError(code, response))
+        if (code != 200 || !resp.validJson) error(if (code == 200) "AUTH:invalid_response" else mapApiError(code, response))
         val nextRevision = AccountValidation.repoRevision(response.optString("revision", ""))
             ?: error("AUTH:invalid_response")
         val profileObject = response.optJSONObject("profileRevisions") ?: JSONObject()
@@ -464,6 +475,7 @@ class AccountManager(
     private data class JsonResponse(
         val code: Int,
         val json: JSONObject,
+        val validJson: Boolean,
         val serverDateMs: Long?,
     )
 
@@ -496,7 +508,20 @@ class AccountManager(
         val devNameEncoded = runCatching { URLEncoder.encode(devName, "UTF-8").replace("+", "%20") }
             .getOrDefault("Android")
 
-        fun execute(direct: Boolean): Triple<Int, String, Long?> {
+        fun readAll(stream: java.io.InputStream): String =
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                val buffer = CharArray(8192)
+                val result = StringBuilder()
+                while (true) {
+                    val n = reader.read(buffer)
+                    if (n < 0) break
+                    if (result.length + n > 1024 * 1024) throw java.io.IOException("response too large")
+                    result.append(buffer, 0, n)
+                }
+                result.toString()
+            }
+
+        fun execute(direct: Boolean): JsonResponse {
             val conn = if (direct) {
                 DirectNetwork.openConnection(url)
             } else {
@@ -522,39 +547,50 @@ class AccountManager(
             try {
                 val code = conn.responseCode
                 val serverDateMs = conn.date.takeIf { it > 0L }
-                val stream = runCatching { conn.inputStream }.getOrElse { conn.errorStream }
+                val stream = if (code in 200..299) {
+                    conn.inputStream
+                } else {
+                    runCatching { conn.inputStream }.getOrElse { conn.errorStream }
+                }
+                // 2xx 读包中途断流必须抛出 IOException 触发回退/离线宽限，绝不能吞成空 JSON 误踢下线；
+                // 401/403 等错误状态则宽容读取错误体，确保显式鉴权拒绝不会退化成网络错误。
                 val text = if (stream != null) {
-                    runCatching {
-                        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                            val buffer = CharArray(8192)
-                            val result = StringBuilder()
-                            while (true) {
-                                val n = reader.read(buffer)
-                                if (n < 0) break
-                                if (result.length + n > 1024 * 1024) return@use ""
-                                result.append(buffer, 0, n)
-                            }
-                            result.toString()
-                        }
-                    }.getOrDefault("")
-                } else ""
-                return Triple(code, text, serverDateMs)
+                    if (code in 200..299) {
+                        readAll(stream)
+                    } else {
+                        runCatching { readAll(stream) }.getOrDefault("")
+                    }
+                } else {
+                    ""
+                }
+                val parsed = runCatching { JSONObject(text) }.getOrNull()
+                return JsonResponse(code, parsed ?: JSONObject(), parsed != null, serverDateMs)
             } finally {
                 conn.disconnect()
             }
         }
 
-        val (code, text, serverDateMs) = try {
+        fun shouldRetryViaSystemRoute(resp: JsonResponse): Boolean =
+            (resp.code == 200 && !resp.validJson) ||
+                resp.code in 300..399 ||
+                (resp.code == 403 && !resp.validJson)
+
+        val primary = try {
             execute(direct = true)
         } catch (first: Exception) {
-            try {
+            return try {
                 execute(direct = false)
             } catch (_: Exception) {
                 throw IllegalStateException("AUTH:network_error", first)
             }
         }
-        val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
-        return JsonResponse(code, json, serverDateMs)
+        if (shouldRetryViaSystemRoute(primary)) {
+            val fallback = runCatching { execute(direct = false) }.getOrNull()
+            if (fallback != null && (!shouldRetryViaSystemRoute(fallback) || fallback.validJson)) {
+                return fallback
+            }
+        }
+        return primary
     }
 
     private fun parseAndStoreSession(res: JSONObject): AccountState {
@@ -683,8 +719,10 @@ class AccountManager(
         val sess = loadSession() ?: error("AUTH:unauthorized")
         val req = JSONObject().put("password", newPassword)
         if (!currentPassword.isNullOrEmpty()) req.put("current_password", currentPassword)
-        val (code, res) = requestJson("POST", "/v1/auth/password/set", bearer = sess.accessToken, body = req)
-        if (code == 401 || code == 403) {
+        val resp = requestJsonWithDate("POST", "/v1/auth/password/set", bearer = sess.accessToken, body = req)
+        val code = resp.code
+        val res = resp.json
+        if (isExplicitAuthRejection(code, res, resp.validJson)) {
             val errCode = res.optString("error", "")
             if (errCode != "invalid_current_password") {
                 revokeIfCurrent(sess.accessToken, mapApiError(code, res))
@@ -740,13 +778,15 @@ class AccountManager(
     /** 已登录设备扫描另一台设备的登录二维码后先标记已扫码并拉取设备信息用于展示确认弹窗 */
     fun qrScan(qrId: String): Result<QrScanInfo> = runCatching {
         val sess = loadSession() ?: error("AUTH:unauthorized")
-        val (code, res) = requestJson(
+        val resp = requestJsonWithDate(
             "POST",
             "/v1/auth/qr/scan",
             bearer = sess.accessToken,
             body = JSONObject().put("qr_id", qrId.trim()),
         )
-        if (code == 401 || code == 403) {
+        val code = resp.code
+        val res = resp.json
+        if (isExplicitAuthRejection(code, res, resp.validJson)) {
             val tag = mapApiError(code, res)
             revokeIfCurrent(sess.accessToken, tag)
             error(tag)
@@ -764,7 +804,7 @@ class AccountManager(
     /** Android 用户点击「确认登录电脑」或「取消」 */
     fun qrConfirm(qrId: String, approve: Boolean): Result<String> = runCatching {
         val sess = loadSession() ?: error("AUTH:unauthorized")
-        val (code, res) = requestJson(
+        val resp = requestJsonWithDate(
             "POST",
             "/v1/auth/qr/confirm",
             bearer = sess.accessToken,
@@ -772,7 +812,9 @@ class AccountManager(
                 .put("qr_id", qrId.trim())
                 .put("action", if (approve) "approve" else "reject"),
         )
-        if (code == 401 || code == 403) {
+        val code = resp.code
+        val res = resp.json
+        if (isExplicitAuthRejection(code, res, resp.validJson)) {
             val tag = mapApiError(code, res)
             revokeIfCurrent(sess.accessToken, tag)
             error(tag)
@@ -815,8 +857,10 @@ class AccountManager(
     /** 拉取当前账号在所有终端（Windows / Android 等）的已登录会话列表 */
     fun listSessions(): Result<List<LoggedInSession>> = runCatching {
         val sess = loadSession() ?: error("AUTH:unauthorized")
-        val (code, res) = requestJson("GET", "/v1/auth/sessions", bearer = sess.accessToken)
-        if (code == 401 || code == 403) {
+        val resp = requestJsonWithDate("GET", "/v1/auth/sessions", bearer = sess.accessToken)
+        val code = resp.code
+        val res = resp.json
+        if (isExplicitAuthRejection(code, res, resp.validJson)) {
             val tag = mapApiError(code, res)
             revokeIfCurrent(sess.accessToken, tag)
             error(tag)
@@ -828,13 +872,15 @@ class AccountManager(
     /** 将指定会话（其他已登录设备）强制踢下线 */
     fun revokeSession(sessionId: String): Result<List<LoggedInSession>> = runCatching {
         val sess = loadSession() ?: error("AUTH:unauthorized")
-        val (code, res) = requestJson(
+        val resp = requestJsonWithDate(
             "POST",
             "/v1/auth/sessions/revoke",
             bearer = sess.accessToken,
             body = JSONObject().put("session_id", sessionId.trim()),
         )
-        if (code == 401 || code == 403) {
+        val code = resp.code
+        val res = resp.json
+        if (isExplicitAuthRejection(code, res, resp.validJson)) {
             val tag = mapApiError(code, res)
             revokeIfCurrent(sess.accessToken, tag)
             error(tag)
@@ -846,13 +892,15 @@ class AccountManager(
     /** 将除当前设备外的全部其他已登录设备强制踢下线 */
     fun revokeOtherSessions(): Result<List<LoggedInSession>> = runCatching {
         val sess = loadSession() ?: error("AUTH:unauthorized")
-        val (code, res) = requestJson(
+        val resp = requestJsonWithDate(
             "POST",
             "/v1/auth/sessions/revoke",
             bearer = sess.accessToken,
             body = JSONObject().put("all_others", true),
         )
-        if (code == 401 || code == 403) {
+        val code = resp.code
+        val res = resp.json
+        if (isExplicitAuthRejection(code, res, resp.validJson)) {
             val tag = mapApiError(code, res)
             revokeIfCurrent(sess.accessToken, tag)
             error(tag)
@@ -864,47 +912,75 @@ class AccountManager(
     /** 启动或切回前台时在线校验白名单与令牌 */
     fun verifySession(): AccountState = synchronized(verificationLock) {
         if (!enabled) return AccountState(enabled = false, loggedIn = true)
-        val snapshot = loadSession()
+        val snapshot = loadSession() ?: activeSession?.takeIf {
+            file.exists() && AccountValidation.recent(it.verifiedAt, it.expiresAt, System.currentTimeMillis())
+        }
         val response = snapshot?.let {
             runCatching { requestJsonWithDate("GET", "/v1/me", bearer = it.accessToken) }.getOrNull()
         }
         val result = synchronized(lock) {
-            val current = loadSession()
+            val now = System.currentTimeMillis()
+            val diskSession = loadSession()
+            val current = diskSession ?: activeSession?.takeIf {
+                file.exists() && AccountValidation.recent(it.verifiedAt, it.expiresAt, now)
+            }
             if (current == null) {
                 if (_state.value.loggedIn) {
                     clearSessionLocked("AUTH:unauthorized")
                 }
             } else if (current.accessToken == snapshot?.accessToken) {
-                val now = System.currentTimeMillis()
                 val code = response?.code
                 val body = response?.json ?: JSONObject()
+                val validJson = response?.validJson == true
                 val serverDateMs = response?.serverDateMs
-                val id = AccountValidation.identity(body, current.userId)
-                val failure = when {
-                    code == 200 && id != null -> {
-                        val updated = current.copy(
-                            userId = id,
-                            phone = (body.opt("phone") as? String)?.takeIf { it.isNotBlank() } ?: current.phone,
-                            passwordSet = body.opt("password_set") as? Boolean ?: current.passwordSet,
-                            verifiedAt = now,
-                        )
-                        if (runCatching {
-                            saveSession(updated)
-                            installLease(body, updated, serverDateMs)
-                        }.isSuccess) null else "AUTH:storage_error"
+                val id = if (code == 200 && validJson) AccountValidation.identity(body, current.userId) else null
+                val recentGrace = AccountValidation.recent(current.verifiedAt, current.expiresAt, now)
+                if (code == 200 && validJson && id != null) {
+                    val updated = current.copy(
+                        userId = id,
+                        phone = (body.opt("phone") as? String)?.takeIf { it.isNotBlank() } ?: current.phone,
+                        passwordSet = body.opt("password_set") as? Boolean ?: current.passwordSet,
+                        verifiedAt = now,
+                    )
+                    val savedOk = runCatching {
+                        saveSession(updated)
+                        installLease(body, updated, serverDateMs)
+                    }.isSuccess
+                    if (!savedOk) {
+                        // AndroidKeyStore 在息屏/后台锁定时偶发瞬时不可用：服务端已明确确认 200 合法，
+                        // 仅保留内存态会话与租约，避免误清本地文件把用户踢出登录。
+                        if (recentGrace) {
+                            activeSession = updated
+                            runCatching { installLease(body, updated, serverDateMs) }
+                            _state.value = _state.value.copy(
+                                loggedIn = true,
+                                offlineGrace = false,
+                                userId = updated.userId,
+                                phone = updated.phone,
+                                passwordSet = updated.passwordSet,
+                                notice = null,
+                            )
+                        } else {
+                            clearSessionLocked("AUTH:storage_error")
+                        }
                     }
-                    code == 200 && body.opt("disabled") == true -> "AUTH:user_disabled"
-                    code == 200 -> "AUTH:invalid_response"
-                    code == null || code == 408 || code == 429 || code in 500..599 -> {
-                        if (AccountValidation.recent(current.verifiedAt, current.expiresAt, now)) {
+                } else {
+                    val (decision, failureNotice) = classifyVerifyFailure(
+                        code = code,
+                        body = body,
+                        validJson = validJson,
+                        expectedUserId = current.userId,
+                        recentGrace = recentGrace,
+                    )
+                    when (decision) {
+                        VerifyDecision.OFFLINE_GRACE -> {
                             _state.value = _state.value.copy(offlineGrace = true)
-                            null
-                        } else "AUTH:network_error"
+                        }
+                        VerifyDecision.REVOKE -> {
+                            clearSessionLocked(failureNotice ?: "AUTH:unauthorized")
+                        }
+                        VerifyDecision.VALID -> Unit
                     }
-                    else -> mapApiError(code, body)
-                }
-                if (failure != null) {
-                    clearSessionLocked(failure)
                 }
             }
             _state.value
@@ -912,11 +988,75 @@ class AccountManager(
         result
     }
 
+    internal enum class VerifyDecision { VALID, OFFLINE_GRACE, REVOKE }
+
     companion object {
         private const val REQUEST_TIMEOUT_MS = 9_000
         private const val REPO_WATCH_TIMEOUT_MS = 35_000
 
         private const val KEY_ALIAS = "airhand_account_token_v1"
+
+        private val EXPLICIT_AUTH_ERRORS = setOf(
+            "not_allowed",
+            "user_disabled",
+            "session_revoked",
+            "unauthorized",
+        )
+
+        /** 仅当服务端明确返回 401，或返回合法 JSON 的 403 时才视作真实鉴权拒绝，防止运营商/WAF/认证门户 HTML 403 误踢下线 */
+        internal fun isExplicitAuthRejection(code: Int, body: JSONObject, validJson: Boolean): Boolean =
+            code == 401 || (code == 403 && validJson)
+
+        /**
+         * 对 `/v1/me` 非正常通过响应做严格分类：
+         * - 真实鉴权拒绝（401、JSON 403、`disabled=true`、账号身份错配、`ok=false` 鉴权错误）立即吊销登出；
+         * - 瞬时网络/断流/非 JSON 200/3xx 门户跳转/非 JSON 403/5xx 在离线宽限期内仅切 `OFFLINE_GRACE`（且不延长 `verifiedAt`）。
+         */
+        internal fun classifyVerifyFailure(
+            code: Int?,
+            body: JSONObject,
+            validJson: Boolean,
+            expectedUserId: String,
+            recentGrace: Boolean,
+        ): Pair<VerifyDecision, String?> {
+            if (code == 200 && validJson) {
+                if (body.opt("disabled") == true) {
+                    return VerifyDecision.REVOKE to "AUTH:user_disabled"
+                }
+                if (body.opt("ok") == false) {
+                    val err = body.optString("error", "")
+                    if (err in EXPLICIT_AUTH_ERRORS) {
+                        return VerifyDecision.REVOKE to mapApiError(code, body)
+                    }
+                    return if (recentGrace) {
+                        VerifyDecision.OFFLINE_GRACE to null
+                    } else {
+                        VerifyDecision.REVOKE to "AUTH:invalid_response"
+                    }
+                }
+                val rawId = body.opt("id") as? String
+                if (!rawId.isNullOrBlank() && expectedUserId.isNotEmpty() && rawId != expectedUserId) {
+                    return VerifyDecision.REVOKE to "AUTH:account_changed"
+                }
+                return if (recentGrace) {
+                    VerifyDecision.OFFLINE_GRACE to null
+                } else {
+                    VerifyDecision.REVOKE to "AUTH:invalid_response"
+                }
+            }
+            if (code != null && isExplicitAuthRejection(code, body, validJson)) {
+                return VerifyDecision.REVOKE to mapApiError(code, body)
+            }
+            if (recentGrace) {
+                return VerifyDecision.OFFLINE_GRACE to null
+            }
+            val notice = when {
+                code == null || code in 300..399 || code == 408 || code == 429 || code in 500..599 -> "AUTH:network_error"
+                code == 200 -> "AUTH:invalid_response"
+                else -> mapApiError(code, body)
+            }
+            return VerifyDecision.REVOKE to notice
+        }
 
         fun validatePassword(pw: String): Boolean {
             if (pw.length < 8 || pw.length > 20) return false
@@ -995,7 +1135,16 @@ class AccountManager(
                 "captcha_expired" -> ctx.getString(R.string.auth_err_captcha_expired)
                 "rate_limited" -> ctx.getString(R.string.auth_err_rate_limited)
                 "network_error" -> ctx.getString(R.string.auth_err_network)
-                else -> msg.ifBlank { ctx.getString(R.string.auth_err_generic) }
+                "invalid_response" -> ctx.getString(R.string.auth_err_invalid_response)
+                "account_changed" -> ctx.getString(R.string.auth_err_account_changed)
+                "account_not_found" -> ctx.getString(R.string.auth_err_account_not_found)
+                "storage_error" -> ctx.getString(R.string.auth_err_storage)
+                "session_expired" -> ctx.getString(R.string.auth_err_unauthorized)
+                else -> when {
+                    tag.startsWith("http_") -> ctx.getString(R.string.auth_err_network)
+                    msg.isNotBlank() -> msg
+                    else -> ctx.getString(R.string.auth_err_generic)
+                }
             }
         }
     }

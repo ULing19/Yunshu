@@ -472,7 +472,17 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         )}
         </div>
 
-        <div className="segmented auth-tabs" role="tablist">
+        <div
+          className="segmented auth-tabs sliding"
+          role="tablist"
+          style={
+            {
+              "--seg-count": 3,
+              "--seg-idx": mode === "qr" ? 0 : mode === "sms" ? 1 : 2,
+            } as React.CSSProperties
+          }
+        >
+          <span className="seg-thumb" aria-hidden="true" />
           <button
             type="button"
             role="tab"

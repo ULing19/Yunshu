@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.29"
+        default: "0.9.30"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.29' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.30' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -645,6 +645,19 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.30 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - **彻底修复偶发异常踢下线（`AUTH:invalid_response`）与离线稳态加固（Windows / macOS / iOS / Android）**：
+            - 修复弱网/5G 切换/蜂窝漫游期间 HTTP 200 读包断流被吞为空 JSON，进而误触发 `AUTH:invalid_response` 清空本地登录会话的根因；2xx 读包异常改为真实网络错误并自动尝试系统路由兜底。
+            - 遭遇非 JSON 200（认证门户 HTML / 运营商劫持 / 截断包）、3xx 门户跳转、非 JSON 403（WAF/代理拦截）或息屏后台 AndroidKeyStore 瞬时不可用时，在 7 天离线宽限期内安全保留登录状态（不延长 `verified_at`），仅在服务端明确返回 401、JSON 403、`disabled=true` 或账号错配时立即吊销登出。
+            - 补齐 Android 端 `invalid_response`、`account_changed`、`account_not_found`、`storage_error` 等中英文提示文案，不再暴露原始 `AUTH:` 错误码。
+          - **全端自定义流光开关、弹簧滑动分段器与连接/登录界面全面精修**：
+            - Android 全量原生开关升级为自定义流光弹性 `YunshuSwitch`（渐变激活轨 + 按压横向微拉伸 + 弹簧纯白滑块 + 触觉反馈），桌面/iOS 同步升级流光弹性 `.switch` 动效。
+            - 连接方式（连接码 / 局域网/TS / SSH）、登录方式（扫码 / 验证码 / 密码）、语言/主题与快传筛选全面升级为带弹簧滑动指示胶囊的 `YunshuSegmentedBar` / `.segmented.sliding`。
+            - 精修 Android 与桌面/iOS 远程连接卡片、6 位控制码呼吸光标格子、扫描附近与仅观看整合条、本地已保存账号快速切换卡片的层次与留白。
+          CHANGES
+          fi
           if [ "$v" = 0.9.29 ]; then
             cat >> notes.md <<'CHANGES'
 

@@ -236,9 +236,12 @@ object WebDavSync {
 
     private fun failHttp(code: Int, body: String, auth: String?): Nothing {
         if (accountSyncMode() && (code == 401 || code == 403)) {
-            val o = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
+            val parsed = runCatching { JSONObject(body) }.getOrNull()
+            val o = parsed ?: JSONObject()
             val notice = AccountManager.mapApiError(code, o)
-            if (auth != null && auth.startsWith("Bearer ")) {
+            if (AccountManager.isExplicitAuthRejection(code, o, parsed != null) &&
+                auth != null && auth.startsWith("Bearer ")
+            ) {
                 AirhandApp.instance.account.revokeIfCurrent(auth.removePrefix("Bearer "), notice)
             }
             error(notice)

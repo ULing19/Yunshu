@@ -457,7 +457,11 @@ export function AccountSettingsTab() {
           {pwOpen && (
             <form className="st-row st-row-col account-pw-form" onSubmit={submitPasswordChange}>
               {account?.passwordSet && (
-                <div className="segmented account-pw-tabs">
+                <div
+                  className="segmented account-pw-tabs sliding"
+                  style={{ "--seg-count": 2, "--seg-idx": pwUseSms ? 1 : 0 } as React.CSSProperties}
+                >
+                  <span className="seg-thumb" aria-hidden="true" />
                   <button
                     type="button"
                     className={!pwUseSms ? "active" : ""}

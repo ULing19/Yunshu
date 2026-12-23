@@ -182,7 +182,19 @@ export function LangSwitch() {
     });
   };
   return (
-    <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
+    <div
+      className="segmented lang-switch sliding"
+      role="group"
+      aria-label="Language / 语言"
+      title="Language / 语言"
+      style={
+        {
+          "--seg-count": LANGS.length,
+          "--seg-idx": Math.max(0, LANGS.findIndex((l) => l.id === lang)),
+        } as React.CSSProperties
+      }
+    >
+      <span className="seg-thumb" aria-hidden="true" />
       {LANGS.map((l) => (
         <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => choose(l.id)}>
           {l.label}
@@ -196,7 +208,18 @@ export function ThemeSwitch() {
   const t = useT();
   const mode = useStore((s) => s.themeMode);
   return (
-    <div className="segmented lang-switch" role="group" aria-label={t("menu.theme")}>
+    <div
+      className="segmented lang-switch sliding"
+      role="group"
+      aria-label={t("menu.theme")}
+      style={
+        {
+          "--seg-count": THEME_MODES.length,
+          "--seg-idx": Math.max(0, THEME_MODES.indexOf(mode)),
+        } as React.CSSProperties
+      }
+    >
+      <span className="seg-thumb" aria-hidden="true" />
       {THEME_MODES.map((m: ThemeMode) => (
         <button
           key={m}

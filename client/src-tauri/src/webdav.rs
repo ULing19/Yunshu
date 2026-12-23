@@ -951,8 +951,10 @@ pub fn watch_account_repo(cfg: &WebDavConfig, revision: Option<&str>) -> Result<
         },
     };
     if status == 401 || status == 403 {
-        crate::account::clear_if_current(&session.access_token);
         let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        if crate::account::is_explicit_auth_rejection(status, &value) {
+            crate::account::clear_if_current(&session.access_token);
+        }
         return Err(anyhow!("{}", crate::account::map_api_error(status, &value)));
     }
     if status != 200 {
@@ -1029,10 +1031,12 @@ where
 
 fn handle_account_http_failure(code: u16, body: &str, auth: Option<&str>) -> anyhow::Error {
     if account_sync_mode() && (code == 401 || code == 403) {
-        if let Some(token) = auth.and_then(|s| s.strip_prefix("Bearer ")) {
+        let val: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        if crate::account::is_explicit_auth_rejection(code, &val)
+            && let Some(token) = auth.and_then(|s| s.strip_prefix("Bearer "))
+        {
             crate::account::clear_if_current(token);
         }
-        let val: Value = serde_json::from_str(body).unwrap_or(Value::Null);
         return anyhow!("{}", crate::account::map_api_error(code, &val));
     }
     if code == 401 || code == 403 {

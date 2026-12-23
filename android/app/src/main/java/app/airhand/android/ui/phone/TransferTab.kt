@@ -56,7 +56,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -888,7 +888,7 @@ fun TransferTab(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Switch(
+                    YunshuSwitch(
                         checked = settings.quickTransferBackground,
                         onCheckedChange = { v -> app.updateSettings { it.copy(quickTransferBackground = v) } },
                     )

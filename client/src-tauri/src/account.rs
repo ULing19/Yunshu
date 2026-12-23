@@ -755,9 +755,12 @@ pub fn switch_saved_account(user_id: &str) -> Result<AccountState> {
         request_json_with_date("GET", "/v1/me", Some(&snapshot.access_token), None)?;
     let mut verified = snapshot.clone();
     if status != 200 || !apply_verification(&mut verified, &value, now_ms()) {
-        if status == 401 || status == 403 {
+        if is_explicit_auth_rejection(status, &value) {
             let _guard = SESSION_LOCK.lock().unwrap();
             remove_session_file(&path);
+        }
+        if status == 200 && !value.is_object() {
+            bail!("AUTH:invalid_response");
         }
         bail!("{}", map_api_error(status, &value));
     }
@@ -905,26 +908,52 @@ fn request_json_with_date(
             .get("date")
             .and_then(|v| v.to_str().ok())
             .and_then(parse_http_date_ms);
-        // Keep the status even for an oversized or malformed body. In particular, a
-        // 401/403 must never turn into an offline-grace success.
-        let text = resp
+        // 2xx 读包中途断流/超时必须视为网络异常（触发代理回退或离线宽限），绝不能吞成空响应误判 invalid_response 踢下线；
+        // 非 2xx（尤其是 401/403）则宽容读取错误体，避免显式鉴权拒绝退化成离线宽限。
+        let body_res = resp
             .body_mut()
             .with_config()
             .limit(1024 * 1024)
-            .read_to_string()
-            .unwrap_or_default();
+            .read_to_string();
+        let text = if (200..=299).contains(&status) {
+            body_res?
+        } else {
+            body_res.unwrap_or_default()
+        };
         Ok((status, text, server_now_ms))
     };
 
-    let (status, text, server_now_ms) = match send_once(&direct_agent()) {
-        Ok(res) => res,
+    let parse_resp = |(status, text, server_now_ms): (u16, String, Option<i64>)| {
+        let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        (status, val, server_now_ms)
+    };
+    let should_retry_via_proxy = |status: u16, val: &Value| -> bool {
+        (status == 200 && !val.is_object())
+            || (300..=399).contains(&status)
+            || (status == 403 && !val.is_object())
+    };
+
+    let primary = match send_once(&direct_agent()) {
+        Ok(res) => parse_resp(res),
         Err(_) => match send_once(&system_proxy_agent()) {
-            Ok(res) => res,
+            Ok(res) => return Ok(parse_resp(res)),
             Err(_) => bail!("AUTH:network_error"),
         },
     };
-    let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    Ok((status, val, server_now_ms))
+    if should_retry_via_proxy(primary.0, &primary.1)
+        && let Ok(fallback_raw) = send_once(&system_proxy_agent())
+    {
+        let fallback = parse_resp(fallback_raw);
+        if !should_retry_via_proxy(fallback.0, &fallback.1) || fallback.1.is_object() {
+            return Ok(fallback);
+        }
+    }
+    Ok(primary)
+}
+
+/// 仅当服务端明确返回 401，或返回合法 JSON 对象的 403 时才视作真实鉴权拒绝，防止代理/WAF/认证门户 HTML 403 误踢下线。
+pub(crate) fn is_explicit_auth_rejection(status: u16, val: &Value) -> bool {
+    status == 401 || (status == 403 && val.is_object())
 }
 
 /// 把服务端错误码转换成稳定前缀消息，方便前端按中英文精准提示
@@ -1185,7 +1214,7 @@ pub fn set_password(password: &str, current_password: Option<&str>) -> Result<Ac
         Some(&session.access_token),
         Some(&body),
     )?;
-    if status == 401 || status == 403 {
+    if is_explicit_auth_rejection(status, &val) {
         let code = val.get("error").and_then(|v| v.as_str()).unwrap_or("");
         if code != "invalid_current_password" {
             clear_if_current(&session.access_token);
@@ -1326,7 +1355,7 @@ pub fn qr_scan(qr_id: &str) -> Result<QrScanResult> {
         Some(&session.access_token),
         Some(&body),
     )?;
-    if status == 401 || status == 403 {
+    if is_explicit_auth_rejection(status, &val) {
         clear_if_current(&session.access_token);
         bail!("{}", map_api_error(status, &val));
     }
@@ -1379,7 +1408,7 @@ pub fn qr_confirm(qr_id: &str, approve: bool) -> Result<String> {
         Some(&session.access_token),
         Some(&body),
     )?;
-    if status == 401 || status == 403 {
+    if is_explicit_auth_rejection(status, &val) {
         clear_if_current(&session.access_token);
         bail!("{}", map_api_error(status, &val));
     }
@@ -1427,6 +1456,65 @@ fn apply_verification(session: &mut AccountSession, val: &Value, now: i64) -> bo
     true
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VerifyFailureAction {
+    OfflineGrace,
+    Revoke(String),
+}
+
+fn classify_verify_failure(
+    status: Option<u16>,
+    val: &Value,
+    expected_user_id: &str,
+    grace_ok: bool,
+) -> VerifyFailureAction {
+    if status == Some(200) && val.is_object() {
+        if val.get("disabled") == Some(&Value::Bool(true)) {
+            return VerifyFailureAction::Revoke("AUTH:user_disabled".to_string());
+        }
+        if val.get("ok") == Some(&Value::Bool(false)) {
+            let err = val.get("error").and_then(Value::as_str).unwrap_or("");
+            if matches!(
+                err,
+                "not_allowed" | "user_disabled" | "session_revoked" | "unauthorized"
+            ) {
+                return VerifyFailureAction::Revoke(map_api_error(200, val));
+            }
+            return if grace_ok {
+                VerifyFailureAction::OfflineGrace
+            } else {
+                VerifyFailureAction::Revoke("AUTH:invalid_response".to_string())
+            };
+        }
+        if let Some(id) = val.get("id").and_then(Value::as_str)
+            && !id.trim().is_empty()
+            && !expected_user_id.is_empty()
+            && id != expected_user_id
+        {
+            return VerifyFailureAction::Revoke("AUTH:account_changed".to_string());
+        }
+        return if grace_ok {
+            VerifyFailureAction::OfflineGrace
+        } else {
+            VerifyFailureAction::Revoke("AUTH:invalid_response".to_string())
+        };
+    }
+    if let Some(st) = status
+        && is_explicit_auth_rejection(st, val)
+    {
+        return VerifyFailureAction::Revoke(map_api_error(st, val));
+    }
+    if grace_ok {
+        return VerifyFailureAction::OfflineGrace;
+    }
+    let notice = match status {
+        None | Some(300..=399 | 408 | 429 | 500..=599) => "AUTH:network_error".to_string(),
+        Some(200) => "AUTH:invalid_response".to_string(),
+        Some(st) => map_api_error(st, val),
+    };
+    VerifyFailureAction::Revoke(notice)
+}
+
 pub fn verify_session() -> AccountState {
     if !crate::config::auth_required() {
         return AccountState::disabled();
@@ -1444,26 +1532,25 @@ pub fn verify_session() -> AccountState {
         return AccountState::from_session(&session, false);
     }
     let now = now_ms();
+    let grace_ok = offline_valid(&session, now);
     let notice = match result {
-        Ok((200, val, server_now_ms)) => {
-            if apply_verification(&mut session, &val, now) {
-                if save_verified_session(&session, &val, server_now_ms).is_ok() {
-                    return AccountState::from_session(&session, false);
-                }
-                "AUTH:storage_error".to_string()
-            } else if val.get("disabled") == Some(&Value::Bool(true)) {
-                "AUTH:user_disabled".to_string()
-            } else {
-                "AUTH:invalid_response".to_string()
+        Ok((200, val, server_now_ms)) if val.is_object() && apply_verification(&mut session, &val, now) => {
+            if save_verified_session(&session, &val, server_now_ms).is_ok() {
+                return AccountState::from_session(&session, false);
             }
-        }
-        Err(_) | Ok((408 | 429 | 500..=599, _, _)) => {
-            if offline_valid(&session, now) {
+            if grace_ok {
                 return AccountState::from_session(&session, true);
             }
-            "AUTH:network_error".to_string()
+            "AUTH:storage_error".to_string()
         }
-        Ok((status, val, _)) => map_api_error(status, &val),
+        Ok((status, val, _)) => match classify_verify_failure(Some(status), &val, &session.user_id, grace_ok) {
+            VerifyFailureAction::OfflineGrace => return AccountState::from_session(&session, true),
+            VerifyFailureAction::Revoke(msg) => msg,
+        },
+        Err(_) => match classify_verify_failure(None, &Value::Null, &session.user_id, grace_ok) {
+            VerifyFailureAction::OfflineGrace => return AccountState::from_session(&session, true),
+            VerifyFailureAction::Revoke(msg) => msg,
+        },
     };
     remove_session();
     AccountState::logged_out(Some(notice))
@@ -1527,7 +1614,7 @@ pub fn list_sessions() -> Result<SessionListResult> {
         Some(&session.access_token),
         None,
     )?;
-    if status == 401 || status == 403 {
+    if is_explicit_auth_rejection(status, &val) {
         clear_if_current(&session.access_token);
         bail!("{}", map_api_error(status, &val));
     }
@@ -1546,7 +1633,7 @@ pub fn revoke_session(session_id: &str) -> Result<SessionListResult> {
         Some(&session.access_token),
         Some(&body),
     )?;
-    if status == 401 || status == 403 {
+    if is_explicit_auth_rejection(status, &val) {
         clear_if_current(&session.access_token);
         bail!("{}", map_api_error(status, &val));
     }
@@ -1565,7 +1652,7 @@ pub fn revoke_other_sessions() -> Result<SessionListResult> {
         Some(&session.access_token),
         Some(&body),
     )?;
-    if status == 401 || status == 403 {
+    if is_explicit_auth_rejection(status, &val) {
         clear_if_current(&session.access_token);
         bail!("{}", map_api_error(status, &val));
     }
@@ -1792,5 +1879,51 @@ mod tests {
         assert_eq!(parse_http_date_ms(""), None);
         assert_eq!(parse_http_date_ms("not-a-date"), None);
         assert_eq!(parse_http_date_ms("Thu, 32 Jan 2026 00:00:00 GMT"), None);
+    }
+
+    #[test]
+    fn verify_failure_keeps_offline_grace_on_transient_glitches_and_revokes_on_auth_rejection() {
+        assert_eq!(
+            classify_verify_failure(Some(401), &json!({"error": "unauthorized"}), "u1", true),
+            VerifyFailureAction::Revoke("AUTH:unauthorized".into())
+        );
+        assert_eq!(
+            classify_verify_failure(Some(403), &json!({"error": "not_allowed"}), "u1", true),
+            VerifyFailureAction::Revoke("AUTH:not_allowed".into())
+        );
+        assert_eq!(
+            classify_verify_failure(Some(200), &json!({"disabled": true}), "u1", true),
+            VerifyFailureAction::Revoke("AUTH:user_disabled".into())
+        );
+        assert_eq!(
+            classify_verify_failure(Some(200), &json!({"id": "u2"}), "u1", true),
+            VerifyFailureAction::Revoke("AUTH:account_changed".into())
+        );
+        // 断流空体 200 / 门户 HTML 200 / 302 跳转 / HTML 403 WAF 在宽限期内必须保留登录态
+        assert_eq!(
+            classify_verify_failure(Some(200), &Value::Null, "u1", true),
+            VerifyFailureAction::OfflineGrace
+        );
+        assert_eq!(
+            classify_verify_failure(Some(302), &Value::Null, "u1", true),
+            VerifyFailureAction::OfflineGrace
+        );
+        assert_eq!(
+            classify_verify_failure(Some(403), &Value::Null, "u1", true),
+            VerifyFailureAction::OfflineGrace
+        );
+        assert_eq!(
+            classify_verify_failure(None, &Value::Null, "u1", true),
+            VerifyFailureAction::OfflineGrace
+        );
+        // 宽限期耗尽后才会要求重新登录
+        assert_eq!(
+            classify_verify_failure(Some(200), &Value::Null, "u1", false),
+            VerifyFailureAction::Revoke("AUTH:invalid_response".into())
+        );
+        assert_eq!(
+            classify_verify_failure(Some(302), &Value::Null, "u1", false),
+            VerifyFailureAction::Revoke("AUTH:network_error".into())
+        );
     }
 }
