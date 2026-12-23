@@ -1571,6 +1571,7 @@ private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
     val targetFpsVal = st?.targetFps ?: quality.fps
     val actualFpsVal = dec?.renderedFps ?: st?.fps
     val fps = actualFpsVal?.let { "%.1f/%d".format(Locale.US, it, targetFpsVal) } ?: none
+    val hostFps = st?.hostFps?.takeIf { it > 0f }?.let { "%.1f".format(Locale.US, it) }
     val resolution = if (w > 0) "$w×$h" else none
     val targetKbpsVal = st?.targetKbps ?: quality.kbps
     val bitrate = st?.kbps?.takeIf { it > 0f }?.let {
@@ -1614,6 +1615,7 @@ private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
             HudItem(stringResource(R.string.hud_codec), if (hdrActive) "$codec HDR10" else codec)
             HudItem(stringResource(R.string.hud_resolution), resolution)
             HudItem(stringResource(R.string.hud_fps), fps)
+            hostFps?.let { HudItem(stringResource(R.string.hud_host_fps), it) }
             if (displayHz > 0f) {
                 HudItem(stringResource(R.string.hud_display_hz), "${displayHz.roundToInt()}Hz")
             }

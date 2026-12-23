@@ -705,6 +705,7 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     // Do not leave a frozen, apparently live UI when the media window ends.
+    recv.assisted = assisted;
     let assist_paths = paths.clone();
     let assist_expired = async move {
         if !assisted {

@@ -96,6 +96,8 @@ pub enum Op {
     Encoder { info: EncoderInfo },
     /// 无障碍服务开关变了
     Permissions { input: bool },
+    /// Android 当前是否聚焦可编辑的非密码输入框，不含输入框内容
+    TextInputFocus { active: bool },
     ActionRejected { session: String, action: SystemAction },
     /// 屏幕采集失败（`None` 表示恢复了）
     Capture { failure: Option<String> },
@@ -452,6 +454,9 @@ impl Host {
                     });
                 }
             }
+            Op::TextInputFocus { active } => {
+                sh.broadcast(&HostMsg::TextInputFocus { active });
+            }
             Op::ActionRejected { session, action } => {
                 if let Ok(id) = session.parse::<u64>()
                     && let Some(out) = sh.action_feedback.lock().unwrap().get(&id)
@@ -608,6 +613,7 @@ mod tests {
             r#"{"op":"kickAll"}"#,
             r#"{"op":"newCode"}"#,
             r#"{"op":"permissions","input":true}"#,
+            r#"{"op":"textInputFocus","active":true}"#,
             r#"{"op":"capture","failure":null}"#,
             r#"{"op":"audio","failure":"no RECORD_AUDIO permission"}"#,
             r#"{"op":"clipboard","text":"hi"}"#,

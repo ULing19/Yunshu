@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.31"
+        default: "0.9.32"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.31' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.32' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -646,6 +646,15 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.32 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - 优先使用 P2P。已建立直连时，只有连续三组新测速都显示健康中继快 100 毫秒以上，才因延迟切换。临时打洞协助期间优先接入可用直连。
+          - Android 性能面板分别显示被控端编码帧率和本机呈像帧率，方便定位画面卡顿。
+          - Android 被控端上报可编辑的非密码输入框焦点，让控制端可自动选择系统输入法或虚拟键盘；焦点通知不读取输入框内容。
+          - 账号切换后新设备优先使用系统输入法，保留用户明确选择的虚拟键盘。
+          CHANGES
+          fi
           if [ "$v" = 0.9.31 ]; then
             cat >> notes.md <<'CHANGES'
 

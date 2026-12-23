@@ -237,9 +237,9 @@ export function acknowledgePreferences(
 function loadAutoKeyboard(): AutoKeyboard {
   try {
     const saved = readLocal(AUTO_KEYBOARD_KEY);
-    return saved === "system" || saved === "virtual" ? saved : "off";
+    return saved === "off" || saved === "virtual" ? saved : "system";
   } catch {
-    return "off";
+    return "system";
   }
 }
 

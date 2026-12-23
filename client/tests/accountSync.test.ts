@@ -62,7 +62,7 @@ test("legacy preferences migrate once, pending edits stay with their owner acros
   h.login("B");
   assert.equal(h.store.get().devices.length, 0);
   assert.equal(h.store.get().themeMode, "auto");
-  assert.equal(h.store.get().autoKeyboard, "off");
+  assert.equal(h.store.get().autoKeyboard, "system");
   assert.equal(h.store.get().localCursor, true);
   assert.deepEqual(h.edits(), []);
   h.store.setThemeMode("light");

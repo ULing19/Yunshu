@@ -381,6 +381,7 @@
     <string name="connect_no_lan_hosts">No online hosts found on LAN or Tailscale</string>
     <string name="hud_codec">Codec</string>
     <string name="hud_fps">FPS</string>
+    <string name="hud_host_fps">Host encode FPS</string>
     <string name="hud_resolution">Resolution</string>
     <string name="hud_bitrate">Bitrate</string>
     <string name="hud_decoder">Decoder</string>

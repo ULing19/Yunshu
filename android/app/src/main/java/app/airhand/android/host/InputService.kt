@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
@@ -31,12 +32,15 @@ import org.json.JSONObject
  */
 class InputService : AccessibilityService() {
     private var injector: Injector? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val textInputFocus = TextInputFocusState()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         injector = Injector(this)
         instance = this
         _connected.value = true
+        refreshTextInputFocus(force = true)
         Log.i(TAG, "accessibility service connected")
     }
 
@@ -54,10 +58,25 @@ class InputService : AccessibilityService() {
         if (instance === this) instance = null
         injector?.release()
         injector = null
+        textInputFocus.update(false)?.let { textInputFocusListener?.invoke(it) }
         _connected.value = false
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        when (event?.eventType) {
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> refreshTextInputFocus()
+        }
+    }
+
+    private fun refreshTextInputFocus(force: Boolean = false) {
+        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val active = node?.isEditable == true && node.isPassword != true
+        textInputFocus.update(active, force)?.let { textInputFocusListener?.invoke(it) }
+    }
     override fun onInterrupt() {}
 
     companion object {
@@ -65,10 +84,18 @@ class InputService : AccessibilityService() {
 
         @Volatile
         private var instance: InputService? = null
+        @Volatile
+        private var textInputFocusListener: ((Boolean) -> Unit)? = null
         private val _connected = MutableStateFlow(false)
 
         /** 无障碍服务已经开着（可以远程操作） */
         val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+        fun setTextInputFocusListener(listener: ((Boolean) -> Unit)?) {
+            textInputFocusListener = listener
+            val service = instance ?: return
+            if (listener != null) service.main.post { service.refreshTextInputFocus(force = true) }
+        }
 
         fun inject(events: JSONArray, rejected: (String) -> Unit) {
             val injector = instance?.injector
@@ -91,6 +118,16 @@ class InputService : AccessibilityService() {
             split.setString(list)
             return split.any { ComponentName.unflattenFromString(it) == me }
         }
+    }
+}
+
+internal class TextInputFocusState {
+    private var active: Boolean? = null
+
+    fun update(next: Boolean, force: Boolean = false): Boolean? {
+        if (!force && active == next) return null
+        active = next
+        return next
     }
 }
 
