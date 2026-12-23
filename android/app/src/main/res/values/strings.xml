@@ -426,8 +426,8 @@
     <string name="vi_middle">Middle button, hold to drag</string>
     <string name="vi_options">More mouse options</string>
     <string name="vi_right">Right</string>
-    <string name="vi_mouse_drag_handle">Move the pointer or tap to left-click</string>
-    <string name="vi_mouse_move_hint">＝ is middle click. Hold a button to drag or hold the wheel to scroll.</string>
+    <string name="vi_mouse_drag_handle">Drag to move the pointer</string>
+    <string name="vi_mouse_move_hint">Drag the base to move. Use the left button to click. Hold a button to drag, or the wheel to scroll. ＝ is the middle button.</string>
     <string name="vi_mouse_close">Collapse virtual mouse</string>
     <string name="vi_mouse_expand">Tap to restore the virtual mouse or drag to move the floating controls</string>
     <string name="vi_mouse_exit">Close virtual mouse</string>

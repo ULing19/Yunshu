@@ -181,22 +181,69 @@ pub(crate) async fn refresh_now(force: bool) -> bool {
     };
     match refresher {
         Refresher::Sync(f) => {
-            let _ = tokio::time::timeout(
-                REFRESH_TIMEOUT,
-                tokio::task::spawn_blocking(move || f()),
-            )
-            .await;
+            let _ = tokio::time::timeout(REFRESH_TIMEOUT, tokio::task::spawn_blocking(move || f()))
+                .await;
         }
         Refresher::Signal(f) => {
             let mut rx = ACTIVE.subscribe();
             let _ = rx.borrow_and_update();
             f();
-            let _ = tokio::time::timeout(REFRESH_TIMEOUT, rx.changed()).await;
+            // Reconnecting agents first clear the old lease. That notification
+            // must revoke it immediately, but is not a completed refresh.
+            let _ = tokio::time::timeout(REFRESH_TIMEOUT, async {
+                while rx.changed().await.is_ok() {
+                    if rx
+                        .borrow_and_update()
+                        .as_ref()
+                        .is_some_and(|lease| lease.keys(now_ms()).is_some())
+                    {
+                        break;
+                    }
+                }
+            })
+            .await;
         }
     }
     let fp = current_fingerprint();
     *last_done = Some((Instant::now(), fp.clone()));
     fp.is_some()
+}
+
+/// Track notifications from *before* the handshake. A refresh may finish while
+/// waiting for the peer, and renewal in the same slot retains the same keys.
+pub(crate) struct PairingAttempt(watch::Receiver<Option<AccountLease>>);
+
+impl PairingAttempt {
+    pub(crate) async fn prepare(host_key: Option<&str>, pairing: Option<&str>) -> Option<Self> {
+        if !required()
+            || !host_key.is_some_and(|s| unhex32(s).is_some())
+            || pairing.is_some_and(|s| !s.trim().is_empty())
+        {
+            return None;
+        }
+        if needs_refresh() {
+            refresh_now(false).await;
+        }
+        Some(Self(subscribe()))
+    }
+
+    /// Consumed once. The next handshake must still authenticate the pinned
+    /// host and both account proofs normally, including after an account switch.
+    pub(crate) async fn retry(self) -> bool {
+        if self.0.has_changed().unwrap_or(false)
+            && self
+                .0
+                .borrow()
+                .as_ref()
+                .is_some_and(|lease| lease.keys(now_ms()).is_some())
+        {
+            return true;
+        }
+        if REFRESHER.lock().unwrap().is_none() {
+            return false;
+        }
+        refresh_now(true).await
+    }
 }
 
 /// The Windows tray and its host agent run in different processes.
@@ -230,6 +277,26 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn retry_only_for_pinned_devices_with_valid_lease() {
+        let host = "aa".repeat(32);
+        let mut fresh = lease("ab", "aa");
+        fresh.expires_at = now_ms() + 90_000;
+        let (leases, rx) = watch::channel(Some(fresh.clone()));
+        let attempt = PairingAttempt(rx);
+        leases.send_replace(Some(fresh));
+        assert!(attempt.retry().await);
+        let revoked = PairingAttempt(leases.subscribe());
+        leases.send_replace(None);
+        assert!(!revoked.retry().await);
+        assert!(
+            PairingAttempt::prepare(Some(&host), Some("123456"))
+                .await
+                .is_none()
+        );
+        assert!(PairingAttempt::prepare(None, None).await.is_none());
+    }
+
     #[test]
     fn same_account_proofs_expire_and_are_bound_to_one_handshake() {
         let first = lease("ab", "aa");
@@ -257,6 +324,10 @@ mod tests {
         assert!(skewed.proof_at(b"hello", 1_000_000 - 300_000).is_none());
         skewed.anchor_server_clock_at(1_000_000, 1_000_000 - 300_000);
         assert!(skewed.proof_at(b"hello", 1_000_000 - 300_000).is_some());
-        assert!(skewed.proof_at(b"hello", 1_000_000 - 300_000 + 120_000).is_none());
+        assert!(
+            skewed
+                .proof_at(b"hello", 1_000_000 - 300_000 + 120_000)
+                .is_none()
+        );
     }
 }

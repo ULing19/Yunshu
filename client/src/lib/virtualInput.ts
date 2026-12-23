@@ -110,6 +110,7 @@ export class VirtualPad {
   private fingers = 0;
   private moved = false;
   private tapBlocked = false;
+  private moveOnly = false;
   private remainderX = 0;
   private remainderY = 0;
   private buttons = new Set<MouseButton>();
@@ -122,12 +123,16 @@ export class VirtualPad {
     this.send = send;
   }
 
-  start(id: number, x: number, y: number, now: number) {
+  start(id: number, x: number, y: number, now: number, moveOnly = false) {
+    // The mouse grip owns just the first contact. Secondary touches must
+    // neither convert it to a scroll nor create a tap on release.
+    if (this.points.size && (this.moveOnly || moveOnly)) return;
     if (this.points.size === 0) {
+      this.moveOnly = moveOnly;
       this.started = now;
       this.fingers = 0;
       this.moved = false;
-      this.tapBlocked = this.buttons.size > 0;
+      this.tapBlocked = moveOnly || this.buttons.size > 0;
     }
     this.points.set(id, { x, y, startX: x, startY: y });
     this.fingers = Math.max(this.fingers, this.points.size);

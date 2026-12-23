@@ -508,17 +508,7 @@ private fun MouseBody(
     click: (String) -> Unit,
 ) {
     val shape = RoundedCornerShape(33, 33, 24, 24)
-    val density = LocalDensity.current.density
-    val currentClick by rememberUpdatedState(click)
-    val trackpad = remember(session, view, speed, density) {
-        VirtualMouseTrackpad(
-            sensitivityPercent = speed,
-            wheelPerPixel = Gestures.WHEEL_PER_DP / density.coerceAtLeast(1f),
-            onMove = view::moveVirtualMouse,
-            onWheel = session::wheel,
-            onClick = { currentClick(it) },
-        )
-    }
+    val grip = remember(view, speed) { MouseGrip(speed, view::moveVirtualMouse) }
     var wheel by remember { mutableStateOf<Offset?>(null) }
     val split = height * .58f
     val centerWidth = (width * .26f).coerceIn(30.dp, 40.dp)
@@ -533,7 +523,7 @@ private fun MouseBody(
                 MousePressArea("right", R.string.vi_right, false, button, click, view, speed,
                     Modifier.weight(1f).fillMaxHeight())
             }
-            MouseTravelArea(trackpad, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(height - split))
+            MouseTravelArea(grip, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(height - split))
             Box(Modifier.offset(y = split).fillMaxWidth().height(1.dp).background(mouseOutline))
             MousePressArea("middle", R.string.vi_middle, false, button, click, view, speed,
                 Modifier.align(Alignment.TopCenter).offset(y = split - centerWidth / 2f)
@@ -620,22 +610,15 @@ private fun MousePressArea(
 }
 
 @Composable
-private fun MouseTravelArea(trackpad: VirtualMouseTrackpad, modifier: Modifier) {
+private fun MouseTravelArea(grip: MouseGrip, modifier: Modifier) {
     val trackpadDescription = stringResource(R.string.vi_mouse_drag_handle)
     var padCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var touched by remember(trackpad) { mutableStateOf(false) }
+    var touched by remember(grip) { mutableStateOf(false) }
     Box(
         modifier.background(if (touched) mousePressed else Color.Transparent)
             .onGloballyPositioned { padCoordinates = it }
-            .semantics {
-                role = Role.Button
-                contentDescription = trackpadDescription
-                onClick {
-                    trackpad.click("left")
-                    true
-                }
-            }
-            .pointerInput(trackpad) {
+            .semantics { contentDescription = trackpadDescription }
+            .pointerInput(grip) {
                 awaitEachGesture {
                     val first = awaitFirstDown()
                     // The widget moves during a gesture. Track the finger in root coordinates
@@ -643,37 +626,20 @@ private fun MouseTravelArea(trackpad: VirtualMouseTrackpad, modifier: Modifier) 
                     val coordinates = padCoordinates ?: return@awaitEachGesture
                     val start = coordinates.localToRoot(first.position)
                     touched = true
-                    trackpad.down(first.id.value, start.x, start.y, first.uptimeMillis)
+                    grip.down(start.x, start.y)
                     first.consume()
                     try {
-                        while (trackpad.activePointerCount > 0) {
+                        while (true) {
                             val event = awaitPointerEvent()
-                            if (!coordinates.isAttached || event.changes.any { it.isConsumed }) break
-                            event.changes
-                                .filter { !it.previousPressed && it.pressed }
-                                .forEach { change ->
-                                    val point = coordinates.localToRoot(change.position)
-                                    trackpad.down(
-                                        change.id.value,
-                                        point.x,
-                                        point.y,
-                                        change.uptimeMillis,
-                                    )
-                                }
-                            trackpad.move(event.changes.map { change ->
-                                val point = coordinates.localToRoot(change.position)
-                                TrackpadPointer(change.id.value, point.x, point.y)
-                            })
-                            event.changes
-                                .filter { it.previousPressed && !it.pressed }
-                                .forEach { change -> trackpad.up(change.id.value, change.uptimeMillis) }
-                            event.changes.forEach { change ->
-                                if (change.pressed || change.previousPressed) change.consume()
-                            }
+                            val finger = event.changes.firstOrNull { it.id == first.id } ?: break
+                            if (!coordinates.isAttached || finger.isConsumed) break
+                            val point = coordinates.localToRoot(finger.position)
+                            grip.move(point.x, point.y)
+                            finger.consume()
+                            if (!finger.pressed) break
                         }
                     } finally {
                         touched = false
-                        trackpad.cancel()
                     }
                 }
             },
@@ -785,108 +751,26 @@ private fun WheelCross(delta: Offset, modifier: Modifier) {
     }
 }
 
-internal data class TrackpadPointer(val id: Long, val x: Float, val y: Float)
-
-/** Converts one-finger movement and two-finger scrolling from the mouse-shaped touchpad. */
-internal class VirtualMouseTrackpad(
-    sensitivityPercent: Int,
-    private val wheelPerPixel: Float,
-    private val onMove: (Float, Float) -> Unit,
-    private val onWheel: (Int, Int) -> Unit,
-    private val onClick: (String) -> Unit,
-) {
-    private data class Contact(val startX: Float, val startY: Float, var x: Float, var y: Float)
-    private data class Delta(val x: Float, val y: Float)
-
-    private val contacts = LinkedHashMap<Long, Contact>()
+/** The grip has no click or scroll output. Only the first contact drives it. */
+internal class MouseGrip(sensitivityPercent: Int, private val onMove: (Float, Float) -> Unit) {
     private val sensitivity = sensitivityPercent / 100f
-    private var startedAt = 0L
-    private var maxFingers = 0
+    private var x = 0f
+    private var y = 0f
     private var moved = false
-    private var cancelled = false
-    private var wheelRemainderX = 0f
-    private var wheelRemainderY = 0f
 
-    val activePointerCount: Int get() = contacts.size
-
-    fun down(id: Long, x: Float, y: Float, timeMs: Long) {
-        if (contacts.containsKey(id)) return
-        if (contacts.isEmpty()) resetGesture(timeMs)
-        if (contacts.size >= 2) cancelled = true
-        contacts[id] = Contact(x, y, x, y)
-        maxFingers = maxOf(maxFingers, contacts.size)
-        if (maxFingers > 2) cancelled = true
-    }
-
-    fun move(pointers: List<TrackpadPointer>) {
-        val wasMoving = moved
-        val deltas = ArrayList<Delta>(pointers.size)
-        for (pointer in pointers) {
-            val contact = contacts[pointer.id] ?: continue
-            // Include the initial travel on the first move, even if the
-            // only significant position arrives with the release event.
-            val dx = pointer.x - if (wasMoving) contact.x else contact.startX
-            val dy = pointer.y - if (wasMoving) contact.y else contact.startY
-            contact.x = pointer.x
-            contact.y = pointer.y
-            val slop = if (maxFingers == 1) 1.5f else MOVE_SLOP_PX
-            if (hypot(pointer.x - contact.startX, pointer.y - contact.startY) >= slop) {
-                moved = true
-            }
-            if (dx != 0f || dy != 0f) deltas += Delta(dx, dy)
-        }
-
-        if (!moved || cancelled || contacts.size != maxFingers || deltas.isEmpty()) return
-        val delta = deltas.average()
-        when (maxFingers) {
-            1 -> onMove(delta.x * sensitivity, delta.y * sensitivity)
-            2 -> sendWheel(delta)
-        }
-    }
-
-    fun up(id: Long, timeMs: Long) {
-        if (contacts.remove(id) == null || contacts.isNotEmpty()) return
-        if (!moved && !cancelled && maxFingers in 1..2 && timeMs - startedAt <= TAP_DURATION_MS) {
-            onClick(if (maxFingers == 2) "right" else "left")
-        }
-        resetGesture(timeMs)
-    }
-
-    fun click(button: String) {
-        onClick(button)
-    }
-
-    fun cancel() {
-        contacts.clear()
-        resetGesture(startedAt)
-    }
-
-    private fun sendWheel(delta: Delta) {
-        wheelRemainderX -= delta.x * wheelPerPixel
-        wheelRemainderY += delta.y * wheelPerPixel
-        val dx = wheelRemainderX.toInt()
-        val dy = wheelRemainderY.toInt()
-        wheelRemainderX -= dx
-        wheelRemainderY -= dy
-        if (dx != 0 || dy != 0) onWheel(dx, dy)
-    }
-
-    private fun resetGesture(timeMs: Long) {
-        startedAt = timeMs
-        maxFingers = 0
+    fun down(startX: Float, startY: Float) {
+        x = startX
+        y = startY
         moved = false
-        cancelled = false
-        wheelRemainderX = 0f
-        wheelRemainderY = 0f
     }
 
-    private fun List<Delta>.average(): Delta = Delta(
-        x = sumOf { it.x.toDouble() }.toFloat() / size,
-        y = sumOf { it.y.toDouble() }.toFloat() / size,
-    )
-
-    private companion object {
-        const val MOVE_SLOP_PX = 3f
-        const val TAP_DURATION_MS = 300L
+    fun move(nextX: Float, nextY: Float) {
+        val dx = nextX - x
+        val dy = nextY - y
+        if (!moved && hypot(dx, dy) < 1.5f) return
+        moved = true
+        x = nextX
+        y = nextY
+        if (dx != 0f || dy != 0f) onMove(dx * sensitivity, dy * sensitivity)
     }
 }

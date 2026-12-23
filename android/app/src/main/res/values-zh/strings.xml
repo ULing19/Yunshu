@@ -420,8 +420,8 @@
     <string name="vi_middle">中键，按住可拖动</string>
     <string name="vi_options">更多鼠标选项</string>
     <string name="vi_right">右键</string>
-    <string name="vi_mouse_drag_handle">移动光标，轻点左键</string>
-    <string name="vi_mouse_move_hint">＝ 是中键，按住任意键可拖动。按住滚轮可四向滚动。</string>
+    <string name="vi_mouse_drag_handle">拖动移动光标</string>
+    <string name="vi_mouse_move_hint">底部只移动光标，单击请用左键。＝ 是中键，按住按键可拖动，按住滚轮可四向滚动。</string>
     <string name="vi_mouse_close">收起虚拟鼠标</string>
     <string name="vi_mouse_expand">轻点展开虚拟鼠标，拖动移动悬浮窗</string>
     <string name="vi_mouse_exit">关闭虚拟鼠标</string>

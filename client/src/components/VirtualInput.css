@@ -210,7 +210,7 @@
   border-radius: 33% 33% 24% 24%;
   overflow: hidden;
 }
-.vi-surface button, .vi-restore {
+.vi-surface button, .vi-trackpad, .vi-restore {
   touch-action: none;
   display: flex;
   justify-content: center;
@@ -221,7 +221,7 @@
   color: var(--vi-ink);
   -webkit-tap-highlight-color: transparent;
 }
-.vi-surface button:focus-visible, .vi-restore:focus-visible {
+.vi-surface button:focus-visible, .vi-trackpad:focus-visible, .vi-restore:focus-visible {
   outline: 2px solid #246aff;
   outline-offset: -3px;
 }
@@ -243,7 +243,7 @@
 .vi-mouse-device .vi-wheel { top: 7%; height: 31%; flex-direction: column; }
 .vi-wheel svg { width: 54%; height: 42%; stroke-width: 2.6; }
 .vi-wheel svg:first-child { transform: rotate(180deg); }
-.vi-mouse-device button:active, .vi-mouse-device button[aria-pressed="true"] { background: var(--vi-down); }
+.vi-mouse-device button:active, .vi-trackpad:active, .vi-mouse-device button[aria-pressed="true"] { background: var(--vi-down); }
 .vi-mouse-device:has(.vi-cross) { background: transparent; border-color: transparent; overflow: visible; opacity: 1; }
 .vi-mouse-device:has(.vi-cross) button { opacity: 0; }
 .vi-cross {

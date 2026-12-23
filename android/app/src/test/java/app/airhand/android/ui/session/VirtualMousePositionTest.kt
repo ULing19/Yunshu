@@ -58,112 +58,31 @@ class VirtualMousePositionTest {
     }
 
     @Test
-    fun trackpadMovesThePointerAndRetainsFractionalSensitivity() {
+    fun gripRetainsFractionalSensitivityAndIncludesRelease() {
         val moves = mutableListOf<Pair<Float, Float>>()
-        val clicks = mutableListOf<String>()
-        val trackpad = VirtualMouseTrackpad(
-            sensitivityPercent = 50,
-            wheelPerPixel = 1.5f,
-            onMove = { dx, dy -> moves += dx to dy },
-            onWheel = { _, _ -> error("single-finger movement must not scroll") },
-            onClick = clicks::add,
-        )
-
-        trackpad.down(1, 0f, 0f, 0)
-        trackpad.move(listOf(TrackpadPointer(1, 2f, 0f)))
-        trackpad.move(listOf(TrackpadPointer(1, 8f, 0f)))
-        trackpad.move(listOf(TrackpadPointer(1, 10f, 0f)))
-        trackpad.up(1, 100)
-
-        assertEquals(listOf(1f to 0f, 3f to 0f, 1f to 0f), moves)
-        assertEquals(emptyList<String>(), clicks)
+        val grip = MouseGrip(50) { x, y -> moves += x to y }
+        grip.down(0f, 0f)
+        grip.move(2f, 0f)
+        grip.move(8f, 0f)
+        grip.move(10f, 0f)
+        grip.down(10f, 10f)
+        grip.move(42f, 16f)
+        assertEquals(listOf(1f to 0f, 3f to 0f, 1f to 0f, 16f to 3f), moves)
     }
 
     @Test
-    fun shortDragsAndReturningToTheStartNeverClick() {
+    fun gripIgnoresTapsAndJitterAndPreservesShortAndReversedDrags() {
         val moves = mutableListOf<Pair<Float, Float>>()
-        val pad = VirtualMouseTrackpad(100, 1f, { x, y -> moves += x to y },
-            { _, _ -> error("unexpected wheel") }, { error("drag became click") })
-        pad.down(1, 10f, 10f, 0)
-        pad.move(listOf(TrackpadPointer(1, 11f, 10f)))
-        pad.move(listOf(TrackpadPointer(1, 12f, 10f)))
-        pad.up(1, 50)
-        pad.down(2, 20f, 20f, 100)
-        pad.move(listOf(TrackpadPointer(2, 27f, 20f)))
-        pad.move(listOf(TrackpadPointer(2, 20f, 20f)))
-        pad.up(2, 170)
-        assertEquals(listOf(2f to 0f, 7f to 0f, -7f to 0f), moves)
-    }
-
-    @Test
-    fun trackpadTapsLeftAndTwoFingerTapsRight() {
-        val clicks = mutableListOf<String>()
-        val trackpad = VirtualMouseTrackpad(
-            sensitivityPercent = 100,
-            wheelPerPixel = 1.5f,
-            onMove = { _, _ -> error("a tap must not move the pointer") },
-            onWheel = { _, _ -> error("a tap must not scroll") },
-            onClick = clicks::add,
-        )
-
-        trackpad.down(1, 0f, 0f, 0)
-        trackpad.up(1, 100)
-        trackpad.down(2, 0f, 0f, 200)
-        trackpad.down(3, 10f, 0f, 220)
-        trackpad.up(3, 260)
-        trackpad.up(2, 280)
-
-        assertEquals(listOf("left", "right"), clicks)
-    }
-
-    @Test
-    fun twoFingerMovementScrollsAndDoesNotClickAfterOneFingerLifts() {
-        val wheels = mutableListOf<Pair<Int, Int>>()
-        val clicks = mutableListOf<String>()
-        val trackpad = VirtualMouseTrackpad(
-            sensitivityPercent = 100,
-            wheelPerPixel = 1.5f,
-            onMove = { _, _ -> error("two-finger movement must not move the pointer") },
-            onWheel = { dx, dy -> wheels += dx to dy },
-            onClick = clicks::add,
-        )
-
-        trackpad.down(1, 0f, 0f, 0)
-        trackpad.down(2, 10f, 0f, 10)
-        trackpad.move(listOf(TrackpadPointer(1, 0f, 10f)))
-        trackpad.up(2, 40)
-        trackpad.move(listOf(TrackpadPointer(1, 0f, 20f)))
-        trackpad.up(1, 80)
-
-        assertEquals(listOf(0 to 15), wheels)
-        assertEquals(emptyList<String>(), clicks)
-    }
-
-    @Test
-    fun extraContactsAndCancelledGesturesCannotBecomeClicks() {
-        val moves = mutableListOf<Pair<Float, Float>>()
-        val wheels = mutableListOf<Pair<Int, Int>>()
-        val clicks = mutableListOf<String>()
-        val trackpad = VirtualMouseTrackpad(
-            sensitivityPercent = 100,
-            wheelPerPixel = 1.5f,
-            onMove = { dx, dy -> moves += dx to dy },
-            onWheel = { dx, dy -> wheels += dx to dy },
-            onClick = clicks::add,
-        )
-
-        trackpad.down(1, 0f, 0f, 0)
-        trackpad.down(2, 10f, 0f, 10)
-        trackpad.down(3, 20f, 0f, 20)
-        trackpad.move(listOf(
-            TrackpadPointer(1, 0f, 20f),
-            TrackpadPointer(2, 10f, 20f),
-            TrackpadPointer(3, 20f, 20f),
-        ))
-        trackpad.cancel()
-
+        val grip = MouseGrip(100) { x, y -> moves += x to y }
+        grip.down(1f, 1f)
+        grip.move(1f, 1f)
+        grip.down(10f, 10f)
+        grip.move(11f, 10f)
         assertEquals(emptyList<Pair<Float, Float>>(), moves)
-        assertEquals(emptyList<Pair<Int, Int>>(), wheels)
-        assertEquals(emptyList<String>(), clicks)
+        grip.move(12f, 10f)
+        grip.down(20f, 20f)
+        grip.move(27f, 20f)
+        grip.move(20f, 20f)
+        assertEquals(listOf(2f to 0f, 7f to 0f, -7f to 0f), moves)
     }
 }

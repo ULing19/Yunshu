@@ -170,6 +170,8 @@ async fn only_confirmed_same_account_known_devices_skip_the_pin() {
     // Signal refresher (Windows --agent IPC / Android JNI): non-blocking signal updates lease on a
     // separate thread while refresh_now awaits watch::Receiver::changed() asynchronously.
     account_pairing::register_signal_refresher(Some(std::sync::Arc::new(|| {
+        // The agent may reconnect and publish a temporary empty lease first.
+        activate(None);
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(20));
             activate(Some("ab"));

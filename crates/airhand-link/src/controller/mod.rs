@@ -602,25 +602,20 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
-        let can_account_refresh = opts.pairing.as_deref().is_none_or(|s| s.trim().is_empty())
-            && opts.host_key.as_deref().is_some_and(|s| !s.trim().is_empty());
-        if can_account_refresh && crate::account_pairing::needs_refresh() {
-            let _ = crate::account_pairing::refresh_now(false).await;
-        }
+        let attempt = crate::account_pairing::PairingAttempt::prepare(
+            opts.host_key.as_deref(),
+            opts.pairing.as_deref(),
+        )
+        .await;
         let mut frontend = Some(frontend);
         match self
             .connect_once(code, opts.clone(), ui.clone(), &mut frontend)
             .await
         {
-            Err(Problem::PairingRequired)
-                if can_account_refresh
-                    && crate::account_pairing::required()
-                    && frontend.is_some() =>
-            {
-                let before = crate::account_pairing::current_fingerprint();
-                let _ = crate::account_pairing::refresh_now(true).await;
-                let after = crate::account_pairing::current_fingerprint();
-                if after.is_some() && after != before {
+            Err(Problem::PairingRequired) if frontend.is_some() => {
+                if let Some(attempt) = attempt
+                    && attempt.retry().await
+                {
                     self.connect_once(code, opts, ui, &mut frontend).await
                 } else {
                     Err(Problem::PairingRequired)
@@ -1120,25 +1115,20 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
-        let can_account_refresh = opts.pairing.as_deref().is_none_or(|s| s.trim().is_empty())
-            && opts.host_key.as_deref().is_some_and(|s| !s.trim().is_empty());
-        if can_account_refresh && crate::account_pairing::needs_refresh() {
-            let _ = crate::account_pairing::refresh_now(false).await;
-        }
+        let attempt = crate::account_pairing::PairingAttempt::prepare(
+            opts.host_key.as_deref(),
+            opts.pairing.as_deref(),
+        )
+        .await;
         let mut frontend = Some(frontend);
         match self
             .connect_direct_once(addr, &opts, ui.clone(), &mut frontend)
             .await
         {
-            Err(Problem::PairingRequired)
-                if can_account_refresh
-                    && crate::account_pairing::required()
-                    && frontend.is_some() =>
-            {
-                let before = crate::account_pairing::current_fingerprint();
-                let _ = crate::account_pairing::refresh_now(true).await;
-                let after = crate::account_pairing::current_fingerprint();
-                if after.is_some() && after != before {
+            Err(Problem::PairingRequired) if frontend.is_some() => {
+                if let Some(attempt) = attempt
+                    && attempt.retry().await
+                {
                     self.connect_direct_once(addr, &opts, ui, &mut frontend)
                         .await
                 } else {

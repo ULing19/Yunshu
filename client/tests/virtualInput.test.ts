@@ -145,7 +145,8 @@ test("cancellation releases every held button once and suppresses late taps", ()
 });
 
 test("floating mouse consumes up-only swipes, fine moves and out-and-back drags without clicks", () => {
-  const { pad, events, down } = fixture();
+  const { pad, events } = fixture();
+  const down = (id: number) => pad.start(id, 10, 10, 0, true);
   const moves: number[][] = [];
   pad.speed = 1;
   pad.travel = (x, y) => moves.push([x, y]);
@@ -155,7 +156,11 @@ test("floating mouse consumes up-only swipes, fine moves and out-and-back drags 
   assert.deepEqual(moves, [[32, 6], [2, 0], [8, 0], [-8, 0]]);
   assert.deepEqual(events, []);
   down(4); pad.finishAt(4, 10, 10, 55);
-  assert.deepEqual(events.map(e => e.down), [true, false]);
+  down(5); down(6); pad.finishAt(6, 100, 100, 12); pad.finishAt(5, 11, 10, 55);
+  assert.deepEqual(events, []);
+  assert.equal(moves.length, 4);
+  pad.click("left");
+  assert.deepEqual(events.map(e => [e.button, e.down]), [["left", true], ["left", false]]);
 });
 
 test("lifting a held button before the travel finger cannot add a click", () => {

@@ -269,13 +269,13 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     if (optionsOpen) position();
   }, [optionsOpen]);
 
-  const padHandlers = {
+  const padHandlers = (moveOnly: boolean) => ({
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
       if (event.button !== 0) return;
       event.preventDefault();
       session.focus();
       event.currentTarget.setPointerCapture(event.pointerId);
-      pad.start(event.pointerId, event.clientX, event.clientY, event.timeStamp);
+      pad.start(event.pointerId, event.clientX, event.clientY, event.timeStamp, moveOnly);
     },
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
       pad.move(event.pointerId, event.clientX, event.clientY);
@@ -288,7 +288,7 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     onLostPointerCapture: (event: PointerEvent<HTMLElement>) => {
       if (pad.active(event.pointerId)) cancel();
     },
-  };
+  });
 
   function buttonMove(event: PointerEvent<HTMLButtonElement>) {
     const contact = held.current.get(event.pointerId);
@@ -331,7 +331,7 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     },
   });
 
-  function nudge(event: KeyboardEvent<HTMLButtonElement>) {
+  function nudge(event: KeyboardEvent<HTMLElement>) {
     const d = event.shiftKey ? 16 : 1;
     const arrow = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] };
     if (!Object.hasOwn(arrow, event.key)) return;
@@ -355,7 +355,7 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
           else onCollapse(true);
         }
       }}>
-      <div className="vi-pad-surface" {...padHandlers} aria-label={t("virtual.trackpad")} />
+      <div className="vi-pad-surface" {...padHandlers(false)} aria-label={t("virtual.trackpad")} />
       {mouse && <>
         <div className="vi-floating-mouse" ref={device} role="group" aria-label={t("virtual.mouse")}>
           <span className="vi-hotspot" aria-hidden="true" />
@@ -363,13 +363,8 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
             <button type="button" className="vi-mouse-button vi-mouse-left" aria-pressed={dragLocked}
               {...buttonZone("left")} />
             <button type="button" className="vi-mouse-button vi-mouse-right" {...buttonZone("right")} />
-            <button type="button" className="vi-trackpad" aria-label={t("virtual.dragPanel")}
-              title={t("virtual.dragPanel")} {...padHandlers} onKeyDown={nudge}
-              onClick={e => {
-                // Pointer gestures are fully handled above. A synthesized
-                // click after a drag must not invoke a second remote action.
-                if (e.detail === 0 && !("pointerType" in e.nativeEvent && e.nativeEvent.pointerType)) pad.click("left");
-              }} />
+            <div className="vi-trackpad" role="group" tabIndex={0} aria-label={t("virtual.dragPanel")}
+              title={t("virtual.dragPanel")} {...padHandlers(true)} onKeyDown={nudge} />
             <button type="button" className="vi-middle" {...buttonZone("middle")}>＝</button>
             <Wheel pad={pad} />
           </div>
