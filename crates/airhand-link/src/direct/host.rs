@@ -39,8 +39,8 @@ const MAX_ARRIVING: usize = 32;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久（覆盖阶段 1 Disco + 阶段 2 Birthday Paradox + QUIC 握手）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(14);
-/// 未收到 Disco 时启动阶段 2 生日悖论的延迟（已检测到硬对称 NAT 时提前触发）
-const BIRTHDAY_DELAY_NORMAL: Duration = Duration::from_millis(1200);
+/// 公网候选没有收到 Disco 时尽早启动多端口探测，减少 relay 阶段等待。
+const BIRTHDAY_DELAY_NORMAL: Duration = Duration::from_millis(500);
 const BIRTHDAY_DELAY_HARD_NAT: Duration = Duration::from_millis(400);
 /// 若阶段 1 已收到 Disco 但该路径 QUIC 握手持续未完成（例如单向通/MTU 黑洞），额外宽限这么久后仍启动阶段 2 突破
 const BIRTHDAY_GRACE_AFTER_DISCO: Duration = Duration::from_millis(2400);
@@ -49,13 +49,13 @@ const PUNCH_EVERY: Duration = Duration::from_millis(100);
 const PUNCHES: usize = 60;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通时持续后台静默退避重试（上限 30s，且支持控制端随时发 `RETRY_DIRECT_ROUND` 零延迟唤醒，网络好转后能尽快自动无感升级为 P2P 直连）
+/// 公网打洞失败后更快刷新映射，连续失败时逐步拉长间隔以控制探测流量。
 const RETRY_BACKOFF: [Duration; 5] = [
-    Duration::from_secs(3),
-    Duration::from_secs(6),
-    Duration::from_secs(12),
-    Duration::from_secs(20),
-    Duration::from_secs(30),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

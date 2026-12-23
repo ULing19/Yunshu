@@ -26,7 +26,8 @@ let visibleText = observations
     .joined(separator: " ")
 let english = visibleText.lowercased()
 let hasTitle = english.contains("sign in") || visibleText.contains("登录云枢")
-let hasPhoneField = english.contains("mobile number") || visibleText.contains("手机号")
+let hasPhoneField =
+    english.contains("phone number") || english.contains("mobile number") || visibleText.contains("手机号")
 let hasPasswordField = english.contains("account password") || visibleText.contains("请输入登录密码")
 // OCR returns normalized coordinates with the origin at the lower left. Require a
 // separate sign-in label below the title so the title itself cannot satisfy the

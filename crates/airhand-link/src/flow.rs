@@ -90,6 +90,8 @@ const MIN_RATE_SPAN_US: u64 = 30_000;
 pub const LOSS_HIGH: f64 = 0.10;
 /// 丢包率超过这么多：不再加码率
 pub const LOSS_LOW: f64 = 0.02;
+/// Keep the adaptive floor tied to a low-bandwidth quality tier even at high targets.
+const ADAPTIVE_FLOOR_TARGET_MAX_KBPS: u32 = 6_000;
 /// 因为丢包降码率至少隔这么久：报告里的丢包率是最近一秒的，同一段丢包不能降好几次
 pub const LOSS_CUT_EVERY: Duration = Duration::from_secs(1);
 /// 丢包率这么久没更新就不算数了（画面停着时控制端不报告）
@@ -1062,9 +1064,11 @@ impl Rate {
             .is_some_and(|(l, at)| l > LOSS_LOW && now < at + LOSS_TTL)
     }
 
-    /// 最低降到这么多
+    /// 保留低画质下限，同时允许高画质目标在弱链路上充分降码率。
     fn floor(&self) -> f64 {
-        (self.target / 6).max(300).min(self.target) as f64
+        (self.target.min(ADAPTIVE_FLOOR_TARGET_MAX_KBPS) / 6)
+            .max(300)
+            .min(self.target) as f64
     }
 
     fn update(&mut self, now: Instant, s: Signals) -> Verdict {
@@ -2299,6 +2303,46 @@ mod tests {
 
         f.path_changed_to(Via::Direct, false, Some(2.0));
         assert_eq!(f.bitrate_kbps(), WARM_START_LAN_KBPS);
+    }
+
+    #[test]
+    fn extreme_quality_uses_a_conservative_relay_warm_start() {
+        assert_eq!(Rate::new(150_000).floor(), 1_000.0);
+        let mut sim = Sim::new(150_000, Link::new(1_200.0, 20.0));
+        assert_eq!(sim.f.bitrate_kbps(), WARM_START_RELAY_KBPS);
+
+        sim.run(10.0);
+        assert!(
+            sim.worst_queue() < 120.0,
+            "relay queue reached {:.1} ms",
+            sim.worst_queue()
+        );
+
+        sim.link.kbps = 300_000.0;
+        sim.f.path_changed_to(Via::Direct, false, Some(61.0));
+        assert_eq!(sim.f.bitrate_kbps(), WARM_START_DIRECT_KBPS);
+        sim.run(3.0);
+        assert_eq!(sim.f.bitrate_kbps(), 150_000);
+        assert!(
+            sim.worst_queue() < 120.0,
+            "public direct queue reached {:.1} ms",
+            sim.worst_queue()
+        );
+    }
+
+    #[test]
+    fn high_quality_lan_switch_recovers_quickly_without_queueing() {
+        let mut sim = Sim::new(150_000, Link::new(300_000.0, 1.0));
+        sim.f.path_changed_to(Via::Direct, false, Some(2.0));
+        assert_eq!(sim.f.bitrate_kbps(), WARM_START_LAN_KBPS);
+
+        sim.run(1.0);
+        assert_eq!(sim.f.bitrate_kbps(), 150_000);
+        assert!(
+            sim.worst_queue() < 15.0,
+            "LAN queue reached {:.1} ms",
+            sim.worst_queue()
+        );
     }
 
     #[test]
