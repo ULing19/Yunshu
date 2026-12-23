@@ -648,7 +648,7 @@ private fun MouseTravelArea(trackpad: VirtualMouseTrackpad, modifier: Modifier) 
                     try {
                         while (trackpad.activePointerCount > 0) {
                             val event = awaitPointerEvent()
-                            if (!coordinates.isAttached) break
+                            if (!coordinates.isAttached || event.changes.any { it.isConsumed }) break
                             event.changes
                                 .filter { !it.previousPressed && it.pressed }
                                 .forEach { change ->
@@ -819,14 +819,18 @@ internal class VirtualMouseTrackpad(
     }
 
     fun move(pointers: List<TrackpadPointer>) {
+        val wasMoving = moved
         val deltas = ArrayList<Delta>(pointers.size)
         for (pointer in pointers) {
             val contact = contacts[pointer.id] ?: continue
-            val dx = pointer.x - contact.x
-            val dy = pointer.y - contact.y
+            // Include the initial travel on the first move, even if the
+            // only significant position arrives with the release event.
+            val dx = pointer.x - if (wasMoving) contact.x else contact.startX
+            val dy = pointer.y - if (wasMoving) contact.y else contact.startY
             contact.x = pointer.x
             contact.y = pointer.y
-            if (hypot(pointer.x - contact.startX, pointer.y - contact.startY) >= MOVE_SLOP_PX) {
+            val slop = if (maxFingers == 1) 1.5f else MOVE_SLOP_PX
+            if (hypot(pointer.x - contact.startX, pointer.y - contact.startY) >= slop) {
                 moved = true
             }
             if (dx != 0f || dy != 0f) deltas += Delta(dx, dy)

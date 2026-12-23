@@ -75,8 +75,24 @@ class VirtualMousePositionTest {
         trackpad.move(listOf(TrackpadPointer(1, 10f, 0f)))
         trackpad.up(1, 100)
 
-        assertEquals(listOf(3f to 0f, 1f to 0f), moves)
+        assertEquals(listOf(1f to 0f, 3f to 0f, 1f to 0f), moves)
         assertEquals(emptyList<String>(), clicks)
+    }
+
+    @Test
+    fun shortDragsAndReturningToTheStartNeverClick() {
+        val moves = mutableListOf<Pair<Float, Float>>()
+        val pad = VirtualMouseTrackpad(100, 1f, { x, y -> moves += x to y },
+            { _, _ -> error("unexpected wheel") }, { error("drag became click") })
+        pad.down(1, 10f, 10f, 0)
+        pad.move(listOf(TrackpadPointer(1, 11f, 10f)))
+        pad.move(listOf(TrackpadPointer(1, 12f, 10f)))
+        pad.up(1, 50)
+        pad.down(2, 20f, 20f, 100)
+        pad.move(listOf(TrackpadPointer(2, 27f, 20f)))
+        pad.move(listOf(TrackpadPointer(2, 20f, 20f)))
+        pad.up(2, 170)
+        assertEquals(listOf(2f to 0f, 7f to 0f, -7f to 0f), moves)
     }
 
     @Test

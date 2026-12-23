@@ -109,6 +109,7 @@ export class VirtualPad {
   private started = 0;
   private fingers = 0;
   private moved = false;
+  private tapBlocked = false;
   private remainderX = 0;
   private remainderY = 0;
   private buttons = new Set<MouseButton>();
@@ -126,6 +127,7 @@ export class VirtualPad {
       this.started = now;
       this.fingers = 0;
       this.moved = false;
+      this.tapBlocked = this.buttons.size > 0;
     }
     this.points.set(id, { x, y, startX: x, startY: y });
     this.fingers = Math.max(this.fingers, this.points.size);
@@ -142,12 +144,16 @@ export class VirtualPad {
     // not double the wheel distance.
     const scale = scroll ? 1.5 / this.fingers : this.speed;
     // Suppress touch jitter until the gesture is distinguishable from a tap.
-    if (!this.moved && Math.hypot(x - point.startX, y - point.startY) < 3) return;
+    // The small travel surface is used for fine adjustments. A short
+    // movement there must never become a remote click on release.
+    const slop = this.travel && !scroll ? 1.5 : 3;
+    if (!this.moved && Math.hypot(x - point.startX, y - point.startY) < slop) return;
     this.moved = true;
     const travelX = x - point.x;
     const travelY = y - point.y;
     point.x = x;
     point.y = y;
+    if (!travelX && !travelY) return;
     if (!scroll && this.travel) {
       this.travel(travelX * scale, travelY * scale);
       return;
@@ -162,8 +168,14 @@ export class VirtualPad {
 
   active(id: number) { return this.points.has(id); }
 
+  finishAt(id: number, x: number, y: number, now: number) {
+    // Touch browsers can coalesce an entire fast swipe into the up event.
+    this.move(id, x, y);
+    this.end(id, now);
+  }
+
   end(id: number, now: number, tapButton?: MouseButton) {
-    if (!this.points.delete(id) || this.points.size || this.moved || now - this.started > 300 || this.buttons.size) return;
+    if (!this.points.delete(id) || this.points.size || this.moved || this.tapBlocked || now - this.started > 300 || this.buttons.size) return;
     if (this.fingers <= 2) this.click(tapButton ?? (this.fingers === 2 ? "right" : "left"));
   }
 
@@ -174,6 +186,7 @@ export class VirtualPad {
 
   press(button: MouseButton, down: boolean) {
     if (this.buttons.has(button) === down) return;
+    if (down && this.points.size) this.tapBlocked = true;
     if (down) this.buttons.add(button);
     else this.buttons.delete(button);
     this.send([{ type: "mouseButton", button, down }]);

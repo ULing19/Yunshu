@@ -280,7 +280,10 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
       pad.move(event.pointerId, event.clientX, event.clientY);
     },
-    onPointerUp: (event: PointerEvent<HTMLElement>) => pad.end(event.pointerId, event.timeStamp),
+    onPointerUp: (event: PointerEvent<HTMLElement>) => {
+      event.preventDefault();
+      pad.finishAt(event.pointerId, event.clientX, event.clientY, event.timeStamp);
+    },
     onPointerCancel: cancel,
     onLostPointerCapture: (event: PointerEvent<HTMLElement>) => {
       if (pad.active(event.pointerId)) cancel();
@@ -362,7 +365,11 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
             <button type="button" className="vi-mouse-button vi-mouse-right" {...buttonZone("right")} />
             <button type="button" className="vi-trackpad" aria-label={t("virtual.dragPanel")}
               title={t("virtual.dragPanel")} {...padHandlers} onKeyDown={nudge}
-              onClick={e => { if (e.detail === 0) pad.click("left"); }} />
+              onClick={e => {
+                // Pointer gestures are fully handled above. A synthesized
+                // click after a drag must not invoke a second remote action.
+                if (e.detail === 0 && !("pointerType" in e.nativeEvent && e.nativeEvent.pointerType)) pad.click("left");
+              }} />
             <button type="button" className="vi-middle" {...buttonZone("middle")}>＝</button>
             <Wheel pad={pad} />
           </div>

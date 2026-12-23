@@ -1539,6 +1539,18 @@ async fn repeated_rekey_preserves_the_last_confirmed_secret() {
 /// signal exchange, then connect to the direct listener. No broker session exists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn authenticated_direct_lookup_works_without_relay_authorization() {
+    exercise_direct_lookup(false).await;
+}
+
+/// A tablet reaches the account broker but cannot reach the host listener.
+/// Keep the probe alive for authenticated lookup, stop accepting dials, then
+/// verify media still flows directly beyond the temporary relay allowance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn assisted_upgrade_stays_direct_after_window() {
+    exercise_direct_lookup(true).await;
+}
+
+async fn exercise_direct_lookup(block_listener: bool) {
     use airhand_link::direct_listen::DirectListener;
     use airhand_link::host::{HostCmd, HostEvents, HostStreams};
     let (broker, cfg) = start_cfg_with_authorizer(
@@ -1612,6 +1624,7 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
     }
     let (saved, mut codes) = mpsc::unbounded_channel();
     let (_commands, rx) = mpsc::unbounded_channel::<HostCmd>();
+    let stream_gate = gate.clone();
     let host = tokio::spawn(airhand_link::host::run(
         Arc::new(cfg.clone()),
         false,
@@ -1621,7 +1634,34 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
             probe: listener.probe(),
             registered: saved,
         }),
-        |_| async {},
+        move |inc| {
+            let gate = stream_gate.clone();
+            async move {
+                use airhand_proto::media::{self, VideoHeader};
+                use airhand_proto::session::Codec;
+                assert!(block_listener);
+                let (mut io, _) = HostStreams::open(&inc, 4, 16, &*gate).await.unwrap();
+                io.started().notify_one();
+                let mut tick = tokio::time::interval(Duration::from_millis(50));
+                let mut seq = 0;
+                loop {
+                    tokio::select! {
+                        r = io.incoming.recv() => if r.is_none() { break; },
+                        _ = tick.tick() => {
+                            seq += 1;
+                            let header = VideoHeader {
+                                seq, stream: 0, key: true, codec: Codec::H264, width: 8, height: 8,
+                                capture_us: 0, reference: None, color: None, timing: None,
+                            }.encode();
+                            let frame = media::frame(&header, &[&[0; 600]]);
+                            if io.video[0].send(frame.into()).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        },
         rx,
     ));
     let code = tokio::time::timeout(Duration::from_secs(3), codes.recv())
@@ -1629,15 +1669,20 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
         .unwrap()
         .unwrap()
         .code;
-    struct NoUi;
-    impl SessionUi for NoUi {
+    if block_listener {
+        drop(listener);
+    }
+    struct LookupUi(mpsc::UnboundedSender<SessionEvent>);
+    impl SessionUi for LookupUi {
         fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
             Ok(())
         }
-        fn event(&self, _: SessionEvent) -> Result<(), UiClosed> {
-            Ok(())
+        fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
+            self.0.send(event).map_err(|_| UiClosed)
         }
     }
+    let (events, mut stats) = mpsc::unbounded_channel();
+    let ui = Arc::new(LookupUi(events));
     let service = ControllerService::start(
         Arc::new(cfg.clone()),
         tokio::runtime::Handle::current(),
@@ -1653,12 +1698,29 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
                 host_key: Some(secure::hex(host_id.public())),
                 ..Default::default()
             },
-            Arc::new(NoUi),
+            ui.clone(),
             Frontend::Browser,
         )
         .await
         .unwrap();
     assert_eq!(session.host_key, secure::hex(host_id.public()));
+    if block_listener {
+        assert_eq!(broker.stats().sessions, 1);
+        let started = Instant::now();
+        timeout(Duration::from_secs(26), async {
+            while let Some(event) = stats.recv().await {
+                match event {
+                    SessionEvent::Stats { direct: true, frames, .. }
+                        if frames > 0 && started.elapsed() > Duration::from_secs(17) => return,
+                    SessionEvent::Closed { reason, .. } => panic!("early close: {reason:?}"),
+                    _ => {}
+                }
+            }
+            panic!("no live direct media after bootstrap");
+        }).await.unwrap();
+        host.abort();
+        return;
+    }
     assert_eq!(broker.stats().sessions, 0);
     assert_eq!(broker.relayed_file_bytes(), 0);
     let stranger = ControllerService::start(
@@ -1674,7 +1736,7 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
             .connect(
                 &code.to_string(),
                 ConnectOptions::default(),
-                Arc::new(NoUi),
+                ui.clone(),
                 Frontend::Browser,
             )
             .await;
@@ -1692,7 +1754,7 @@ async fn authenticated_direct_lookup_works_without_relay_authorization() {
                 pairing: Some(gate.2.state().code),
                 ..Default::default()
             },
-            Arc::new(NoUi),
+            ui.clone(),
             Frontend::Browser,
         )
         .await
