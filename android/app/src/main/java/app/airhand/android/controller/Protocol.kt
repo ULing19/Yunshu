@@ -355,6 +355,7 @@ object Commands {
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun filesBusy(sid: Int): JSONObject = cmd("filesBusy", sid)
     fun retryDirect(sid: Int): JSONObject = cmd("retryDirect", sid)
+    fun networkChanged(sid: Int): JSONObject = cmd("networkChanged", sid)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 }
 

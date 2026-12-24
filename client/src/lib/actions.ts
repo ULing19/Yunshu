@@ -6,6 +6,7 @@ import { IOS } from "./ios";
 import { getLangRevision, setLangIfUnchanged, t } from "./i18n";
 import { OS } from "./platform";
 import { presetSettings } from "./presets";
+import { monitorSize } from "./fit";
 import { formatDeviceInvite } from "./qrInvite";
 import { RemoteSession } from "./session";
 import { sshStore } from "./sshClient";
@@ -59,6 +60,7 @@ export type IosShareState = {
   pairedCount: number;
   viewerCount: number;
   viewers?: IosShareViewer[];
+  pendingApprovals?: { id: string; name: string }[];
   error: string | null;
 };
 
@@ -169,15 +171,12 @@ export interface OpenOptions {
   extend?: VirtualDisplaySpec | null;
 }
 
-/** 计算当前移动设备横屏作为无线副屏的推荐虚拟显示器规格（对齐 Android nativeMonitorSpec） */
+/** 初次连接和会话内旋转都使用当前显示方向，宽高等比缩放。 */
 export function nativeMonitorSpec(): VirtualDisplaySpec {
-  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-  const rawW = Math.round(Math.max(window.screen.width, window.screen.height) * dpr);
-  const rawH = Math.round(Math.min(window.screen.width, window.screen.height) * dpr);
-  const clampEven = (n: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(n / 2) * 2));
-  const width = clampEven(rawW || 1920, 1280, 2560);
-  const height = clampEven(rawH || 1080, 720, 1600);
-  return { width, height, hz: 60, hidpi: dpr >= 1.75 };
+  const dpr = window.devicePixelRatio || 1;
+  const w = IOS ? window.innerWidth : window.screen.width;
+  const h = IOS ? window.innerHeight : window.screen.height;
+  return { ...monitorSize(w * dpr, h * dpr), hz: 60, hidpi: dpr >= 1.75 };
 }
 
 /** Address entries, recent tabs and typed codes use the same connection lifecycle. */

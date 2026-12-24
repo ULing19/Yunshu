@@ -51,6 +51,7 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
+import { isSixDigitCode } from "./devices";
 import { RemoteInput } from "./input";
 import { t } from "./i18n";
 import type { AvSyncStats } from "./avsync";
@@ -141,7 +142,7 @@ const NO_SERVER_RETRY_MS = 5_000;
  */
 const GIVE_UP = new Set<Problem["kind"]>([
   "accountRequired", "directRequired", "codeNotFound", "rateLimited", "invalidCode", "kicked",
-  "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+  "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "connectionRejected", "peerIncompatible",
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);
@@ -152,7 +153,7 @@ let nextId = 1;
 
 export class RemoteSession {
   readonly id = `s${nextId++}`;
-  readonly code: string;
+  code: string;
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
   readonly screen: HTMLDivElement;
 
@@ -242,6 +243,7 @@ export class RemoteSession {
   private directResumeTimer = 0;
   private lastDirectRetryAt = 0;
   private onNetOnline: (() => void) | null = null;
+  private networkChangedAt = -Infinity;
   private onDocVisible: (() => void) | null = null;
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
@@ -300,6 +302,8 @@ export class RemoteSession {
   extendDetail: string | null = null;
   /** 当前选中的扩展副屏规格 */
   extendSpec: VirtualDisplaySpec = { width: 1920, height: 1200, hz: 60, hidpi: false };
+  extendSizing: "auto" | "rotate" | "locked" = "auto";
+  extendOpposite = false;
   /** 期望开启的扩展副屏规格：重连时带上 */
   extendWanted: VirtualDisplaySpec | null = null;
   /** 本会话主动开启/调整了扩展副屏，就绪后把 wantName 同步切换到该副屏 */
@@ -357,7 +361,7 @@ export class RemoteSession {
   private disposed = false;
   private retryTimer: number | undefined;
   /** 控制码（数字），用来认出 hostOnline 通知 */
-  private readonly codeNum: number;
+  private codeNum: number;
   /** 重连凭证：连上过就有，重连时带上（对方换了控制码就作废） */
   private resume: ResumeToken | null = null;
   /** 对方的端到端加密公钥：我的设备里记着的，或者第一次连上时记下的；之后只认它（对不上是 hostKeyChanged） */
@@ -428,7 +432,7 @@ export class RemoteSession {
   private cursorCss = new WeakMap<object, string>();
 
   /** Zero-relay LAN / Tailscale direct target address (when set) */
-  readonly directAddr?: string;
+  directAddr?: string;
 
   /**
    * `saved`：我的设备里记着的这台电脑。带着上次的重连凭证连，对方不在线时等它上线（见 [`open`]），
@@ -488,7 +492,16 @@ export class RemoteSession {
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
     if (typeof window !== "undefined") {
-      this.onNetOnline = () => this.retryDirect(true);
+      this.onNetOnline = () => {
+        if (this.disposed) return;
+        this.networkChangedAt = performance.now();
+        if (this.state === "reconnecting") {
+          this.retryNow();
+        } else if (this.state === "live" && this.sid !== null) {
+          this.command({ cmd: "networkChanged", sid: this.sid });
+          this.retryDirect(true);
+        }
+      };
       window.addEventListener("online", this.onNetOnline);
     }
     if (typeof document !== "undefined") {
@@ -734,6 +747,19 @@ export class RemoteSession {
     this.closedReason = reason;
     clearTimeout(this.retryTimer);
     const kind = reason?.kind;
+    const handoff = kind === "hostUnresponsive" || performance.now() - this.networkChangedAt < 5000;
+    if (handoff && this.connectedOnce && this.directAddr && this.hostKey && !this.pairing && kind && !GIVE_UP.has(kind)) {
+      const key = this.hostKey.toLowerCase();
+      const saved = store.get().devices.find((d) =>
+        isSixDigitCode(d.code) && d.hostKey?.toLowerCase() === key,
+      );
+      if (saved) {
+        this.code = saved.code;
+        this.codeNum = Number(saved.code);
+        this.directAddr = undefined;
+        this.resume = saved.resume;
+      }
+    }
     let delay: number;
     if (kind === "hostOffline") {
       this.state = "waiting";
@@ -754,7 +780,9 @@ export class RemoteSession {
         return;
       }
       this.state = "reconnecting";
-      delay = Math.min(1000 * 2 ** Math.min(this.retries, 3), 8000);
+      delay = handoff && this.retries === 0
+        ? 0
+        : Math.min(1000 * 2 ** Math.min(this.retries, 3), 8000);
       this.retries++;
     }
     this.emit();
@@ -1665,11 +1693,28 @@ export class RemoteSession {
 
   /** 更新当前选中的扩展副屏规格（开启中则立即发给对方切换分辨率，未开启时仅更新界面选择） */
   setExtendSpec(spec: VirtualDisplaySpec) {
+    const prev = this.extendSpec;
+    if (prev.width === spec.width && prev.height === spec.height && prev.hz === spec.hz && prev.hidpi === spec.hidpi) {
+      this.emit();
+      return;
+    }
     this.extendSpec = spec;
     if (this.extendState === "on" || this.extendState === "starting") {
       this.setExtend(spec);
     } else {
       this.emit();
+    }
+  }
+
+  /** 旋转时只重配本会话发起的副屏，沿用手动选定的刷新率、缩放和长短边。 */
+  adaptExtendedDisplay(width: number, height: number) {
+    if (this.disposed || this.state !== "live" || !this.extendWanted || this.extendState !== "on") return;
+    const spec = this.extendSpec;
+    if (this.extendSizing === "rotate") {
+      if (width === height || ((width > height) !== this.extendOpposite) === (spec.width > spec.height)) return;
+      this.setExtendSpec({ ...spec, width: spec.height, height: spec.width });
+    } else if (this.extendSizing === "auto" && (width !== spec.width || height !== spec.height)) {
+      this.setExtendSpec({ ...spec, width, height });
     }
   }
 

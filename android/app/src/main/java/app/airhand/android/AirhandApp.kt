@@ -135,7 +135,7 @@ class AirhandApp : Application() {
             if (::controller.isInitialized) controller.onPhysicalNetworkChanged()
             HostService.onPhysicalNetworkChanged()
             for (s in _sessions.value) {
-                s.retryDirect(auto = true)
+                s.onNetworkChanged()
             }
         }
         account = AccountManager(

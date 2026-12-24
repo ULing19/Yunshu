@@ -181,12 +181,24 @@ impl Hosting {
             #[cfg(windows)]
             Hosting::Service(link) => link.send(match cmd {
                 HostCmd::KickAll => winsvc::ipc::ToAgent::KickAll,
-                HostCmd::NewCode => winsvc::ipc::ToAgent::NewCode,
+                HostCmd::NewCode | HostCmd::GuestDisconnected => winsvc::ipc::ToAgent::NewCode,
             }),
         }
     }
 
     /// 托盘菜单里切换"结束远程后锁屏"（见 `host::ending`）。`hub`：本进程里的被控端用的状态（就是托盘的）
+    fn decide_pairing(&self, id: u64, approved: bool) {
+        match self {
+            Hosting::InProcess(host) => host.gate().decide_pairing(id, approved),
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(if approved {
+                winsvc::ipc::ToAgent::ApprovePairing { id }
+            } else {
+                winsvc::ipc::ToAgent::RejectPairing { id }
+            }),
+        }
+    }
+
     fn set_lock_on_end(&self, hub: &StatusHub, on: bool) {
         match self {
             Hosting::InProcess(_) => {
@@ -672,6 +684,22 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         open_console(app);
         return;
     }
+    if let Some(raw) = id.strip_prefix("approve_pairing:")
+        && let Ok(id) = raw.parse::<u64>()
+    {
+        if let Some(h) = &app.state::<AppState>().services.lock().unwrap().host {
+            h.decide_pairing(id, true);
+        }
+        return;
+    }
+    if let Some(raw) = id.strip_prefix("reject_pairing:")
+        && let Ok(id) = raw.parse::<u64>()
+    {
+        if let Some(h) = &app.state::<AppState>().services.lock().unwrap().host {
+            h.decide_pairing(id, false);
+        }
+        return;
+    }
     match id {
         // Windows 安装版从被控端模式打开控制台时，也要启动控制端服务，不能只创建窗口。
         "to_controller" | "console" => set_mode(app, Mode::Controller),
@@ -940,6 +968,7 @@ struct TraySnapshot {
     paired: usize,
     controller_count: usize,
     controller_names: Vec<String>,
+    pending_approvals: Vec<status::PendingApproval>,
     lock_on_end: Option<bool>,
     prevent_sleep: Option<bool>,
     autostart: Option<bool>,
@@ -995,6 +1024,7 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
         paired: st.host.paired,
         controller_count: st.host.controllers.len(),
         controller_names,
+        pending_approvals: st.host.pending_approvals.clone(),
         lock_on_end: st.host.lock_on_end,
         prevent_sleep: st.host.prevent_sleep,
         autostart,
@@ -1046,7 +1076,10 @@ async fn tray_action(app: AppHandle, action: String) -> Result<(), Problem> {
         "to_host",
         "quit",
     ];
-    if !ALLOWED.contains(&action.as_str()) {
+    if !ALLOWED.contains(&action.as_str())
+        && !action.starts_with("approve_pairing:")
+        && !action.starts_with("reject_pairing:")
+    {
         return Err(Problem::failed(format!("unsupported tray action: {action}")));
     }
     let a = app.clone();
@@ -2843,6 +2876,12 @@ pub fn run() {
                             prev.controller_count != tray_snap.controller_count
                                 || prev.controller_names != tray_snap.controller_names
                         });
+                        let new_approval = tray_snap.pending_approvals.iter().any(|request| {
+                            last_tray.as_ref().is_none_or(|last| {
+                                !last.pending_approvals.iter().any(|r| r.id == request.id)
+                            })
+                        });
+                        if new_approval { open_console(&handle); }
                         let _ = handle.emit_to(CONSOLE, "tray-state", &tray_snap);
                         last_tray = Some(tray_snap);
                         if controllers_changed {

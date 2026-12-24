@@ -157,6 +157,7 @@ class AccountService(QuietHandler):
             # Account-enabled clients require the same-account pairing lease on
             # every authenticated profile refresh, including after app resume.
             pairing_lease = {
+                "account_id": "ios-simulator-test-user",
                 "current": "11" * 32,
                 "previous": "22" * 32,
                 "expires_at": int(time.time() * 1000) + 120_000,

@@ -321,6 +321,10 @@ pub enum Command {
     RetryDirect {
         sid: u32,
     },
+    /// 本机网卡变化。先在原连接上确认对端是否可达，允许 QUIC 自行迁移。
+    NetworkChanged {
+        sid: u32,
+    },
 }
 
 impl Command {
@@ -349,6 +353,7 @@ impl Command {
             | Command::Power { sid, .. }
             | Command::Fs { sid, .. }
             | Command::Term { sid, .. }
+            | Command::NetworkChanged { sid }
             | Command::RetryDirect { sid } => *sid,
         }
     }
@@ -399,6 +404,7 @@ pub struct ConnectOptions {
 
 #[derive(Clone)]
 struct Live {
+    account_devices: bool,
     direct_lookup: bool,
     direct_auth: bool,
     lookups: Arc<Mutex<HashMap<u32, mpsc::Sender<ServerMsg>>>>,
@@ -422,7 +428,7 @@ struct Live {
 }
 
 struct SessionHandle {
-    host_key: [u8;32],
+    host_key: [u8; 32],
     direct_only: bool,
     power_available: Arc<AtomicBool>,
     tx: queue::Sender,
@@ -458,6 +464,7 @@ struct Inner {
     identity: Identity,
     rt: Handle,
     live: Mutex<Option<Live>>,
+    network_changed: tokio::sync::Notify,
     sessions: Mutex<HashMap<u32, SessionHandle>>,
     // Last authenticated local routes, for unicast discovery on networks
     // where broadcast delivery is unreliable. Never used as proof of identity.
@@ -497,14 +504,11 @@ const P2P_DIAL_BUDGET: Duration = Duration::from_millis(3800);
 const RELAY_RESERVE: Duration = Duration::from_secs(2);
 
 fn is_direct_transport_failure(error: &anyhow::Error) -> bool {
-    if error
-        .chain()
-        .any(|cause| {
-            cause.is::<std::io::Error>()
-                || cause.is::<quinn::ConnectionError>()
-                || cause.is::<quinn::ConnectError>()
-        })
-    {
+    if error.chain().any(|cause| {
+        cause.is::<std::io::Error>()
+            || cause.is::<quinn::ConnectionError>()
+            || cause.is::<quinn::ConnectError>()
+    }) {
         return true;
     }
     let message = format!("{error:#}").to_ascii_lowercase();
@@ -563,6 +567,7 @@ impl ControllerService {
             identity,
             rt: rt.clone(),
             live: Mutex::default(),
+            network_changed: tokio::sync::Notify::new(),
             sessions: Mutex::default(),
             recent_direct: Mutex::default(),
             next_req: AtomicU32::new(0),
@@ -633,6 +638,15 @@ impl ControllerService {
         frontend: &mut Option<Frontend>,
     ) -> Result<SessionInfo, Problem> {
         let deadline = TokioInstant::now() + CONNECT_BUDGET;
+        let handshake_deadline = if opts
+            .pairing
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        {
+            deadline + secure::APPROVAL_TIMEOUT
+        } else {
+            deadline
+        };
         // Leave time for an authorized relay even when multiple interfaces are unreachable.
         let direct_deadline = deadline - RELAY_RESERVE;
         let parsed_code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
@@ -672,7 +686,7 @@ impl ControllerService {
                 if let Some((dialed, mut initiator)) = connected {
                     initiator.pin_rendezvous_host(saved_host_key);
                     let link = match tokio::time::timeout_at(
-                        deadline,
+                        handshake_deadline,
                         establish_direct(
                             &dialed.router,
                             &dialed.conn,
@@ -703,6 +717,27 @@ impl ControllerService {
             }
         }
 
+        let resolved_code = if opts
+            .pairing
+            .as_deref()
+            .is_none_or(|pin| pin.trim().is_empty())
+        {
+            if let Some(key) = saved_host_key {
+                self.account_device_code(key).await
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if resolved_code
+            .as_deref()
+            .is_some_and(|resolved| resolved != code)
+        {
+            opts.resume = None;
+        }
+        let code = resolved_code.as_deref().unwrap_or(code);
+        let parsed_code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
         let mut rendezvous_host = None;
         let lookup_live = self
             .inner
@@ -751,7 +786,11 @@ impl ControllerService {
             }
             let _lookup_guard = LookupGuard(live.clone(), req_id);
             let start = ClientMsg::DirectRendezvousStart {
-                account_token: if live.direct_auth { self.inner.cfg.account_token() } else { None },
+                account_token: if live.direct_auth {
+                    self.inner.cfg.account_token()
+                } else {
+                    None
+                },
                 req_id,
                 code: parsed_code,
                 resume: opts.resume,
@@ -793,7 +832,7 @@ impl ControllerService {
                     {
                         noise.pin_rendezvous_host(key);
                         let link = tokio::time::timeout_at(
-                            deadline,
+                            handshake_deadline,
                             establish_direct(
                                 &dialed.router,
                                 &dialed.conn,
@@ -821,13 +860,49 @@ impl ControllerService {
             }
         }
         match tokio::time::timeout_at(
-            deadline,
+            handshake_deadline,
             self.connect_via_relay(code, opts, ui, frontend, rendezvous_host),
         )
         .await
         {
             Ok(result) => result,
             Err(_) => Err(Problem::ServerTimeout),
+        }
+    }
+
+    async fn account_device_code(&self, key: [u8; 32]) -> Option<String> {
+        let live = self
+            .inner
+            .live
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|live| live.account_devices)?;
+        let token = self.inner.cfg.account_token()?;
+        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
+        let (tx, mut rx) = mpsc::channel(1);
+        {
+            let mut pending = live.lookups.lock().unwrap();
+            if pending.len() >= 8 {
+                return None;
+            }
+            pending.insert(req_id, tx);
+        }
+        struct PendingLookup(Live, u32);
+        impl Drop for PendingLookup {
+            fn drop(&mut self) {
+                self.0.lookups.lock().unwrap().remove(&self.1);
+            }
+        }
+        let _pending = PendingLookup(live.clone(), req_id);
+        live.tx
+            .try_send(ClientMsg::AccountDevice { req_id, token, key })
+            .ok()?;
+        match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            Ok(Some(ServerMsg::AccountDevice {
+                code: Some(code), ..
+            })) => Some(airhand_proto::format_code(code)),
+            _ => None,
         }
     }
 
@@ -1147,7 +1222,17 @@ impl ControllerService {
         frontend: &mut Option<Frontend>,
     ) -> Result<SessionInfo, Problem> {
         let (initiator, init) = self.direct_request(opts)?;
-        let (dialed, link) = tokio::time::timeout(CONNECT_BUDGET, async {
+        let budget = CONNECT_BUDGET
+            + if opts
+                .pairing
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+            {
+                secure::APPROVAL_TIMEOUT
+            } else {
+                Duration::ZERO
+            };
+        let (dialed, link) = tokio::time::timeout(budget, async {
             let dialed = direct_listen::dial_direct(addr, init).await?;
             let link = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
                 .await?;
@@ -1363,8 +1448,13 @@ impl ControllerService {
     }
 
     /// Authenticated Noise identity of this live session.
-    pub fn session_host_key(&self, sid:u32) -> Option<String> {
-        self.inner.sessions.lock().unwrap().get(&sid).map(|session| secure::hex(&session.host_key))
+    pub fn session_host_key(&self, sid: u32) -> Option<String> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&sid)
+            .map(|session| secure::hex(&session.host_key))
     }
 
     /// 执行界面的命令
@@ -1439,19 +1529,26 @@ impl ControllerService {
                 }
                 (sid, ControllerMsg::Term(ctrl))
             }
+            Command::NetworkChanged { sid } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let session = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                session.feedback.network_changed.notify_one();
+                self.inner.network_changed.notify_one();
+                return Ok(());
+            }
             Command::RetryDirect { sid } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 if s.direct_only {
                     return Ok(());
                 }
-                return s.tx.send(ControllerMsg::Direct(
-                    airhand_proto::session::DirectOffer {
+                return s
+                    .tx
+                    .send(ControllerMsg::Direct(airhand_proto::session::DirectOffer {
                         round: crate::direct::RETRY_DIRECT_ROUND,
                         addrs: Vec::new(),
                         cert: [0; 32],
-                    },
-                ));
+                    }));
             }
             Command::Fs { sid, req_id, req } => {
                 let sessions = self.inner.sessions.lock().unwrap();
@@ -1748,8 +1845,12 @@ async fn run(inner: Arc<Inner>, report: Report) {
         if let Some(live) = live {
             // 让所有等待中的连接请求立即失败
             live.pending.lock().unwrap().clear();
+            live.lookups.lock().unwrap().clear();
         }
-        reconnect.end("controller", result).await;
+        tokio::select! {
+            () = reconnect.end("controller", result) => {}
+            () = inner.network_changed.notified() => {}
+        }
     }
 }
 
@@ -1774,6 +1875,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         tx,
         pending: pending.clone(),
         file_limit: sig.file_limit,
+        account_devices: sig.account_devices,
         direct_lookup: sig.direct_lookup,
         direct_auth: sig.direct_auth,
         lookups: lookups.clone(),
@@ -1794,6 +1896,20 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     {
         devices.mark_changed();
     }
+    // 空闲的信令连接也可能仍绑定旧网卡。给 QUIC 的两秒保活留出往返时间，
+    // 确认没有收到任何新包才重建，避免拿失效连接做公网地址交换。
+    let signal_stale = async {
+        loop {
+            inner.network_changed.notified().await;
+            // 等旧链路的尾包到齐，避免把它们当作新网卡可用的证据。
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let received = sig.conn.stats().udp_rx.datagrams;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if sig.conn.stats().udp_rx.datagrams == received {
+                return;
+            }
+        }
+    };
     let inner = inner.clone();
     let writer = async move {
         loop {
@@ -1816,7 +1932,8 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         let mut buf = Vec::new();
         while let Some(m) = read_msg::<_, ServerMsg>(&mut recv, MAX_SIGNAL_MSG, &mut buf).await? {
             match m {
-                msg @ (ServerMsg::DirectRendezvousStarted { req_id, .. }
+                msg @ (ServerMsg::AccountDevice { req_id, .. }
+                | ServerMsg::DirectRendezvousStarted { req_id, .. }
                 | ServerMsg::DirectRendezvousData { req_id, .. }
                 | ServerMsg::DirectRendezvousEnded { req_id }) => {
                     let mut lookups = lookups.lock().unwrap();
@@ -1858,6 +1975,10 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     tokio::select! {
         r = reader => r,
         r = writer => r,
+        () = signal_stale => {
+            sig.conn.close(0u32.into(), b"network changed");
+            Err(Problem::ServerLost { detail: "signaling route became unreachable".into() }.into())
+        }
         e = sig.conn.closed() => Err(anyhow!(e)),
     }
 }
@@ -1968,7 +2089,7 @@ mod tests {
                         return;
                     };
                     streams.started().notify_one();
-                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    tokio::time::sleep(Duration::from_secs(4)).await;
                     let _ = streams.close(incoming.session_id, Ok(())).await;
                 }
             },
@@ -2052,6 +2173,13 @@ mod tests {
         assert_eq!(info.code, "123456");
         assert_eq!(info.resume, [9; 16]);
         assert_eq!(info.host_key, secure::hex(&saved_host_key));
+        let event = serde_json::json!({ "cmd": "networkChanged", "sid": info.sid });
+        service
+            .command(serde_json::from_value(event).unwrap())
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        // 静止桌面没有新视频，跨过探测窗口后仍可依靠 Pong 保持同一个会话。
+        assert_eq!(service.session_host_key(info.sid), Some(info.host_key));
         service.disconnect(info.sid);
     }
 }

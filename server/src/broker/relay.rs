@@ -23,7 +23,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use quinn::{ReadError, RecvStream, SendStream, VarInt, WriteError};
 use rand::Rng;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tracing::{debug, info};
@@ -32,7 +32,8 @@ use super::limits::SlotGuard;
 use super::{Broker, HANDSHAKE_TIMEOUT};
 
 /// 两端的控制通道最多等这么久
-const PENDING_TTL: Duration = Duration::from_secs(20);
+// Allow the bounded local approval prompt to finish before expiring unstarted sessions.
+const PENDING_TTL: Duration = Duration::from_secs(65);
 
 /// Media may start while the original QUIC sockets negotiate a direct
 /// path. One shared allowance covers both directions and all media lanes,
@@ -41,20 +42,20 @@ const ASSIST_WINDOW: Duration = Duration::from_secs(12);
 const ASSIST_BYTES: u64 = 6 * 1024 * 1024;
 
 struct AssistBudget {
-    until: Instant,
+    started: OnceLock<Instant>,
     remaining: AtomicU64,
 }
 
 impl AssistBudget {
     fn new() -> Self {
         Self {
-            until: Instant::now() + ASSIST_WINDOW,
+            started: OnceLock::new(),
             remaining: AtomicU64::new(ASSIST_BYTES),
         }
     }
 
     fn take(&self, bytes: usize) -> bool {
-        Instant::now() < self.until
+        self.started.get_or_init(Instant::now).elapsed() < ASSIST_WINDOW
             && self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(bytes as u64)
             }).is_ok()
@@ -539,12 +540,14 @@ mod tests {
     #[test]
     fn assisted_media_is_bounded_across_streams_datagrams_and_time() {
         let mut budget = AssistBudget::new();
+        assert!(budget.started.get().is_none(), "local approval does not consume media time");
         assert!(budget.take(ASSIST_BYTES as usize - 1));
+        assert!(budget.started.get().is_some());
         assert!(!budget.take(2));
         assert!(budget.take(1));
         assert!(!budget.take(1));
         budget.remaining.store(100, Ordering::Relaxed);
-        budget.until = Instant::now();
+        budget.started = OnceLock::from(Instant::now() - ASSIST_WINDOW);
         assert!(!budget.take(1));
     }
 }

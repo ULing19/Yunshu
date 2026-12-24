@@ -100,6 +100,7 @@ export type Problem =
   | { kind: "pairingFailed" }
   /** 对方暂停了配对（有人多次输错配对码） */
   | { kind: "pairingUnavailable" }
+  | { kind: "connectionRejected" }
   /** 与对方的会话版本不兼容：peer 比 ours 大要更新本机，否则对方更新 */
   | { kind: "peerIncompatible"; peer: number; ours: number }
   // 会话
@@ -581,6 +582,7 @@ export type Command =
   | { cmd: "term"; sid: number; ctrl: TermCtrl }
   /** 当前处于中转时，主动通知被控端立即重探并升级为 P2P 直连 */
   | { cmd: "retryDirect"; sid: number }
+  | { cmd: "networkChanged"; sid: number }
   | { cmd: "disconnect"; sid: number };
 
 /** WebDAV 本地连接配置与同步偏好（与 Rust 端 webdav::WebDavConfig 对应） */
@@ -830,6 +832,7 @@ export interface TraySnapshot {
   paired: number;
   controllerCount: number;
   controllerNames?: string[];
+  pendingApprovals?: { id: string; name: string }[];
   lockOnEnd: boolean | null;
   preventSleep: boolean | null;
   autostart: boolean | null;

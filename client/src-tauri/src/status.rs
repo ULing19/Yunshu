@@ -71,6 +71,9 @@ pub struct HostStatus {
     pub code: Option<u32>,
     /// 正在控制本机的控制端
     pub controllers: Vec<Controller>,
+    /// Cross-account pairing requests waiting for local approval.
+    #[serde(default)]
+    pub pending_approvals: Vec<PendingApproval>,
     /// 配对码（6 位数字，见 `airhand_proto::handshake` 的"配对"）。`None`：还不知道（被控端还没启动、托盘还没连上服务里的被控端）
     #[serde(default)]
     pub pairing: Option<String>,
@@ -102,6 +105,7 @@ impl Default for HostStatus {
             server: ServerState::Connecting,
             code: None,
             controllers: Vec::new(),
+            pending_approvals: Vec::new(),
             pairing: None,
             pairing_locked: false,
             paired: 0,
@@ -124,6 +128,12 @@ pub struct ServiceStatus {
     pub elsewhere: bool,
     /// 开机自动启动
     pub autostart: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingApproval {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

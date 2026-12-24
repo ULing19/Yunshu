@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_VIEW_SHORT, aspectWindowSize, fitSize, stricter, targetSize, viewMaxShort } from "../src/lib/fit.ts";
+import { MIN_VIEW_SHORT, aspectWindowSize, fitSize, monitorSize, stricter, targetSize, validMonitorSide, viewMaxShort } from "../src/lib/fit.ts";
+
+test("副屏适配保留长屏方向和比例，手动像素尺寸遵守虚拟显示器协议", () => {
+  assert.deepEqual(monitorSize(1152, 2560), { width: 1152, height: 2560 });
+  assert.deepEqual(monitorSize(3096, 2064), { width: 2560, height: 1706 });
+  assert.deepEqual(monitorSize(360, 720), { width: 480, height: 960 });
+  assert.deepEqual(monitorSize(3200, 2000), { width: 2560, height: 1600 });
+  assert.ok(validMonitorSide(480) && validMonitorSide(3840));
+  assert.ok(!validMonitorSide(477) && !validMonitorSide(1201) && !validMonitorSide(3842));
+});
 
 test("手机完整显示和铺满屏幕都保持比例，铺满时按可见区域放大倍率请求分辨率", () => {
   assert.deepEqual(fitSize(1920, 1080, 852, 393, "fit"), { w: 699, h: 393, exact: false });

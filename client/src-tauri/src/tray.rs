@@ -273,6 +273,12 @@ fn host_top_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::R
             )?)?;
         }
     }
+    for request in &st.host.pending_approvals {
+        let name = &request.name;
+        menu.append(&label(app, tr!("等待确认连接 {name}", "Approve connection from {name}"))?)?;
+        menu.append(&item(app, &format!("approve_pairing:{}", request.id), tr!("允许本次协助", "Allow this session"))?)?;
+        menu.append(&item(app, &format!("reject_pairing:{}", request.id), tr!("拒绝", "Reject"))?)?;
+    }
     if !st.host.controllers.is_empty() {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
         let remote_count = st

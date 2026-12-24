@@ -172,7 +172,11 @@ pub fn account_pairing_binding(
     controller: &PublicKey,
     host: &PublicKey,
 ) -> Option<Vec<u8>> {
-    if init.pattern != Pattern::Known || init.noise.is_empty() || init.noise.len() > MAX_MSG || init.pake.is_some() {
+    if init.pattern != Pattern::Known
+        || init.noise.is_empty()
+        || init.noise.len() > MAX_MSG
+        || init.pake.is_some()
+    {
         return None;
     }
     let mut binding = b"yunshu account pairing v1".to_vec();
@@ -180,6 +184,36 @@ pub fn account_pairing_binding(
     binding.extend_from_slice(controller);
     binding.extend_from_slice(host);
     binding.extend_from_slice(&init.noise);
+    Some(binding)
+}
+
+/// Binding for a lease proof carried in the encrypted controller introduction.
+pub fn account_intro_binding(
+    init: &HandshakeInit,
+    controller: &PublicKey,
+    account_id: &str,
+) -> Option<Vec<u8>> {
+    if !init.pattern.is_known()
+        || init.noise.is_empty()
+        || init.noise.len() > MAX_MSG
+        || account_id.is_empty()
+        || account_id.len() > 256
+        || account_id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let mut binding = b"yunshu account intro v1".to_vec();
+    binding.extend_from_slice(&init.pattern.code().to_le_bytes());
+    if let Some(pake) = &init.pake {
+        binding.extend_from_slice(&(pake.len() as u32).to_le_bytes());
+        binding.extend_from_slice(pake);
+    } else {
+        binding.extend_from_slice(&0u32.to_le_bytes());
+    }
+    binding.extend_from_slice(controller);
+    binding.extend_from_slice(&init.noise);
+    binding.extend_from_slice(&(account_id.len() as u32).to_le_bytes());
+    binding.extend_from_slice(account_id.as_bytes());
     Some(binding)
 }
 
@@ -248,6 +282,12 @@ pub struct ControllerIntro {
     pub mute_host_audio: bool,
     /// 开始时要不要扩展虚拟显示器（无线副屏，之后的变化是 `ControllerMsg::Extend`）；None 时保持旧版编码长度。
     pub extend: Option<crate::session::VirtualDisplaySpec>,
+    /// Authenticated account identity carried inside the encrypted Noise
+    /// introduction. It is used to isolate pairings between accounts.
+    pub account_id: Option<String>,
+    /// Lease proof for first-contact and pairing handshakes. Known handshakes
+    /// carry their proof in `HandshakeInit` so the responder can reject early.
+    pub account_proof: Option<Vec<u8>>,
 }
 
 impl<C> Encode<C> for ControllerIntro {
@@ -256,7 +296,11 @@ impl<C> Encode<C> for ControllerIntro {
         e: &mut minicbor::Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        let len = if self.extend.is_some() {
+        let len = if self.account_proof.is_some() {
+            13
+        } else if self.account_id.is_some() {
+            12
+        } else if self.extend.is_some() {
             11
         } else if self.mute_host_audio {
             10
@@ -291,6 +335,12 @@ impl<C> Encode<C> for ControllerIntro {
         if len >= 11 {
             self.extend.encode(e, ctx)?;
         }
+        if len >= 12 {
+            self.account_id.encode(e, ctx)?;
+        }
+        if len >= 13 {
+            self.account_proof.encode(e, ctx)?;
+        }
         Ok(())
     }
 }
@@ -299,12 +349,13 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
     fn decode(d: &mut minicbor::Decoder<'b>, ctx: &mut C) -> Result<Self, minicbor::decode::Error> {
         let len = d.array()?;
         let mut idx = 0u64;
-        let more = |d: &mut minicbor::Decoder<'b>, idx: u64| -> Result<bool, minicbor::decode::Error> {
-            match len {
-                Some(n) => Ok(idx < n),
-                None => Ok(d.datatype()? != minicbor::data::Type::Break),
-            }
-        };
+        let more =
+            |d: &mut minicbor::Decoder<'b>, idx: u64| -> Result<bool, minicbor::decode::Error> {
+                match len {
+                    Some(n) => Ok(idx < n),
+                    None => Ok(d.datatype()? != minicbor::data::Type::Break),
+                }
+            };
         let version = u16::decode(d, ctx)?;
         idx += 1;
         let name = String::decode(d, ctx)?;
@@ -372,6 +423,28 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
         } else {
             None
         };
+        let account_id = if more(d, idx)? {
+            idx += 1;
+            if d.datatype()? == minicbor::data::Type::Null {
+                d.null()?;
+                None
+            } else {
+                Some(String::decode(d, ctx)?)
+            }
+        } else {
+            None
+        };
+        let account_proof = if more(d, idx)? {
+            idx += 1;
+            if d.datatype()? == minicbor::data::Type::Null {
+                d.null()?;
+                None
+            } else {
+                Some(Vec::<u8>::decode(d, ctx)?)
+            }
+        } else {
+            None
+        };
         while more(d, idx)? {
             d.skip()?;
             idx += 1;
@@ -391,6 +464,8 @@ impl<'b, C> Decode<'b, C> for ControllerIntro {
             display,
             mute_host_audio,
             extend,
+            account_id,
+            account_proof,
         })
     }
 }
@@ -416,6 +491,8 @@ open_enum! {
         Incompatible = 0 => "incompatible",
         /// 这个控制端没配对过，被控端要求配对码
         PairingRequired = 1 => "pairingRequired",
+        /// Local approval was rejected, cancelled or expired.
+        Rejected = 2 => "rejected",
     }
 }
 

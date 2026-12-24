@@ -18,12 +18,12 @@ use airhand_proto::signal::{
 use airhand_proto::{CODE_MAX, CODE_MIN, SessionLane, datagram};
 use quinn::VarInt;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use sha2::Digest;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use sha2::Digest;
 use tokio::sync::watch;
 
 use super::limits::{FAIL_LIMIT, limiter_key, registration_key};
@@ -157,7 +157,11 @@ fn resume_token_binds_code_and_secret() {
     // 前一半只和控制码、服务器有关：换了密钥也认得是自己发的，别的控制码、别的服务器不认
     assert!(broker.vouches(123_456, &broker.resume_token(123_456, &[2; 16])));
     assert!(!broker.vouches(123_457, &t));
-    assert!(!Broker::new_for_test(test_config(None)).unwrap().vouches(123_456, &t));
+    assert!(
+        !Broker::new_for_test(test_config(None))
+            .unwrap()
+            .vouches(123_456, &t)
+    );
     assert!(!broker.vouches(123_456, &[0; 16]));
     assert!(!ct_eq(&t, &t[..15]));
 }
@@ -206,20 +210,43 @@ fn test_config(db: Option<std::path::PathBuf>) -> Config {
 #[test]
 fn production_auth_endpoint_is_required_and_rejects_unsafe_urls() {
     assert!(super::HttpRelayAuthorizer::resolve_me_url(None, None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("http://account.example"), None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://user@account.example"), None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example?next=/"), None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example/#fragment"), None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account..example"), None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://-account.example"), None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example:65536"), None).is_err());
-    assert!(super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example"), Some("8901")).is_err());
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("http://account.example"), None).is_err()
+    );
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://user@account.example"), None)
+            .is_err()
+    );
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example?next=/"), None)
+            .is_err()
+    );
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example/#fragment"), None)
+            .is_err()
+    );
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account..example"), None).is_err()
+    );
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://-account.example"), None).is_err()
+    );
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example:65536"), None)
+            .is_err()
+    );
+    assert!(
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example"), Some("8901"))
+            .is_err()
+    );
     assert_eq!(
-        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example/auth/"), None).unwrap(),
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://account.example/auth/"), None)
+            .unwrap(),
         "https://account.example/auth/v1/me"
     );
     assert_eq!(
-        super::HttpRelayAuthorizer::resolve_me_url(Some("https://[2001:db8::1]:8443/auth"), None).unwrap(),
+        super::HttpRelayAuthorizer::resolve_me_url(Some("https://[2001:db8::1]:8443/auth"), None)
+            .unwrap(),
         "https://[2001:db8::1]:8443/auth/v1/me"
     );
     assert_eq!(
@@ -314,55 +341,121 @@ async fn assisted_connect_requires_a_fresh_matching_exchange_and_rechecks_accoun
     let (broker, cfg) = start_cfg_with_authorizer(
         test_config(None),
         Arc::new(super::TestRelayAuthorizer(false)),
-    ).await;
+    )
+    .await;
     let (mut host, id) = register(&cfg, None).await;
     let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
     let attempt = async |ctrl: &mut Signal, token: &str, lookup: u32| {
-        write_msg(&mut ctrl.send, &ClientMsg::Connect {
-            req_id: 8, code: id.code, init: vec![1], resume: None,
-            relay_token: Some(token.to_owned().into()), assist_lookup: Some(lookup),
-        }).await.unwrap();
-        let ServerMsg::ConnectResult { grant, error, .. } = next(ctrl).await else { panic!() };
+        write_msg(
+            &mut ctrl.send,
+            &ClientMsg::Connect {
+                req_id: 8,
+                code: id.code,
+                init: vec![1],
+                resume: None,
+                relay_token: Some(token.to_owned().into()),
+                assist_lookup: Some(lookup),
+            },
+        )
+        .await
+        .unwrap();
+        let ServerMsg::ConnectResult { grant, error, .. } = next(ctrl).await else {
+            panic!()
+        };
         connect_outcome(grant, error)
     };
     let token = super::TEST_ACCOUNT_TOKEN;
-    assert_eq!(attempt(&mut ctrl, token, 7).await.unwrap_err(), ConnectError::DirectRequired);
+    assert_eq!(
+        attempt(&mut ctrl, token, 7).await.unwrap_err(),
+        ConnectError::DirectRequired
+    );
     for req_id in 1..=3 {
-        write_msg(&mut ctrl.send, &ClientMsg::DirectRendezvousStart {
-            req_id, code: id.code, init: vec![1], resume: None,
-            account_token: Some(token.to_owned().into()),
-        }).await.unwrap();
-        assert!(matches!(next(&mut ctrl).await, ServerMsg::DirectRendezvousStarted { error: None, .. }));
-        let start: ServerMsg = read_msg(&mut host.recv, MAX_SIGNAL_MSG, &mut Vec::new()).await.unwrap().unwrap();
-        let ServerMsg::DirectRendezvousStart { rendezvous_id, .. } = start else { panic!() };
+        write_msg(
+            &mut ctrl.send,
+            &ClientMsg::DirectRendezvousStart {
+                req_id,
+                code: id.code,
+                init: vec![1],
+                resume: None,
+                account_token: Some(token.to_owned().into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            next(&mut ctrl).await,
+            ServerMsg::DirectRendezvousStarted { error: None, .. }
+        ));
+        let start: ServerMsg = read_msg(&mut host.recv, MAX_SIGNAL_MSG, &mut Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+        let ServerMsg::DirectRendezvousStart { rendezvous_id, .. } = start else {
+            panic!()
+        };
         if req_id == 1 {
-            assert_eq!(attempt(&mut ctrl, token, req_id).await.unwrap_err(), ConnectError::DirectRequired);
+            assert_eq!(
+                attempt(&mut ctrl, token, req_id).await.unwrap_err(),
+                ConnectError::DirectRequired
+            );
             continue;
         }
         for i in 0..5 {
             if i % 2 == 0 {
-                write_msg(&mut host.send, &ClientMsg::DirectRendezvousHostData {
-                    rendezvous_id, data: vec![1],
-                }).await.unwrap();
-                assert!(matches!(next(&mut ctrl).await, ServerMsg::DirectRendezvousData { .. }));
+                write_msg(
+                    &mut host.send,
+                    &ClientMsg::DirectRendezvousHostData {
+                        rendezvous_id,
+                        data: vec![1],
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(matches!(
+                    next(&mut ctrl).await,
+                    ServerMsg::DirectRendezvousData { .. }
+                ));
             } else {
-                write_msg(&mut ctrl.send, &ClientMsg::DirectRendezvousData {
-                    req_id, data: vec![2],
-                }).await.unwrap();
-                assert!(matches!(next(&mut host).await, ServerMsg::DirectRendezvousHostData { .. }));
+                write_msg(
+                    &mut ctrl.send,
+                    &ClientMsg::DirectRendezvousData {
+                        req_id,
+                        data: vec![2],
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(matches!(
+                    next(&mut host).await,
+                    ServerMsg::DirectRendezvousHostData { .. }
+                ));
             }
         }
         if req_id == 2 {
-            assert_eq!(attempt(&mut ctrl, "revoked", req_id).await.unwrap_err(), ConnectError::DirectRequired);
+            assert_eq!(
+                attempt(&mut ctrl, "revoked", req_id).await.unwrap_err(),
+                ConnectError::DirectRequired
+            );
             assert_eq!(broker.stats().sessions, 0);
             continue;
         }
         let grant = attempt(&mut ctrl, token, req_id).await.unwrap();
         assert_eq!(grant.assisted, Some(true));
-        assert_eq!(attempt(&mut ctrl, token, req_id).await.unwrap_err(), ConnectError::DirectRequired);
-        let mut file = open_lane(&ctrl.conn, grant.session_id, SessionLane::File).await.unwrap();
+        assert_eq!(
+            attempt(&mut ctrl, token, req_id).await.unwrap_err(),
+            ConnectError::DirectRequired
+        );
+        let mut file = open_lane(&ctrl.conn, grant.session_id, SessionLane::File)
+            .await
+            .unwrap();
         let _ = file.write_all(&[1]).await;
-        assert!(timeout(Duration::from_secs(2), file.stopped()).await.unwrap().unwrap().is_some());
+        assert!(
+            timeout(Duration::from_secs(2), file.stopped())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(broker.relayed_file_bytes(), 0);
     }
 }
@@ -378,7 +471,8 @@ async fn private_lookup_requires_current_login_but_not_a_relay_grant() {
     let (broker, cfg) = start_cfg_with_authorizer(
         test_config(None),
         Arc::new(super::HttpRelayAuthorizer::new(url)),
-    ).await;
+    )
+    .await;
     let (_host, id) = register(&cfg, None).await;
     let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
     assert!(ctrl.direct_auth);
@@ -401,10 +495,17 @@ async fn private_lookup_requires_current_login_but_not_a_relay_grant() {
             ServerMsg::DirectRendezvousStarted { req_id: reply, error }
                 if reply == req_id && error == expected
         ));
-        assert_eq!(broker.direct_rendezvous.lock().unwrap().by_id.len(), usize::from(req_id >= 3));
+        assert_eq!(
+            broker.direct_rendezvous.lock().unwrap().by_id.len(),
+            usize::from(req_id >= 3)
+        );
     }
-    assert_eq!(ask_with_token(&mut ctrl, 5, id.code, None, vec![], Some("member")).await.unwrap_err(),
-        ConnectError::DirectRequired);
+    assert_eq!(
+        ask_with_token(&mut ctrl, 5, id.code, None, vec![], Some("member"))
+            .await
+            .unwrap_err(),
+        ConnectError::DirectRequired
+    );
     assert_eq!(broker.stats().sessions, 0);
     assert_eq!(http.join().unwrap().len(), 4);
 }
@@ -419,7 +520,11 @@ async fn http_account_authorizer_checks_status_and_explicit_relay_permission() {
         (302, "Found", ""),
         (401, "Unauthorized", "{}"),
         (200, "OK", "not-json"),
-        (200, "OK", r#"{"id":"blocked","disabled":true,"relay_allowed":true}"#),
+        (
+            200,
+            "OK",
+            r#"{"id":"blocked","disabled":true,"relay_allowed":true}"#,
+        ),
         (200, "OK", r#"{"id":" ","relay_allowed":true}"#),
         (200, "OK", r#"{"id":"x","ok":false,"relay_allowed":true}"#),
     ];
@@ -541,8 +646,13 @@ async fn shared_account_connection_rechecks_grants_and_keeps_headers_per_request
         drop(listener);
         for (token, granted) in [("first", true), ("first", false), ("second", true)] {
             let request = read_auth_request(&mut stream).to_ascii_lowercase();
-            let mut authorization = request.lines().filter(|line| line.starts_with("authorization:"));
-            assert_eq!(authorization.next().unwrap(), format!("authorization: bearer {token}"));
+            let mut authorization = request
+                .lines()
+                .filter(|line| line.starts_with("authorization:"));
+            assert_eq!(
+                authorization.next().unwrap(),
+                format!("authorization: bearer {token}")
+            );
             assert!(authorization.next().is_none());
             let body = format!(r#"{{"id":"{token}","relay_allowed":{granted}}}"#);
             write!(
@@ -561,7 +671,9 @@ async fn shared_account_connection_rechecks_grants_and_keeps_headers_per_request
 }
 
 fn read_auth_request(stream: &mut std::net::TcpStream) -> String {
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
     let mut request = Vec::new();
     let mut chunk = [0; 1024];
     while !request.ends_with(b"\r\n\r\n") {
@@ -689,6 +801,7 @@ async fn the_client_reports_the_servers_signal_version() {
         write_msg(
             &mut send,
             &ServerHello {
+                account_devices: None,
                 direct_auth: None,
                 direct_lookup: None,
                 version,
@@ -1710,14 +1823,19 @@ async fn exercise_direct_lookup(block_listener: bool) {
         timeout(Duration::from_secs(26), async {
             while let Some(event) = stats.recv().await {
                 match event {
-                    SessionEvent::Stats { direct: true, frames, .. }
-                        if frames > 0 && started.elapsed() > Duration::from_secs(17) => return,
+                    SessionEvent::Stats {
+                        direct: true,
+                        frames,
+                        ..
+                    } if frames > 0 && started.elapsed() > Duration::from_secs(17) => return,
                     SessionEvent::Closed { reason, .. } => panic!("early close: {reason:?}"),
                     _ => {}
                 }
             }
             panic!("no live direct media after bootstrap");
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         host.abort();
         return;
     }
@@ -3079,4 +3197,105 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     let frames = frames.load(Ordering::Relaxed);
     assert!(frames > 100, "{frames}");
     drop(svc);
+}
+
+#[tokio::test]
+async fn saved_account_device_resolves_rotated_code_only_for_the_owner() {
+    struct Accounts;
+    impl RelayAuthorizer for Accounts {
+        fn allowed(&self, _: Option<String>) -> AuthFuture {
+            Box::pin(async { false })
+        }
+        fn account(
+            &self,
+            token: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<VerifiedAccount>> + Send>>
+        {
+            Box::pin(async move {
+                ["owner", "other"]
+                    .contains(&token.as_str())
+                    .then(|| VerifiedAccount {
+                        id: token,
+                        relay_allowed: false,
+                        assist_allowed: true,
+                    })
+            })
+        }
+    }
+    async fn resolve(ctrl: &mut Signal, token: &str, key: [u8; 32], id: u32) -> Option<u32> {
+        write_msg(
+            &mut ctrl.send,
+            &ClientMsg::AccountDevice {
+                req_id: id,
+                token: token.to_owned().into(),
+                key,
+            },
+        )
+        .await
+        .unwrap();
+        match next(ctrl).await {
+            ServerMsg::AccountDevice { req_id, code } => {
+                assert_eq!(req_id, id);
+                code
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let (broker, cfg) = start_cfg_with_authorizer(test_config(None), Arc::new(Accounts)).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let identity = [42; 32];
+    let (mut host, first) = register(&cfg, None).await;
+    assert!(host.account_devices);
+    write_msg(
+        &mut host.send,
+        &ClientMsg::HostAccount {
+            token: "owner".to_owned().into(),
+            key: identity,
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        resolve(&mut ctrl, "owner", identity, 1).await,
+        Some(first.code)
+    );
+    assert_eq!(resolve(&mut ctrl, "other", identity, 2).await, None);
+    assert_eq!(resolve(&mut ctrl, "invalid", identity, 3).await, None);
+    assert_eq!(resolve(&mut ctrl, "owner", [1; 32], 4).await, None);
+    write_msg(&mut host.send, &ClientMsg::Release)
+        .await
+        .unwrap();
+    host.send.finish().unwrap();
+    timeout(Duration::from_secs(3), host.conn.closed())
+        .await
+        .unwrap();
+    let (mut replacement, second) = register(&cfg, None).await;
+    assert_ne!(first.code, second.code);
+    write_msg(
+        &mut replacement.send,
+        &ClientMsg::HostAccount {
+            token: "owner".to_owned().into(),
+            key: identity,
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        resolve(&mut ctrl, "owner", identity, 5).await,
+        Some(second.code)
+    );
+    assert_eq!(broker.stats().sessions, 0);
+    write_msg(
+        &mut replacement.send,
+        &ClientMsg::HostAccount {
+            token: "invalid".to_owned().into(),
+            key: identity,
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(resolve(&mut ctrl, "owner", identity, 6).await, None);
 }

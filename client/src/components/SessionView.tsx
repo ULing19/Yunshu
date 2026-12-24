@@ -3,8 +3,9 @@ import { PhoneNavigation, PhoneSessionControls, PhoneViewportMap, type SessionMe
 import { IOS } from "../lib/ios";
 import { scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
-import { api, MOUSE_MODES, type MouseMode, type Platform, type PowerAction, type VirtualDisplaySpec } from "../lib/api";
+import { closeTab, fmtCode, nativeMonitorSpec, toggleFullscreen } from "../lib/actions";
+import { validMonitorSide } from "../lib/fit";
+import { api, MOUSE_MODES, type MouseMode, type Platform, type PowerAction } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
 import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
@@ -184,6 +185,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useT();
   useSession(s);
   const immersive = useStore((st) => st.immersive);
+  useEffect(() => {
+    if (!s.extendWanted || s.extendState !== "on" || s.extendSizing === "locked") return;
+    let timer: number;
+    const resize = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const { width, height } = nativeMonitorSpec();
+        s.adaptExtendedDisplay(width, height);
+      }, 350);
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("resize", resize);
+    };
+  }, [s, s.extendWanted, s.extendState, s.extendSizing]);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<SessionMenu>(null);
@@ -1574,14 +1592,88 @@ function SwitcherItem({ s, active, onPick }: { s: RemoteSession; active: boolean
   );
 }
 
-const EXTEND_PRESETS: { label: string; spec: VirtualDisplaySpec }[] = [
-  { label: "16:10 · 1920×1200", spec: { width: 1920, height: 1200, hz: 60, hidpi: false } },
-  { label: "16:10 · 2560×1600", spec: { width: 2560, height: 1600, hz: 60, hidpi: false } },
-  { label: "16:9 · 1920×1080", spec: { width: 1920, height: 1080, hz: 60, hidpi: false } },
-  { label: "16:9 · 2560×1440", spec: { width: 2560, height: 1440, hz: 60, hidpi: false } },
-  { label: "4:3 · 1600×1200", spec: { width: 1600, height: 1200, hz: 60, hidpi: false } },
-  { label: "3:2 · 1920×1280", spec: { width: 1920, height: 1280, hz: 60, hidpi: false } },
-];
+const EXTEND_PRESETS = [
+  ["16:9", 1280, 720], ["16:9", 1920, 1080], ["16:9", 2560, 1440], ["16:9", 3840, 2160],
+  ["16:10", 1920, 1200], ["16:10", 2560, 1600], ["16:10", 3200, 2000],
+  ["3:2", 1920, 1280], ["3:2", 2160, 1440], ["3:2", 2880, 1920],
+  ["4:3", 1600, 1200], ["4:3", 2048, 1536], ["4:3", 2560, 1920],
+  ["20:9", 1600, 720], ["20:9", 2400, 1080], ["20:9", 2560, 1152],
+  ["21:9", 2520, 1080], ["21:9", 3360, 1440],
+] as const;
+
+function ExtendSizePicker({ s }: { s: RemoteSession }) {
+  const spec = s.extendSpec;
+  const screen = nativeMonitorSpec();
+  const portrait = spec.height > spec.width;
+  const [manual, setManual] = useState(s.extendSizing !== "auto");
+  const [width, setWidth] = useState(String(spec.width));
+  const [height, setHeight] = useState(String(spec.height));
+  useEffect(() => {
+    setWidth(String(spec.width));
+    setHeight(String(spec.height));
+  }, [spec.width, spec.height]);
+  const valid = validMonitorSide(Number(width)) && validMonitorSide(Number(height));
+  const pick = (w: number, h: number, mode: RemoteSession["extendSizing"]) => {
+    setManual(mode !== "auto");
+    s.extendSizing = mode;
+    s.extendOpposite = (w > h) !== (screen.width > screen.height);
+    s.setExtendSpec({
+      width: w, height: h,
+      hz: s.hostPlatform === "mac" ? 60 : spec.hz,
+      hidpi: s.hostPlatform === "mac" && spec.hidpi,
+    });
+  };
+  const manualMode = s.extendSizing === "locked" ? "locked" : "rotate";
+  const sizes = EXTEND_PRESETS.map(([ratio, x, y]) => ({
+    label: portrait ? ratio.split(":").reverse().join(":") : ratio,
+    w: portrait ? y : x,
+    h: portrait ? x : y,
+  }));
+  const selected = sizes.findIndex(({ w, h }) => w === spec.width && h === spec.height);
+  return (
+    <div className="extend-size">
+      <div className="dd-row">
+        <button type="button" className={`dd-item ${!manual ? "active" : ""}`}
+          onClick={() => pick(screen.width, screen.height, "auto")}>
+          {t("extend.follow")} · {screen.width}×{screen.height}
+        </button>
+        <button type="button" className={`dd-item ${manual ? "active" : ""}`} onClick={() => setManual(true)}>
+          {t("extend.manual")}
+        </button>
+      </div>
+      {manual && <>
+        <select aria-label={t("extend.resolution")} value={selected} onChange={(event) => {
+          const preset = sizes[Number(event.target.value)];
+          if (preset) pick(preset.w, preset.h, manualMode);
+        }}>
+          <option value={-1} disabled>{t("quality.custom")}</option>
+          {sizes.map(({ label, w, h }, i) =>
+            <option key={i} value={i}>{label} · {w}×{h}</option>)}
+        </select>
+        <div className="extend-dimensions">
+          <input type="text" aria-label={t("extend.width")} inputMode="numeric" value={width}
+            onChange={(event) => setWidth(event.target.value.replace(/\D/g, "").slice(0, 4))} />
+          <span>×</span>
+          <input type="text" aria-label={t("extend.height")} inputMode="numeric" value={height}
+            onChange={(event) => setHeight(event.target.value.replace(/\D/g, "").slice(0, 4))} />
+          <button type="button" disabled={!valid} onClick={() => pick(Number(width), Number(height), manualMode)}>
+            {t("extend.apply")}
+          </button>
+        </div>
+        {!valid && <span className="small err">{t("extend.sizeHint")}</span>}
+        <label className="dd-item toggle">
+          {t("extend.rotateAuto")}
+          <input className="switch" type="checkbox" checked={manualMode === "rotate"}
+            onChange={e => pick(spec.width, spec.height, e.target.checked ? "rotate" : "locked")} />
+        </label>
+        <button type="button" className="dd-item" onClick={() => pick(spec.height, spec.width, manualMode)}>
+          <span>{t("extend.swapOrientation")}</span>
+          <span className="muted small">{spec.height}×{spec.width}</span>
+        </button>
+      </>}
+    </div>
+  );
+}
 
 function ExtendDisplaySection({ s }: { s: RemoteSession }) {
   const st = s.extendState;
@@ -1605,11 +1697,6 @@ function ExtendDisplaySection({ s }: { s: RemoteSession }) {
             : st === "failed"
               ? t("extend.failed", { detail: s.extendDetail ?? "—" })
               : t("extend.off");
-  const pick = (spec: VirtualDisplaySpec) => {
-    const next = { ...spec, hidpi: s.hostPlatform === "mac" ? s.extendSpec.hidpi : false };
-    s.setExtendSpec(next);
-    s.focus();
-  };
   return (
     <>
       <div className="dd-sep" />
@@ -1624,7 +1711,8 @@ function ExtendDisplaySection({ s }: { s: RemoteSession }) {
           disabled={!usable || privacyBlocking}
           checked={active}
           onChange={(e) => {
-            s.setExtend(e.target.checked ? s.extendSpec : null);
+            const spec = s.extendSizing === "auto" ? nativeMonitorSpec() : s.extendSpec;
+            s.setExtend(e.target.checked ? { ...spec, hidpi: s.hostPlatform === "mac" && spec.hidpi } : null);
             s.focus();
           }}
         />
@@ -1632,23 +1720,7 @@ function ExtendDisplaySection({ s }: { s: RemoteSession }) {
       {usable && (
         <>
           <div className="dd-foot muted small">{t("extend.resolution")}</div>
-          {EXTEND_PRESETS.map((p) => {
-            const same = s.extendSpec.width === p.spec.width && s.extendSpec.height === p.spec.height;
-            return (
-              <button key={p.label} className={`dd-item ${same ? "active" : ""}`} onClick={() => pick(p.spec)}>
-                <span>{p.label}</span>
-              </button>
-            );
-          })}
-          <button
-            className="dd-item"
-            onClick={() => pick({ ...s.extendSpec, width: s.extendSpec.height, height: s.extendSpec.width })}
-          >
-            <span>{t("extend.swapOrientation")}</span>
-            <span className="muted small">
-              {s.extendSpec.height}×{s.extendSpec.width}
-            </span>
-          </button>
+          <ExtendSizePicker s={s} />
         </>
       )}
     </>

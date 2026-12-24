@@ -35,7 +35,11 @@ pub(crate) async fn host(
             &init,
             &mut noise_out,
             async { Ok(&mut noise_in) },
-            ResponderParams { code, gate: &*gate },
+            ResponderParams {
+                code,
+                gate: &*gate,
+                approval_id: None,
+            },
         )
         .await?;
         let mut confirm = Vec::new();

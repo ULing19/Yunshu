@@ -927,7 +927,7 @@ class HostCodeStore(context: Context) {
 }
 
 /** 配对过的一个控制端（`key`：它在端到端握手里的公钥；`since`：配对的时间，Unix 毫秒） */
-data class PairedDevice(val key: String, val name: String, val since: Long)
+data class PairedDevice(val key: String, val name: String, val since: Long, val accountId: String? = null)
 
 /**
  * 本机作为被控端的配对状态：配对码、有人多次输错之后暂停了没有、配对过的控制端。
@@ -937,7 +937,7 @@ data class Pairing(val code: String, val locked: Boolean, val paired: List<Paire
     fun toJson(): JSONObject = JSONObject()
         .put("code", code)
         .put("locked", locked)
-        .put("paired", JSONArray(paired.map { JSONObject().put("key", it.key).put("name", it.name).put("since", it.since) }))
+        .put("paired", JSONArray(paired.map { JSONObject().put("key", it.key).put("name", it.name).put("since", it.since).put("account_id", it.accountId ?: JSONObject.NULL) }))
 
     companion object {
         fun parse(o: JSONObject): Pairing {
@@ -946,7 +946,7 @@ data class Pairing(val code: String, val locked: Boolean, val paired: List<Paire
                 code = o.optString("code"),
                 locked = o.optBoolean("locked"),
                 paired = (0 until list.length()).mapNotNull { i ->
-                    list.optJSONObject(i)?.let { PairedDevice(it.optString("key"), it.optString("name"), it.optLong("since")) }
+                    list.optJSONObject(i)?.let { PairedDevice(it.optString("key"), it.optString("name"), it.optLong("since"), it.opt("account_id") as? String) }
                 },
             )
         }

@@ -38,7 +38,9 @@ enum L {
         "share_view_only": "iOS 不允许其他应用操作本机，所以对方只能看、不能操作。",
         "share_start": "开始共享屏幕", "share_start_hint": "点按后在系统弹窗里选择“开始直播”",
         "share_your_code": "本机控制码", "share_ready": "等待对方连接", "share_pairing": "配对码",
-        "share_pairing_desc": "第一次连接本机的设备还要输入这个配对码，配对之后只用控制码就能连",
+        "share_pairing_desc": "首次配对需要配对码。同账号已配对设备可快速连接，其他账号每次需配对码与本机同意。",
+        "share_approval_title": "请打开云枢确认本次远程协助",
+        "problem_connection_rejected": "被控端拒绝了连接或确认已超时",
         "share_pairing_locked": "有人多次输错配对码，配对已暂停。换一个配对码就恢复", "share_pairing_new": "换一个配对码",
         "share_forget_paired": "忘掉已配对的 %d 台设备", "share_forget_paired_title": "忘掉已配对的设备？",
         "share_forget_paired_text": "它们下次连接时要重新输入配对码。正连着的设备不会被断开。",
@@ -232,7 +234,9 @@ enum L {
         "share_view_only": "iOS doesn't let other apps operate this device, so viewers can watch but not control.",
         "share_start": "Start sharing the screen", "share_start_hint": "Then tap “Start Broadcast” in the system sheet",
         "share_your_code": "Control code", "share_ready": "Waiting for someone to connect", "share_pairing": "Pairing code",
-        "share_pairing_desc": "Devices connecting for the first time also need this pairing code; after that the control code is enough",
+        "share_pairing_desc": "Pair once for fast same-account access. Other accounts need the pairing code and local approval for every session.",
+        "share_approval_title": "Open Yunshu to approve remote access",
+        "problem_connection_rejected": "The host declined the connection or approval timed out",
         "share_pairing_locked": "Pairing is paused after too many wrong codes. Get a new pairing code to resume", "share_pairing_new": "New pairing code",
         "share_forget_paired": "Forget %d paired devices", "share_forget_paired_title": "Forget paired devices?",
         "share_forget_paired_text": "They'll need the pairing code next time. Devices connected now stay connected.",
@@ -414,6 +418,7 @@ enum Messages {
         case "pairingRequired": return L.t("problem_pairing_required")
         case "pairingFailed": return L.t("problem_pairing_failed")
         case "pairingUnavailable": return L.t("problem_pairing_unavailable")
+        case "connectionRejected": return L.t("problem_connection_rejected")
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "hostEnded": return L.t("problem_host_ended")

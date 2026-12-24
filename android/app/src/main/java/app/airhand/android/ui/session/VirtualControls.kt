@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -465,22 +464,42 @@ private fun CollapsedMouse(
 ) {
     val currentAnchor by rememberUpdatedState(anchor)
     val move by rememberUpdatedState(onMove)
+    val density = LocalDensity.current
+    val slop = with(density) { 8.dp.toPx() }
     Surface(
-        modifier = Modifier.offset { anchor }.size(44.dp)
-            .pointerInput(bounds, size, margin) {
-                // 超过系统拖动阈值才接管轻点。只移动本地悬浮图标。
-                var origin = IntOffset.Zero
-                var travel = Offset.Zero
-                detectDragGestures(
-                    onDragStart = {
-                        origin = currentAnchor
-                        travel = Offset.Zero
-                    },
-                ) { change, delta ->
-                    change.consume()
-                    travel += delta
-                    val next = origin + IntOffset(travel.x.roundToInt(), travel.y.roundToInt())
-                    move(clampMousePosition(next, bounds, size, margin))
+        modifier = Modifier
+            .offset { anchor }
+            .size(44.dp)
+            .pointerInput(bounds, size, margin, slop) {
+                // One recognizer owns both actions. A child clickable used to
+                // consume ACTION_DOWN before the outer drag detector saw it,
+                // so dragging the collapsed mouse could turn into a tap.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val origin = currentAnchor
+                    var last = down.position
+                    var travel = Offset.Zero
+                    var dragging = false
+                    while (true) {
+                        val change = awaitPointerEvent().changes
+                            .firstOrNull { it.id == down.id } ?: break
+                        val delta = change.position - last
+                        if (delta != Offset.Zero) {
+                            travel += delta
+                            last = change.position
+                        }
+                        if (!dragging && travel.getDistance() >= slop) dragging = true
+                        if (dragging) {
+                            change.consume()
+                            val next = origin + IntOffset(travel.x.roundToInt(), travel.y.roundToInt())
+                            move(clampMousePosition(next, bounds, size, margin))
+                        }
+                        if (!change.pressed) {
+                            if (!dragging) onExpand()
+                            break
+                        }
+                    }
                 }
             },
         shape = CircleShape,
@@ -488,8 +507,7 @@ private fun CollapsedMouse(
         border = BorderStroke(1.dp, mouseOutline.copy(alpha = .35f)),
         shadowElevation = 3.dp,
     ) {
-        Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClick = onExpand),
-            contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.Mouse, stringResource(R.string.vi_mouse_expand),
                 tint = mouseInk, modifier = Modifier.size(23.dp))
         }

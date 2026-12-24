@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AuthGate } from "./components/AuthGate";
-import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ConfirmDialog, HostApprovalDialog } from "./components/ConfirmDialog";
 import { DesktopWorkspace } from "./components/DesktopWorkspace";
 import { GridView } from "./components/GridView";
 import { Popouts } from "./components/PopoutView";
@@ -281,6 +281,7 @@ function Console() {
         )}
       </main>
       <ConfirmDialog />
+      <HostApprovalDialog />
       {qrModal && (
         <QrShareModal
           title={qrModal.title}

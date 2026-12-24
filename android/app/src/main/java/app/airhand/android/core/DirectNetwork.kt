@@ -211,7 +211,7 @@ object DirectNetwork {
             (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true)
         val nextNativeHandle = if (hasActiveVpn) nextPhysicalHandle else 0L
 
-        pushLinkInfoLocked(manager)
+        val addressesChanged = pushLinkInfoLocked(manager)
 
         val prevNativeHandle = lastNativeHandle
         if (prevNativeHandle != nextNativeHandle) {
@@ -223,7 +223,7 @@ object DirectNetwork {
                     "(vpn=$hasActiveVpn, physical=$nextPhysicalHandle)",
             )
             onPhysicalChanged?.invoke()
-        } else if (prevPhysicalHandle != nextPhysicalHandle && prevPhysicalHandle != 0L && nextPhysicalHandle != 0L) {
+        } else if (nextPhysicalHandle != 0L && (prevPhysicalHandle != nextPhysicalHandle || addressesChanged)) {
             Log.i(TAG, "Android physical route switched: $prevPhysicalHandle -> $nextPhysicalHandle")
             onPhysicalChanged?.invoke()
         }

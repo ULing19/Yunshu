@@ -151,6 +151,7 @@ async fn ios_share_state(app: AppHandle) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 async fn ios_share_command(app: AppHandle, op: String) -> Result<(), String> {
+    if !account::is_authenticated_local() { return Err("Sign in before managing shared access".into()); }
     let op = std::ffi::CString::new(op).map_err(|_| "invalid share command")?;
     let ok = on_main_thread(app, move || unsafe {
         yunshu_ios_foreground_share_command(op.as_ptr())

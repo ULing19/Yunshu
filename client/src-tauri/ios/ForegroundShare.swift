@@ -200,6 +200,12 @@ final class YunshuForegroundShare {
         guard Thread.isMainThread else { return 0 }
         let active = (mediaQueue.sync { self.runner != nil } && recorder.isRecording)
             || (HostLive.load()?.isLive == true)
+        let decision = op.split(separator: ":", maxSplits: 1).map(String.init)
+        if decision.count == 2 && ["approvePairing", "rejectPairing"].contains(decision[0]) {
+            guard active, UInt64(decision[1]) != nil else { return 0 }
+            HostCommand.send(decision[0], approvalID: decision[1])
+            return 1
+        }
         switch op {
         case "kickAll", "newPairingCode":
             guard active else { return 0 }
@@ -254,6 +260,7 @@ final class YunshuForegroundShare {
             "pairedCount": active ? live.pairedCount : PairingFile.pairedCount,
             "viewerCount": live.viewers.count,
             "viewers": viewersPayload,
+            "pendingApprovals": (live.pendingApprovals ?? []).map { ["id": $0.id, "name": $0.name] },
             "error": captureError as Any? ?? NSNull()
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),

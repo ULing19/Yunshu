@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { isSixDigitCode } from "../src/lib/devices.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -51,7 +52,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, isSixDigitCode,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
@@ -792,6 +793,47 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   assert.equal(s.privacyDetail, "the virtual display didn't show up");
   await s.start();
   assert.equal(opts.privacy, false);
+});
+
+test("局域网消失后只使用与原会话公钥匹配的已保存控制码", () => {
+  for (const match of [false, true]) {
+    const h = sessionHarness();
+    const s = h.session;
+    const key = "a".repeat(64);
+    const addr = "192.168.0.2:4434";
+    Object.assign(s, { connectedOnce: true, directAddr: addr, code: addr, hostKey: key });
+    h.store.devices = [{ code: "123456", hostKey: match ? key.toUpperCase() : "b".repeat(64), resume: [9] }];
+    s.scheduleRetry({ kind: "hostUnresponsive" });
+    assert.equal(s.hostKey, key);
+    assert.equal(s.code, match ? "123456" : addr);
+    assert.equal(s.directAddr, match ? undefined : addr);
+    assert.deepEqual(s.resumeToken, match ? [9] : null);
+  }
+});
+
+test("副屏转动保留手动长短边，锁定或被动观察时不发调整请求", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const spec = { width: 2560, height: 1152, hz: 120, hidpi: false };
+  Object.assign(s, {
+    sid: 7, state: "live", extendState: "on", extendSpec: spec, extendWanted: null,
+    extendSizing: "auto", extendOpposite: false,
+  });
+  s.adaptExtendedDisplay(1152, 2560);
+  assert.equal(h.calls.length, 0);
+  s.extendWanted = spec;
+  s.adaptExtendedDisplay(1152, 2560);
+  assert.deepEqual(plain(s.extendWanted), { ...spec, width: 1152, height: 2560 });
+  s.extendState = "on";
+  s.extendSizing = "locked";
+  s.adaptExtendedDisplay(3096, 2064);
+  assert.equal(h.calls.length, 1);
+  s.extendSizing = "rotate";
+  s.adaptExtendedDisplay(3096, 2064);
+  assert.deepEqual(plain(s.extendWanted), spec);
+  s.extendState = "on";
+  s.adaptExtendedDisplay(3096, 2064);
+  assert.equal(h.calls.length, 2);
 });
 
 test("扩展虚拟副屏：对方说了可用才能开；开着时重连在连接选项里带上；失败后清掉", async () => {

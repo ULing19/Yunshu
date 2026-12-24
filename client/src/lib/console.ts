@@ -492,7 +492,7 @@ export class ConsoleLink {
     this.post({ t: "bind", ch, id: view.id });
     try {
       const cmd = "addr" in target ? "connectDirect" : "connect";
-      const info = await this.call<SessionInfo>(cmd, { ...opts, ...target, ch, clipboard });
+      const info = await this.call<SessionInfo>(cmd, { ...opts, ...target, ch, clipboard }, opts.pairing ? 70_000 : CALL_TIMEOUT_MS);
       chan.sid = info.sid;
       if (this.chans.get(ch) === chan) this.post({ t: "sid", ch, sid: info.sid });
       return info;

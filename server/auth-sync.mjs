@@ -13,6 +13,7 @@ export function accountPairingLease(userId, now = Date.now()) {
     .update(JSON.stringify(["yunshu-pairing-v1", userId, index]))
     .digest("hex");
   return {
+    account_id: userId,
     current: key(slot),
     previous: key(slot - 1),
     expires_at: now + pairingSlotMs,
