@@ -857,6 +857,19 @@ export function HostSettingsTab() {
                 </div>
               )}
 
+              {tray.pendingApprovals?.map((request) => (
+                <div className="st-row" key={`pairing-${request.id}`}>
+                  <div className="st-row-main">
+                    <span className="st-row-title">{t("tray.pendingApprovals")}</span>
+                    <span className="st-row-hint">{t("tray.pendingApprovalText", { name: request.name || t("tray.controllers") })}</span>
+                  </div>
+                  <div className="st-btn-strip">
+                    <button type="button" className="btn btn-sm" onClick={() => runTray(`reject_pairing:${request.id}`)}>{t("tray.reject")}</button>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => runTray(`approve_pairing:${request.id}`)}>{t("tray.allow")}</button>
+                  </div>
+                </div>
+              ))}
+
               {tray.controllerCount > 0 && (
                 <div className="st-row">
                   <div className="st-row-main">

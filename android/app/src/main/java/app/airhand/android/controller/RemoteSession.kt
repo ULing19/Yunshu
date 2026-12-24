@@ -10,6 +10,7 @@ import android.view.Surface
 import android.view.WindowManager
 import app.airhand.android.AirhandApp
 import app.airhand.android.core.ClipFiles
+import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DirectDiag
@@ -152,6 +153,7 @@ class RemoteSession(
     val directDiag = MutableStateFlow<DirectDiag?>(null)
     val directRetrying = MutableStateFlow(false)
     @Volatile private var lastDirectRetryAtMs = 0L
+    @Volatile private var lastNetworkChangeMs = -5_000L
 
     /** 被控端的提示，按类别（capture / audio / permissions / other）各保留一条 */
     val notices = MutableStateFlow<Map<String, Notice>>(emptyMap())
@@ -231,6 +233,11 @@ class RemoteSession(
 
     /** 本会话选择的扩展副屏规格 */
     val extendSpec = MutableStateFlow(initialExtend ?: VirtualDisplaySpec(1920, 1200))
+    val followScreen = MutableStateFlow(true)
+    val rotateExtend = MutableStateFlow(true)
+    private var oppositeOrientation = false
+    val windowPixels = MutableStateFlow<Pair<Int, Int>?>(null)
+    private var resizeExtendJob: Job? = null
 
     /** 本会话是否已按屏幕尺寸初始化过一次默认扩展副屏规格（避免每次重开菜单覆盖用户的选择） */
     private var extendSpecSeeded = initialExtend != null
@@ -276,6 +283,9 @@ class RemoteSession(
 
     @Volatile
     private var resume: String? = resume
+
+    @Volatile
+    private var reconnectCode: String? = null
 
     /** 对方的端到端加密公钥：连上时确认过的（之后重连只认它） */
     @Volatile
@@ -394,7 +404,7 @@ class RemoteSession(
     fun start() {
         // 等的被控端上线了 / 与服务器重新连上了：叫醒等待中的连接线程
         scope.launch {
-            client.hostOnline.collect { if (it == code) signal() }
+            client.hostOnline.collect { if (it == (reconnectCode ?: code)) signal() }
         }
         if (!transferOnly) {
             scope.launch {
@@ -449,7 +459,7 @@ class RemoteSession(
             var attempts = 0
             while (!closed) {
                 connectStartedAt = SystemClock.elapsedRealtime()
-                val directTarget = directAddr
+                val directTarget = directAddr.takeIf { reconnectCode == null }
                 // The shared controller can authenticate a paired LAN peer while the
                 // broker is still connecting. Only the native controller must exist.
                 val tryLocal = !hostKey.isNullOrBlank()
@@ -491,7 +501,7 @@ class RemoteSession(
                     )
                 } else {
                     Commands.connect(
-                        code,
+                        reconnectCode ?: code,
                         resume,
                         settings,
                         hostKey,
@@ -530,8 +540,16 @@ class RemoteSession(
                         _phase.value = if (connectedOnce) Phase.Ended(end.first) else Phase.Failed(end.first)
                         break
                     }
+                    val handoff = end.first.kind == "hostUnresponsive" ||
+                        SystemClock.elapsedRealtime() - lastNetworkChangeMs < 5_000L
+                    if (connectedOnce && directTarget != null && handoff) {
+                        // 只使用本账号下与握手公钥一致的已保存设备，按控制码重新发现公网直连。
+                        val known = app.devices.findByHostKey(hostKey)
+                        reconnectCode = known?.code?.let(Code::parse)
+                        if (reconnectCode != null) resume = known?.resume
+                    }
                     _phase.value = Phase.Reconnecting(end.first)
-                    sleep(RETRY_MS)
+                    if (!handoff) sleep(RETRY_MS)
                     continue
                 }
                 val p = Problem.parse(r.optJSONObject("err"))
@@ -630,7 +648,8 @@ class RemoteSession(
     private fun onHello() {
         if (!transferOnly && (directAddr == null || !hostKey.isNullOrBlank())) {
             // A direct session returns an empty token. Keep any real code-based token.
-            app.devices.connected(code, grantName, grantOs, if (directAddr == null) resume.orEmpty() else "", hostKey)
+            val byCode = directAddr == null || reconnectCode != null
+            app.devices.connected(reconnectCode ?: code, grantName, grantOs, if (byCode) resume.orEmpty() else "", hostKey)
         }
         connectedOnce = true
         if (transferOnly) {
@@ -1176,6 +1195,7 @@ class RemoteSession(
                 extendDisplay.value = e.optStringOrNull("display")
                 extendDetail.value = e.optStringOrNull("detail")
                 extendState.value = s
+                if (s == ExtendState.ON) scope.launch { scheduleExtendResize() }
             }
             "lockState" -> {
                 val locked = e.optBoolean("locked")
@@ -1357,11 +1377,23 @@ class RemoteSession(
         return !Native.ctlCall(h, Commands.term(s, ctrl).toString()).contains("\"err\"")
     }
 
+    /** 网卡变化时先验证现有通道。失效的纯直连也能走正常重连流程。 */
+    fun onNetworkChanged() {
+        if (closed) return
+        lastNetworkChangeMs = SystemClock.elapsedRealtime()
+        if (_phase.value != Phase.Live) {
+            signal()
+            return
+        }
+        command { Commands.networkChanged(it) }
+        retryDirect(auto = true)
+    }
+
     /** 当前处于中转时，主动请求被控端跳过退避立即发起新一轮 P2P 探测与无感切换。 */
     fun retryDirect(auto: Boolean = false) {
         val h = handle
         val s = sid
-        if (h == 0L || s < 0 || closed || directAddr != null || _phase.value != Phase.Live) return
+        if (h == 0L || s < 0 || closed || (directAddr != null && reconnectCode == null) || _phase.value != Phase.Live) return
         val st = stats.value
         if (st != null && st.direct && st.pathKind != PathKind.RELAY) return
         val now = SystemClock.elapsedRealtime()
@@ -1488,6 +1520,10 @@ class RemoteSession(
     /** 运行中屏幕旋转或分屏尺寸变化时防抖重协商（不销毁 Surface，不中断会话） */
     fun updateDisplayPref(width: Int, height: Int, dpi: Int, refreshHz: Int) {
         if (width <= 0 || height <= 0) return
+        if (windowPixels.value != (width to height)) {
+            windowPixels.value = width to height
+            scheduleExtendResize()
+        }
         val hz = refreshHz.coerceIn(30, 120)
         val prev = lastDisplayPref
         if (prev != null && prev[0] == width && prev[1] == height && prev[2] == dpi && prev[3] == hz) return
@@ -1717,6 +1753,35 @@ class RemoteSession(
         extendSpecSeeded = true
         if (extendWanted == null && extendState.value?.active != true) {
             extendSpec.value = spec
+        }
+    }
+
+    /** 屏幕旋转、折叠或分屏时只更新本会话创建的副屏。手动模式沿用选定的长短边。 */
+    private fun scheduleExtendResize() {
+        resizeExtendJob?.cancel()
+        val (w, h) = windowPixels.value ?: return
+        if (extendWanted == null || extendState.value != ExtendState.ON) return
+        resizeExtendJob = scope.launch {
+            delay(350)
+            if (closed || _phase.value != Phase.Live ||
+                extendWanted == null || extendState.value != ExtendState.ON
+            ) return@launch
+            val current = extendSpec.value
+            val next = current.adaptedTo(w, h, followScreen.value, rotateExtend.value, oppositeOrientation)
+            if (next != current) setExtend(next)
+        }
+    }
+
+    fun chooseExtendSize(spec: VirtualDisplaySpec, follow: Boolean) {
+        resizeExtendJob?.cancel()
+        followScreen.value = follow
+        windowPixels.value?.let { (w, h) ->
+            oppositeOrientation = (w > h) != (spec.width > spec.height)
+        }
+        if (monitorMode && (extendState.value == ExtendState.FAILED || extendState.value == ExtendState.OFF)) {
+            setExtend(spec)
+        } else if (spec != extendSpec.value) {
+            setExtendSpec(spec)
         }
     }
 

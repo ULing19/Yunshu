@@ -17,7 +17,9 @@ mod session;
 pub mod video;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use airhand_link::ServerState;
@@ -25,7 +27,7 @@ use airhand_link::direct_listen::{DEFAULT_DIRECT_PORT, DirectListener};
 use airhand_link::host::{
     Admission, Encoded, Gate, HostCmd, HostEvents, Outbox, Pairing, PairingState, PairingStore,
 };
-use airhand_link::secure::{Identity, PairingAttempt};
+use airhand_link::secure::{Identity, PairingApproval, PairingAttempt};
 use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{
     Codec, DisplayInfo, EncoderInfo, HostMsg, Notice, Platform, SystemAction,
@@ -98,7 +100,10 @@ pub enum Op {
     Permissions { input: bool },
     /// Android 当前是否聚焦可编辑的非密码输入框，不含输入框内容
     TextInputFocus { active: bool },
-    ActionRejected { session: String, action: SystemAction },
+    ActionRejected {
+        session: String,
+        action: SystemAction,
+    },
     /// 屏幕采集失败（`None` 表示恢复了）
     Capture { failure: Option<String> },
     /// 声音采集失败（`None` 表示恢复了）
@@ -111,6 +116,10 @@ pub enum Op {
     NewPairingCode,
     /// 忘掉所有配对过的控制端
     ForgetPaired,
+    /// Approve a pending cross-account pairing request.
+    ApprovePairing { id: String },
+    /// Reject a pending cross-account pairing request.
+    RejectPairing { id: String },
     /// 移动端采集层提交的最新低分辨率 JPEG 预览缩略图（支持锁屏态）
     PreviewSnapshot {
         #[serde(default)]
@@ -176,6 +185,8 @@ pub(crate) struct Info {
 /// 会话之间共享的东西
 pub(crate) struct Shared {
     direct: Mutex<Option<airhand_link::direct_listen::DirectProbe>>,
+    commands: mpsc::UnboundedSender<HostCmd>,
+    direct_listener: OnceLock<Weak<DirectListener>>,
     pub info: Mutex<Info>,
     pub events: Arc<Queue<String>>,
     pub video: video::VideoHub,
@@ -204,6 +215,19 @@ impl PairingStore for KotlinStore {
     fn changed(&self, state: &PairingState) {
         self.0
             .push(json!({ "type": "pairing", "state": state }).to_string());
+    }
+
+    fn approvals_changed(&self, pending: &[PairingApproval]) {
+        self.0.push(
+            json!({
+                "type": "pairingApproval",
+                "list": pending.iter().map(|r| json!({
+                    "id": r.id.to_string(),
+                    "name": r.name,
+                })).collect::<Vec<_>>(),
+            })
+            .to_string(),
+        );
     }
 }
 
@@ -281,6 +305,25 @@ impl Gate for Shared {
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
     }
+
+    fn is_known_for_account(&self, key: &PublicKey, account_id: Option<&str>) -> bool {
+        if !airhand_link::account_pairing::required() {
+            return self.pairing.is_known(key);
+        }
+        self.pairing.is_known_for_account(key, account_id)
+    }
+
+    fn approve_pairing(
+        &self,
+        request: PairingApproval,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(self.pairing.approve(request))
+    }
+
+    fn guest_session_ended(&self) {
+        self.pairing.rotate_shared_code();
+        let _ = self.commands.send(HostCmd::GuestDisconnected);
+    }
 }
 
 pub struct Host {
@@ -300,8 +343,11 @@ impl Host {
         // 现在的配对状态给"共享本机"页显示（新生成的配对码上面已经发过一次，再发一次也没关系）
         KotlinStore(events.clone()).changed(&pairing.state());
         let (broadcast, _) = broadcast::channel(32);
+        let (cmd, mut rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             direct: Default::default(),
+            commands: cmd.clone(),
+            direct_listener: OnceLock::new(),
             info: Mutex::new(Info {
                 hostname: cfg.link.name.clone(),
                 os: cfg.link.os.clone(),
@@ -356,6 +402,7 @@ impl Host {
         };
         if let Some(listener) = &direct {
             *shared.direct.lock().unwrap() = Some(listener.probe());
+            let _ = shared.direct_listener.set(Arc::downgrade(listener));
         }
         let reclaim = cfg.reclaim.and_then(|s| {
             Some(Reclaim {
@@ -363,16 +410,13 @@ impl Host {
                 secret: unhex::<16>(&s.secret)?,
             })
         });
-        let (cmd, mut rx) = mpsc::unbounded_channel();
         let sh = shared.clone();
         let task = if link.server.trim().is_empty() {
             // 纯局域网 / Tailscale 零中转共享模式：无需连接中转服务器，仍响应重置/踢人命令
             rt().spawn(async move {
                 sh.server(ServerState::Unconfigured);
                 while let Some(c) = rx.recv().await {
-                    if c == HostCmd::NewCode {
-                        sh.pairing.reset();
-                    }
+                    sh.kicked(c);
                 }
             })
         } else {
@@ -425,6 +469,16 @@ impl Host {
                     d.kick_all(HostCmd::NewCode.reason());
                 }
                 let _ = self.cmd.send(HostCmd::NewCode);
+            }
+            Op::ApprovePairing { id } => {
+                if let Ok(id) = id.parse() {
+                    sh.pairing.decide_approval(id, true);
+                }
+            }
+            Op::RejectPairing { id } => {
+                if let Ok(id) = id.parse() {
+                    sh.pairing.decide_approval(id, false);
+                }
             }
             Op::Displays { displays } => {
                 let mut info = sh.info.lock().unwrap();
@@ -557,9 +611,16 @@ impl HostEvents for Shared {
     }
 
     fn kicked(&self, cmd: HostCmd) {
-        // 更换控制码：配对码也换一个、配对过的全部忘掉（和桌面版一样）；只是断开所有控制端的话，配对过的还能连回来
+        if let Some(listener) = self.direct_listener.get().and_then(Weak::upgrade) {
+            listener.kick_all(cmd.reason());
+        }
+        // 手动换码时轮换配对码，并保留已验证的同账号设备信任
         if cmd == HostCmd::NewCode {
-            self.pairing.reset();
+            if airhand_link::account_pairing::required() {
+                self.pairing.rotate_shared_code();
+            } else {
+                self.pairing.reset();
+            }
         }
     }
 }
@@ -632,10 +693,15 @@ mod tests {
         let events = Arc::new(Queue::new(16));
         let pairing = Pairing::new(None, KotlinStore(events.clone()));
         let next = |events: &Queue<String>| -> PairingState {
-            let v: serde_json::Value =
-                serde_json::from_str(&events.pop(Duration::ZERO).unwrap()).unwrap();
-            assert_eq!(v["type"], "pairing");
-            serde_json::from_value(v["state"].clone()).unwrap()
+            loop {
+                let v: serde_json::Value =
+                    serde_json::from_str(&events.pop(Duration::ZERO).unwrap()).unwrap();
+                if v["type"] == "pairing" {
+                    break serde_json::from_value(v["state"].clone()).unwrap();
+                }
+                assert_eq!(v["type"], "pairingApproval");
+                assert!(v["list"].as_array().unwrap().is_empty());
+            }
         };
         assert_eq!(next(&events), pairing.state());
         pairing.new_code();

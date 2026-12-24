@@ -214,7 +214,7 @@ struct Target {
 }
 
 /// 按物理路径特性动态决定直连 `VIDEO_FEC` 安全单帧上限：
-/// - LAN：允许 256 KiB P 帧走 zero-retransmit FEC（配合 Micro-Pacing 吞吐直达百兆级）；
+/// - LAN：允许 256 KiB P 帧走无重传 FEC，由 QUIC 控制发送节奏；
 /// - Tailscale：128 KiB；
 /// - 普通公网 P2P / 中转：保守 64 KiB，大帧走可靠 QUIC 帧流防顶爆小缓冲区。
 fn fec_max_frame_bytes(kind: PathKind) -> usize {
@@ -339,11 +339,15 @@ async fn try_write_fec(
 
     let total_shards = shards.len();
     for (idx, (shard_plain, is_parity)) in shards.into_iter().zip(shard_is_parity).enumerate() {
-        if total_shards > FEC_MICRO_PACING_THRESHOLD
-            && idx > 0
-            && idx % FEC_MICRO_PACING_CHUNK == 0
+        if total_shards > FEC_MICRO_PACING_THRESHOLD && idx > 0 && idx % FEC_MICRO_PACING_CHUNK == 0
         {
-            tokio::time::sleep(FEC_MICRO_PACING_GAP).await;
+            // 120 fps 的帧预算只有 8.3 ms。局域网大帧可能分成四五批，
+            // 每批都等待毫秒级定时器会积压下一帧。让出执行权给 QUIC 和输入任务即可。
+            if kind == PathKind::Lan {
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(FEC_MICRO_PACING_GAP).await;
+            }
         }
         let payload = if use_single_crypto && !(cross_path && is_parity) {
             let mut raw = Vec::with_capacity(datagram::HEADER + shard_plain.len());
@@ -372,17 +376,14 @@ async fn try_write_fec(
                     }
                 }
                 Err(_) => {
-                    let _ = send_datagram_with_headroom(
-                        conn,
-                        payload,
-                        direct_headroom,
-                        Duration::ZERO,
-                    )
-                    .await;
+                    let _ =
+                        send_datagram_with_headroom(conn, payload, direct_headroom, Duration::ZERO)
+                            .await;
                 }
             }
         } else {
-            match send_datagram_with_headroom(conn, payload, direct_headroom, Duration::ZERO).await {
+            match send_datagram_with_headroom(conn, payload, direct_headroom, Duration::ZERO).await
+            {
                 Ok(stalled) => {
                     if stalled && conn.datagram_send_buffer_space() < VIDEO_FEC_HEADROOM {
                         paths.record_datagram_stall();
@@ -553,7 +554,10 @@ async fn write_frames(
                     if let Some(reason) = paths.relay().close_reason() {
                         return Err(reason.into());
                     }
-                    debug!(stream, seq, sent_direct, "timed out opening relay video lane");
+                    debug!(
+                        stream,
+                        seq, sent_direct, "timed out opening relay video lane"
+                    );
                 }
             }
         }
@@ -640,11 +644,36 @@ mod tests {
 
     #[test]
     fn cross_path_parity_covers_high_random_loss_on_a_clean_direct_path() {
-        assert!(cross_path_parity_eligible(true, 0.265, 5.0, Some(datagram::MAX)));
-        assert!(!cross_path_parity_eligible(true, 0.265, 16.0, Some(datagram::MAX)));
-        assert!(!cross_path_parity_eligible(false, 0.265, 5.0, Some(datagram::MAX)));
-        assert!(!cross_path_parity_eligible(true, 0.36, 5.0, Some(datagram::MAX)));
-        assert!(!cross_path_parity_eligible(true, 0.265, 5.0, Some(datagram::MAX - 1)));
+        assert!(cross_path_parity_eligible(
+            true,
+            0.265,
+            5.0,
+            Some(datagram::MAX)
+        ));
+        assert!(!cross_path_parity_eligible(
+            true,
+            0.265,
+            16.0,
+            Some(datagram::MAX)
+        ));
+        assert!(!cross_path_parity_eligible(
+            false,
+            0.265,
+            5.0,
+            Some(datagram::MAX)
+        ));
+        assert!(!cross_path_parity_eligible(
+            true,
+            0.36,
+            5.0,
+            Some(datagram::MAX)
+        ));
+        assert!(!cross_path_parity_eligible(
+            true,
+            0.265,
+            5.0,
+            Some(datagram::MAX - 1)
+        ));
     }
 
     /// 一帧画面（带长度前缀的明文，写任务收的那种）
@@ -747,7 +776,11 @@ mod tests {
         let (relay, relay_peer) = crate::tests::quic_pair().await;
         let (direct, direct_peer) = crate::tests::quic_pair().await;
         let paths = Paths::new(relay.clone());
-        let mirror = paths.attach(direct.clone(), direct.open_uni().await.unwrap(), PathKind::Lan);
+        let mirror = paths.attach(
+            direct.clone(),
+            direct.open_uni().await.unwrap(),
+            PathKind::Lan,
+        );
         drop(mirror);
         paths.set_media(Via::Direct);
         let broken = paths.broken();

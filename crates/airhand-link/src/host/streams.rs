@@ -128,6 +128,10 @@ impl ControllerReceiver {
 
     /// 控制端的确认（控制通道上的第一帧，见 `airhand_proto::handshake` 的"确认"）：解开了就到，这时才算它真的在连；
     /// 读任务没等到确认就结束了（解不开：多半是重放的握手消息）就是 `Err`。只能取一次（再取的马上是 `Err`）
+    pub(super) fn confirmation_flag(&self) -> Arc<AtomicBool> {
+        self.express.confirmed.clone()
+    }
+
     pub fn confirmation(&mut self) -> oneshot::Receiver<()> {
         std::mem::replace(&mut self.confirm, oneshot::channel().1)
     }
@@ -171,6 +175,7 @@ pub(crate) struct Express {
     input_sink: Arc<OnceLock<Arc<dyn InputSink>>>,
     /// 上次收到控制端消息的时刻（tokio 的时钟：测试里可以拨）
     heard: Arc<Mutex<tokio::time::Instant>>,
+    confirmed: Arc<AtomicBool>,
     /// 每一路在途的帧流
     frames: Vec<Arc<FrameStreams>>,
     /// 每一路 FEC 原始分片丢包率（`f32::to_bits()`）
@@ -187,6 +192,7 @@ impl Express {
             mic: Arc::default(),
             input_sink: Arc::default(),
             heard: Arc::new(Mutex::new(tokio::time::Instant::now())),
+            confirmed: Arc::new(AtomicBool::new(false)),
             frames: Vec::new(),
             raw_loss: Vec::new(),
         }
@@ -260,7 +266,9 @@ impl Express {
                 if let Some(acks) = self.acks.get() {
                     acks.feedback(stream, report);
                 }
-                let raw_total = report.raw_shards_recv.saturating_add(report.raw_shards_lost);
+                let raw_total = report
+                    .raw_shards_recv
+                    .saturating_add(report.raw_shards_lost);
                 if raw_total > 0
                     && let Some(slot) = self.raw_loss.get(stream as usize)
                 {
@@ -403,6 +411,10 @@ pub struct Admitted {
     pub os: String,
     /// 安全码：控制端显示的是同一个，两边的人可以对一下（见 `airhand_proto::handshake`）
     pub safety: String,
+    /// Account identity authenticated inside the Noise introduction.
+    pub account_id: Option<String>,
+    /// Rotate the control code after a confirmed session from another account.
+    pub rotate_control_code_after_session: bool,
     /// 为什么让它进来（刚配对的还是配对过的）
     pub admission: Admission,
     /// 开始时的画质（已经做过范围校验）：编码管线一开始就按它建
@@ -445,6 +457,7 @@ impl HostStreams {
             ResponderParams {
                 code: inc.code,
                 gate,
+                approval_id: Some(rand::random()),
             },
         )
         .await?;
@@ -453,6 +466,8 @@ impl HostStreams {
             name: r.intro.name.chars().take(64).collect(),
             os: r.intro.os.chars().take(64).collect(),
             safety: r.secured.safety.clone(),
+            account_id: r.intro.account_id.clone(),
+            rotate_control_code_after_session: r.rotate_control_code_after_session,
             admission: r.admission,
             settings: r.intro.settings.sanitized(),
             audio: r.intro.audio,
@@ -480,8 +495,9 @@ impl HostStreams {
         let bulk_send = open_lane(conn, session_id, SessionLane::Bulk).await?;
         let frames: Vec<Arc<FrameStreams>> =
             (0..secured.video.len()).map(|_| Arc::default()).collect();
-        let raw_loss: Vec<Arc<AtomicU32>> =
-            (0..secured.video.len()).map(|_| Arc::new(AtomicU32::new(0))).collect();
+        let raw_loss: Vec<Arc<AtomicU32>> = (0..secured.video.len())
+            .map(|_| Arc::new(AtomicU32::new(0)))
+            .collect();
         let (out, ctl_rx, bulk_rx) = queue::channel();
         let (video_tx, video): (Vec<_>, Vec<_>) = std::mem::take(&mut secured.video)
             .into_iter()
@@ -507,9 +523,9 @@ impl HostStreams {
                 host_us: crate::clock::now_us(),
             })
         })
-            .with_input_ack(move |ack_seq| input_ack.send(&HostDatagram::InputAck { ack_seq }))
-            .with_frames(frames)
-            .with_raw_loss(raw_loss.clone());
+        .with_input_ack(move |ack_seq| input_ack.send(&HostDatagram::InputAck { ack_seq }))
+        .with_frames(frames)
+        .with_raw_loss(raw_loss.clone());
         let single_crypto = Arc::new(AtomicBool::new(
             !inc.direct_only && admitted.caps & CAP_DIRECT_SINGLE_CRYPTO != 0,
         ));
@@ -561,16 +577,22 @@ impl HostStreams {
         );
         let direct = if inc.direct_only {
             let cert_binding = inc.direct_cert_binding;
+            let direct_acks = express.acks.clone();
             let allow_single = admitted.caps & CAP_DIRECT_SINGLE_CRYPTO != 0;
             let out_bind = out.clone();
             let started_bind = started.clone();
             let single_flag = single_crypto.clone();
             let conn_bind = conn.clone();
             Some(OwnedTask(tokio::spawn(async move {
+                started_bind.notified().await;
+                // 零中转会话没有后续换路事件，平台启动后主动交付直连的 RTT 基线。
+                if let Some(acks) = direct_acks.get() {
+                    let rtt_ms = conn_bind.rtt().as_secs_f64() * 1000.0;
+                    acks.path_changed_to(Via::Direct, false, Some(rtt_ms));
+                }
                 let Some((host_fp, peer_fp)) = cert_binding else {
                     return;
                 };
-                started_bind.notified().await;
                 if out_bind
                     .send(&HostMsg::Direct(DirectOffer {
                         round: 0,
@@ -868,7 +890,10 @@ async fn read_all(r: Readers) -> Result<()> {
                 continue;
             }
             if let Some(fallback) = express.inject_input(events)
-                && input_control_tx.send(Request::Input(fallback)).await.is_err()
+                && input_control_tx
+                    .send(Request::Input(fallback))
+                    .await
+                    .is_err()
             {
                 break;
             }
@@ -917,6 +942,7 @@ async fn read_all(r: Readers) -> Result<()> {
         let _: Confirm = framing::decode_known(&first.data)
             .context("the controller's first frame isn't a handshake confirmation")?;
         express.heard();
+        express.confirmed.store(true, Ordering::Release);
         let _ = confirm.send(());
         // 这一串过时的输入已经换成了一个"释放所有按键"
         let mut released = false;

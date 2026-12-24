@@ -1970,6 +1970,7 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
                         }
                         _ => 0,
                     },
+                    account_id: t.get("account_id").and_then(Item::as_str).map(str::to_owned),
                 })
             })
             .collect();
@@ -2006,6 +2007,9 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
         t["name"] = toml_edit::value(&p.name);
         if let Some(dt) = crate::devices::from_millis(p.since) {
             t["since"] = toml_edit::value(dt);
+        }
+        if let Some(account_id) = &p.account_id {
+            t["account_id"] = toml_edit::value(account_id);
         }
         arr.push(t);
     }
@@ -2527,6 +2531,7 @@ mod tests {
             key: "cd".repeat(32),
             name: "DESIGN-PC".into(),
             since: 1_762_597_230_000,
+            account_id: None,
         }];
         put_paired(&mut doc, &paired);
         let text = doc.to_string();

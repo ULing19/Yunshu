@@ -1568,7 +1568,40 @@ select.sp-input option {
   background: var(--edge);
 }
 .display-menu {
-  width: 340px;
+  width: min(340px, calc(100vw - 24px));
+  max-height: 80dvh;
+  overflow-y: auto;
+}
+.extend-size {
+  display: grid;
+  gap: 8px;
+  padding: 4px 10px;
+  min-width: 0;
+}
+.extend-size select, .extend-size input[type="text"] {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--glass-2);
+  padding: 6px 9px;
+  font-size: 16px;
+}
+.extend-dimensions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.extend-dimensions button {
+  min-height: 40px;
+  color: var(--accent);
+  padding-inline: 8px;
+}
+.extend-dimensions button:disabled {
+  opacity: .48;
 }
 /* 显示器菜单的一行：选它 + 右边放到单独窗口里 / 放回来的按钮 */
 .dd-row {

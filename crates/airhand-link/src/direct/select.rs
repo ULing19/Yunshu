@@ -41,6 +41,8 @@ const DIRECT_DEGRADED_RTT_RATIO: f64 = 1.5;
 const DIRECT_DEGRADED_RTT_PAD_MS: f64 = 25.0;
 const RELAY_ADVANTAGE_MS: f64 = 100.0;
 const ROUTE_ADVANTAGE_SAMPLES: u8 = 3;
+/// LAN 失去所有回声和数据且另一路已确认健康时，等六轮再恢复画面。
+const LAN_FAILOVER_AFTER: Duration = Duration::from_millis(1500);
 
 /// 一条路这么久没有回声/双向活跃确认就算断了：至少 5 秒（约 20 轮探测，过滤 Android Wi-Fi 后台扫描与公网瞬时突发），
 /// 往返时延长的路按 10 个往返算，上限 8 秒保证真正黑洞时及时切回中转
@@ -284,9 +286,14 @@ impl Selector {
 
     /// 每次探测之后看一看要不要换路
     pub fn decide(&mut self, now: Instant) -> Option<Switch> {
-        let direct_alive = self.direct.alive(now);
+        let lan_lost = self.direct_kind == PathKind::Lan
+            && self
+                .direct
+                .last
+                .is_some_and(|at| now.saturating_duration_since(at) >= LAN_FAILOVER_AFTER)
+            && self.relay_is_fresh_and_healthy(now);
         let (to, lost) = match self.media {
-            Via::Direct if !direct_alive => (Via::Relay, true),
+            Via::Direct if lan_lost || !self.direct.alive(now) => (Via::Relay, true),
             Via::Direct => {
                 if let Some(switch) = self.faster_relay_fallback(now) {
                     return Some(switch);
@@ -602,6 +609,25 @@ mod tests {
         assert_eq!(dead_after(Some(20.0)), Duration::from_millis(5000));
         assert_eq!(dead_after(Some(600.0)), Duration::from_secs(6));
         assert_eq!(dead_after(Some(2000.0)), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn lan_failover_needs_silence_and_a_working_relay() {
+        let mut now = Instant::now();
+        for relay in [None, Some(38.0)] {
+            let mut s = Selector::with_direct_kind(PathKind::Lan);
+            run(&mut s, &mut now, 3, relay, Some(4.0));
+            assert!(run(&mut s, &mut now, 5, relay, None).is_empty());
+            s.touch(Via::Direct, now);
+            assert!(run(&mut s, &mut now, 5, relay, None).is_empty());
+            let changes = run(&mut s, &mut now, 1, relay, None);
+            if relay.is_some() {
+                assert_eq!(changes, [to(Via::Relay, true)]);
+            } else {
+                assert!(changes.is_empty());
+                assert_eq!(s.media(), Via::Direct);
+            }
+        }
     }
 
     #[test]

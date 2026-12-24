@@ -67,6 +67,8 @@ pub enum HostCmd {
     KickAll,
     /// 断开所有控制端并更换控制码（旧控制码立即失效）
     NewCode,
+    /// Guest credentials were already revoked locally. Release the old broker code.
+    GuestDisconnected,
 }
 
 impl HostCmd {
@@ -74,7 +76,7 @@ impl HostCmd {
     pub fn reason(self) -> ByeReason {
         match self {
             HostCmd::KickAll => ByeReason::Kicked,
-            HostCmd::NewCode => ByeReason::CodeChanged,
+            HostCmd::NewCode | HostCmd::GuestDisconnected => ByeReason::CodeChanged,
         }
     }
 }
@@ -253,8 +255,20 @@ where
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
     // 换钥过程中再次踢人：先保存当前回答，再轮换一次，覆盖两次操作之间发出的凭证。
     let mut rekey_again = false;
+    let mut account_refresh = tokio::time::interval(Duration::from_secs(45));
+    account_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = account_refresh.tick(), if sig.account_devices => {
+                if let Some((gate, _)) = events.rendezvous()
+                    && let Some(token) = link.account_token()
+                {
+                    write_msg(&mut sig.send, &ClientMsg::HostAccount {
+                        token,
+                        key: *gate.identity().public(),
+                    }).await?;
+                }
+            }
             msg = rx.recv() => match msg {
                 Some(ServerMsg::DirectRendezvousStart { rendezvous_id, code: requested, init, .. }) if requested == code => {
                     if let Some((gate,probe)) = events.rendezvous().filter(|_| lookups.len() < 4) {
@@ -344,7 +358,7 @@ where
                 }
                 events.kicked(cmd);
                 kick_tx.send_replace(cmd.reason());
-                if cmd == HostCmd::NewCode {
+                if cmd != HostCmd::KickAll {
                     // 给会话一点时间把 Bye 发出去，然后放弃旧控制码重新注册
                     let _ = tokio::time::timeout(Duration::from_millis(800), async {
                         while sessions.join_next().await.is_some() {}

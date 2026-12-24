@@ -87,7 +87,7 @@ export function IosScreenShare() {
     await refresh();
   };
 
-  const runCommand = async (op: "kickAll" | "newCode" | "newPairingCode" | "forgetPaired") => {
+  const runCommand = async (op: string) => {
     if (cmdBusy) return;
     setCmdBusy(op);
     setError(null);
@@ -154,6 +154,17 @@ export function IosScreenShare() {
             {t(state.broadcastAvailable ? "iosShare.broadcast" : "iosShare.explanation")}
           </p>
           {running && <p className="muted small ios-share-copy">{t("iosShare.controls")}</p>}
+
+          {state.pendingApprovals?.map((request) => (
+            <div className="st-row" role="group" aria-label={t("tray.pendingApprovals")} key={request.id}>
+              <div className="st-row-main">
+                <span className="st-row-title">{request.name || "iOS"}</span>
+                <span className="st-row-hint">{t("tray.pendingApprovals")}</span>
+              </div>
+              <button className="btn btn-sm" disabled={cmdBusy !== null} onClick={() => void runCommand(`rejectPairing:${request.id}`)}>{t("tray.reject")}</button>
+              <button className="btn btn-sm btn-primary" disabled={cmdBusy !== null} onClick={() => void runCommand(`approvePairing:${request.id}`)}>{t("tray.allow")}</button>
+            </div>
+          ))}
 
           {displayCode && (
             <div className="uu-code-block">

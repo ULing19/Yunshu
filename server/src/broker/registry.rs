@@ -35,6 +35,7 @@ pub(super) const MAX_WAITING: usize = 32;
 
 pub(super) struct HostEntry {
     conn_id: u64,
+    account_device: Option<(String, [u8; 32], Instant)>,
     /// 登记完了、告诉过它控制码（[`Broker::announce`]）：之前的连接请求和控制码不存在时答得一样
     pub(super) ready: bool,
     pub(super) secrets: Secrets,
@@ -194,6 +195,21 @@ impl Broker {
         let conn_id = host.conn_id;
         while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
             match msg {
+                ClientMsg::HostAccount { token, key } => {
+                    let account = self.verify_account(token.to_string()).await;
+                    if let Some(code) = *code {
+                        if let Some(entry) = self
+                            .hosts
+                            .lock()
+                            .get_mut(&code)
+                            .filter(|h| h.conn_id == conn_id)
+                        {
+                            entry.account_device =
+                                account.map(|account| (account.id, key, Instant::now()));
+                        }
+                    }
+                    continue;
+                }
                 ClientMsg::DirectRendezvousHostData {
                     rendezvous_id,
                     data,
@@ -376,6 +392,7 @@ impl Broker {
             code,
             HostEntry {
                 conn_id: host.conn_id,
+                account_device: None,
                 ready: false,
                 secrets,
                 released: false,
@@ -543,6 +560,26 @@ impl Broker {
                     continue;
                 }
                 match &msg {
+                    ClientMsg::AccountDevice { req_id, token, key } => {
+                        let account = self.verify_account(token.to_string()).await;
+                        let code = account.and_then(|account| {
+                            self.hosts.lock().iter().find_map(|(code, host)| {
+                                let (owner, identity, refreshed) = host.account_device.as_ref()?;
+                                (host.ready
+                                    && !host.released
+                                    && host.conn.close_reason().is_none()
+                                    && *identity == *key
+                                    && *owner == account.id
+                                    && refreshed.elapsed() < Duration::from_secs(100))
+                                .then_some(*code)
+                            })
+                        });
+                        let _ = tx.send(ServerMsg::AccountDevice {
+                            req_id: *req_id,
+                            code,
+                        });
+                        continue;
+                    }
                     ClientMsg::DirectRendezvousStart {
                         req_id,
                         code,
@@ -637,9 +674,12 @@ impl Broker {
                         self.connect(&ctrl, code, resume, init, &mut waiting, None)
                     }
                     Some(a) if a.assist_allowed && !init.is_empty() => match ticket {
-                        Some(t) if t.code == code && t.account == a.id
-                            && t.started.elapsed() < Duration::from_secs(15)
-                            && t.exchanged.load(Ordering::Acquire) => {
+                        Some(t)
+                            if t.code == code
+                                && t.account == a.id
+                                && t.started.elapsed() < Duration::from_secs(15)
+                                && t.exchanged.load(Ordering::Acquire) =>
+                        {
                             self.connect(&ctrl, code, resume, init, &mut waiting, Some(t.host))
                         }
                         _ => Err(Denied::DirectRequired),

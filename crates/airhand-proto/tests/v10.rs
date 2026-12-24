@@ -92,6 +92,8 @@ fn signal_and_handshake_layout() {
             display: None,
             mute_host_audio: false,
             extend: None,
+            account_id: None,
+            account_proof: None,
         },
         "8601625043615785181e190fa0190438f500f580",
     );
@@ -109,6 +111,8 @@ fn signal_and_handshake_layout() {
             display: None,
             mute_host_audio: false,
             extend: None,
+            account_id: None,
+            account_proof: None,
         },
         "8701625043615785181e190fa0190438f500f580f5",
     );
@@ -133,10 +137,7 @@ fn signal_and_handshake_layout() {
 
 #[test]
 fn session_messages_layout() {
-    golden(
-        HostDatagram::Pong { t: 99, host_us: 0 },
-        "8200811863",
-    );
+    golden(HostDatagram::Pong { t: 99, host_us: 0 }, "8200811863");
     golden(HostDatagram::Probe { t: 7 }, "82018107");
     golden(ControllerDatagram::Ping { t: 5 }, "82008105");
     golden(ControllerDatagram::Echo { t: 7 }, "82028107");

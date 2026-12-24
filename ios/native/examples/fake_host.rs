@@ -54,6 +54,7 @@ fn pairing_lease() -> AccountLease {
         .map_or(0, |duration| duration.as_millis() as i64)
         .saturating_add(120_000);
     serde_json::from_value(serde_json::json!({
+        "account_id": "ios-simulator-test-user",
         "current": "11".repeat(32),
         "previous": "22".repeat(32),
         "expires_at": expires_at,

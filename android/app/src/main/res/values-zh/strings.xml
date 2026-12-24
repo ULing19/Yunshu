@@ -110,6 +110,11 @@
     <plurals name="settings_paired_count">
         <item quantity="other">%1$d 台设备只用控制码就能连本机 · 点一下忘掉它们</item>
     </plurals>
+    <string name="share_approval_title">%1$s 请求远程协助</string>
+    <string name="share_pending_approvals">等待本机同意</string>
+    <string name="share_pending_approval_text">其他账号请求使用配对码连接</string>
+    <string name="share_allow">允许</string>
+    <string name="share_reject">拒绝</string>
     <string name="share_viewers">正在查看本机</string>
     <string name="share_no_viewers">还没有人连接</string>
     <string name="share_kick_all">全部断开</string>
@@ -303,8 +308,8 @@
     <string name="preset_native_desc">原始分辨率 · 60 fps · 30 Mbps</string>
     <string name="preset_ultra">极清高刷</string>
     <string name="preset_ultra_desc">原始分辨率 · 90 fps · 60 Mbps，适合高刷屏与宽带直连</string>
-    <string name="preset_extreme">超级无敌高码率</string>
-    <string name="preset_extreme_desc">原始分辨率 · 120 fps · 150 Mbps 固定码率，近无损极限画质</string>
+    <string name="preset_extreme">极限流畅</string>
+    <string name="preset_extreme_desc">原始分辨率 · 120 fps · 自适应码率，最高 150 Mbps</string>
     <string name="quality_fps">目标帧率</string>
     <string name="quality_bitrate">码率上限</string>
     <string name="quality_custom">自定义</string>
@@ -385,7 +390,8 @@
     <string name="hud_decode_time">解码耗时</string>
     <string name="hud_rtt">RTT</string>
     <string name="hud_jitter">抖动</string>
-    <string name="hud_stall">卡顿帧</string>
+    <string name="hud_stall">丢包卡顿</string>
+    <string name="hud_frame_gap">帧间隔 P95</string>
     <string name="hud_capture">采集</string>
     <string name="hud_encode">编码</string>
     <string name="hud_send">发送</string>
@@ -484,6 +490,13 @@
     <string name="extend_unavailable_linux">对方 Linux 电脑用不了：没有可用的空闲 X11 RandR 输出或 CRTC</string>
     <string name="extend_not_allowed">对方电脑的设置不允许扩展虚拟副屏（config.toml 里的 extend_display）</string>
     <string name="extend_resolution">屏幕比例与分辨率</string>
+    <string name="extend_follow_screen">跟随屏幕 · %1$d×%2$d</string>
+    <string name="extend_manual">手动设置</string>
+    <string name="extend_rotate_auto">跟随横竖屏</string>
+    <string name="extend_width">宽度</string>
+    <string name="extend_height">高度</string>
+    <string name="extend_size_hint">宽高需为 480–3840 之间的偶数</string>
+    <string name="extend_apply">应用</string>
     <string name="extend_refresh_rate">刷新率</string>
     <string name="hz_value">%1$d Hz</string>
     <string name="fps_value">%1$d fps</string>
@@ -699,6 +712,7 @@
     <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了云枢，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
     <string name="problem_pairing_required">本次连接需要配对码。请在对方电脑的云枢托盘菜单或手机的“共享本机”页查看。</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
+    <string name="problem_connection_rejected">被控端拒绝了连接或确认已超时</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的云枢</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新云枢</string>

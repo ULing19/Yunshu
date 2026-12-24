@@ -162,6 +162,23 @@ final class HostRunner {
                         $0.pairedCount = st.arr("paired")?.count ?? 0
                     }
                 }
+            case "released":
+                SavedHostCode.clear()
+                update { $0.code = nil }
+            case "pairingApproval":
+                let pending = (e.arr("list") ?? []).compactMap { $0 as? JSON }.map {
+                    HostLive.PendingApproval(id: $0.str("id") ?? "", name: $0.str("name") ?? "")
+                }
+                if !pending.isEmpty {
+                    let content = UNMutableNotificationContent()
+                    content.title = L.t("share_approval_title")
+                    content.body = pending.map { $0.name }.joined(separator: ", ")
+                    content.sound = .default
+                    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "pairing-approval", content: content, trigger: nil))
+                } else {
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["pairing-approval"])
+                }
+                update { $0.pendingApprovals = pending }
             case "controllers":
                 let list = (e.arr("list") ?? []).compactMap { $0 as? JSON }.map {
                     HostLive.Viewer(id: $0.str("id") ?? "", key: $0.str("key") ?? "", name: $0.str("name") ?? "", ip: $0.str("ip") ?? "",
@@ -220,6 +237,9 @@ final class HostRunner {
         switch c.op {
         case "stop":
             fail(L.t("share_stopped_by_user"))
+        case "approvePairing", "rejectPairing":
+            guard let approvalID = c.approvalID, UInt64(approvalID) != nil else { return }
+            if let err = Native.hostCall(host, Json.string(["op": c.op, "id": approvalID])) { Log.warn("pairing decision: \(err)") }
         case "kickAll", "newCode", "newPairingCode", "forgetPaired":
             if c.op == "newCode" { announced.removeAll() }
             if let err = Native.hostCall(host, Json.string(["op": c.op])) { Log.warn("host \(c.op): \(err)") }

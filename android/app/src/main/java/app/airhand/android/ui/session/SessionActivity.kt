@@ -318,6 +318,11 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     private fun applyOrientation() {
         val manual = manualLandscape
+        // 副屏由控制端决定方向。不要再用上一次收到的远端帧把本机转回去。
+        if (session?.monitorMode == true && !autoRotate && manual == null) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            return
+        }
         if (autoRotate && manual == null) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
             landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -410,7 +415,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     /** 菜单里的“切到竖屏 / 切到横屏”：手动切到另一个方向 */
     private fun rotate() {
-        if (autoRotate) {
+        if (autoRotate || session?.monitorMode == true) {
             manualLandscape = !landscape.value
         } else {
             orientation.toggle()

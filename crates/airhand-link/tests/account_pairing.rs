@@ -40,6 +40,12 @@ impl Gate for Host {
     fn account_binding_required(&self) -> bool {
         self.requires_account
     }
+    fn approve_pairing(
+        &self,
+        _: secure::PairingApproval,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        Box::pin(async { true })
+    }
 }
 
 fn activate(account: Option<&str>) {
@@ -49,6 +55,7 @@ fn activate(account: Option<&str>) {
         .as_millis() as u64;
     account_pairing::set_active(account.map(|key| {
         serde_json::from_value(serde_json::json!({
+            "account_id": key,
             "current": key.repeat(32),
             "previous": key.repeat(32),
             "expires_at": now + 60_000,
@@ -59,7 +66,7 @@ fn activate(account: Option<&str>) {
 
 async fn connect(
     me: &Identity,
-    host: &Host,
+    host: &dyn Gate,
     account: Option<&str>,
     peer_account: Option<&str>,
     pairing: Option<&str>,
@@ -76,7 +83,7 @@ async fn connect(
     let (initiator, init) = secure::initiate(InitiatorParams {
         code: 123_456,
         me,
-        host_key: Some(*host.identity.public()),
+        host_key: Some(*host.identity().public()),
         pairing,
         intro: &intro,
     })
@@ -93,6 +100,7 @@ async fn connect(
             ResponderParams {
                 code: 123_456,
                 gate: host,
+                approval_id: Some(1),
             },
         )
         .await;
@@ -159,10 +167,13 @@ async fn only_confirmed_same_account_known_devices_skip_the_pin() {
         connect(&me, &host, a, None, None).await.unwrap(),
         Admission::Known
     );
-    assert_eq!(
-        connect(&me, &host, a, Some("99"), None).await.unwrap(),
-        Admission::Known
-    );
+    // A different host account must not be repaired by the old account's
+    // refresher and must fall back to an explicit pairing attempt.
+    account_pairing::register_refresher(None);
+    assert!(matches!(
+        connect(&me, &host, a, Some("99"), None).await,
+        Err(Problem::PairingRequired)
+    ));
     assert!(matches!(
         connect(&me, &host, b, None, None).await,
         Err(Problem::PairingRequired)
@@ -182,4 +193,118 @@ async fn only_confirmed_same_account_known_devices_skip_the_pin() {
         Admission::Known
     );
     account_pairing::register_refresher(None);
+    account_isolation_scenarios().await;
+}
+
+struct LocalStore;
+impl airhand_link::host::PairingStore for LocalStore {
+    fn changed(&self, _: &airhand_link::host::PairingState) {}
+}
+
+struct IsolatedHost {
+    identity: Identity,
+    pairing: airhand_link::host::Pairing,
+    allow: std::sync::atomic::AtomicBool,
+    approvals: std::sync::atomic::AtomicUsize,
+}
+
+impl Gate for IsolatedHost {
+    fn identity(&self) -> Identity {
+        self.identity.clone()
+    }
+    fn is_known(&self, key: &PublicKey) -> bool {
+        self.pairing.is_known(key)
+    }
+    fn is_known_for_account(&self, key: &PublicKey, account: Option<&str>) -> bool {
+        self.pairing.is_known_for_account(key, account)
+    }
+    fn begin_pairing(&self) -> Option<Box<dyn PairingAttempt + '_>> {
+        self.pairing.begin()
+    }
+    fn approve_pairing(
+        &self,
+        _: secure::PairingApproval,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        use std::sync::atomic::Ordering;
+        self.approvals.fetch_add(1, Ordering::Relaxed);
+        let allowed = self.allow.load(Ordering::Relaxed);
+        Box::pin(async move { allowed })
+    }
+}
+
+async fn account_isolation_scenarios() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let host = IsolatedHost {
+        identity: Identity::generate(),
+        pairing: airhand_link::host::Pairing::new(None, LocalStore),
+        allow: AtomicBool::new(true),
+        approvals: AtomicUsize::new(0),
+    };
+    let owner = Identity::generate();
+    let guest = Identity::generate();
+    let pin = host.pairing.state().code;
+    assert_eq!(
+        connect(&owner, &host, Some("ab"), Some("ab"), Some(&pin))
+            .await
+            .unwrap(),
+        Admission::Paired
+    );
+    assert_eq!(host.approvals.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        connect(&owner, &host, Some("ab"), Some("ab"), None)
+            .await
+            .unwrap(),
+        Admission::Known
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            connect(&guest, &host, Some("cd"), Some("ab"), None).await,
+            Err(Problem::PairingRequired)
+        ));
+        assert_eq!(
+            connect(&guest, &host, Some("cd"), Some("ab"), Some(&pin))
+                .await
+                .unwrap(),
+            Admission::Paired
+        );
+    }
+    assert_eq!(host.approvals.load(Ordering::Relaxed), 2);
+    assert!(!host.pairing.is_known(guest.public()));
+    host.allow.store(false, Ordering::Relaxed);
+    assert!(matches!(
+        connect(&guest, &host, Some("cd"), Some("ab"), Some(&pin)).await,
+        Err(Problem::ConnectionRejected)
+    ));
+    assert!(!host.pairing.is_known(guest.public()));
+    host.pairing.rotate_shared_code();
+    assert!(
+        host.pairing
+            .is_known_for_account(owner.public(), Some("ab"))
+    );
+    assert_eq!(
+        connect(&owner, &host, Some("ab"), Some("ab"), None)
+            .await
+            .unwrap(),
+        Admission::Known
+    );
+    assert!(matches!(
+        connect(&owner, &host, Some("cd"), Some("ab"), None).await,
+        Err(Problem::PairingRequired)
+    ));
+    assert!(matches!(
+        connect(&owner, &host, Some("ab"), Some("cd"), None).await,
+        Err(Problem::PairingRequired)
+    ));
+    // Correct PIN with revoked host login still needs an authenticated host.
+    assert!(matches!(
+        connect(
+            &guest,
+            &host,
+            Some("cd"),
+            None,
+            Some(&host.pairing.state().code)
+        )
+        .await,
+        Err(Problem::ConnectionRejected)
+    ));
 }

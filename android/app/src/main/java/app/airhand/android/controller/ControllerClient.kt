@@ -77,7 +77,7 @@ class ControllerClient(
 
     /** 切换 Wi-Fi / 流量时如果当前未连上服务器，跳过指数退避立刻重连；已连上时交由 QUIC 无缝迁移 */
     private fun onNetworkChanged() = synchronized(lock) {
-        if (handle != 0L && (foreground || users > 0) && _server.value is ServerState.Disconnected) {
+        if (handle != 0L && foreground && users == 0 && _server.value is ServerState.Disconnected) {
             stopLocked()
             startLocked()
         }
@@ -85,7 +85,7 @@ class ControllerClient(
 
     /** 底层物理网卡或 VPN 绑定句柄变更：空闲或断连状态立刻重建 endpoint，防止平板 Wi-Fi 绑定过期 netId 或错走代理 */
     fun onPhysicalNetworkChanged() = synchronized(lock) {
-        if (handle != 0L && (_server.value is ServerState.Disconnected || (users == 0 && foreground))) {
+        if (handle != 0L && users == 0 && foreground) {
             stopLocked()
             startLocked()
         }

@@ -179,6 +179,10 @@ struct SavedHostCode: Codable, Equatable {
 
 /// 广播扩展的实时状态（扩展每隔一会儿、有变化时写）
 struct HostLive: Codable, Equatable {
+    struct PendingApproval: Codable, Equatable, Identifiable {
+        var id: String
+        var name: String
+    }
     struct Viewer: Codable, Equatable, Identifiable {
         var id: String
         var key: String
@@ -200,6 +204,7 @@ struct HostLive: Codable, Equatable {
     var pairingLocked = false
     var pairedCount = 0
     var viewers: [Viewer] = []
+    var pendingApprovals: [PendingApproval]?
     var watching = false
     var audioActive = false
     var audioFailure: String? = nil
@@ -215,9 +220,10 @@ struct HostCommand: Codable {
     var id: String
     /// kickAll / newCode / newPairingCode / forgetPaired / stop
     var op: String
+    var approvalID: String?
 
-    static func send(_ op: String) {
-        SharedStore.write(SharedStore.hostCommandFile, HostCommand(id: UUID().uuidString, op: op))
+    static func send(_ op: String, approvalID: String? = nil) {
+        SharedStore.write(SharedStore.hostCommandFile, HostCommand(id: UUID().uuidString, op: op, approvalID: approvalID))
         IPC.post(IPC.hostCommand)
     }
 }

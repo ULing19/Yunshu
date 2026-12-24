@@ -1625,6 +1625,9 @@ private fun StatsHud(session: RemoteSession, displayHz: Float = 0f) {
             HudItem(stringResource(R.string.hud_jitter), jitter)
             HudItem(stringResource(R.string.hud_drops), dropsText)
             HudItem(stringResource(R.string.hud_stall), stall)
+            dec?.frameGapP95Ms?.let { gap ->
+                HudItem(stringResource(R.string.hud_frame_gap), "%.1fms".format(Locale.US, gap))
+            }
             if (stages != null) {
                 HudItem(stringResource(R.string.hud_capture), capStage)
                 HudItem(stringResource(R.string.hud_encode), encStage)
@@ -2712,18 +2715,6 @@ private fun Privacy(
     }
 }
 
-private data class ExtendPreset(val ratio: String, val spec: VirtualDisplaySpec)
-
-private val EXTEND_PRESETS = listOf(
-    ExtendPreset("16:10", VirtualDisplaySpec(1920, 1200)),
-    ExtendPreset("16:10", VirtualDisplaySpec(2560, 1600)),
-    ExtendPreset("16:9", VirtualDisplaySpec(1920, 1080)),
-    ExtendPreset("16:9", VirtualDisplaySpec(2560, 1440)),
-    ExtendPreset("4:3", VirtualDisplaySpec(1600, 1200)),
-    ExtendPreset("4:3", VirtualDisplaySpec(2048, 1536)),
-    ExtendPreset("3:2", VirtualDisplaySpec(1920, 1280)),
-)
-
 /**
  * 扩展虚拟显示器（无线副屏）：在对方电脑上额外新建一块指定分辨率/比例的虚拟显示器，
  * 把当前 Android 设备当作无线副屏使用；断开连接后自动关闭并还原桌面。
@@ -2748,9 +2739,6 @@ private fun ExtendDisplay(session: RemoteSession, os: OsKind) {
     val cfg = LocalConfiguration.current
     val dm = ctx.resources.displayMetrics
     val defaultHz = remember(ctx, os) { if (os == OsKind.MAC) 60 else deviceMaxRefreshHz(ctx) }
-    val nativeSpec = remember(cfg.orientation, cfg.screenWidthDp, cfg.screenHeightDp, dm.widthPixels, dm.heightPixels, currentSpec.hz, currentSpec.hidpi) {
-        VirtualDisplaySpec.matchScreen(dm.widthPixels, dm.heightPixels, hz = currentSpec.hz, hidpi = currentSpec.hidpi)
-    }
     LaunchedEffect(session, cfg.orientation, cfg.screenWidthDp, cfg.screenHeightDp, dm.widthPixels, dm.heightPixels, defaultHz) {
         session.seedExtendSpec(VirtualDisplaySpec.matchScreen(dm.widthPixels, dm.heightPixels, hz = defaultHz))
     }
@@ -2789,47 +2777,7 @@ private fun ExtendDisplay(session: RemoteSession, os: OsKind) {
             .padding(horizontal = 8.dp),
     )
     if (s.usable) {
-        Text(
-            stringResource(R.string.extend_resolution),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-        )
-        fun pick(spec: VirtualDisplaySpec) {
-            val next = spec.copy(hz = if (os == OsKind.MAC) 60 else currentSpec.hz, hidpi = if (os == OsKind.MAC) currentSpec.hidpi else false)
-            session.setExtendSpec(next)
-        }
-        FlowRow(
-            Modifier.padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            FilterChip(
-                selected = currentSpec.width == nativeSpec.width && currentSpec.height == nativeSpec.height,
-                onClick = { pick(nativeSpec) },
-                label = { Text(stringResource(R.string.extend_match_screen, nativeSpec.width, nativeSpec.height)) },
-            )
-            EXTEND_PRESETS.forEach { preset ->
-                if (preset.spec.width == nativeSpec.width && preset.spec.height == nativeSpec.height) return@forEach
-                val same = currentSpec.width == preset.spec.width && currentSpec.height == preset.spec.height
-                FilterChip(
-                    selected = same,
-                    onClick = { pick(preset.spec) },
-                    label = { Text("${preset.ratio} · ${preset.spec.width}×${preset.spec.height}") },
-                )
-            }
-            FilterChip(
-                selected = currentSpec.height > currentSpec.width,
-                onClick = { pick(currentSpec.swapped()) },
-                label = { Text(stringResource(R.string.extend_swap_orientation)) },
-            )
-            if (os == OsKind.MAC) {
-                FilterChip(
-                    selected = currentSpec.hidpi,
-                    onClick = { session.setExtendSpec(currentSpec.copy(hidpi = !currentSpec.hidpi)) },
-                    label = { Text(stringResource(R.string.extend_hidpi)) },
-                )
-            }
-        }
+        ExtendSizePicker(session, os)
         if (os != OsKind.MAC) {
             Text(
                 stringResource(R.string.extend_refresh_rate),

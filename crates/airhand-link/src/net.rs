@@ -148,8 +148,12 @@ impl LinkConfig {
 
     /// Credentials are scoped to a build-configured relay and its certificate, independent of TOFU.
     pub fn matches_pinned_relay(&self, addr: &str, fingerprint: &str) -> bool {
-        let Trust::Pinned(actual) = self.trust else { return false };
-        let Ok(expected_addr) = crate::invite::normalize_addr(addr) else { return false };
+        let Trust::Pinned(actual) = self.trust else {
+            return false;
+        };
+        let Ok(expected_addr) = crate::invite::normalize_addr(addr) else {
+            return false;
+        };
         crate::invite::normalize_addr(&self.server).ok().as_ref() == Some(&expected_addr)
             && parse_fingerprint(fingerprint).ok().flatten() == Some(actual)
     }
@@ -224,6 +228,7 @@ pub enum ServerState {
 pub type Report = Arc<dyn Fn(ServerState) + Send + Sync>;
 
 pub struct Signal {
+    pub account_devices: bool,
     pub direct_lookup: bool,
     pub direct_auth: bool,
     pub conn: Connection,
@@ -420,9 +425,9 @@ async fn attempt(
         crate::direct::bind_relay(addr, masked, routes)
     }
     .with_context(|| match routes.and_then(|r| r.for_peer(addr)) {
-            Some(route) => format!("can't bind a UDP socket to {}", route.ip),
-            None => "can't create a UDP socket".into(),
-        })?;
+        Some(route) => format!("can't bind a UDP socket to {}", route.ip),
+        None => "can't create a UDP socket".into(),
+    })?;
     let mut endpoint =
         Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)
             .context("can't create a QUIC endpoint")?;
@@ -458,7 +463,12 @@ async fn connect_any(
     let candidates: Vec<(RelayAddress, bool)> = addrs
         .iter()
         .map(|&a| (a, false))
-        .chain(addrs.iter().filter(|(addr, _)| !crate::direct::is_tailscale_ip(addr.ip())).map(|&a| (a, true)))
+        .chain(
+            addrs
+                .iter()
+                .filter(|(addr, _)| !crate::direct::is_tailscale_ip(addr.ip()))
+                .map(|&a| (a, true)),
+        )
         .collect();
     let mut next = candidates.into_iter().peekable();
     let mut tasks: Attempts = JoinSet::new();
@@ -541,15 +551,29 @@ pub async fn connect_signal(
 /// broker may ignore the extension. Time out without creating a control session.
 pub async fn account_room(cfg: &LinkConfig) -> Option<airhand_proto::signal::AccountRoom> {
     use airhand_proto::signal::ServerMsg;
-    let request = ClientMsg::AccountRoom { token: cfg.account_token()? };
+    let request = ClientMsg::AccountRoom {
+        token: cfg.account_token()?,
+    };
     tokio::time::timeout(Duration::from_secs(10), async {
-        let mut signal = connect_signal(cfg, Role::Controller, Some(&request)).await.ok()?;
+        let mut signal = connect_signal(cfg, Role::Controller, Some(&request))
+            .await
+            .ok()?;
         let mut buf = Vec::new();
-        match crate::wire::read_msg::<_, ServerMsg>(&mut signal.recv, airhand_proto::MAX_SIGNAL_MSG, &mut buf).await.ok()?? {
+        match crate::wire::read_msg::<_, ServerMsg>(
+            &mut signal.recv,
+            airhand_proto::MAX_SIGNAL_MSG,
+            &mut buf,
+        )
+        .await
+        .ok()??
+        {
             ServerMsg::AccountRoom { room } => room,
             _ => None,
         }
-    }).await.ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn handshake(
@@ -588,7 +612,9 @@ async fn handshake(
     // Mesh destinations need the OS tunnel, including when Android has a bound
     // physical network. Avoid a doomed physical attempt and external DNS lookup.
     let mesh_only = !resolved_addrs.is_empty()
-        && resolved_addrs.iter().all(|a| crate::direct::is_tailscale_ip(a.ip()));
+        && resolved_addrs
+            .iter()
+            .all(|a| crate::direct::is_tailscale_ip(a.ip()));
     let addrs: Vec<RelayAddress> = if mesh_only {
         default_route(resolved_addrs)
     } else if let Some(name) = explicit_iface {
@@ -603,9 +629,13 @@ async fn handshake(
         }
     } else {
         let discovery = crate::nic::discover(&cfg.server).await;
-        let any_fake_ip = resolved_addrs.iter().any(|a| crate::nic::is_fake_ip(a.ip()));
+        let any_fake_ip = resolved_addrs
+            .iter()
+            .any(|a| crate::nic::is_fake_ip(a.ip()));
         let all_fake_ip = !resolved_addrs.is_empty()
-            && resolved_addrs.iter().all(|a| crate::nic::is_fake_ip(a.ip()));
+            && resolved_addrs
+                .iter()
+                .all(|a| crate::nic::is_fake_ip(a.ip()));
         if let Some(mut tun) = discovery.tun {
             if any_fake_ip {
                 tun.fake_ip = true;
@@ -659,7 +689,10 @@ async fn handshake(
         }
 
         // 剔除所有代理 Fake-IP（除非真的没有任何真实地址时才保留兜底）
-        if resolved_addrs.iter().any(|a| !crate::nic::is_fake_ip(a.ip())) {
+        if resolved_addrs
+            .iter()
+            .any(|a| !crate::nic::is_fake_ip(a.ip()))
+        {
             resolved_addrs.retain(|a| !crate::nic::is_fake_ip(a.ip()));
         } else if all_fake_ip {
             warn!(server = %cfg.server, "only Fake-IP resolved; falling back to system route");
@@ -767,6 +800,7 @@ async fn handshake(
         file_limit: resp.file_limit,
         direct_lookup: resp.direct_lookup.unwrap_or(false),
         direct_auth: resp.direct_auth.unwrap_or(false),
+        account_devices: resp.account_devices.unwrap_or(false),
         endpoint,
         punch,
         nic,
@@ -793,10 +827,7 @@ fn detect_active_nic(local: Option<SocketAddr>, peer: SocketAddr) -> Option<Stri
     }
     let ip = ip?;
     let ifaces = if_addrs::get_if_addrs().ok()?;
-    ifaces
-        .into_iter()
-        .find(|i| i.ip() == ip)
-        .map(|i| i.name)
+    ifaces.into_iter().find(|i| i.ip() == ip).map(|i| i.name)
 }
 
 /// 证书固定校验器：只比较叶子证书的 SHA-256 指纹，但仍然校验 TLS 1.3 握手签名。

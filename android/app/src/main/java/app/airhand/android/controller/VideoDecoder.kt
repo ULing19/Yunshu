@@ -121,6 +121,8 @@ class VideoDecoder(
     private val decodeWindow = PercentileWindow()
     private val recvToDecodeWindow = PercentileWindow()
     private val presentWindow = PercentileWindow()
+    private val frameGaps = PercentileWindow()
+    private var lastPresentedNs = 0L
     private val pendingPresent = LinkedHashMap<Long, Long>()
     private var renderedCount = 0
     private var renderedWindowStartNs = 0L
@@ -158,6 +160,7 @@ class VideoDecoder(
         handler.post {
             if (targetFps == fps) return@post
             targetFps = fps
+            resetCadence()
             surface?.let { applySurfaceFrameRate(it, fps) }
         }
     }
@@ -723,9 +726,7 @@ class VideoDecoder(
         decodeWindow.clear()
         recvToDecodeWindow.clear()
         presentWindow.clear()
-        renderedCount = 0
-        renderedWindowStartNs = 0L
-        renderedFps = null
+        resetCadence()
         if (activeHdr) {
             activeHdr = false
             onHdrChanged(false)
@@ -742,6 +743,14 @@ class VideoDecoder(
         runCatching { mc.release() }
     }
 
+    private fun resetCadence() {
+        lastPresentedNs = 0L
+        frameGaps.clear()
+        renderedCount = 0
+        renderedWindowStartNs = 0L
+        renderedFps = null
+    }
+
     private fun frameRendered(rendered: MediaCodec, presentationTimeUs: Long = -1L, nanoTime: Long = 0L) {
         if (rendered !== codec) return
         val now = if (nanoTime > 0L) nanoTime else System.nanoTime()
@@ -751,8 +760,15 @@ class VideoDecoder(
                 val presentMs = (now - decodeOutNs) / 1_000_000f
                 if (presentMs <= 500f) presentWindow.push(presentMs)
             }
-            if (renderedWindowStartNs == 0L) renderedWindowStartNs = now
-            renderedCount++
+            if (now > lastPresentedNs) {
+                if (lastPresentedNs == 0L) {
+                    renderedWindowStartNs = now
+                } else {
+                    frameGaps.push((now - lastPresentedNs) / 1_000_000f)
+                    renderedCount++
+                }
+                lastPresentedNs = now
+            }
             val elapsedNs = now - renderedWindowStartNs
             if (elapsedNs >= 1_000_000_000L) {
                 renderedFps = renderedCount * 1_000_000_000f / elapsedNs
@@ -815,6 +831,7 @@ class VideoDecoder(
                 presentP50Ms = presentSummary?.p50,
                 presentP95Ms = presentSummary?.p95,
                 renderedFps = renderedFps,
+                frameGapP95Ms = frameGaps.summary()?.p95,
                 dropDecode = dropDec,
                 dropRenderExpired = dropExp,
             ),
@@ -938,10 +955,8 @@ class VideoDecoder(
                         }
                     }
                     // 一级软追赶（快解跳渲）：积压期间保参考链全速解码并跳过旧帧上屏，零 flush / 零关键帧风暴追平实时画面
-                    val hasNewerInflight = pending.isNotEmpty() || decoding.isNotEmpty()
-                    val skipRenderForCatchUp = !sync.enabled && frameReady && hasNewerInflight &&
-                        (pending.size >= 2 || (pending.isNotEmpty() && frameAgeNs >= 45_000_000L)) &&
-                        (lastRenderedOutputNs != 0L && now - lastRenderedOutputNs < 100_000_000L)
+                    val skipRenderForCatchUp = !sync.enabled && frameReady && lastRenderedOutputNs != 0L &&
+                        DecoderQueueBudget.skipForCatchUp(pending.size, frameAgeNs, now - lastRenderedOutputNs, targetFps)
                     if (skipRenderForCatchUp) {
                         dropRenderExpiredCount++
                         codec.releaseOutputBuffer(index, false)
@@ -1166,6 +1181,13 @@ internal object DecoderQueueBudget {
     const val MAX_LOW_LATENCY_DECODING = 4
     const val MAX_CATCHUP_DECODING = 8
     private const val MAX_SYNC_PENDING = 120
+
+    // 追帧时也要定期提交画面，避免高刷设备积压几帧就连续 100ms 不更新。
+    fun skipForCatchUp(pending: Int, ageNs: Long, sinceOutputNs: Long, targetFps: Int): Boolean {
+        val frameNs = 1_000_000_000L / targetFps.coerceIn(30, 120)
+        return pending > 0 && (pending >= 2 || ageNs >= 2 * frameNs) &&
+            sinceOutputNs < frameNs + frameNs / 2
+    }
 
     fun maxLowLatencyInflight(targetFps: Int): Int {
         val fps = targetFps.coerceAtLeast(30)

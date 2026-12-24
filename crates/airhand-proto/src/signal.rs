@@ -104,6 +104,9 @@ impl ClientHello {
 /// 服务器对 [`ClientHello`] 的回答，始终报告自己的版本。
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct ServerHello {
+    /// Account-bound device identities can resolve a rotated control code.
+    #[n(4)]
+    pub account_devices: Option<bool>,
     /// The broker requires account verification before forwarding a direct lookup.
     #[n(3)]
     pub direct_auth: Option<bool>,
@@ -123,6 +126,7 @@ impl ServerHello {
             file_limit,
             direct_lookup: None,
             direct_auth: None,
+            account_devices: None,
         }
     }
 }
@@ -157,9 +161,30 @@ impl std::fmt::Debug for RelayToken {
 /// 客户端 → 服务器（版本握手之后）。变体的编号是线上的类型，不能改、不能复用
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ClientMsg {
+    /// Refresh the authenticated account ownership of this host connection.
+    #[n(22)]
+    HostAccount {
+        #[n(0)]
+        token: RelayToken,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        key: [u8; 32],
+    },
+    /// Resolve a saved public identity within the caller's own account.
+    #[n(23)]
+    AccountDevice {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        token: RelayToken,
+        #[cbor(n(2), with = "minicbor::bytes")]
+        key: [u8; 32],
+    },
     /// Request the logged-in account's file-transfer room on a pinned broker connection.
     #[n(16)]
-    AccountRoom { #[n(0)] token: RelayToken },
+    AccountRoom {
+        #[n(0)]
+        token: RelayToken,
+    },
     /// 被控端申请控制码。断线重连时携带上次的控制码与密钥，以便取回同一个控制码。
     ///
     /// `keep`：被控端会保存控制码（重启后也带着它来取回），服务器应该一直为它保留（见模块说明的"固定控制码"）。
@@ -324,8 +349,18 @@ pub struct Reclaim {
 /// 服务器 → 客户端（版本握手之后）。变体的编号是线上的类型，不能改、不能复用
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ServerMsg {
+    #[n(23)]
+    AccountDevice {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        code: Option<u32>,
+    },
     #[n(16)]
-    AccountRoom { #[n(0)] room: Option<AccountRoom> },
+    AccountRoom {
+        #[n(0)]
+        room: Option<AccountRoom>,
+    },
     /// 被控端注册成功。
     #[n(1)]
     Registered {
@@ -539,7 +574,12 @@ mod tests {
                 init: Vec<u8>,
             },
         }
-        let legacy = Legacy::Lookup { req_id: 1, code: 234567, resume: None, init: vec![1] };
+        let legacy = Legacy::Lookup {
+            req_id: 1,
+            code: 234567,
+            resume: None,
+            init: vec![1],
+        };
         let bytes = minicbor::to_vec(legacy).unwrap();
         let mut lookup: ClientMsg = minicbor::decode(&bytes).unwrap();
         let ClientMsg::DirectRendezvousStart { account_token, .. } = &mut lookup else {
@@ -549,7 +589,10 @@ mod tests {
         *account_token = Some("private-test-marker".to_owned().into());
         assert!(!format!("{lookup:?}").contains("private-test-marker"));
         let bytes = minicbor::to_vec(lookup).unwrap();
-        assert!(matches!(minicbor::decode::<Legacy>(&bytes).unwrap(), Legacy::Lookup { req_id: 1, .. }));
+        assert!(matches!(
+            minicbor::decode::<Legacy>(&bytes).unwrap(),
+            Legacy::Lookup { req_id: 1, .. }
+        ));
     }
 
     #[test]

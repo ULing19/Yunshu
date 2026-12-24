@@ -259,6 +259,43 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 onStop = { if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true },
             )
 
+            if (st.pendingApprovals.isNotEmpty()) {
+                SectionTitle(stringResource(R.string.share_pending_approvals), count = st.pendingApprovals.size)
+                SettingsGroupCard {
+                    st.pendingApprovals.forEachIndexed { idx, request ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                Modifier.padding(horizontal = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            )
+                        }
+                        Row(
+                            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    request.name.ifBlank { stringResource(R.string.unknown_device) },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    stringResource(R.string.share_pending_approval_text),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { HostService.decidePairing(request.id, false) }) {
+                                Text(stringResource(R.string.share_reject))
+                            }
+                            Button(onClick = { HostService.decidePairing(request.id, true) }) {
+                                Text(stringResource(R.string.share_allow))
+                            }
+                        }
+                    }
+                }
+            }
+
             SectionTitle(stringResource(R.string.share_viewers), count = st.viewers.size.takeIf { it > 0 })
             SettingsGroupCard {
                 if (st.viewers.isEmpty()) {

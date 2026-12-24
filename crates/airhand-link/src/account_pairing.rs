@@ -2,7 +2,7 @@
 //! account service and a local, authenticated app process receive the keys.
 //! A remote peer sees a MAC over one specific Noise initiation.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +19,10 @@ const FORCE_REFRESH_COOLDOWN: Duration = Duration::from_millis(1_500);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct AccountLease {
+    /// Authenticated account identity. It is carried inside the encrypted
+    /// controller introduction and is never accepted without the lease MAC.
+    #[serde(default)]
+    account_id: Option<String>,
     current: String,
     previous: String,
     expires_at: i64,
@@ -39,6 +43,11 @@ enum Refresher {
 static ACTIVE: LazyLock<watch::Sender<Option<AccountLease>>> =
     LazyLock::new(|| watch::channel(None).0);
 static REQUIRED: AtomicBool = AtomicBool::new(false);
+static ACCOUNT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn epoch() -> u64 {
+    ACCOUNT_EPOCH.load(Ordering::Acquire)
+}
 static REFRESHER: LazyLock<Mutex<Option<Refresher>>> = LazyLock::new(Mutex::default);
 static REFRESH_GATE: LazyLock<AsyncMutex<Option<(Instant, Option<String>)>>> =
     LazyLock::new(|| AsyncMutex::new(None));
@@ -79,6 +88,18 @@ impl AccountLease {
         self
     }
 
+    /// Return only a bounded, printable account identity suitable for binding
+    /// the encrypted introduction to the authenticated lease.
+    pub(crate) fn account_id(&self) -> Option<&str> {
+        self.keys(now_ms())?;
+        let id = self.account_id.as_deref()?;
+        (1..=256)
+            .contains(&id.len())
+            .then_some(())
+            .filter(|_| !id.chars().any(char::is_control))
+            .map(|_| id)
+    }
+
     fn keys(&self, now: i64) -> Option<[[u8; 32]; 2]> {
         let remaining = self.expires_at.checked_sub(now)?;
         if !(1..=MAX_LEASE_TTL_MS).contains(&remaining) {
@@ -116,7 +137,15 @@ impl AccountLease {
 }
 
 pub fn set_active(lease: Option<AccountLease>) {
-    ACTIVE.send_replace(lease.filter(|value| value.keys(now_ms()).is_some()));
+    let lease = lease.filter(|value| value.keys(now_ms()).is_some());
+    ACTIVE.send_modify(|active| {
+        if active.as_ref().and_then(|l| l.account_id.as_deref())
+            != lease.as_ref().and_then(|l| l.account_id.as_deref())
+        {
+            ACCOUNT_EPOCH.fetch_add(1, Ordering::AcqRel);
+        }
+        *active = lease;
+    });
 }
 
 /// 注册同步按需刷新回调：在握手前租约缺失/临近过期，或被控端因休眠/Doze/密钥轮转未命中时单飞调用 `/v1/me`。
@@ -215,14 +244,16 @@ pub(crate) struct PairingAttempt(watch::Receiver<Option<AccountLease>>);
 
 impl PairingAttempt {
     pub(crate) async fn prepare(host_key: Option<&str>, pairing: Option<&str>) -> Option<Self> {
-        if !required()
-            || !host_key.is_some_and(|s| unhex32(s).is_some())
-            || pairing.is_some_and(|s| !s.trim().is_empty())
-        {
+        if !required() {
             return None;
         }
         if needs_refresh() {
             refresh_now(false).await;
+        }
+        if !host_key.is_some_and(|s| unhex32(s).is_some())
+            || pairing.is_some_and(|s| !s.trim().is_empty())
+        {
+            return None;
         }
         Some(Self(subscribe()))
     }
@@ -255,6 +286,11 @@ pub(crate) fn active() -> Option<AccountLease> {
     ACTIVE.borrow().clone()
 }
 
+/// Current authenticated account identity, if the short-lived lease carries one.
+pub(crate) fn account_id() -> Option<String> {
+    active().and_then(|lease| lease.account_id().map(str::to_owned))
+}
+
 pub(crate) fn sign(key: &[u8; 32], binding: &[u8]) -> Vec<u8> {
     let mac = hmac::Key::new(hmac::HMAC_SHA256, key);
     hmac::sign(&mac, binding).as_ref().to_vec()
@@ -271,6 +307,7 @@ mod tests {
 
     fn lease(current: &str, previous: &str) -> AccountLease {
         AccountLease {
+            account_id: Some("test-account".into()),
             current: current.repeat(32),
             previous: previous.repeat(32),
             expires_at: 121_000,
@@ -317,6 +354,7 @@ mod tests {
 
         // 时钟偏差折算：即使设备墙钟比服务器慢 5 分钟，锚定服务端时间后租约仍保持有效 120s TTL
         let mut skewed = AccountLease {
+            account_id: Some("test-account".into()),
             current: "ab".repeat(32),
             previous: "aa".repeat(32),
             expires_at: 1_000_000 + 120_000,

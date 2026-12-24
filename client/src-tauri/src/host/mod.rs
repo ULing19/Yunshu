@@ -246,6 +246,7 @@ impl HostService {
         });
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();
+        gate.set_commands(cmd.clone());
         let reload = Arc::new(tokio::sync::Notify::new());
         let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx, reload.clone()));
         Self {
@@ -384,9 +385,7 @@ async fn run(
                 let gate = gate.clone();
                 move |inc| {
                     let gate = gate.clone();
-                    async move {
-                        let _ = session::run(inc, gate).await;
-                    }
+                    async move { let _ = session::run(inc, gate).await; }
                 }
             },
             inner_rx,
@@ -484,11 +483,13 @@ impl HostEvents for TrayStatus {
     }
 
     fn kicked(&self, cmd: HostCmd) {
-        // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
+        // 手动换码时轮换配对码，已撤销访客凭据的自动换码无需重复轮换
         if cmd == HostCmd::NewCode {
             self.gate.reset();
         }
     }
+
+
 }
 
 #[cfg(test)]

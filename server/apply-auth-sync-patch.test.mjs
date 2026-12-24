@@ -86,6 +86,7 @@ test("patches only once and wires the authenticated change route", () => {
 test("pairing credentials are account scoped, rotate and overlap for one slot", () => {
   const now = 120_000 * 50;
   const alice = accountPairingLease("alice", now);
+  assert.equal(alice.account_id, "alice");
   assert.match(alice.current, /^[a-f0-9]{64}$/);
   assert.equal(alice.expires_at, now + 120_000);
   assert.equal(alice.current, accountPairingLease("alice", now + 61_000).current);

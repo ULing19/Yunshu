@@ -8,15 +8,17 @@
 //!   用完了就暂停配对（`locked`，保存下来，重启之后也一样），本机用户换一个配对码才恢复：中间人（包括中转服务器）
 //!   一共只能猜这么几次；
 //! * 换配对码、忘掉配对过的控制端之后，之前开始的握手不能再记住控制端（代际）；
-//! * 更换控制码时配对码也换一个、配对过的控制端全部忘掉（[`Pairing::reset`]）。
+//! * 账号版更换控制码时同时轮换配对码，保留已验证的同账号设备信任。独立版使用 [`Pairing::reset`] 清空配对。
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use airhand_proto::handshake::PublicKey;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::secure::{PairingAttempt, hex, unhex32};
+use crate::secure::{PairingApproval, PairingAttempt, hex, unhex32};
+use tokio::sync::oneshot;
 
 /// 未成功和在途的配对尝试合计上限
 pub const MAX_FAILURES: u32 = 5;
@@ -36,6 +38,10 @@ pub struct Paired {
     pub name: String,
     /// 配对的时间（Unix 毫秒）
     pub since: i64,
+    /// Account that approved this controller. Missing means legacy pairing
+    /// and is deliberately not a same-account fast path.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 /// 要保存、要显示的配对状态
@@ -53,6 +59,9 @@ pub trait PairingStore: Send + Sync + 'static {
     /// 配对状态变了：保存下来，刷新界面。在配对状态的锁里调用，保存的顺序和变化的顺序一致；
     /// 不要在这里回头调用 [`Pairing`]。保存不了只能记日志：这次运行里照样有效
     fn changed(&self, state: &PairingState);
+
+    /// Pending cross-account approvals are transient and are never persisted.
+    fn approvals_changed(&self, _pending: &[PairingApproval]) {}
 }
 
 pub struct Pairing {
@@ -68,6 +77,14 @@ struct Inner {
     pending: u32,
     /// 换配对码、忘掉配对过的控制端时加一：之前开始的尝试不能再提交
     generation: u64,
+    /// Cross-account approvals waiting for a local decision.
+    approvals: HashMap<u64, (PairingApproval, oneshot::Sender<bool>)>,
+}
+
+fn clear_approvals(st: &mut Inner) {
+    for (_, (_, tx)) in st.approvals.drain() {
+        let _ = tx.send(false);
+    }
 }
 
 /// 新的配对码：[`airhand_proto::PAIRING_DIGITS`] 位随机数字
@@ -97,6 +114,9 @@ fn sanitize(saved: Option<PairingState>) -> (Option<String>, bool, Vec<Paired>) 
                 key,
                 name: p.name.chars().take(MAX_NAME).collect(),
                 since: p.since,
+                account_id: p.account_id.filter(|id| {
+                    (1..=256).contains(&id.len()) && !id.chars().any(char::is_control)
+                }),
             })
         })
         .collect();
@@ -121,6 +141,7 @@ impl Pairing {
                 failures: 0,
                 pending: 0,
                 generation: 0,
+                approvals: HashMap::new(),
             }),
             store: Box::new(store),
         };
@@ -143,29 +164,34 @@ impl Pairing {
     /// 本机用户换一个配对码：暂停的配对也随之恢复，之前开始的配对作废。配对过的控制端不受影响
     pub fn new_code(&self) {
         let mut st = self.lock();
+        clear_approvals(&mut st);
         st.saved.code = new_code();
         st.saved.locked = false;
         st.failures = 0;
         st.pending = 0;
         st.generation += 1;
         self.store.changed(&st.saved);
+        self.store.approvals_changed(&[]);
         info!("new pairing code");
     }
 
     /// 忘掉所有配对过的控制端：它们下次要重新输入配对码
     pub fn forget(&self) {
         let mut st = self.lock();
+        clear_approvals(&mut st);
         st.saved.paired.clear();
         // 已经拿到旧授权、尚未提交的配对不能在清空之后重新加入
         st.pending = 0;
         st.generation += 1;
         self.store.changed(&st.saved);
+        self.store.approvals_changed(&[]);
         info!("forgot all paired controllers");
     }
 
     /// 更换控制码：配对码也换一个，配对过的控制端全部忘掉
     pub fn reset(&self) {
         let mut st = self.lock();
+        clear_approvals(&mut st);
         st.saved = PairingState {
             code: new_code(),
             locked: false,
@@ -175,6 +201,7 @@ impl Pairing {
         st.pending = 0;
         st.generation += 1;
         self.store.changed(&st.saved);
+        self.store.approvals_changed(&[]);
         info!("new pairing code, forgot all paired controllers");
     }
 
@@ -199,6 +226,80 @@ impl Pairing {
         self.lock().saved.paired.iter().any(|p| p.key == k)
     }
 
+    /// A known controller may skip the pairing code only when its pairing was
+    /// approved by the currently supplied account identity.
+    pub fn is_known_for_account(&self, key: &PublicKey, account_id: Option<&str>) -> bool {
+        let k = hex(key);
+        let Some(account_id) = account_id else {
+            return false;
+        };
+        self.lock()
+            .saved
+            .paired
+            .iter()
+            .any(|p| p.key == k && p.account_id.as_deref() == Some(account_id))
+    }
+
+    /// Wait for one local decision. Dropping this future clears its UI entry.
+    pub async fn approve(&self, request: PairingApproval) -> bool {
+        let id = request.id;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut st = self.lock();
+            if st.approvals.len() >= MAX_FAILURES as usize || st.approvals.contains_key(&id) {
+                return false;
+            }
+            st.approvals.insert(id, (request, tx));
+            self.publish_approvals(&st);
+        }
+        struct Pending<'a>(&'a Pairing, u64);
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                self.0.cancel_approval(self.1);
+            }
+        }
+        let _pending = Pending(self, id);
+        matches!(
+            tokio::time::timeout(crate::secure::APPROVAL_TIMEOUT, rx).await,
+            Ok(Ok(true))
+        )
+    }
+
+    fn publish_approvals(&self, st: &Inner) {
+        let mut pending: Vec<_> = st.approvals.values().map(|(r, _)| r.clone()).collect();
+        pending.sort_by_key(|r| r.id);
+        self.store.approvals_changed(&pending);
+    }
+
+    /// Rotate guest credentials while retaining account-bound device trust.
+    pub fn rotate_shared_code(&self) {
+        let mut st = self.lock();
+        clear_approvals(&mut st);
+        st.saved.code = new_code();
+        st.saved.locked = false;
+        st.saved.paired.retain(|p| p.account_id.is_some());
+        st.failures = 0;
+        st.pending = 0;
+        st.generation += 1;
+        self.store.changed(&st.saved);
+        self.store.approvals_changed(&[]);
+    }
+
+    /// Resolve a pending approval from the platform UI.
+    pub fn decide_approval(&self, id: u64, approved: bool) {
+        let mut st = self.lock();
+        if let Some((_, tx)) = st.approvals.remove(&id) {
+            let _ = tx.send(approved);
+            self.publish_approvals(&st);
+        }
+    }
+
+    pub fn cancel_approval(&self, id: u64) {
+        let mut st = self.lock();
+        if st.approvals.remove(&id).is_some() {
+            self.publish_approvals(&st);
+        }
+    }
 
     #[cfg(test)]
     fn pending(&self) -> u32 {
@@ -218,25 +319,38 @@ impl PairingAttempt for Attempt<'_> {
         &self.code
     }
 
-    fn complete(mut self: Box<Self>, key: PublicKey, name: &str) -> bool {
+    fn complete(self: Box<Self>, key: PublicKey, name: &str) -> bool {
+        self.complete_for_account(key, name, None, true)
+    }
+
+    fn complete_for_account(
+        mut self: Box<Self>,
+        key: PublicKey,
+        name: &str,
+        account_id: Option<&str>,
+        remember: bool,
+    ) -> bool {
         let mut st = self.pairing.lock();
         if st.generation != self.generation || st.saved.locked {
             return false;
         }
         st.pending -= 1;
         self.completed = true;
-        let k = hex(&key);
-        let paired = &mut st.saved.paired;
-        paired.retain(|p| p.key != k);
-        paired.push(Paired {
-            key: k,
-            name: name.chars().take(MAX_NAME).collect(),
-            since: now_ms(),
-        });
-        let extra = paired.len().saturating_sub(MAX_PAIRED);
-        paired.drain(..extra);
+        if remember {
+            let k = hex(&key);
+            let paired = &mut st.saved.paired;
+            paired.retain(|p| p.key != k || p.account_id.as_deref() != account_id);
+            paired.push(Paired {
+                key: k,
+                name: name.chars().take(MAX_NAME).collect(),
+                since: now_ms(),
+                account_id: account_id.map(str::to_owned),
+            });
+            let extra = paired.len().saturating_sub(MAX_PAIRED);
+            paired.drain(..extra);
+            self.pairing.store.changed(&st.saved);
+        }
         st.failures = 0;
-        self.pairing.store.changed(&st.saved);
         true
     }
 }
@@ -307,11 +421,13 @@ mod tests {
                     key: good.to_ascii_uppercase(),
                     name: "x".repeat(100),
                     since: 1,
+                    account_id: None,
                 },
                 Paired {
                     key: "not a key".into(),
                     name: "bad".into(),
                     since: 2,
+                    account_id: None,
                 },
             ],
         };
@@ -406,5 +522,71 @@ mod tests {
         }
         assert_eq!(p.state().paired.len(), MAX_PAIRED);
         assert!(!p.is_known(&first));
+    }
+    #[test]
+    fn account_pairings_survive_guest_rotation_and_remain_separate() {
+        let pairing = Pairing::new(None, Saved::default());
+        let controller = key();
+        assert!(
+            pairing
+                .begin()
+                .unwrap()
+                .complete_for_account(controller, "PC", Some("a"), true)
+        );
+        assert!(
+            pairing
+                .begin()
+                .unwrap()
+                .complete_for_account(controller, "PC", Some("b"), true)
+        );
+        assert!(pairing.is_known_for_account(&controller, Some("a")));
+        assert!(pairing.is_known_for_account(&controller, Some("b")));
+        assert!(!pairing.is_known_for_account(&controller, Some("c")));
+        let stale = pairing.begin().unwrap();
+        pairing.rotate_shared_code();
+        assert!(!stale.complete(key(), "old PIN"));
+        assert_eq!(pairing.state().paired.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_approvals_are_cancelled_on_drop_timeout_and_code_change() {
+        #[derive(Clone, Default)]
+        struct PendingStore(Arc<Mutex<Vec<u64>>>);
+        impl PairingStore for PendingStore {
+            fn changed(&self, _: &PairingState) {}
+            fn approvals_changed(&self, pending: &[PairingApproval]) {
+                *self.0.lock().unwrap() = pending.iter().map(|r| r.id).collect();
+            }
+        }
+        let store = PendingStore::default();
+        let pairing = Arc::new(Pairing::new(None, store.clone()));
+        let begin = |id| {
+            let pairing = pairing.clone();
+            tokio::spawn(async move {
+                pairing
+                    .approve(PairingApproval {
+                        id,
+                        name: "PC".into(),
+                    })
+                    .await
+            })
+        };
+        let approved = begin(1);
+        tokio::task::yield_now().await;
+        assert_eq!(*store.0.lock().unwrap(), [1]);
+        pairing.decide_approval(1, true);
+        assert!(approved.await.unwrap());
+        let cancelled = begin(2);
+        tokio::task::yield_now().await;
+        cancelled.abort();
+        let _ = cancelled.await;
+        assert!(store.0.lock().unwrap().is_empty());
+        let changed = begin(3);
+        tokio::task::yield_now().await;
+        pairing.new_code();
+        assert!(!changed.await.unwrap());
+        let expired = begin(4);
+        assert!(!expired.await.unwrap());
+        assert!(store.0.lock().unwrap().is_empty());
     }
 }

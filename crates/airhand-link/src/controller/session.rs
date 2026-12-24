@@ -50,6 +50,9 @@ fn desktop_power_available(platform: airhand_proto::session::Platform, caps: u32
 /// 这么久没有收到被控端的任何消息（它每秒回 Pong），或者控制流这么久写不进去，才算失联。
 /// 网络卡一下不断开：卡住期间排着的输入由命令队列丢掉（见 [`super::queue`]）
 const HOST_TIMEOUT: Duration = Duration::from_secs(25);
+/// 已经出过画面的纯局域网会话没有备用路，完全收不到数据时提早重新发现。
+const LAN_SILENCE: Duration = Duration::from_secs(5);
+const HANDOFF_PROBE_INTERVAL: Duration = Duration::from_millis(500);
 /// 没有新的画面确认时，最近的一个隔这么久重发一次、一共重发这么多次（见 [`Feedback`]）
 const ACK_REPEAT: Duration = Duration::from_millis(30);
 const ACK_REPEATS: u8 = 3;
@@ -62,6 +65,7 @@ pub(super) struct Feedback {
     acks: std::sync::Mutex<Vec<AckState>>,
     /// 发了新的确认：补发的定时器闲着的话叫醒它（见 [`Feedback::run_repeats`]）
     acked: tokio::sync::Notify,
+    pub(super) network_changed: tokio::sync::Notify,
 }
 
 impl Feedback {
@@ -74,6 +78,7 @@ impl Feedback {
                     .collect(),
             ),
             acked: tokio::sync::Notify::new(),
+            network_changed: tokio::sync::Notify::new(),
         }
     }
 
@@ -144,6 +149,21 @@ impl Feedback {
             .collect();
         for m in last {
             self.out.send(&m);
+        }
+    }
+
+    /// 网卡切换后验证原会话。画面、声音、控制消息和 Pong 都能确认它仍可用。
+    async fn wait_for_failed_handoff(&self, stats: &std::sync::Mutex<Stats>) {
+        loop {
+            self.network_changed.notified().await;
+            let started = Instant::now();
+            for _ in 0..3 {
+                self.ping();
+                tokio::time::sleep(HANDOFF_PROBE_INTERVAL).await;
+            }
+            if stats.lock().unwrap().last_msg <= started {
+                return;
+            }
         }
     }
 }
@@ -363,13 +383,9 @@ pub enum SessionEvent {
         detail: Option<String>,
     },
     /// 被控端当前是否处于锁屏状态（Windows `WTS_SESSIONSTATE_LOCK`）
-    LockState {
-        locked: bool,
-    },
+    LockState { locked: bool },
     /// 被控端文本输入框焦点状态（供手机/平板端自动弹出软键盘）
-    TextInputFocus {
-        active: bool,
-    },
+    TextInputFocus { active: bool },
     /// 被控端的扩展虚拟显示器（无线副屏）状态：会话开始时一次，之后有变化再来
     Extend {
         state: ExtendState,
@@ -448,7 +464,9 @@ pub enum NoticeView {
         #[serde(rename = "retryAfterSecs")]
         retry_after_secs: u64,
     },
-    ActionRejected { action: SystemAction },
+    ActionRejected {
+        action: SystemAction,
+    },
 }
 
 impl From<Notice> for NoticeView {
@@ -754,6 +772,8 @@ pub(super) async fn run(
         tun_proxy,
         ..Stats::default()
     }));
+    let handoff_stats = stats.clone();
+    let handoff_feedback = feedback.clone();
     // 会话建立后立即发一次 Ping，尽快完成 RTT 与 RTT/2 时钟偏移校准（不等 1 秒）
     feedback.ping();
 
@@ -800,7 +820,8 @@ pub(super) async fn run(
                             s.h = h.height;
                             if let Some(timing) = h.timing {
                                 let off = s.clock_sync.offset_us();
-                                s.pipeline.record(h.capture_us, timing, recv_complete_us, off);
+                                s.pipeline
+                                    .record(h.capture_us, timing, recv_complete_us, off);
                             }
                         }
                         let mut path_event = None;
@@ -909,8 +930,7 @@ pub(super) async fn run(
                 HostMsg::Hello(h) => {
                     input_dgram.set_enabled(h.caps & CAP_INPUT_DATAGRAM != 0);
                     let supports_power = desktop_power_available(h.platform, h.caps);
-                    let supports_preview =
-                        h.caps & airhand_proto::session::CAP_SCREEN_PREVIEW != 0;
+                    let supports_preview = h.caps & airhand_proto::session::CAP_SCREEN_PREVIEW != 0;
                     power_available.store(supports_power, Ordering::Release);
                     let max_streams = h.max_streams();
                     let shown = shown_or_current(h.shown, h.current_display);
@@ -1099,7 +1119,15 @@ pub(super) async fn run(
             last = Instant::now();
             let event = {
                 let mut s = stats.lock().unwrap();
-                if s.last_msg.elapsed() > HOST_TIMEOUT {
+                let lan_only = paths_ticker.is_direct_only()
+                    && paths_ticker.direct_path_kind() == crate::direct::PathKind::Lan;
+                // 后台挂起后先让读取任务处理积压的回声，避免刚回到前台就误断。
+                let timeout = if lan_only && s.total > 0 && dt < 2.0 {
+                    LAN_SILENCE
+                } else {
+                    HOST_TIMEOUT
+                };
+                if s.last_msg.elapsed() > timeout {
                     return Err(Problem::HostUnresponsive.into());
                 }
                 s.stall_pct = stall_share(s.stall_pct, s.reported, s.stalled + s.skipped);
@@ -1246,6 +1274,7 @@ pub(super) async fn run(
         std::future::pending::<()>().await
     };
     let result: Result<()> = tokio::select! {
+        () = handoff_feedback.wait_for_failed_handoff(&handoff_stats) => Err(Problem::HostUnresponsive.into()),
         () = assist_expired => Err(Problem::DirectRequired.into()),
         r = reader => r,
         r = ticker => r,
@@ -1369,6 +1398,31 @@ mod tests {
         let mut a = AckState::default();
         assert_eq!(a.ack(u32::MAX, 0, t0), ack(u32::MAX));
         assert_eq!(a.ack(0, 0, t0), ack(0));
+    }
+
+    #[tokio::test]
+    async fn changing_network_retries_a_silent_direct_session() {
+        let (client, peer) = crate::tests::quic_pair().await;
+        let (sealer, _) = crate::secure::test_lane(false);
+        let feedback = Feedback::new(DatagramSender::new(
+            1,
+            Paths::new_direct_only(client),
+            sealer,
+        ));
+        let stats = std::sync::Mutex::new(Stats::default());
+        feedback.network_changed.notify_one();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            feedback.wait_for_failed_handoff(&stats),
+        )
+        .await
+        .expect("a silent peer must not wait for the 25-second host timeout");
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(1), peer.read_datagram())
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 
     /// 补完了就闲下来（不再定时醒）；闲下来之后再来确认，照样补发 ACK_REPEATS 次

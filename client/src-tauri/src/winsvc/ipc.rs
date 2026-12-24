@@ -92,6 +92,8 @@ pub enum ToAgent {
     },
     KickAll,
     NewCode,
+    ApprovePairing { id: u64 },
+    RejectPairing { id: u64 },
     SetAutostart {
         on: bool,
     },
@@ -352,6 +354,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub, owner: &TrayOwner)
         }
         ToAgent::NewCode => {
             let _ = cmds.send(HostCmd::NewCode);
+        }
+        ToAgent::ApprovePairing { id } => {
+            agent.gate.decide_pairing(id, true);
+        }
+        ToAgent::RejectPairing { id } => {
+            agent.gate.decide_pairing(id, false);
         }
         ToAgent::NewPairingCode => {
             let gate = agent.gate.clone();

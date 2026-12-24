@@ -164,9 +164,7 @@ impl HttpRelayAuthorizer {
             bail!("AIRHAND_AUTH_URL is not a valid HTTPS base URL");
         }
         let authority = authority_and_path.split('/').next().unwrap_or_default();
-        if authority.is_empty()
-            || authority.contains('@')
-            || !Self::valid_auth_authority(authority)
+        if authority.is_empty() || authority.contains('@') || !Self::valid_auth_authority(authority)
         {
             bail!("AIRHAND_AUTH_URL must contain a valid HTTPS host without credentials");
         }
@@ -185,16 +183,13 @@ impl HttpRelayAuthorizer {
             };
             return address.parse::<std::net::Ipv6Addr>().is_ok()
                 && (suffix.is_empty()
-                    || suffix
-                        .strip_prefix(':')
-                        .is_some_and(Self::valid_auth_port));
+                    || suffix.strip_prefix(':').is_some_and(Self::valid_auth_port));
         }
 
         let (host, port) = authority
             .rsplit_once(':')
             .map_or((authority, None), |(host, port)| (host, Some(port)));
-        Self::valid_auth_host(host)
-            && port.is_none_or(Self::valid_auth_port)
+        Self::valid_auth_host(host) && port.is_none_or(Self::valid_auth_port)
     }
 
     fn valid_auth_host(host: &str) -> bool {
@@ -216,7 +211,11 @@ impl HttpRelayAuthorizer {
         port.parse::<u16>().is_ok_and(|port| port != 0)
     }
 
-    fn check_blocking(agent: ureq::Agent, me_url: String, token: String) -> Option<VerifiedAccount> {
+    fn check_blocking(
+        agent: ureq::Agent,
+        me_url: String,
+        token: String,
+    ) -> Option<VerifiedAccount> {
         let response = match agent
             .get(&me_url)
             .header("Authorization", &format!("Bearer {token}"))
@@ -237,8 +236,12 @@ impl HttpRelayAuthorizer {
         };
         let value: serde_json::Value = serde_json::from_str(&body).ok()?;
         let id = value.get("id")?.as_str()?.to_owned();
-        if id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control)
-            || value.get("disabled").is_some_and(|v| v.as_bool() != Some(false))
+        if id.trim().is_empty()
+            || id.len() > 256
+            || id.chars().any(char::is_control)
+            || value
+                .get("disabled")
+                .is_some_and(|v| v.as_bool() != Some(false))
             || value.get("ok").is_some_and(|v| v.as_bool() != Some(true))
         {
             return None;
@@ -726,6 +729,7 @@ impl Broker {
         let mut hello = ServerHello::new(self.cfg.file_limit);
         hello.direct_lookup = Some(true);
         hello.direct_auth = Some(true);
+        hello.account_devices = Some(true);
         write_msg(&mut send, &hello).await?;
         if version != SIGNAL_VERSION {
             info!(%peer, version, "rejected client: signal version mismatch");

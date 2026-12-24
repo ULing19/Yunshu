@@ -191,8 +191,8 @@ impl DirectHub {
         if !need_mesh {
             return;
         }
-        let mesh_cfg = tls::server_config_for(&self.cert, PathKind::Tailscale)
-            .map_err(std::io::Error::other);
+        let mesh_cfg =
+            tls::server_config_for(&self.cert, PathKind::Tailscale).map_err(std::io::Error::other);
         let created = mesh_cfg.and_then(|cfg| {
             super::bind_system_route(super::TAILSCALE_V4).and_then(|(sock, mpunch, runtime)| {
                 Endpoint::new_with_abstract_socket(
@@ -446,7 +446,14 @@ pub(crate) async fn run(mut s: Session) {
             }
             ServeExit::RetryLater => {
                 failures = 0;
-                if !sleep_or_retry_nudge(&mut s.answers, RETRY_AFTER_LOSS, &mut failures, s.session_id).await {
+                if !sleep_or_retry_nudge(
+                    &mut s.answers,
+                    RETRY_AFTER_LOSS,
+                    &mut failures,
+                    s.session_id,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -571,7 +578,8 @@ async fn punch_and_accept_with_mesh(
             return;
         }
         if native {
-            hub.punch.send_disco_ping(to, &host_cert, round, true, false);
+            hub.punch
+                .send_disco_ping(to, &host_cert, round, true, false);
         }
         if stun {
             hub.punch
@@ -900,6 +908,11 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
                 "video and audio switch paths"
             );
             apply(s, sw, sel.rtt(sw.to));
+            // 切出已经失联的局域网时立即重新交换公网候选，避免等待旧网卡恢复。
+            if sw.lost && kind == PathKind::Lan {
+                exit_reason = ServeExit::RetryNow;
+                break;
+            }
         }
     }
     if sel.media() == Via::Direct {

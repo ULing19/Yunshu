@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -68,6 +69,12 @@ class HostService : Service() {
             ACTION_STOP -> stopSharing(null)
             // 通知里的"全部断开"：共享已经停了（通知留着的时候）就没什么可断的
             ACTION_KICK_ALL -> if (projection == null) stopSelf() else kickAll()
+            ACTION_PAIRING_DECISION -> {
+                val id = intent.getStringExtra("approvalId")
+                if (id != null && HostState.value.pendingApprovals.any { it.id == id }) {
+                    decidePairing(id, intent.getBooleanExtra("approved", false))
+                }
+            }
             else -> if (projection == null) stopSelf()
         }
         return START_NOT_STICKY
@@ -154,6 +161,7 @@ class HostService : Service() {
         audio?.release()
         audio = null
         releaseWakeLock()
+        updatePairingApprovals(emptyList())
         HostState.update { it.copy(viewers = emptyList(), streaming = false, server = ServerState.Connecting) }
     }
 
@@ -244,6 +252,14 @@ class HostService : Service() {
                 for (v in viewers) if (v.id !in before) notifyConnected(v)
             }
             "pairing" -> e.optJSONObject("state")?.let { app.pairing.save(Pairing.parse(it)) }
+            "pairingApproval" -> {
+                val list = e.optJSONArray("list") ?: JSONArray()
+                val pending = (0 until list.length()).mapNotNull { index ->
+                    val item = list.optJSONObject(index) ?: return@mapNotNull null
+                    PendingApproval(item.optString("id"), item.optString("name"))
+                }
+                updatePairingApprovals(pending)
+            }
             "video" -> {
                 val active = e.optBoolean("active")
                 capture?.setActive(active)
@@ -288,6 +304,62 @@ class HostService : Service() {
             "serverTrust" -> app.settings.learnTrust(e.optString("server"), e.optString("fp"))
             "identity" -> app.settings.learnIdentity(e.optString("key"))
         }
+    }
+
+    private fun updatePairingApprovals(pending: List<PendingApproval>) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val before = HostState.value.pendingApprovals
+        for (request in before) {
+            if (pending.none { it.id == request.id }) manager.cancel(approvalNotificationId(request.id))
+        }
+        HostState.update { it.copy(pendingApprovals = pending) }
+        for (request in pending) {
+            if (before.none { it.id == request.id }) notifyPairingApproval(request)
+        }
+    }
+
+    private fun approvalNotificationId(id: String) = APPROVAL_NOTIFICATION + (id.hashCode() and 0xffff)
+
+    private fun notifyPairingApproval(request: PendingApproval) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CONNECTION_CHANNEL, getString(R.string.connections_channel), NotificationManager.IMPORTANCE_HIGH),
+            )
+        }
+        fun decision(approved: Boolean): PendingIntent = PendingIntent.getService(
+            this, 0,
+            Intent(this, HostService::class.java)
+                .setAction(ACTION_PAIRING_DECISION)
+                .setData(Uri.parse("yunshu://pairing/${request.id}/$approved"))
+                .putExtra("approvalId", request.id)
+                .putExtra("approved", approved),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val open = PendingIntent.getActivity(
+            this, 2,
+            Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, MainActivity.TAB_SHARE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CONNECTION_CHANNEL).setTimeoutAfter(45_000)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
+        }
+        val name = request.name.ifBlank { getString(R.string.unknown_device) }
+        val notification = builder.setSmallIcon(R.drawable.ic_stat_airhand)
+            .setContentTitle(getString(R.string.share_approval_title, name))
+            .setContentText(getString(R.string.share_pending_approval_text))
+            .setContentIntent(open)
+            .setDeleteIntent(decision(false))
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null, getString(R.string.share_reject), decision(false)).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.share_allow), decision(true)).build())
+            .build()
+        manager.notify(approvalNotificationId(request.id), notification)
     }
 
     private fun kickAll() {
@@ -461,6 +533,8 @@ class HostService : Service() {
         private const val ACTION_START = "app.airhand.android.START"
         private const val ACTION_STOP = "app.airhand.android.STOP"
         private const val ACTION_KICK_ALL = "app.airhand.android.KICK_ALL"
+        private const val ACTION_PAIRING_DECISION = "app.airhand.android.PAIRING_DECISION"
+        private const val APPROVAL_NOTIFICATION = 200_000
         private const val CONNECTION_CHANNEL = "connections"
         private const val CONNECTION_NOTIFICATION = 1000
         private const val EXTRA_RESULT_CODE = "resultCode"
@@ -494,6 +568,19 @@ class HostService : Service() {
         fun newPairingCode() {
             val h = instance?.handle ?: return
             if (h != 0L) Native.hostCall(h, JSONObject().put("op", "newPairingCode").toString())
+        }
+
+        fun decidePairing(id: String, approved: Boolean) {
+            val h = instance?.handle ?: return
+            if (h != 0L) {
+                Native.hostCall(
+                    h,
+                    JSONObject()
+                        .put("op", if (approved) "approvePairing" else "rejectPairing")
+                        .put("id", id)
+                        .toString(),
+                )
+            }
         }
 
         /** 忘掉配对过的控制端。没在共享时返回 false：调用方直接改保存的（[AirhandApp.forgetPaired]） */

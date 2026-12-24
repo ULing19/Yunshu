@@ -2,6 +2,7 @@ package app.airhand.android.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /** 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`） */
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
@@ -50,7 +51,7 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
     HD("hd", 60, 16000, 1440),
     NATIVE("native", 60, 30000, 0),
     ULTRA("ultra", 90, 60000, 0),
-    EXTREME("extreme", 120, 150000, 0, adaptive = false);
+    EXTREME("extreme", 120, 150000, 0);
 
     fun quality(codec: Codec, hdr: Boolean = false) =
         Quality(fps, kbps, maxShort, adaptive, codec, hdr)
@@ -83,7 +84,11 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
 
         /** 即使单独调整了帧率（如 90 / 120 fps），也识别当前对应的清晰度档位 */
         fun matchClarity(q: Quality): Preset? = match(q) ?: when (q.maxShort) {
-            0 -> if (!q.adaptive && q.kbps >= 100_000) EXTREME else if (q.fps >= 90 && q.kbps >= 50_000) ULTRA else NATIVE
+            0 -> when {
+                q.kbps >= 100_000 && (q.fps >= 120 || !q.adaptive) -> EXTREME
+                q.fps >= 90 && q.kbps >= 50_000 -> ULTRA
+                else -> NATIVE
+            }
             1440 -> HD
             1080 -> if (q.fps >= 45 || q.kbps >= 6000) SMOOTH else BALANCED
             720 -> SAVER
@@ -117,7 +122,7 @@ data class Problem(
 
     companion object {
         private val FINAL = setOf(
-            "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+            "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "connectionRejected", "peerIncompatible",
         )
 
         fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(
@@ -293,6 +298,7 @@ data class DecoderStats(
     val presentP50Ms: Float? = null,
     val presentP95Ms: Float? = null,
     val renderedFps: Float? = null,
+    val frameGapP95Ms: Float? = null,
     val dropDecode: Int = 0,
     val dropRenderExpired: Int = 0,
 )
@@ -395,6 +401,20 @@ data class VirtualDisplaySpec(
 
     fun swapped(): VirtualDisplaySpec = copy(width = height, height = width)
 
+    fun adaptedTo(
+        windowWidth: Int,
+        windowHeight: Int,
+        followScreen: Boolean,
+        rotateWithWindow: Boolean,
+        oppositeOrientation: Boolean,
+    ): VirtualDisplaySpec {
+        if (windowWidth <= 0 || windowHeight <= 0) return this
+        if (followScreen) return matchScreen(windowWidth, windowHeight, hz, hidpi)
+        if (!rotateWithWindow || windowWidth == windowHeight) return this
+        val wantLandscape = (windowWidth > windowHeight) != oppositeOrientation
+        return if (wantLandscape != (width > height)) swapped() else this
+    }
+
     companion object {
         val REFRESH_RATES = listOf(60, 90, 120)
 
@@ -405,21 +425,16 @@ data class VirtualDisplaySpec(
             else -> 60
         }
 
-        /** 按本机屏幕宽高生成同比例的虚拟显示器规格（偶数像素，长边上限 2560 以兼顾清晰度与编解码性能） */
+        /** 按同一缩放因子匹配窗口，兼顾小窗、超宽屏和竖屏，输出协议支持的偶数像素。 */
         fun matchScreen(screenW: Int, screenH: Int, hz: Int = 60, hidpi: Boolean = false): VirtualDisplaySpec {
-            var w = screenW.coerceAtLeast(480).toDouble()
-            var h = screenH.coerceAtLeast(480).toDouble()
-            val maxSide = 2560.0
-            val longSide = maxOf(w, h)
-            if (longSide > maxSide) {
-                val scale = maxSide / longSide
-                w *= scale
-                h *= scale
-            }
-            val evenW = (w.toInt().coerceIn(480, 3840) and 1.inv()).coerceAtLeast(480)
-            val evenH = (h.toInt().coerceIn(480, 3840) and 1.inv()).coerceAtLeast(480)
-            return VirtualDisplaySpec(evenW, evenH, hz.coerceIn(30, 120), hidpi)
+            val w = screenW.coerceAtLeast(1)
+            val h = screenH.coerceAtLeast(1)
+            val scale = maxOf(1.0, 480.0 / minOf(w, h)).coerceAtMost(2560.0 / maxOf(w, h))
+            fun even(side: Int) = ((side * scale / 2).roundToInt() * 2).coerceIn(480, 2560)
+            return VirtualDisplaySpec(even(w), even(h), hz.coerceIn(30, 120), hidpi)
         }
+
+        fun validSide(value: Int) = value in 480..3840 && value % 2 == 0
     }
 }
 

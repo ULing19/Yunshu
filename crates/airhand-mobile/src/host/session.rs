@@ -63,7 +63,11 @@ impl Phone {
         if let Some(f) = &senders.files {
             shared.files.lock().unwrap().insert(id, f.clone());
         }
-        shared.action_feedback.lock().unwrap().insert(id, senders.out.clone());
+        shared
+            .action_feedback
+            .lock()
+            .unwrap()
+            .insert(id, senders.out.clone());
         Self {
             shared,
             id,
@@ -132,7 +136,11 @@ impl Acks for VideoAcks {
     }
 
     fn lost_with_hint(&self, stream: u8, decoded: u32, unreliable: bool) -> bool {
-        stream == 0 && self.shared.video.lost_with_hint(self.id, decoded, unreliable)
+        stream == 0
+            && self
+                .shared
+                .video
+                .lost_with_hint(self.id, decoded, unreliable)
     }
 
     /// 该观看者的帧流停顿报告交给自己的码率控制。
@@ -262,7 +270,9 @@ impl Platform for Phone {
         match req {
             // 晚到太久的输入已经换成了"释放所有按键"
             Request::Input(events) => {
-                sh.event(json!({ "type": "input", "session": self.id.to_string(), "events": events }));
+                sh.event(
+                    json!({ "type": "input", "session": self.id.to_string(), "events": events }),
+                );
             }
             Request::Settings(s) => sh.video.set_settings(self.id, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
@@ -511,6 +521,8 @@ mod tests {
                 name: "PC".into(),
                 os: "Windows".into(),
                 safety: "482-913".into(),
+                account_id: None,
+                rotate_control_code_after_session: false,
                 admission: airhand_link::host::Admission::Paired,
                 settings: Default::default(),
                 audio: false,

@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.32"
+        default: "0.9.33"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.32' }}
+          INPUT_VERSION: ${{ inputs.version || '0.9.33' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -646,6 +646,17 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.9.33 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          - 跨账号协助每次需要配对码和被控端本机确认。拒绝或超时会结束本次请求，关闭自动重试。Windows 托盘与弹窗、Android 通知与共享页、iOS 共享页均支持确认。
+          - 跨账号会话退出或异常断开后轮换共享凭据与控制码。同账号已配对设备保留账号绑定关系，可通过服务器查询本账号设备的新控制码。
+          - 修复 Android 无线副屏竖屏时设置、旋转、断开按钮被挤出屏幕的问题。副屏可跟随窗口比例和横竖屏，也可手动选择比例、输入宽高或锁定方向。
+          - 切换网络时先探测现有连接。原局域网路径失效后，已验证的设备可按保存的控制码重新协商公网直连。中继仍按账号权限使用。
+          - 120 帧档默认使用自适应码率，最高 150 Mbps。会话中升档时从现有速率逐步提高，减少瞬间排队。手动固定码率仍可选。
+          - 优化局域网大帧发送与 Android 解码追帧，在状态面板增加帧间隔 P95，便于区分呈像不均和丢包卡顿。
+          CHANGES
+          fi
           if [ "$v" = 0.9.32 ]; then
             cat >> notes.md <<'CHANGES'
 
