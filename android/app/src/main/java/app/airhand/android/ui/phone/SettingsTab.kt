@@ -154,6 +154,7 @@ import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AccountManager
 import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
+import app.airhand.android.data.TextEntry
 import app.airhand.android.data.ShareConfig
 import app.airhand.android.data.ThemeMode
 import app.airhand.android.data.TouchMode
@@ -306,7 +307,8 @@ fun SettingsTab(
             val keyboardLabel = when {
                 !s.autoShowKeyboard -> offText
                 s.autoUseVirtualKeyboard -> stringResource(R.string.vi_keyboard)
-                else -> stringResource(R.string.vi_ime)
+                s.textEntry == TextEntry.COMPOSE -> stringResource(R.string.vi_compose_input)
+                else -> stringResource(R.string.vi_direct_input)
             }
             val addressesLocked = BuildConfig.LOCK_SERVERS
             val connSummary = if (addressesLocked) {

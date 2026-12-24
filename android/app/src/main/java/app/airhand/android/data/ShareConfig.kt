@@ -36,6 +36,7 @@ object ShareConfig {
         val autoRotate: Boolean? = null,
         val autoShowKeyboard: Boolean? = null,
         val autoUseVirtualKeyboard: Boolean? = null,
+        val textEntry: TextEntry? = null,
         val floatingHandleAutoHide: Boolean? = null,
         val tabletAutoPip: Boolean? = null,
         val threeFingerDrag: Boolean? = null,
@@ -48,7 +49,7 @@ object ShareConfig {
         fun isEmpty(): Boolean =
             preset == null && touchMode == null && audio == null && muteHostAudio == null &&
                 avSync == null && autoRotate == null && autoShowKeyboard == null && autoUseVirtualKeyboard == null &&
-                floatingHandleAutoHide == null && tabletAutoPip == null &&
+                textEntry == null && floatingHandleAutoHide == null && tabletAutoPip == null &&
                 threeFingerDrag == null && twoFingerSwipeNav == null &&
                 trackpadSensitivity == null && touchScrollSpeed == null &&
                 dropOriginalQuality == null && dropAutoPaste == null
@@ -91,6 +92,7 @@ object ShareConfig {
             .put("autoRotate", s.autoRotate)
             .put("autoShowKeyboard", s.autoShowKeyboard)
             .put("autoUseVirtualKeyboard", s.autoUseVirtualKeyboard)
+            .put("textEntry", s.textEntry.id)
             .put("floatingHandleAutoHide", s.floatingHandleAutoHide)
             .put("tabletAutoPip", s.tabletAutoPip)
             .put("threeFingerDrag", s.threeFingerDrag)
@@ -163,6 +165,7 @@ object ShareConfig {
                 autoRotate = optBool("autoRotate"),
                 autoShowKeyboard = optBool("autoShowKeyboard"),
                 autoUseVirtualKeyboard = optBool("autoUseVirtualKeyboard"),
+                textEntry = TextEntry.entries.firstOrNull { it.id == prefsObj.optString("textEntry") },
                 floatingHandleAutoHide = optBool("floatingHandleAutoHide"),
                 tabletAutoPip = optBool("tabletAutoPip"),
                 threeFingerDrag = optBool("threeFingerDrag"),
@@ -210,6 +213,7 @@ object ShareConfig {
                 autoRotate = p.autoRotate ?: next.autoRotate,
                 autoShowKeyboard = p.autoShowKeyboard ?: next.autoShowKeyboard,
                 autoUseVirtualKeyboard = p.autoUseVirtualKeyboard ?: next.autoUseVirtualKeyboard,
+                textEntry = p.textEntry ?: next.textEntry,
                 floatingHandleAutoHide = p.floatingHandleAutoHide ?: next.floatingHandleAutoHide,
                 tabletAutoPip = p.tabletAutoPip ?: next.tabletAutoPip,
                 threeFingerDrag = p.threeFingerDrag ?: next.threeFingerDrag,

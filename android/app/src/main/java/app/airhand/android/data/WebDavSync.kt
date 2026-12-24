@@ -475,7 +475,7 @@ object WebDavSync {
             .put("autoKeyboard", when {
                 !s.autoShowKeyboard -> "off"
                 s.autoUseVirtualKeyboard -> "virtual"
-                else -> "system"
+                else -> s.textEntry.id
             })
 
         val androidObj = JSONObject()
@@ -501,6 +501,7 @@ object WebDavSync {
             .put("externalKeyboardToRemote", s.externalKeyboardToRemote)
             .put("autoShowKeyboard", s.autoShowKeyboard)
             .put("autoUseVirtualKeyboard", s.autoUseVirtualKeyboard)
+            .put("textEntry", s.textEntry.id)
             .put("dropOriginalQuality", s.dropOriginalQuality)
             .put("dropAutoPaste", s.dropAutoPaste)
             .put("enableClipboardFileSync", s.enableClipboardFileSync)
@@ -1069,6 +1070,7 @@ object WebDavSync {
                     externalKeyboardToRemote = android.optBoolean("externalKeyboardToRemote", next.externalKeyboardToRemote),
                     autoShowKeyboard = android.optBoolean("autoShowKeyboard", next.autoShowKeyboard),
                     autoUseVirtualKeyboard = android.optBoolean("autoUseVirtualKeyboard", next.autoUseVirtualKeyboard),
+                    textEntry = TextEntry.of(android.optStringOrNull("textEntry") ?: next.textEntry.id),
                     dropOriginalQuality = android.optBoolean("dropOriginalQuality", next.dropOriginalQuality),
                     dropAutoPaste = android.optBoolean("dropAutoPaste", next.dropAutoPaste),
                     enableClipboardFileSync = android.optBoolean("enableClipboardFileSync", next.enableClipboardFileSync),
@@ -1088,12 +1090,19 @@ object WebDavSync {
                 enableClipboardSync = if ("shared.autoClipboardSync" in pending) current.enableClipboardSync
                     else shared?.optBoolean("autoClipboardSync", next.enableClipboardSync) ?: next.enableClipboardSync,
             )
+            val entry = TextEntry.entries.firstOrNull { it.id == keyboard }
+            val keyboardSupplied = keyboard == "off" || keyboard == "virtual" || entry != null
             if ("shared.autoKeyboard" in pending) {
-                next = next.copy(autoShowKeyboard = current.autoShowKeyboard, autoUseVirtualKeyboard = current.autoUseVirtualKeyboard)
-            } else if (keyboard in listOf("off", "virtual", "system")) {
+                next = next.copy(
+                    autoShowKeyboard = current.autoShowKeyboard,
+                    autoUseVirtualKeyboard = current.autoUseVirtualKeyboard,
+                    textEntry = current.textEntry,
+                )
+            } else if (keyboardSupplied) {
                 next = next.copy(
                     autoShowKeyboard = keyboard != "off",
                     autoUseVirtualKeyboard = if (keyboard == "off") next.autoUseVirtualKeyboard else keyboard == "virtual",
+                    textEntry = entry ?: next.textEntry,
                 )
             }
             if (restore && current.pendingSettings.isNotEmpty()) {
@@ -1106,7 +1115,8 @@ object WebDavSync {
                         "shared.autoClipboardSync", "android.enableClipboardSync" ->
                             shared?.has("autoClipboardSync") == true || android?.has("enableClipboardSync") == true
                         "shared.autoKeyboard", "android.autoShowKeyboard", "android.autoUseVirtualKeyboard" ->
-                            keyboard in listOf("off", "virtual", "system") || android?.has("autoShowKeyboard") == true
+                            keyboardSupplied || android?.has("autoShowKeyboard") == true
+                        "android.textEntry" -> entry != null || android?.has("textEntry") == true
                         else -> values?.has(key) == true && !values.isNull(key)
                     }
                     !supplied

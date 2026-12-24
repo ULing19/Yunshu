@@ -194,6 +194,7 @@ async fn only_confirmed_same_account_known_devices_skip_the_pin() {
     );
     account_pairing::register_refresher(None);
     account_isolation_scenarios().await;
+    lan_guest_scenarios().await;
 }
 
 struct LocalStore;
@@ -201,11 +202,111 @@ impl airhand_link::host::PairingStore for LocalStore {
     fn changed(&self, _: &airhand_link::host::PairingState) {}
 }
 
+// A duplex stream keeps both endpoints alive after a refusal. An actual LAN
+// listener drops its last connection handle as soon as HostStreams::open exits.
+async fn lan_guest_scenarios() {
+    use airhand_link::controller::establish_direct;
+    use airhand_link::direct_listen::{DirectListener, dial_direct};
+    use airhand_link::host::{HostStreams, Pairing, PairingState, PairingStore};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::watch;
+    use tokio::time::timeout;
+
+    struct Approvals(watch::Sender<Option<u64>>);
+    impl PairingStore for Approvals {
+        fn changed(&self, _: &PairingState) {}
+        fn approvals_changed(&self, pending: &[secure::PairingApproval]) {
+            self.0.send_replace(pending.first().map(|p| p.id));
+        }
+    }
+
+    let (tx, mut approval) = watch::channel(None);
+    let host = Arc::new(IsolatedHost {
+        identity: Identity::generate(),
+        pairing: Pairing::new(None, Approvals(tx)),
+        allow: false.into(),
+        approvals: 0.into(),
+        local_decision: true,
+    });
+    let gate = host.clone();
+    let listener = DirectListener::start(
+        0,
+        secure::hex(host.identity.public()),
+        "host".into(),
+        "Windows".into(),
+        false,
+        move |inc| {
+            let gate = gate.clone();
+            async move {
+                if let Ok((mut io, admitted)) = HostStreams::open(&inc, 4, 4, &*gate).await {
+                    assert!(admitted.rotate_control_code_after_session);
+                    let _ = io.incoming.confirmation().await;
+                    let _ = io.close(inc.session_id, Ok(())).await;
+                }
+            }
+        },
+    ).unwrap();
+    let target = format!("127.0.0.1:{}", listener.port());
+    let guest = Identity::generate();
+    let dial = async |pin: Option<&str>, saved: bool| {
+        activate(Some("cd"));
+        let intro = secure::controller_intro("guest", "Android", Default::default(), false, vec![], false);
+        let (initiator, init) = secure::initiate(InitiatorParams {
+            code: airhand_proto::DIRECT_PAIRING_CODE,
+            me: &guest,
+            host_key: saved.then(|| *host.identity.public()),
+            pairing: pin,
+            intro: &intro,
+        }).unwrap();
+        activate(Some("ab"));
+        let dialed = dial_direct(&target, init).await.unwrap();
+        establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
+            .await.map(|_| ()).map_err(|e| Problem::from_error(e, Problem::failed))
+    };
+    let pin = host.pairing.state().code;
+    let wrong = if pin == "000000" { "111111" } else { "000000" };
+    for saved in [true, false] {
+        assert_eq!(dial(None, saved).await, Err(Problem::PairingRequired));
+    }
+    assert_eq!(dial(Some(wrong), true).await, Err(Problem::PairingFailed));
+    assert!(approval.borrow().is_none());
+    // Closing the controller while the approval is on screen must dismiss it.
+    let cancelled = async {
+        let mut pending = std::pin::pin!(dial(Some(&pin), true));
+        tokio::select! {
+            _ = approval.wait_for(Option::is_some) => {}
+            result = &mut pending => panic!("admission before approval: {result:?}"),
+        }
+    };
+    timeout(Duration::from_secs(3), cancelled).await.unwrap();
+    timeout(Duration::from_secs(3), approval.wait_for(Option::is_none))
+        .await.expect("disconnect must cancel the prompt").unwrap();
+    for allow in [false, true] {
+        let decide = async {
+            let id = approval.wait_for(Option::is_some).await.unwrap().unwrap();
+            if allow {
+                // A human can take longer than a normal handshake step.
+                tokio::time::sleep(secure::STEP_TIMEOUT + Duration::from_millis(100)).await;
+            }
+            host.pairing.decide_approval(id, allow);
+        };
+        let result = timeout(secure::STEP_TIMEOUT + Duration::from_secs(4), async {
+            tokio::join!(dial(Some(&pin), true), decide).0
+        }).await.expect("a local decision must reach the controller promptly");
+        assert_eq!(result, if allow { Ok(()) } else { Err(Problem::ConnectionRejected) });
+        assert!(approval.borrow().is_none());
+        assert!(!host.pairing.is_known(guest.public()));
+        assert_eq!(dial(None, true).await, Err(Problem::PairingRequired));
+    }
+}
+
 struct IsolatedHost {
     identity: Identity,
     pairing: airhand_link::host::Pairing,
     allow: std::sync::atomic::AtomicBool,
     approvals: std::sync::atomic::AtomicUsize,
+    local_decision: bool,
 }
 
 impl Gate for IsolatedHost {
@@ -223,10 +324,13 @@ impl Gate for IsolatedHost {
     }
     fn approve_pairing(
         &self,
-        _: secure::PairingApproval,
+        request: secure::PairingApproval,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         use std::sync::atomic::Ordering;
         self.approvals.fetch_add(1, Ordering::Relaxed);
+        if self.local_decision {
+            return Box::pin(self.pairing.approve(request));
+        }
         let allowed = self.allow.load(Ordering::Relaxed);
         Box::pin(async move { allowed })
     }
@@ -239,6 +343,7 @@ async fn account_isolation_scenarios() {
         pairing: airhand_link::host::Pairing::new(None, LocalStore),
         allow: AtomicBool::new(true),
         approvals: AtomicUsize::new(0),
+        local_decision: false,
     };
     let owner = Identity::generate();
     let guest = Identity::generate();

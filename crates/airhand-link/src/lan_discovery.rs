@@ -27,6 +27,9 @@ const MAGIC: &[u8; 4] = b"AHLD";
 const TAG_QUERY: u8 = 0;
 const TAG_REPLY: u8 = 1;
 const MAX_PACKET: usize = 4096;
+// Several interfaces and the second probe can ask for the same data in one burst.
+const REPLY_CACHE: Duration = Duration::from_millis(500);
+const LAN_PREFERENCE: Duration = Duration::from_millis(45);
 
 /// 局域网 / Tailscale 扫描到的被控端节点
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -136,6 +139,8 @@ fn spawn_responder(
 ) -> OwnedTask<()> {
     OwnedTask(tokio::spawn(async move {
         let mut buf = [0u8; MAX_PACKET];
+        let mut cached = Vec::new();
+        let mut refreshed = None;
         loop {
             let Ok((n, src)) = udp.recv_from(&mut buf).await else {
                 break;
@@ -143,7 +148,11 @@ fn spawn_responder(
             let Some(nonce) = decode_query(&buf[..n]) else {
                 continue;
             };
-            let mut addrs = local_direct_addrs(direct_port);
+            if refreshed.is_none_or(|at: Instant| at.elapsed() >= REPLY_CACHE) {
+                cached = local_direct_addrs(direct_port);
+                refreshed = Some(Instant::now());
+            }
+            let mut addrs = cached.clone();
             // 若探测来自 Tailscale 对端，仅返回本机 Tailscale 隧道地址，避免把对端不可达的私网 LAN 段混入导致误判为局域网
             if is_tailscale_ip(src.ip()) {
                 let ts_only: Vec<String> = addrs
@@ -652,7 +661,16 @@ async fn scan(
     let query = encode_query(nonce);
     let mut lan_targets = BTreeSet::new();
     let mut ts_targets = BTreeSet::new();
-    for a in extra_targets {
+    // A saved IP is already usable. Don't wait for MagicDNS or the mesh CLI
+    // before trying unicast on Wi-Fi that filters broadcast and multicast.
+    let hinted = hints.iter().filter_map(|hint| {
+        let hint = hint.trim();
+        let ip = hint.parse::<SocketAddr>().map(|addr| addr.ip())
+            .or_else(|_| hint.parse::<IpAddr>()).ok()?.to_canonical();
+        (is_lan_ip(ip) && !ip.is_loopback() && !self_ips.contains(&ip))
+            .then_some(SocketAddr::new(ip, port))
+    }).take(64);
+    for a in extra_targets.into_iter().chain(hinted) {
         if a.is_ipv6() || is_tailscale_ip(a.ip()) || a.ip().is_loopback() {
             ts_targets.insert(a);
         }
@@ -707,7 +725,8 @@ async fn scan(
 
     let total = timeout.clamp(Duration::from_millis(80), Duration::from_secs(5));
     let mut deadline = Instant::now() + total;
-    let mut second_burst = Instant::now() + total.min(Duration::from_millis(250));
+    let retry_delay = (total / 3).min(Duration::from_millis(180));
+    let mut second_burst = Instant::now() + retry_delay;
     let mut second_sent = false;
     let mut found: BTreeMap<String, DiscoveredHost> = BTreeMap::new();
     let mut lan_buf = [0u8; MAX_PACKET];
@@ -754,23 +773,26 @@ async fn scan(
         let reply = tokio::select! {
             (ts_ips, hint_lan_ips) = &mut peers, if resolving => {
                 resolving = false;
+                let mut added = false;
                 for ip in ts_ips {
                     let target = SocketAddr::new(ip, port);
                     if ts_targets.insert(target) {
+                        added = true;
                         send_probe(target).await;
                     }
                 }
                 for ip in hint_lan_ips {
                     let target = SocketAddr::new(ip, port);
                     if lan_targets.insert(target) {
+                        added = true;
                         let _ = lan_udp.send_to(&query, target).await;
                         send_probe(target).await;
                     }
                 }
                 // Preserve the full reply window for late DNS/mesh candidates.
-                deadline = Instant::now() + total;
-                if !ts_targets.is_empty() || !second_sent {
-                    second_burst = Instant::now() + total.min(Duration::from_millis(250));
+                if added {
+                    deadline = Instant::now() + total;
+                    second_burst = Instant::now() + retry_delay;
                     second_sent = false;
                 }
                 continue;
@@ -815,7 +837,18 @@ async fn scan(
         };
         if let Some(host) = reply {
             if wanted_key.is_some() && !host.addrs.is_empty() {
-                return vec![host];
+                if host.path_kind == PathKind::Lan {
+                    if let Some(mut other) = found.remove(&host.host_key) {
+                        merge_discovered(&mut other, &host);
+                        return vec![other];
+                    }
+                    return vec![host];
+                }
+                // The same device may answer over a VPN first. Give its LAN
+                // reply a short, non-extending head start over other networks.
+                resolving = false;
+                deadline = deadline.min(Instant::now() + LAN_PREFERENCE);
+                second_burst = second_burst.min(deadline);
             }
             found
                 .entry(host.host_key.clone())

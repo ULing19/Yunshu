@@ -535,13 +535,16 @@ pub(crate) fn on_link_prefix(iface: &Interface, target: IpAddr) -> Option<u32> {
 /// 按目标地址查找同一子网的本机物理网卡路由（最长掩码优先），
 /// 避免多网卡环境下（如同时连接有线与 Wi-Fi、USB 共享网络）因默认网关指向另一网段而把局域网直连包发错网卡。
 pub fn same_subnet_route(target: IpAddr) -> Option<InterfaceRoute> {
-    let ifaces = if_addrs::get_if_addrs().ok()?;
+    same_subnet_route_on(&if_addrs::get_if_addrs().ok()?, target)
+}
+
+fn same_subnet_route_on(ifaces: &[Interface], target: IpAddr) -> Option<InterfaceRoute> {
     let mut best: Option<(u32, bool, InterfaceRoute)> = None;
     for iface in ifaces {
         if iface.is_p2p() || is_tun_proxy_name(&iface.name) || is_mesh_vpn_name(&iface.name) {
             continue;
         }
-        let Some(prefix) = on_link_prefix(&iface, target) else {
+        let Some(prefix) = on_link_prefix(iface, target) else {
             continue;
         };
         #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -563,6 +566,35 @@ pub fn same_subnet_route(target: IpAddr) -> Option<InterfaceRoute> {
         }
     }
     best.map(|(_, _, r)| r)
+}
+
+/// Use one fresh interface snapshot for all candidates of a dial. A local
+/// subnet match needs neither a default gateway nor a second interface scan.
+pub(crate) async fn direct_routes(targets: Vec<SocketAddr>) -> HashMap<IpAddr, InterfaceRoute> {
+    if targets.is_empty() {
+        return HashMap::new();
+    }
+    tokio::task::spawn_blocking(move || {
+        let ifaces = if_addrs::get_if_addrs().unwrap_or_default();
+        let mut routes = HashMap::new();
+        let mut fallback = None;
+        for target in targets {
+            let ip = target.ip();
+            let route = same_subnet_route_on(&ifaces, ip).or_else(|| {
+                let physical = fallback.get_or_insert_with(|| {
+                    let (gateways, tunnels) = default_gateway_interfaces();
+                    discover_from_with_tuns(&ifaces, &gateways, &tunnels, &target.to_string()).physical
+                });
+                physical.as_ref().and_then(|p| if ip.is_ipv4() { p.v4 } else { p.v6 })
+            });
+            if let Some(route) = route {
+                routes.insert(ip, route);
+            }
+        }
+        routes
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// 在阻塞线程池上探测当前系统的物理网卡与 TUN 代理状态

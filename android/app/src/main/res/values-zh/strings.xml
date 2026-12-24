@@ -810,8 +810,11 @@
     <!-- 被控端静音、自动弹软键盘、WebDAV 云同步 -->
     <string name="mute_host_audio">静音被控端本机声音</string>
     <string name="mute_host_audio_desc">仅在当前控制端播放声音，关闭 Windows 被控端本机扬声器（断开后自动恢复）</string>
-    <string name="auto_show_keyboard">点击输入框自动弹出键盘</string>
-    <string name="auto_show_keyboard_desc">点击远端输入框时显示所选键盘。使用外接键盘控制远端时自动避让。</string>
+    <string name="auto_show_keyboard">点击远端输入框时</string>
+    <string name="auto_show_keyboard_desc">直接输入会立即传送已确认的文字。弹出输入框可先编辑，点发送后再传送。</string>
+    <string name="vi_direct_input">直接输入</string>
+    <string name="vi_compose_input">弹出输入框</string>
+    <string name="vi_compose_title">在远端输入文字</string>
 
     <string name="cat_cloud_sync">云同步（WebDAV）</string>
     <string name="webdav_not_configured">未配置 · 跨端备份、恢复与复用配置和连接列表</string>

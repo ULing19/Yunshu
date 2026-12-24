@@ -1,4 +1,4 @@
-import { VirtualKeyboard, VirtualPointer, type PointerMode } from "./VirtualInput";
+import { TextFocusOptions, VirtualKeyboard, VirtualPointer, type PointerMode } from "./VirtualInput";
 import { PhoneNavigation, PhoneSessionControls, PhoneViewportMap, type SessionMenu } from "./PhoneSessionControls";
 import { IOS } from "../lib/ios";
 import { scanAndApplyIosQr } from "../lib/inviteDispatch";
@@ -379,7 +379,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const inputCovered = dialogOpen || menu !== null;
   useEffect(() => {
     const closeAutomatic = () => setKeyboard(current => current?.automatic ? null : current);
-    if (!allowInput || !supportsTextFocus || autoKeyboard === "off") {
+    if (!allowInput || !supportsTextFocus || autoKeyboard === "off" || (!IOS && autoKeyboard === "direct")) {
       closeAutomatic();
       return;
     }
@@ -697,16 +697,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         if (!allowInput) return null;
         return (
           <Dropdown onClose={closeMenu}>
-            {supportsTextFocus && <div className="vi-auto">
-              <span>{t("virtual.autoKeyboard")}</span>
-              <div role="group" aria-label={t("virtual.autoKeyboard")}>
-                {(["off", "system", "virtual"] as const).map(mode =>
-                  <button type="button" key={mode} aria-pressed={autoKeyboard === mode}
-                    onClick={() => store.setAutoKeyboard(mode)}>
-                    {t(mode === "off" ? "virtual.autoOff" : mode === "system" ? "virtual.ime" : "virtual.keyboard")}
-                  </button>)}
-              </div>
-            </div>}
+            {supportsTextFocus && <TextFocusOptions />}
             {s.hostActions.length > 0
               ? // 手机：系统操作（返回、主页……），对方列出了哪些就显示哪些
                 s.hostActions.map((a) => (
@@ -1368,7 +1359,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
       </div>
       {IOS && allowInput && !keyboardOpen && <PhoneNavigation s={s} covered={inputCovered} />}
       {allowInput && keyboardOpen && s.sid !== null && <VirtualKeyboard key={s.id + "-" + s.sid}
-        session={s} sid={s.sid} startWithIme={keyboard.mode === "system"} onClose={() => toggleKeyboard()}
+        session={s} sid={s.sid} startWithIme={keyboard.mode !== "virtual"} direct={keyboard.mode === "direct"}
+        onClose={() => toggleKeyboard()}
         combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />}
     </div>
   );

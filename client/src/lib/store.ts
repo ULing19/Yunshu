@@ -144,7 +144,13 @@ interface State {
 }
 
 const MAX_RECENT = 8;
-export type AutoKeyboard = "off" | "system" | "virtual";
+// "system" is the pre-0.9.34 platform default. New explicit choices are
+// unambiguous when shared by a phone and a desktop.
+export type AutoKeyboard = "off" | "system" | "virtual" | "direct" | "compose";
+function isAutoKeyboard(value: unknown): value is AutoKeyboard {
+  return value === "off" || value === "system" || value === "virtual" ||
+    value === "direct" || value === "compose";
+}
 const AUTO_KEYBOARD_KEY = "airhand.autoKeyboard";
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
@@ -237,7 +243,7 @@ export function acknowledgePreferences(
 function loadAutoKeyboard(): AutoKeyboard {
   try {
     const saved = readLocal(AUTO_KEYBOARD_KEY);
-    return saved === "off" || saved === "virtual" ? saved : "system";
+    return isAutoKeyboard(saved) ? saved : "system";
   } catch {
     return "system";
   }
@@ -702,16 +708,13 @@ function applyPreferences(
     if (typeof shared.autoClipboardSync === "boolean") store.setAutoClipboardSync(shared.autoClipboardSync);
     if (typeof shared.showStats === "boolean") store.setShowStats(shared.showStats);
     if (typeof shared.devicePreview === "boolean") store.setDevicePreview(shared.devicePreview);
-    if (shared.autoKeyboard === "off" || shared.autoKeyboard === "system" || shared.autoKeyboard === "virtual") {
-      store.setAutoKeyboard(shared.autoKeyboard);
-    }
     if (typeof shared.themeMode === "string" && THEME_MODES.includes(shared.themeMode as ThemeMode)) {
       store.setThemeMode(shared.themeMode as ThemeMode);
     }
   }
+  const keyboard = isAutoKeyboard(shared?.autoKeyboard) ? shared.autoKeyboard : desktop?.autoKeyboard;
+  if (isAutoKeyboard(keyboard)) store.setAutoKeyboard(keyboard);
   if (desktop) {
-    const keyboard = desktop.autoKeyboard;
-    if (keyboard === "off" || keyboard === "system" || keyboard === "virtual") store.setAutoKeyboard(keyboard);
     if (typeof desktop.enhance === "string" && ENHANCE_LEVELS.includes(desktop.enhance as EnhanceLevel)) {
       store.setEnhance(desktop.enhance as EnhanceLevel);
     }

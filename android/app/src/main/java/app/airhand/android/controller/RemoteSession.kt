@@ -1896,7 +1896,13 @@ class RemoteSession(
 
     /** 以键盘输入的方式把文本打到对方当前的输入框里 */
     fun typeText(text: String) {
-        text.chunked(512).forEach { input(listOf(Input.text(it))) }
+        var start = 0
+        while (start < text.length) {
+            var end = (start + 512).coerceAtMost(text.length)
+            if (end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
+            input(listOf(Input.text(text.substring(start, end))))
+            start = end
+        }
     }
 
     /** 立即重试（等对方上线时用户点了"重试"） */

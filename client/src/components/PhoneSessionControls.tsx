@@ -12,7 +12,7 @@ import {
   IconVolume, IconVolumeOff,
 } from "./Icons";
 import { Logo } from "./Logo";
-import type { PointerMode } from "./VirtualInput";
+import { TextFocusOptions, type PointerMode } from "./VirtualInput";
 import "./PhoneSessionControls.css";
 
 const pageTitles = {
@@ -546,6 +546,7 @@ export function PhoneSessionControls({
               <button aria-pressed={mode === "touch"} onClick={() => chooseMode("touch")}>{t("virtual.touch")}</button>
               <button aria-pressed={mouseOn} onClick={() => chooseMode("mouse")}>{mouseLabel}</button>
             </div>
+            <TextFocusOptions />
             {desktop && <button className="dd-item" onClick={() => setMenu("mouse")}>
               <IconMouse />{t("session.externalMouse")}<IconArrowRight />
             </button>}

@@ -73,7 +73,15 @@ async fn establish_inner(
     direct_only: bool,
 ) -> Result<Established> {
     let (mut inbox, registration) = router.register(session_id);
-    let mut control_in = first_stream(&mut inbox.control, STEP_TIMEOUT).await?;
+    // The inbox still holds a Feed when a peer disappears. Stop waiting for
+    // the first lane immediately on connection loss and return a localizable error.
+    let mut control_in = tokio::select! {
+        biased;
+        lane = first_stream(&mut inbox.control, STEP_TIMEOUT) => {
+            lane.map_err(|_| crate::Problem::HostUnresponsive)?
+        }
+        _ = conn.closed() => return Err(crate::Problem::HostUnresponsive.into()),
+    };
     let mut control = open_lane(conn, session_id, SessionLane::Control).await?;
     let done = initiator.finish(&mut control_in, &mut control).await?;
     let bulk = open_lane(conn, session_id, SessionLane::Bulk).await?;

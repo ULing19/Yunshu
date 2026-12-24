@@ -139,6 +139,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -182,6 +184,7 @@ import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
+import app.airhand.android.data.TextEntry
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.UnlockMethod
 import app.airhand.android.data.WheelMode
@@ -207,7 +210,7 @@ import kotlin.math.roundToInt
 
 private enum class UiMode { TRACKPAD, TOUCH }
 private enum class MouseOverlay { OFF, EXPANDED, COLLAPSED }
-private enum class KeyboardMode { SYSTEM, VIRTUAL }
+private enum class KeyboardMode { SYSTEM, VIRTUAL, COMPOSE }
 private data class SessionKeyboard(val mode: KeyboardMode, val automatic: Boolean)
 
 /** 实际的手势方式："触屏"在对方是手机时是直通，对方能接收多点触摸时每个手指都传过去 */
@@ -477,8 +480,13 @@ private fun PhoneSessionControls(
             val hardwareKeyboardActive = settings.externalKeyboardToRemote &&
                 cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
                 cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-            if (!hardwareKeyboardActive) {
-                val preferred = if (settings.autoUseVirtualKeyboard) KeyboardMode.VIRTUAL else KeyboardMode.SYSTEM
+            val compose = !settings.autoUseVirtualKeyboard && settings.textEntry == TextEntry.COMPOSE
+            if (!hardwareKeyboardActive || compose) {
+                val preferred = when {
+                    compose -> KeyboardMode.COMPOSE
+                    settings.autoUseVirtualKeyboard -> KeyboardMode.VIRTUAL
+                    else -> KeyboardMode.SYSTEM
+                }
                 showKeyboard(preferred, automatic = true)
             }
         }
@@ -488,10 +496,46 @@ private fun PhoneSessionControls(
     }
 
     // 保持远程画面持有焦点，防止菜单关闭或浮层重组抢走焦点导致外接键盘事件绕行本机输入法 Binder IPC
-    LaunchedEffect(live, menu, imeRequested, editor) {
-        if (live && !menu && editor == null && !view.hasFocus()) {
+    val composingLocally = keyboard?.mode == KeyboardMode.COMPOSE
+    LaunchedEffect(live, menu, imeRequested, editor, composingLocally) {
+        if (live && !menu && !composingLocally && editor == null && !view.hasFocus()) {
             view.requestFocus()
         }
+    }
+
+    if (composingLocally && panelAllowed && resumed) {
+        // Keep the draft local to this prompt. Losing remote focus, leaving
+        // the session or switching apps disposes it without sending any text.
+        var draft by remember(session) { mutableStateOf("") }
+        val focus = remember { FocusRequester() }
+        AlertDialog(
+            onDismissRequest = ::hideKeyboard,
+            title = { Text(stringResource(R.string.vi_compose_title)) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 4096) draft = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    maxLines = 4,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            },
+            confirmButton = {
+                Button(
+                    enabled = draft.isNotEmpty(),
+                    onClick = {
+                        if (keyboard?.mode == KeyboardMode.COMPOSE && !session.viewOnly) {
+                            session.typeText(draft)
+                        }
+                        hideKeyboard()
+                    },
+                ) { Text(stringResource(R.string.transfer_send_text)) }
+            },
+            dismissButton = {
+                TextButton(onClick = ::hideKeyboard) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 
     LaunchedEffect(inPip) {

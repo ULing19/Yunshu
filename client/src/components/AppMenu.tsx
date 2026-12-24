@@ -5,6 +5,7 @@
 // * SettingsButton + SettingsModal：左侧分类导航 + 右侧卡片式面板，彻底替代拥挤的 340px 下拉菜单。
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { IOS } from "../lib/ios";
+import { TextFocusOptions } from "./VirtualInput";
 import { writeIosClipboard } from "../lib/download";
 import { PRESETS, presetName, type PresetId } from "../lib/presets";
 import {
@@ -425,7 +426,6 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const devicePreview = useStore((s) => s.devicePreview);
   const muteHostAudio = useStore((s) => s.muteHostAudio);
   const localCursor = useStore((s) => s.localCursor);
-  const autoKeyboard = useStore((s) => s.autoKeyboard);
   const showStats = useStore((s) => s.showStats);
   const devices = useStore((s) => s.devices);
   const draftPreset = useStore((s) => s.draft?.preset ?? "balanced");
@@ -674,22 +674,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
                 onChange={(e) => store.setLocalCursor(e.target.checked)}
               />
             </div>
-            <div className="st-row">
-              <span className="st-row-label">{t("virtual.autoKeyboard")}</span>
-              <div className="segmented" style={{ padding: 2 }}>
-                {(["off", "system", "virtual"] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className={autoKeyboard === m ? "active" : ""}
-                    style={{ padding: "4px 9px", fontSize: 12 }}
-                    onClick={() => store.setAutoKeyboard(m)}
-                  >
-                    {t(m === "off" ? "virtual.autoOff" : m === "system" ? "virtual.ime" : "virtual.keyboard")}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <div className="st-row"><TextFocusOptions /></div>
           </div>
         </section>
 

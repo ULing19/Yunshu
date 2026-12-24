@@ -816,8 +816,11 @@
     <!-- Host speaker mute, auto soft keyboard, WebDAV cloud sync -->
     <string name="mute_host_audio">Mute host speakers</string>
     <string name="mute_host_audio_desc">Play audio only on this device and silence the remote Windows PC speakers (auto-restores on disconnect)</string>
-    <string name="auto_show_keyboard">Auto-show keyboard on text fields</string>
-    <string name="auto_show_keyboard_desc">Show the selected keyboard on remote text fields unless an external keyboard controls the remote device.</string>
+    <string name="auto_show_keyboard">When a remote text field is focused</string>
+    <string name="auto_show_keyboard_desc">Type directly to send committed text immediately, or edit locally and tap Send.</string>
+    <string name="vi_direct_input">Type directly</string>
+    <string name="vi_compose_input">Show text box</string>
+    <string name="vi_compose_title">Type on the remote device</string>
 
     <string name="cat_cloud_sync">Cloud Sync (WebDAV)</string>
     <string name="webdav_not_configured">Not configured · backup &amp; reuse settings and device list</string>

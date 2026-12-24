@@ -450,17 +450,35 @@ impl HostStreams {
         let (mut inbox, registration) = inc.router.register(session_id);
         // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
         let mut send = open_lane(conn, session_id, SessionLane::Control).await?;
-        let (r, control_in) = secure::respond(
-            &inc.init,
-            &mut send,
-            first_stream(&mut inbox.control, STEP_TIMEOUT),
-            ResponderParams {
-                code: inc.code,
-                gate,
-                approval_id: Some(rand::random()),
-            },
-        )
-        .await?;
+        let stopped = send.stopped();
+        let mut kick = inc.kick.clone();
+        let response = tokio::select! {
+            result = secure::respond(
+                &inc.init,
+                &mut send,
+                first_stream(&mut inbox.control, STEP_TIMEOUT),
+                ResponderParams {
+                    code: inc.code,
+                    gate,
+                    approval_id: Some(rand::random()),
+                },
+            ) => result,
+            _ = stopped => return Err(anyhow!("controller left during the handshake")),
+            _ = kick.changed() => return Err(anyhow!("handshake cancelled by host")),
+        };
+        let (r, control_in) = match response {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                // A refusal is a real handshake reply. Dropping the last LAN
+                // connection handle here can discard even the first lane header.
+                // Let the controller read the verdict and close its dedicated
+                // connection. A broker connection is shared across sessions.
+                if inc.direct_only && send.finish().is_ok() {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                }
+                return Err(error);
+            }
+        };
         let admitted = Admitted {
             key: r.secured.peer,
             name: r.intro.name.chars().take(64).collect(),
