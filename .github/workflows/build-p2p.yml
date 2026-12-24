@@ -566,12 +566,14 @@ jobs:
           python-version: '3.13'
       - name: Exercise SSH, SFTP, WebDAV, video decoding and input in the simulator
         run: bash .github/scripts/test-ios-controller.sh
-      - name: Retain disposable simulator login diagnostics
+      - name: Retain simulator login diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: ios-login-diagnostic
-          path: ${{ runner.temp }}/airhand-ios-account-failure.png
+          path: |
+            ${{ runner.temp }}/login-form.png
+            ${{ runner.temp }}/airhand-ios-account-failure.png
           if-no-files-found: ignore
           retention-days: 3
 
