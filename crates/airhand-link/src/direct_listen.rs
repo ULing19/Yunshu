@@ -37,6 +37,7 @@ pub const DEFAULT_DIRECT_PORT: u16 = 4434;
 const PREHANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(6);
 const SYSTEM_ROUTE_DELAY: Duration = Duration::from_millis(180);
+const LAN_ROUTE_DELAY: Duration = Duration::from_millis(35);
 const FIRST_DIRECT_SESSION_ID: u64 = 1u64 << 62;
 
 #[derive(Debug, Clone)]
@@ -547,17 +548,15 @@ pub(crate) async fn dial_candidates(
     timeout: Duration,
 ) -> Result<DirectDialed> {
     let targets = ordered_candidates(addrs);
-    let physical = match targets.iter().copied().find(|a| {
+    let routed_targets = targets.iter().copied().filter(|a| {
         !a.ip().is_loopback()
             && classify_peer(*a) != PathKind::Tailscale
             && !connector.is_some_and(|c| c.can_punch(*a))
-    }) {
-        Some(target) => crate::nic::discover(&target.to_string()).await.physical,
-        None => None,
-    };
+    }).collect();
+    let routes = crate::nic::direct_routes(routed_targets).await;
     let cert = Cert::generate()?;
     let attempts = stream::iter(targets)
-        .map(|target| connect_candidate(target, &cert, physical.as_ref(), connector, timeout))
+        .map(|target| connect_candidate(target, &cert, routes.get(&target.ip()).copied(), connector, timeout))
         .buffer_unordered(8);
     tokio::pin!(attempts);
     let mut last_err = None;
@@ -650,7 +649,7 @@ async fn connect_transport_with_dpi_race(
 async fn connect_candidate(
     target: SocketAddr,
     cert: &Cert,
-    physical: Option<&crate::nic::PhysicalSelection>,
+    route: Option<udp::InterfaceRoute>,
     connector: Option<&DirectConnector>,
     timeout: Duration,
 ) -> Result<DirectTransport> {
@@ -697,8 +696,6 @@ async fn connect_candidate(
     let system = udp::bind_system_route(wildcard, false);
     let mut sockets = Vec::with_capacity(2);
     if kind != PathKind::Tailscale && !target.ip().is_loopback() {
-        let route = crate::nic::same_subnet_route(target.ip())
-            .or_else(|| physical.and_then(|p| if target.is_ipv6() { p.v6 } else { p.v4 }));
         let primary = match route.map(udp::bind_interface) {
             Some(Ok(socket)) => Ok(socket),
             _ => udp::bind(wildcard, false),
@@ -710,7 +707,8 @@ async fn connect_candidate(
     if sockets.is_empty() {
         sockets.push((system?, Duration::ZERO));
     } else if let Ok(socket) = system {
-        sockets.push((socket, SYSTEM_ROUTE_DELAY));
+        let delay = if kind == PathKind::Lan { LAN_ROUTE_DELAY } else { SYSTEM_ROUTE_DELAY };
+        sockets.push((socket, delay));
     }
     let routes = stream::iter(sockets)
         .map(|(socket, delay)| async move {

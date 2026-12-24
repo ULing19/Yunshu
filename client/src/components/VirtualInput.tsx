@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { type MsgKey, useT } from "../lib/i18n";
+import { IOS } from "../lib/ios";
 import type { RemoteSession } from "../lib/session";
+import { store, useStore } from "../lib/store";
 import { clampFloatingPosition, keyboardRows, keyLabel, keyStroke, modifiers, mouseAxis, toggleModifier,
   VirtualPad, wheelStep, type FloatingPosition, type Modifiers } from "../lib/virtualInput";
 import { IconChevron, IconClose, IconKeyboard, IconLock, IconMouse, IconPointer, IconSliders } from "./Icons";
@@ -15,8 +17,30 @@ type Props = {
 type Page = keyof typeof keyboardRows | "shortcuts";
 const pages: Page[] = ["letters", "symbols", "functions", "numpad", "shortcuts"];
 
-export function VirtualKeyboard({ session, sid, combos, startWithIme, onClose }: Props & {
+export function TextFocusOptions() {
+  const t = useT();
+  const saved = useStore(s => s.autoKeyboard);
+  // The desktop already forwards physical keys with the panel closed.
+  const selected = saved === "system" ? "compose" : !IOS && saved === "off" ? "direct" : saved;
+  const choices = [
+    ["direct", "virtual.directInput"],
+    ["compose", "virtual.composeInput"],
+    ["virtual", "virtual.keyboard"],
+    ["off", "virtual.autoOff"],
+  ] as const;
+  return <div className="vi-auto">
+    <span>{t("virtual.autoKeyboard")}</span>
+    <div role="group" aria-label={t("virtual.autoKeyboard")}>
+      {choices.map(([mode, label]) => (IOS || mode !== "off") &&
+        <button type="button" key={mode} aria-pressed={selected === mode}
+          onClick={() => store.setAutoKeyboard(mode)}>{t(label)}</button>)}
+    </div>
+  </div>;
+}
+
+export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, onClose }: Props & {
   startWithIme: boolean;
+  direct: boolean;
   onClose: () => void;
 }) {
   const t = useT();
@@ -34,17 +58,63 @@ export function VirtualKeyboard({ session, sid, combos, startWithIme, onClose }:
               <IconKeyboard size={16} />{t("virtual.keyboard")}
             </button>
             <button type="button" aria-pressed={ime} onClick={() => { setIme(true); input.current?.focus(); }}>
-              {t("virtual.ime")}
+              {t(direct ? "virtual.directInput" : "virtual.ime")}
             </button>
           </div>
           <button type="button" className="vi-close" aria-label={t("common.close")} onClick={onClose}>
             <IconClose size={17} />
           </button>
         </div>
-        <Keyboard session={session} sid={sid} combos={combos} ime={ime} input={input} />
+        {direct && ime
+          ? <DirectIme session={session} sid={sid} input={input} />
+          : <Keyboard session={session} sid={sid} combos={combos} ime={ime} input={input} />}
       </div>
     </section>
   );
+}
+
+// A single placeholder lets the iOS keyboard send Backspace even when there
+// is no local draft. Only committed input is forwarded, never IME candidates.
+const imeAnchor = "\u200B";
+function DirectIme({ session, sid, input }: Pick<Props, "session" | "sid"> & {
+  input: React.RefObject<HTMLTextAreaElement | null>;
+}) {
+  const t = useT();
+  const composing = useRef(false);
+  const reset = (field: HTMLTextAreaElement) => {
+    field.value = imeAnchor;
+    field.setSelectionRange(1, 1);
+  };
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (field) {
+      field.focus({ preventScroll: true });
+      reset(field);
+    }
+  }, [input]);
+  const commit = (field: HTMLTextAreaElement) => {
+    if (composing.current || input.current !== field) return;
+    const value = field.value;
+    reset(field);
+    if (document.hidden || document.activeElement !== field ||
+        session.sid !== sid || session.state !== "live" || session.viewOnly) return;
+    const text = value.startsWith(imeAnchor) ? value.slice(1) : value;
+    if (!value) session.sendCombo(["Backspace"]);
+    else if (text === "\n") session.sendCombo(["Enter"]);
+    else if (text) session.sendText(text);
+  };
+  return <textarea ref={input} className="vi-direct-ime" aria-label={t("virtual.directInput")}
+    autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
+    onCompositionStart={() => { composing.current = true; }}
+    onCompositionEnd={event => {
+      composing.current = false;
+      const field = event.currentTarget;
+      // WebKit can dispatch the final input on either side of compositionend.
+      queueMicrotask(() => commit(field));
+    }}
+    onInput={event => {
+      if (!(event.nativeEvent as InputEvent).isComposing) commit(event.currentTarget);
+    }} />;
 }
 
 function Keyboard({ session, sid, combos, ime, input }: Props & {

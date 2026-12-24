@@ -1059,13 +1059,20 @@ where
                 .is_some_and(|(binding, proof)| lease.accepts(binding, proof))
     };
     let mut lease = account_pairing::active();
+    // A guest's different account label can only skip a redundant refresh.
+    // It never grants trust. A positive match still requires the session MAC.
+    let different_account = lease.as_ref().and_then(|l| l.account_id())
+        .zip(intro.account_id.as_deref())
+        .is_some_and(|(local, remote)| local != remote);
+    let renew_for_approval = pattern == Pattern::Pairing && account_pairing::needs_refresh();
     if compatible
         && account_required
-        && binding.is_some()
-        && proof.is_some()
-        && !lease.as_ref().is_some_and(&accepts)
-        && account_pairing::refresh_now(true).await
+        && (renew_for_approval || (!different_account
+            && binding.is_some()
+            && proof.is_some()
+            && !lease.as_ref().is_some_and(&accepts)))
     {
+        account_pairing::refresh_now(!renew_for_approval).await;
         lease = account_pairing::active();
     }
     let account_epoch = account_pairing::epoch();

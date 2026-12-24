@@ -68,6 +68,15 @@ enum class TouchMode(val id: String) {
     }
 }
 
+/** Older profiles use the platform's default system keyboard behavior. */
+enum class TextEntry(val id: String) {
+    SYSTEM("system"), DIRECT("direct"), COMPOSE("compose");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
 /** 电视上画面怎样放进屏幕：完整显示（比例不同时有黑边）/ 铺满（保持比例，裁掉超出的部分）/ 拉伸（填满，不保持比例） */
 enum class ScaleMode(val id: String) {
     FIT("fit"), FILL("fill"), STRETCH("stretch");
@@ -225,6 +234,7 @@ data class Settings(
     val autoShowKeyboard: Boolean = true,
     /** 单独保存类型，关闭再开启自动弹出时仍记住选择。旧配置沿用系统输入法。 */
     val autoUseVirtualKeyboard: Boolean = false,
+    val textEntry: TextEntry = TextEntry.SYSTEM,
     /** 会话内右侧/左侧浮动菜单圆钮静止后自动贴边收起为半透明小条，避免遮挡画面和误触 */
     val floatingHandleAutoHide: Boolean = true,
     /** 远控悬浮球/悬浮条不透明度（百分比 25..100，默认 85） */
@@ -320,6 +330,7 @@ data class Settings(
         .put("muteHostAudio", muteHostAudio)
         .put("autoShowKeyboard", autoShowKeyboard)
         .put("autoUseVirtualKeyboard", autoUseVirtualKeyboard)
+        .put("textEntry", textEntry.id)
         .put("floatingHandleAutoHide", floatingHandleAutoHide)
         .put("floatingHandleOpacity", floatingHandleOpacity)
         .put("sessionMenuStyle", sessionMenuStyle.id)
@@ -426,6 +437,7 @@ data class Settings(
                 muteHostAudio = o.optBoolean("muteHostAudio", d.muteHostAudio),
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
                 autoUseVirtualKeyboard = o.optBoolean("autoUseVirtualKeyboard", d.autoUseVirtualKeyboard),
+                textEntry = TextEntry.of(o.optString("textEntry")),
                 floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
                 floatingHandleOpacity = o.optInt("floatingHandleOpacity", d.floatingHandleOpacity)
                     .coerceIn(FLOAT_OPACITY_MIN, FLOAT_OPACITY_MAX),

@@ -8,6 +8,27 @@ import org.junit.Test
 
 class WebDavSyncTest {
     @Test
+    fun textEntrySurvivesRestartAndRespectsSharedAndPendingChoices() {
+        val original = Settings()
+        val edited = WebDavSync.trackSettingsEdits(original, original.copy(textEntry = TextEntry.COMPOSE))
+        val saved = Settings.parse(JSONObject(edited.toJson().toString()))
+        assertEquals(TextEntry.COMPOSE, saved.textEntry)
+        assertTrue("shared.autoKeyboard" in saved.pendingSettings)
+        val remote = JSONObject("""{
+            "profiles":{"pc":{}},
+            "preferences":{"shared":{"autoKeyboard":"direct"},"android":{"autoUseVirtualKeyboard":true}}
+        }""")
+        val pending = WebDavSync.applySettingsFromDoc(saved, remote, WebDavSync.Selection(), saved.pendingSettings)
+        assertEquals(TextEntry.COMPOSE, pending.textEntry)
+        assertFalse(pending.autoUseVirtualKeyboard)
+        val applied = WebDavSync.applySettingsFromDoc(saved, remote, WebDavSync.Selection(), restore = true)
+        assertEquals(TextEntry.DIRECT, applied.textEntry)
+        assertTrue(applied.autoShowKeyboard)
+        assertFalse(applied.autoUseVirtualKeyboard)
+        assertTrue(applied.pendingSettings.isEmpty())
+    }
+
+    @Test
     fun partialRestoreKeepsPendingFieldsAbsentFromTheBackup() {
         val before = Settings(themeMode = ThemeMode.LIGHT, enableClipboardSync = false)
         val changed = WebDavSync.trackSettingsEdits(before, before.copy(themeMode = ThemeMode.DARK, enableClipboardSync = true))

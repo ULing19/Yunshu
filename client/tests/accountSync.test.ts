@@ -75,6 +75,24 @@ test("legacy preferences migrate once, pending edits stay with their owner acros
   assert.deepEqual(restarted.edits(), ["shared.themeMode", "desktop.themeMode"]);
 });
 
+test("direct and compose preferences follow the account and override stale desktop aliases", async () => {
+  const storage = new Map<string, string>();
+  const h = harness(storage);
+  h.login("A");
+  h.store.setAutoKeyboard("direct");
+  h.login("B");
+  assert.equal(h.store.get().autoKeyboard, "system");
+  h.dav.sync = async () => ({ ...h.ok, appliedShared: { autoKeyboard: "compose" }, appliedDesktop: { autoKeyboard: "virtual" } });
+  await h.run("auto");
+  assert.equal(h.store.get().autoKeyboard, "compose");
+  assert.deepEqual(h.edits(), []);
+  const reopened = harness(storage);
+  reopened.login("A");
+  assert.equal(reopened.store.get().autoKeyboard, "direct");
+  reopened.login("B");
+  assert.equal(reopened.store.get().autoKeyboard, "compose");
+});
+
 test("A to B to A discards a late response even when the user ID matches again", async () => {
   const h = harness();
   h.login("A");

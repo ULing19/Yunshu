@@ -54,6 +54,7 @@ import app.airhand.android.R
 import app.airhand.android.data.KeyRemapRule
 import app.airhand.android.data.KeyRemaps
 import app.airhand.android.data.Settings
+import app.airhand.android.data.TextEntry
 import app.airhand.android.ui.theme.Mono
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -64,9 +65,14 @@ internal fun AutoKeyboardChoice(settings: Settings, onUpdate: ((Settings) -> Set
     if (!settings.autoShowKeyboard) return
     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(
-            selected = !settings.autoUseVirtualKeyboard,
-            onClick = { onUpdate { it.copy(autoUseVirtualKeyboard = false) } },
-            label = { Text(stringResource(R.string.vi_ime)) },
+            selected = !settings.autoUseVirtualKeyboard && settings.textEntry != TextEntry.COMPOSE,
+            onClick = { onUpdate { it.copy(autoUseVirtualKeyboard = false, textEntry = TextEntry.DIRECT) } },
+            label = { Text(stringResource(R.string.vi_direct_input)) },
+        )
+        FilterChip(
+            selected = !settings.autoUseVirtualKeyboard && settings.textEntry == TextEntry.COMPOSE,
+            onClick = { onUpdate { it.copy(autoUseVirtualKeyboard = false, textEntry = TextEntry.COMPOSE) } },
+            label = { Text(stringResource(R.string.vi_compose_input)) },
         )
         FilterChip(
             selected = settings.autoUseVirtualKeyboard,
