@@ -11,9 +11,8 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use airhand_link::account_pairing::{self, AccountLease};
 use airhand_mobile::host::{Host, HostConfig};
 use openh264::OpenH264API;
 use openh264::encoder::{
@@ -48,28 +47,6 @@ impl YUVSource for I420 {
     }
 }
 
-fn pairing_lease() -> AccountLease {
-    let expires_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as i64)
-        .saturating_add(120_000);
-    serde_json::from_value(serde_json::json!({
-        "account_id": "ios-simulator-test-user",
-        "current": "11".repeat(32),
-        "previous": "22".repeat(32),
-        "expires_at": expires_at,
-    }))
-    .expect("valid account pairing lease fixture")
-}
-
-fn enable_account_pairing_fixture() {
-    account_pairing::require_account();
-    account_pairing::set_active(Some(pairing_lease()));
-    account_pairing::register_refresher(Some(Arc::new(|| {
-        account_pairing::set_active(Some(pairing_lease()));
-    })));
-}
-
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut server = "127.0.0.1:4433".to_string();
@@ -84,7 +61,6 @@ fn main() {
         }
     }
     unsafe { airhand_ios::ah_init(c"info,quinn=warn".as_ptr(), None) };
-    enable_account_pairing_fixture();
     let (w, h) = (1280usize, 720usize);
     let saved: serde_json::Value = state
         .as_ref()
