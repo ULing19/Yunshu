@@ -66,35 +66,6 @@ PY
   else
     echo 'Account fixture counters unavailable'
   fi
-  # OCR only reports booleans for expected labels; recognized text is never logged.
-  swift - "$screenshot" <<'SWIFT' || echo 'Known-label OCR unavailable'
-import Foundation
-import Vision
-let url = URL(fileURLWithPath: CommandLine.arguments[1])
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-request.usesLanguageCorrection = false
-request.recognitionLanguages = ["en-US", "zh-Hans"]
-do {
-    try VNImageRequestHandler(url: url).perform([request])
-    let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }
-    let joined = strings.joined(separator: " ")
-    let checks: [(String, [String])] = [
-        ("login_title", ["sign in", "登录云枢"]),
-        ("phone_label", ["mobile number", "手机号"]),
-        ("password_label", ["account password", "请输入登录密码"]),
-        ("submit_label", ["登录"]),
-        ("qr_label", ["scan to log in", "扫码登录"]),
-    ]
-    for (name, terms) in checks {
-        let found = terms.contains { joined.contains($0.lowercased()) }
-        print("Known OCR \(name)=\(found)")
-    }
-} catch {
-    fputs("Known-label OCR could not read screenshot\n", stderr)
-    exit(1)
-}
-SWIFT
 }
 # Generate isolated fixture credentials for this run. They stay on this disposable runner.
 interface=$(route -n get default | awk '/interface:/{print $2; exit}')
@@ -312,14 +283,10 @@ PY
       echo 'The mock account service did not complete the login-form checkpoint' >&2; exit 1
     fi
     xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/login-form.png"
-    # Approve before the first Swift launch compiles the OCR check. The app
-    # returns to QR mode after a short delay and must not time out meanwhile.
+    # The WebKit check above verifies that the login controls are rendered,
+    # visible and labeled. Keep the screenshot for visual diagnostics without
+    # making locale- and simulator-dependent OCR a release gate.
     curl --fail --silent --show-error -X POST "http://$fixture_host:$(cat "$fixture/auth.port")/__test/approve-qr" > /dev/null
-    if ! swift .github/scripts/assert-ios-login-screen.swift "$RUNNER_TEMP/login-form.png" > /dev/null 2>&1; then
-      account_failure_diagnostics "$container"
-      echo 'The native OCR login-form assertion failed' >&2
-      exit 1
-    fi
   fi
   if [[ $mode == account ]]; then
     switch_ready="$container/Documents/step-switch-app.txt"
