@@ -636,17 +636,18 @@ enum Cores {
 /// 一个读任务从哪条流读
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
-    /// 中转上的那条
-    Relay,
-    /// 直连上的那条
-    Direct,
+    /// 控制或大块通道
+    Stream(Via),
     /// 一条帧流（`direct`：在直连上）
     Frame { direct: bool, reader: u64 },
 }
 
 impl Source {
     fn direct(self) -> bool {
-        matches!(self, Source::Direct | Source::Frame { direct: true, .. })
+        matches!(
+            self,
+            Source::Stream(Via::Direct) | Source::Frame { direct: true, .. }
+        )
     }
 }
 
@@ -657,9 +658,9 @@ struct Event {
     gap: Duration,
 }
 
-/// 中转上的那条流
+/// 携带完整消息序列的主流。独立直连没有中转流可供回退。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Relay {
+enum PrimaryStream {
     /// 对方还没开过来
     Waiting,
     Open,
@@ -677,7 +678,8 @@ pub struct Merge {
     /// 通过 `datagram::VIDEO_FEC` 收到的已解密分片（来源路径, 明文分片, 到达时刻微秒）
     fec_rx: Option<mpsc::Receiver<(Via, Vec<u8>, u64)>>,
     fec: FecReassembler,
-    relay: Relay,
+    primary_path: Via,
+    primary: PrimaryStream,
     /// 还开着的帧流
     frames: usize,
     /// 读到一半的帧流（读任务的编号）和它们最后一次读到数据的时刻：读任务写，合并时看（见模块说明的"停住"）
@@ -739,12 +741,22 @@ impl Merge {
             streams_open: true,
             fec_rx: None,
             fec: FecReassembler::default(),
-            relay: Relay::Waiting,
+            primary_path: Via::Relay,
+            primary: PrimaryStream::Waiting,
             frames: 0,
             partial: Arc::default(),
             ticks: Arc::default(),
             readers: JoinSet::new(),
         }
+    }
+
+    /// 仅独立直连以直连控制流的结束为会话终点。双路会话可随时更换直连。
+    pub(crate) fn control(opener: Opener, streams: LaneStreams, direct_only: bool) -> Self {
+        let mut merge = Self::new(SessionLane::Control, opener, streams);
+        if direct_only {
+            merge.primary_path = Via::Direct;
+        }
+        merge
     }
 
     /// 接入 `datagram::VIDEO_FEC` 明文分片通道（仅对视频通道生效）
@@ -786,17 +798,15 @@ impl Merge {
             );
             return Ok(());
         }
-        if direct {
-            self.read(s.recv, Source::Direct);
-            return Ok(());
+        if s.via == self.primary_path {
+            anyhow::ensure!(
+                self.primary == PrimaryStream::Waiting,
+                "the primary path opened {:?} twice",
+                self.lane
+            );
+            self.primary = PrimaryStream::Open;
         }
-        anyhow::ensure!(
-            self.relay == Relay::Waiting,
-            "the relay opened {:?} twice",
-            self.lane
-        );
-        self.relay = Relay::Open;
-        self.read(s.recv, Source::Relay);
+        self.read(s.recv, Source::Stream(s.via));
         Ok(())
     }
 
@@ -867,11 +877,11 @@ impl Merge {
                 Cores::Complete(c) => c.push(source.direct(), data, arrived)?,
                 Cores::Video(v) => v.receive(source.direct(), data, arrived, gap)?,
             },
-            end if source == Source::Relay => {
+            end if source == Source::Stream(self.primary_path) => {
                 end?;
-                self.relay = Relay::Ended;
+                self.primary = PrimaryStream::Ended;
             }
-            // 被放弃的帧流和断开的直连不会结束会话。
+            // 被放弃的帧流和双路会话的直连副本不会结束会话。
             Err(e) => debug!(lane = ?self.lane, ?source, "a session stream ended: {e:#}"),
             Ok(None) => {}
         }
@@ -894,8 +904,8 @@ impl Merge {
         Ok(())
     }
 
-    /// 下一帧（已经解密）。中转上的流结束了就是这条通道结束了（`None`）；
-    /// 中转上的流出错、解不开都是错误，直连上的流断了不算。可以放在 `select!` 里（取消不丢帧）。
+    /// 下一帧（已经解密）。主流结束时返回 `None`，双路会话允许直连副本断开。
+    /// 主流出错、解不开都是错误。可以放在 `select!` 里（取消不丢帧）。
     /// 画面用 [`Merge::next_video`]（这里只交出解得了的帧）
     pub async fn next(&mut self) -> Result<Option<Frame>> {
         loop {
@@ -926,15 +936,14 @@ impl Merge {
             if let Some(out) = out {
                 return Ok(Some(out));
             }
-            let relay_done = match self.relay {
-                Relay::Ended => true,
+            let primary_done = match self.primary {
+                PrimaryStream::Ended => true,
                 // 会话结束了，对方再也开不过来了
-                Relay::Waiting => !self.streams_open,
-                Relay::Open => false,
+                PrimaryStream::Waiting => !self.streams_open,
+                PrimaryStream::Open => false,
             };
             let (ended, deadline) = match &self.core {
-                // 中转上的是完整的一份：它结束了，手里剩下的也补不齐了
-                Cores::Complete(_) => (relay_done, None),
+                Cores::Complete(_) => (primary_done, None),
                 Cores::Video(v) => (
                     !self.streams_open && self.frames == 0 && self.fec_rx.is_none(),
                     v.deadline(),
@@ -1035,6 +1044,22 @@ mod tests {
                 Video::Keyframe { after } => Got::K(after),
             })
             .collect()
+    }
+
+    #[test]
+    fn direct_control_eof_is_final_only_without_a_relay() {
+        for direct_only in [false, true] {
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let mut control = Merge::control(test_lane(true).1, rx, direct_only);
+            control
+                .received(Event {
+                    source: Source::Stream(Via::Direct),
+                    packet: Ok(None),
+                    gap: Duration::ZERO,
+                })
+                .unwrap();
+            assert_eq!(control.primary == PrimaryStream::Ended, direct_only);
+        }
     }
 
     /// 控制通道：两条路上是同样的帧，谁先到交谁，重复的丢掉；直连少了几帧，等中转补上

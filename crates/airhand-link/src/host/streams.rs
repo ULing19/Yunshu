@@ -565,7 +565,7 @@ impl HostStreams {
         })));
         // 读任务：读一帧不是取消安全的，单独放在一个任务里，通过信箱交给会话。
         // 控制端的控制通道握手时已经等到了的（Noise_XX）先放进去，没等到的（Noise_IK）之后从信箱来
-        let mut control = Merge::new(SessionLane::Control, r.opener, inbox.control);
+        let mut control = Merge::control(r.opener, inbox.control, inc.direct_only);
         if let Some(s) = control_in {
             control.add(
                 s,

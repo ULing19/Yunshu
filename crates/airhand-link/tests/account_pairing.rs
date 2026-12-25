@@ -225,10 +225,12 @@ impl airhand_link::host::PairingStore for LocalStore {
 async fn lan_guest_scenarios() {
     use airhand_link::controller::establish_direct;
     use airhand_link::direct_listen::{DirectListener, dial_direct};
-    use airhand_link::host::{HostStreams, Pairing, PairingState, PairingStore};
+    use airhand_link::host::{
+        Acks, Flows, Pairing, PairingState, PairingStore, Platform, Request, Start, serve,
+    };
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::watch;
+    use tokio::sync::{Notify, watch};
     use tokio::time::timeout;
 
     struct Approvals(watch::Sender<Option<u64>>);
@@ -239,6 +241,33 @@ async fn lan_guest_scenarios() {
         }
     }
 
+    // Drive the production session through confirmation and teardown without a capture device.
+    struct GuestSession(Arc<Notify>);
+    impl Platform for GuestSession {
+        type Event = ();
+        fn acks(&self) -> Arc<dyn Acks> {
+            Arc::new(Flows::default())
+        }
+        fn confirmed(&mut self) {
+            self.0.notify_one();
+        }
+        async fn start(&mut self, _: Start) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn request(&mut self, _: Request) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn next_event(&mut self) {
+            std::future::pending().await
+        }
+        async fn event(&mut self, _: ()) -> anyhow::Result<()> {
+            unreachable!()
+        }
+        async fn stop(self) {}
+    }
+
+    let confirmed = Arc::new(Notify::new());
+    let ready = confirmed.clone();
     let (tx, mut approval) = watch::channel(None);
     let host = Arc::new(IsolatedHost {
         identity: Identity::generate(),
@@ -256,12 +285,13 @@ async fn lan_guest_scenarios() {
         false,
         move |inc| {
             let gate = gate.clone();
+            let ready = ready.clone();
             async move {
-                if let Ok((mut io, admitted)) = HostStreams::open(&inc, 4, 4, &*gate).await {
+                let _ = serve(inc, &*gate, 4, 4, |admitted, _| {
                     assert!(admitted.rotate_pairing_code_after_session);
-                    let _ = io.incoming.confirmation().await;
-                    let _ = io.close(inc.session_id, Ok(())).await;
-                }
+                    GuestSession(ready)
+                })
+                .await;
             }
         },
     ).unwrap();
@@ -279,8 +309,21 @@ async fn lan_guest_scenarios() {
         }).unwrap();
         activate(Some("ab"));
         let dialed = dial_direct(&target, init).await.unwrap();
-        establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
-            .await.map(|_| ()).map_err(|e| Problem::from_error(e, Problem::failed))
+        let mut session = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
+            .await
+            .map_err(|e| Problem::from_error(e, Problem::failed))?;
+        confirmed.notified().await;
+        let pin = pin.expect("guest admission requires the PIN");
+        assert_eq!(host.pairing.state().code, pin);
+        session.control.0.finish().unwrap();
+        timeout(Duration::from_secs(2), async {
+            while host.pairing.state().code == pin {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the dedicated control stream ended but the old pairing code is still valid");
+        Ok(())
     };
     let pin = host.pairing.state().code;
     let wrong = if pin == "000000" { "111111" } else { "000000" };
@@ -317,6 +360,8 @@ async fn lan_guest_scenarios() {
         assert!(!host.pairing.is_known(guest.public()));
         assert_eq!(dial(None, true).await, Err(Problem::PairingRequired));
     }
+    assert_eq!(dial(Some(&pin), true).await, Err(Problem::PairingFailed));
+    assert!(approval.borrow().is_none());
 }
 
 struct IsolatedHost {
@@ -328,6 +373,9 @@ struct IsolatedHost {
 }
 
 impl Gate for IsolatedHost {
+    fn guest_pairing_session_ended(&self) {
+        self.pairing.rotate_shared_code();
+    }
     fn identity(&self) -> Identity {
         self.identity.clone()
     }
