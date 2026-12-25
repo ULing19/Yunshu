@@ -15,7 +15,7 @@ import type {
   TraySnapshot,
   UpdateStatus,
 } from "./api";
-import { fmtCode, remoteDevices, type DeviceIdentity } from "./devices";
+import { fmtCode, remoteDevices, withAccountHosts, type DeviceIdentity } from "./devices";
 import { IOS } from "./ios";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -147,10 +147,11 @@ interface State {
 const MAX_RECENT = 8;
 // "system" is the pre-0.9.34 platform default. New explicit choices are
 // unambiguous when shared by a phone and a desktop.
-export type AutoKeyboard = "off" | "system" | "virtual" | "direct" | "compose";
+// "ime": 电脑上直接用本机输入法打字（隐藏的输入框接收输入法的上屏文字，不显示外置输入框）。
+export type AutoKeyboard = "off" | "system" | "virtual" | "direct" | "compose" | "ime";
 function isAutoKeyboard(value: unknown): value is AutoKeyboard {
   return value === "off" || value === "system" || value === "virtual" ||
-    value === "direct" || value === "compose";
+    value === "direct" || value === "compose" || value === "ime";
 }
 const AUTO_KEYBOARD_KEY = "airhand.autoKeyboard";
 const ENHANCE_KEY = "airhand.enhance";
@@ -658,10 +659,7 @@ export function useRemoteHosts<T extends DeviceIdentity>(items: T[]): T[] {
 export function useRemoteDevices(): SavedDevice[] {
   const devices = useStore((s) => s.devices);
   const hosts = useStore((s) => s.accountHosts);
-  const list = useMemo(() => {
-    const saved = new Set(devices.map(d => d.code));
-    return [...hosts.filter(host => host.code && !saved.has(host.code)), ...devices];
-  }, [devices, hosts]);
+  const list = useMemo(() => withAccountHosts(devices, hosts), [devices, hosts]);
   return useRemoteHosts(list);
 }
 

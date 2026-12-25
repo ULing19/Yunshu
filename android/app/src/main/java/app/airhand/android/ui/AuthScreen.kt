@@ -121,7 +121,7 @@ private enum class AndroidAuthTab { QR, SMS, PASSWORD, RESET }
 
 /**
  * Android 受邀用户登录门禁界面：
- * 支持另一台已登录设备扫码登录、手机号验证码登录/注册（可同步设密码）、密码登录与短信重置密码；未登录前不展示相机扫码按钮。
+ * 支持另一台已登录设备扫码登录、手机号验证码登录/注册、密码登录与短信重置密码；未登录前不展示相机扫码按钮。
  */
 @Composable
 fun AuthScreen(
@@ -141,7 +141,6 @@ fun AuthScreen(
     var smsCode by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var alsoSetPassword by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var showConfirmPassword by remember { mutableStateOf(false) }
 
@@ -322,16 +321,7 @@ fun AuthScreen(
                     error = ctx.getString(R.string.auth_err_otp_invalid)
                     return
                 }
-                if (alsoSetPassword) {
-                    if (!AccountManager.validatePassword(password)) {
-                        error = ctx.getString(R.string.auth_err_password_rule)
-                        return
-                    }
-                    if (password != confirmPassword) {
-                        error = ctx.getString(R.string.auth_err_password_mismatch)
-                        return
-                    }
-                }
+                // 注册时不再同时设置密码：首次登录成功后进入设置密码页（见 SetPasswordScreen）。
             }
             AndroidAuthTab.PASSWORD -> {
                 if (password.isEmpty()) {
@@ -357,14 +347,13 @@ fun AuthScreen(
         val activeTab = tab
         val codeClean = smsCode.trim()
         val pwVal = password
-        val setPw = alsoSetPassword
         captchaPurpose = if (activeTab == AndroidAuthTab.RESET) "reset" else "login"
         pendingCaptchaAction = { captchaToken ->
             submitting = true
             scope.launch {
                 val res = withContext(Dispatchers.IO) {
                     when (activeTab) {
-                        AndroidAuthTab.SMS -> app.account.verifySms(p, codeClean, if (setPw) pwVal else null, captchaToken)
+                        AndroidAuthTab.SMS -> app.account.verifySms(p, codeClean, null, captchaToken)
                         AndroidAuthTab.PASSWORD -> app.account.loginPassword(p, pwVal, captchaToken)
                         AndroidAuthTab.RESET -> app.account.resetPassword(p, codeClean, pwVal, captchaToken)
                         AndroidAuthTab.QR -> Result.failure(IllegalStateException("qr"))
@@ -874,38 +863,7 @@ fun AuthScreen(
                             }
                         }
 
-                        if (tab == AndroidAuthTab.SMS) {
-                            Surface(
-                                shape = fieldShape,
-                                color = if (alsoSetPassword) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(fieldShape)
-                                    .clickable(enabled = !submitting) { alsoSetPassword = !alsoSetPassword },
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Checkbox(
-                                        checked = alsoSetPassword,
-                                        onCheckedChange = { alsoSetPassword = it },
-                                        enabled = !submitting,
-                                    )
-                                    Text(
-                                        stringResource(R.string.auth_also_set_password),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
-                        }
-
-                        if (tab == AndroidAuthTab.PASSWORD || tab == AndroidAuthTab.RESET || (tab == AndroidAuthTab.SMS && alsoSetPassword)) {
+                        if (tab == AndroidAuthTab.PASSWORD || tab == AndroidAuthTab.RESET) {
                             OutlinedTextField(
                                 value = password,
                                 onValueChange = { password = it; error = null },
@@ -946,7 +904,7 @@ fun AuthScreen(
                             )
                         }
 
-                        if (tab == AndroidAuthTab.RESET || (tab == AndroidAuthTab.SMS && alsoSetPassword)) {
+                        if (tab == AndroidAuthTab.RESET) {
                             OutlinedTextField(
                                 value = confirmPassword,
                                 onValueChange = { confirmPassword = it; error = null },
@@ -1788,4 +1746,179 @@ fun SliderCaptchaDialog(
             ) { Text(stringResource(R.string.cancel)) }
         },
     )
+}
+
+/**
+ * 首次登录（注册后还没有设置密码）时引导设置的密码页。
+ * 可以点“稍后设置”跳过，下次启动或重新登录仍会提示。
+ */
+@Composable
+fun SetPasswordScreen(
+    onDone: () -> Unit,
+    onSkip: () -> Unit,
+) {
+    val app = AirhandApp.instance
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by app.settings.flow.collectAsState()
+    val isDark = resolveDarkTheme(settings.themeMode)
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val fieldShape = RoundedCornerShape(16.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f),
+        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+        unfocusedBorderColor = Color.Transparent,
+    )
+
+    fun submit() {
+        if (submitting) return
+        error = null
+        if (!AccountManager.validatePassword(password)) {
+            error = ctx.getString(R.string.auth_err_password_rule)
+            return
+        }
+        if (password != confirmPassword) {
+            error = ctx.getString(R.string.auth_err_password_mismatch)
+            return
+        }
+        submitting = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { app.account.setPassword(password, null) }
+            submitting = false
+            res.onSuccess {
+                app.onAccountLoggedIn()
+                onDone()
+            }.onFailure { e ->
+                error = AccountManager.formatError(ctx, e.message)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Brand.c2.copy(alpha = if (isDark) 0.24f else 0.14f),
+                            Brand.c1.copy(alpha = if (isDark) 0.13f else 0.07f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.08f),
+                        radius = size.minDimension * 0.85f,
+                    ),
+                )
+            }
+            .safeDrawingPadding()
+            .imePadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                stringResource(R.string.auth_set_password_title),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                stringResource(R.string.auth_set_password_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (error != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        error!!,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it; error = null },
+                label = { Text(stringResource(R.string.auth_new_password)) },
+                leadingIcon = {
+                    Icon(Icons.Outlined.Lock, null, modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            null,
+                            modifier = Modifier.size(19.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                supportingText = { Text(stringResource(R.string.auth_password_rule_hint)) },
+                singleLine = true,
+                enabled = !submitting,
+                shape = fieldShape,
+                colors = fieldColors,
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = confirmPassword,
+                onValueChange = { confirmPassword = it; error = null },
+                label = { Text(stringResource(R.string.auth_confirm_password)) },
+                leadingIcon = {
+                    Icon(Icons.Outlined.Lock, null, modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+                trailingIcon = {
+                    IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                        Icon(
+                            if (showConfirmPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            null,
+                            modifier = Modifier.size(19.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                singleLine = true,
+                enabled = !submitting,
+                shape = fieldShape,
+                colors = fieldColors,
+                visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { submit() },
+                enabled = !submitting,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Text(if (submitting) stringResource(R.string.auth_saving) else stringResource(R.string.auth_set_password_submit))
+            }
+            TextButton(
+                onClick = onSkip,
+                enabled = !submitting,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
+                Text(stringResource(R.string.auth_set_password_skip))
+            }
+        }
+    }
 }

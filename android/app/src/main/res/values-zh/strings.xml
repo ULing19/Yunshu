@@ -1088,7 +1088,6 @@
     <string name="auth_sending">发送中…</string>
     <string name="auth_resend_after">%1$ds</string>
     <string name="auth_sms_sent">验证码已发送，请注意查收短信</string>
-    <string name="auth_also_set_password">同时设置登录密码（推荐）</string>
     <string name="auth_password">登录密码</string>
     <string name="auth_new_password">新密码</string>
     <string name="auth_confirm_password">确认密码</string>
@@ -1097,6 +1096,11 @@
     <string name="auth_login_btn">登录</string>
     <string name="auth_reset_submit">重置密码并登录</string>
     <string name="auth_auto_register_hint">首次使用短信验证码登录将自动注册</string>
+    <string name="auth_set_password_title">设置登录密码</string>
+    <string name="auth_set_password_subtitle">为账号设置一个登录密码，之后换设备也能用手机号和密码直接登录</string>
+    <string name="auth_set_password_submit">保存密码并进入云枢</string>
+    <string name="auth_saving">正在保存…</string>
+    <string name="auth_set_password_skip">稍后设置</string>
     <string name="auth_scan_pc_qr">扫码登录电脑端</string>
     <string name="auth_scan_pc_qr_desc">扫描 Windows 端登录二维码，一键授权登录</string>
     <string name="auth_qr_pending_after_login">已记录电脑端登录码，请先在手机完成登录，随后自动弹出授权确认</string>

@@ -21,9 +21,11 @@ export function TextFocusOptions() {
   const t = useT();
   const saved = useStore(s => s.autoKeyboard);
   // The desktop already forwards physical keys with the panel closed.
-  const selected = saved === "system" ? "compose" : !IOS && saved === "off" ? "direct" : saved;
+  // 桌面端默认（"system"）改为“电脑输入法直输”：不弹出外置输入框，本机输入法上屏的文字直接发给远端。
+  const selected = saved === "system" ? (IOS ? "compose" : "ime") : !IOS && saved === "off" ? "direct" : saved;
   const choices = [
     ["direct", "virtual.directInput"],
+    ["ime", "virtual.imeDirect"],
     ["compose", "virtual.composeInput"],
     ["virtual", "virtual.keyboard"],
     ["off", "virtual.autoOff"],
@@ -31,21 +33,27 @@ export function TextFocusOptions() {
   return <div className="vi-auto">
     <span>{t("virtual.autoKeyboard")}</span>
     <div role="group" aria-label={t("virtual.autoKeyboard")}>
-      {choices.map(([mode, label]) => (IOS || mode !== "off") &&
+      {choices.map(([mode, label]) => (IOS ? mode !== "off" && mode !== "ime" : true) &&
         <button type="button" key={mode} aria-pressed={selected === mode}
           onClick={() => store.setAutoKeyboard(mode)}>{t(label)}</button>)}
     </div>
   </div>;
 }
 
-export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, onClose }: Props & {
+export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, bare, focusTick, onClose }: Props & {
   startWithIme: boolean;
   direct: boolean;
+  /** 只显示隐藏的输入法输入框（电脑输入法直输），不显示键盘面板 */
+  bare?: boolean;
+  focusTick?: number;
   onClose: () => void;
 }) {
   const t = useT();
   const [ime, setIme] = useState(startWithIme);
   const input = useRef<HTMLTextAreaElement>(null);
+  if (bare) {
+    return <DirectIme session={session} sid={sid} input={input} focusTick={focusTick} onClose={onClose} />;
+  }
   return (
     <section className="vi" aria-label={t("virtual.keyboard")}
       onKeyDown={e => {
@@ -66,7 +74,7 @@ export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, on
           </button>
         </div>
         {direct && ime
-          ? <DirectIme session={session} sid={sid} input={input} />
+          ? <DirectIme session={session} sid={sid} input={input} onClose={onClose} />
           : <Keyboard session={session} sid={sid} combos={combos} ime={ime} input={input} />}
       </div>
     </section>
@@ -76,8 +84,10 @@ export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, on
 // A single placeholder lets the iOS keyboard send Backspace even when there
 // is no local draft. Only committed input is forwarded, never IME candidates.
 const imeAnchor = "\u200B";
-function DirectIme({ session, sid, input }: Pick<Props, "session" | "sid"> & {
+function DirectIme({ session, sid, input, focusTick = 0, onClose }: Pick<Props, "session" | "sid"> & {
   input: React.RefObject<HTMLTextAreaElement | null>;
+  focusTick?: number;
+  onClose?: () => void;
 }) {
   const t = useT();
   const composing = useRef(false);
@@ -91,7 +101,7 @@ function DirectIme({ session, sid, input }: Pick<Props, "session" | "sid"> & {
       field.focus({ preventScroll: true });
       reset(field);
     }
-  }, [input]);
+  }, [input, focusTick]);
   const commit = (field: HTMLTextAreaElement) => {
     if (composing.current || input.current !== field) return;
     const value = field.value;
@@ -105,6 +115,9 @@ function DirectIme({ session, sid, input }: Pick<Props, "session" | "sid"> & {
   };
   return <textarea ref={input} className="vi-direct-ime" aria-label={t("virtual.directInput")}
     autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
+    onKeyDown={event => {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); onClose?.(); }
+    }}
     onCompositionStart={() => { composing.current = true; }}
     onCompositionEnd={event => {
       composing.current = false;

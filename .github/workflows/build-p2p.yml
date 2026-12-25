@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.10.0"
+        default: "0.11.0"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.10.0' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.0' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -658,6 +658,23 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.11.0 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 账号与输入
+
+          - 注册时不再同时设置密码：短信验证码首次登录后进入设置密码页，可先「稍后设置」，之后在账号设置里随时补设。
+          - 控制电脑或手机时新增「电脑输入法直输」：点击远端输入框后直接用本机输入法打字，不弹出外置输入框。仍可在「直接输入 / 电脑输入法直输 / 弹出输入框 / 虚拟键盘 / 手动」之间选择。
+          - 修复云同步把另一台电脑的「结束远程后自动锁屏」「不自动睡眠」「暂停隔空投送」等本机设置套用到本机的问题；这些本机设置不再随账号同步。
+          - 同账号在线设备与已保存设备按控制码 / 公钥统一去重，列表不再重复出现同一台设备。
+          - 远端文件（文件传输）对话框布局重做：标题、地址栏、快捷位置和文件列表分区更清晰，窄屏自动收起侧栏。
+
+          ### 连接
+
+          - 服务端未设置公网地址时自动探测本机 Tailscale 地址，启动日志与 invite 命令用它生成配置码；同一 tailnet 内可直接访问中转并改善 P2P 质量。
+          - 中继转发仍只对已授权的账号开放，P2P 直连对所有已登录账号开放。
+          CHANGES
+          fi
           if [ "$v" = 0.10.0 ]; then
             cat >> notes.md <<'CHANGES'
 

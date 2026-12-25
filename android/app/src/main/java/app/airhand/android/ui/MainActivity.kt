@@ -109,11 +109,26 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by AirhandApp.instance.settings.flow.collectAsState()
             val account by AirhandApp.instance.account.state.collectAsState()
+            val prefs = remember { getSharedPreferences("airhand_pw_prompt", MODE_PRIVATE) }
+            var pwSkipVersion by remember { mutableIntStateOf(0) }
+            // 首次登录（还没有设置密码）时进入设置密码页；点“稍后设置”后记住，不再自动弹出。
+            val pwPromptSkipped = remember(account.userId, pwSkipVersion) {
+                account.userId.isNotBlank() && prefs.getBoolean("skipped_${account.userId}", false)
+            }
+            val needsSetPassword = account.enabled && account.loggedIn && !account.passwordSet && !pwPromptSkipped
             AirhandTheme(dark = resolveDarkTheme(settings.themeMode)) {
                 FullScreenToolOverlayHost {
                     if (account.enabled && !account.loggedIn) {
                         AuthScreen(
                             onAuthenticated = {},
+                        )
+                    } else if (needsSetPassword) {
+                        SetPasswordScreen(
+                            onDone = {},
+                            onSkip = {
+                                prefs.edit().putBoolean("skipped_${account.userId}", true).apply()
+                                pwSkipVersion++
+                            },
                         )
                     } else {
                         PhoneHome(

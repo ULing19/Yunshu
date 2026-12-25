@@ -1,4 +1,4 @@
-// 私有版受邀用户登录门禁：未登录前拦截所有服务，支持 Android 扫码登录、手机号短信验证码登录/注册（可同步设密码）、密码登录与短信重置密码。
+// 私有版受邀用户登录门禁：未登录前拦截所有服务，支持 Android 扫码登录、手机号短信验证码登录/注册、密码登录与短信重置密码。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, toProblem, type AccountState } from "../lib/api";
 import { useT } from "../lib/i18n";
@@ -147,7 +147,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
   const [smsCode, setSmsCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [alsoSetPassword, setAlsoSetPassword] = useState(false);
 
   const [cooldown, setCooldown] = useState(0);
   const [sendingSms, setSendingSms] = useState(false);
@@ -317,19 +316,15 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
     setInfoMsg(null);
     if (!phone.trim()) return setError(t("auth.err.invalidPhone"));
     if (!/^\d{4,8}$/.test(smsCode.trim())) return setError(t("auth.err.otpInvalid"));
-    if (alsoSetPassword) {
-      if (!validatePasswordLocal(password)) return setError(t("auth.err.passwordRule"));
-      if (password !== confirmPassword) return setError(t("auth.err.passwordMismatch"));
-    }
+    // 注册时不再同时设置密码：首次登录成功后进入设置密码页（见 FirstLoginSetPassword）。
     const p = phone.trim();
     const c = smsCode.trim();
-    const pw = alsoSetPassword ? password : null;
     setCaptchaReq({
       purpose: "login",
       onToken: async (captchaToken) => {
         setSubmitting(true);
         try {
-          const st = await authApi.verifySms(p, c, pw, captchaToken);
+          const st = await authApi.verifySms(p, c, null, captchaToken);
           onAuthenticated(st);
         } catch (err) {
           setError(formatAuthError(err, t));
@@ -401,7 +396,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
     setPassword("");
     setConfirmPassword("");
     setSmsCode("");
-    setAlsoSetPassword(false);
     setMode(next);
     setError(null);
     setInfoMsg(null);
@@ -622,41 +616,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
               </div>
             </label>
 
-            <label className="auth-check">
-              <input
-                type="checkbox"
-                checked={alsoSetPassword}
-                onChange={(e) => setAlsoSetPassword(e.target.checked)}
-                disabled={submitting}
-              />
-              <span>{t("auth.alsoSetPassword")}</span>
-            </label>
-
-            {alsoSetPassword && (
-              <>
-                <label className="auth-field">
-                  <span>{t("auth.newPassword")}</span>
-                  <PasswordInput
-                    autoComplete="new-password"
-                    placeholder={t("auth.passwordRuleHint")}
-                    value={password}
-                    onChange={setPassword}
-                    disabled={submitting}
-                  />
-                </label>
-                <label className="auth-field">
-                  <span>{t("auth.confirmPassword")}</span>
-                  <PasswordInput
-                    autoComplete="new-password"
-                    placeholder={t("auth.confirmPasswordPlaceholder")}
-                    value={confirmPassword}
-                    onChange={setConfirmPassword}
-                    disabled={submitting}
-                  />
-                </label>
-              </>
-            )}
-
             <button type="submit" className="btn btn-primary auth-submit" disabled={submitting}>
               {submitting ? t("auth.loggingIn") : t("auth.smsSubmit")}
             </button>
@@ -787,5 +746,88 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
         />
       )}
     </>
+  );
+}
+
+/** 首次登录（注册后还没有设置密码）时引导设置的密码页。可以跳过，下次登录仍会提示。 */
+export function FirstLoginSetPassword({
+  onDone,
+  onSkip,
+}: {
+  onDone: (st: AccountState) => void;
+  onSkip: () => void;
+}) {
+  const t = useT();
+  const [pw, setPw] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const authApi = api.account;
+    if (!authApi || busy) return;
+    setError(null);
+    if (!validatePasswordLocal(pw)) return setError(t("auth.err.passwordRule"));
+    if (pw !== confirm) return setError(t("auth.err.passwordMismatch"));
+    setBusy(true);
+    try {
+      const st = await authApi.setPassword(pw, null);
+      onDone(st);
+    } catch (err) {
+      setError(formatAuthError(err, t));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="auth-gate" data-tauri-drag-region>
+      <div className="auth-card">
+        <div className="auth-head">
+          <div className="auth-logo">
+            <Logo size={36} />
+          </div>
+          <h1>{t("auth.setPasswordTitle")}</h1>
+          <p className="muted small">{t("auth.setPasswordSubtitle")}</p>
+        </div>
+        {error && (
+          <div className="auth-alert err" role="alert">
+            <IconWarn size={15} />
+            <span>{error}</span>
+          </div>
+        )}
+        <form className="auth-form" onSubmit={submit}>
+          <label className="auth-field">
+            <span>{t("auth.newPassword")}</span>
+            <PasswordInput
+              autoComplete="new-password"
+              placeholder={t("auth.passwordRuleHint")}
+              value={pw}
+              onChange={setPw}
+              disabled={busy}
+            />
+          </label>
+          <label className="auth-field">
+            <span>{t("auth.confirmPassword")}</span>
+            <PasswordInput
+              autoComplete="new-password"
+              placeholder={t("auth.confirmPasswordPlaceholder")}
+              value={confirm}
+              onChange={setConfirm}
+              disabled={busy}
+            />
+          </label>
+          <button type="submit" className="btn btn-primary auth-submit" disabled={busy}>
+            {busy ? t("auth.savingPassword") : t("auth.setPasswordSubmit")}
+          </button>
+          <div className="auth-foot-links">
+            <button type="button" className="text-btn" disabled={busy} onClick={onSkip}>
+              {t("auth.setPasswordSkip")}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   );
 }

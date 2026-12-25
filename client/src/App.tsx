@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { AuthGate } from "./components/AuthGate";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AuthGate, FirstLoginSetPassword } from "./components/AuthGate";
 import { ConfirmDialog, HostApprovalDialog } from "./components/ConfirmDialog";
 import { DesktopWorkspace } from "./components/DesktopWorkspace";
 import { GridView } from "./components/GridView";
@@ -81,6 +81,18 @@ function Console() {
   const toast = useStore((s) => s.toast);
   const [accountStatusUnavailable, setAccountStatusUnavailable] = useState(false);
   const [accountStatusRetry, setAccountStatusRetry] = useState(0);
+  // 首次登录（还没有设置密码）引导设置密码页；用户点“稍后设置”后本次不再弹出。
+  const [pwPromptVersion, setPwPromptVersion] = useState(0);
+  const pwSkipKey = account?.userId ? `airhand.pwPromptSkipped.${account.userId}` : "";
+  const needsSetPassword = useMemo(() => {
+    if (api.kind !== "desktop" || !account?.enabled || !account.loggedIn || account.passwordSet) return false;
+    if (!pwSkipKey) return false;
+    try {
+      return localStorage.getItem(pwSkipKey) !== "1";
+    } catch {
+      return true;
+    }
+  }, [account?.enabled, account?.loggedIn, account?.passwordSet, pwSkipKey, pwPromptVersion]);
 
   const authChecking = api.kind === "desktop" && !!api.account && account === null && !accountStatusUnavailable;
   const authLocked = api.kind === "desktop" && !!account?.enabled && !account.loggedIn;
@@ -270,6 +282,20 @@ function Console() {
           <AuthGate
             onAuthenticated={(next) => {
               updateAccountState(next);
+            }}
+          />
+        ) : needsSetPassword ? (
+          <FirstLoginSetPassword
+            onDone={(next) => {
+              updateAccountState(next);
+            }}
+            onSkip={() => {
+              try {
+                localStorage.setItem(pwSkipKey, "1");
+              } catch {
+                /* 隐私模式下存不了，下次登录再提示 */
+              }
+              setPwPromptVersion((v) => v + 1);
             }}
           />
         ) : api.kind === "desktop" && app && app.configured === false && !app.addressesLocked && !skipRelay ? (

@@ -37,6 +37,17 @@ sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand.conf
 ```
 
+## Reaching the relay over Tailscale
+
+When the relay runs on a cloud server (for example Aliyun) and both the server and your devices join the same Tailscale network, the relay and P2P connections can travel over the tailnet:
+
+1. Install and sign in to Tailscale on the server (`tailscale up`) and note its `100.x.y.z` address.
+2. No listener change is needed: the relay listens on `0.0.0.0:4433/udp`, which includes the Tailscale interface.
+3. Point clients at `100.x.y.z:4433`. If `AIRHAND_PUBLIC_ADDR` is unset, the server detects a local Tailscale address and prints the invite code / QR code with it (both at startup and in `airhand-server invite`).
+4. Clients classify this path as `tailscale`; two devices in the same tailnet connect directly over Tailscale, which is usually more stable than public NAT traversal.
+
+Relay authorization is unchanged: only accounts with `relay_allowed` may use relay forwarding, while P2P is available to every signed-in account. Tailscale only changes the path to the relay / peer.
+
 ## Web console (Docker)
 
 The controller can also run in a container: start it with Docker Compose and open one port in a browser to get the console, with nothing to install or build on the computer you control from. It's the same console as the desktop one (several sessions, multi-screen overview, quality, sound, clipboard…); the computers being controlled still run the Airhand client.

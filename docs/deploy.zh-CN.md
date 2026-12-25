@@ -37,6 +37,17 @@ sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand.conf
 ```
 
+## 通过 Tailscale 访问中转服务器
+
+阿里云等云服务器默认走公网 UDP，跨境或运营商 NAT 下打洞成功率有限。如果服务器和客户端都加入了同一个 Tailscale 网络，可以让中转和 P2P 直连都走 tailnet：
+
+1. 在服务器上安装并登录 Tailscale（`tailscale up`），记下它的 `100.x.y.z` 地址。
+2. 不需要改监听地址：中转默认监听 `0.0.0.0:4433/udp`，Tailscale 网卡也在其中。
+3. 配置客户端连接地址时填 `100.x.y.z:4433`。也可以不设置 `AIRHAND_PUBLIC_ADDR` 直接启动：检测到本机有 Tailscale 地址时，启动日志和 `airhand-server invite` 会自动用这个地址生成配置码和二维码。
+4. 客户端会把 Tailscale 地址识别为 `tailscale` 路径；同一 tailnet 内的两台设备之间会直接经 Tailscale 打洞，P2P 质量通常比公网 NAT 穿透更稳定。
+
+中继鉴权不受影响：只有 `relay_allowed` 的账号能用中继转发，P2P 直连对已登录账号开放。Tailscale 只是换了一条到中转 / 对端的路。
+
 ## 网页控制台（Docker）
 
 控制端也可以跑在容器里：用 Docker Compose 启动，浏览器打开一个端口就是控制台，操作的电脑上不用安装或构建任何东西。界面和桌面版的控制台完全一样（多会话、多屏总览、画质、声音、剪贴板……）；被控的电脑仍然运行 Airhand 客户端。

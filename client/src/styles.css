@@ -8030,3 +8030,116 @@ html[data-os="win"] .settings-modal {
   font-size: 11.5px;
   color: var(--text-3);
 }
+
+/* ── 远端文件（文件传输）对话框：更清晰的分区与窄屏适配 ── */
+.fx-modal {
+  width: min(980px, 94vw);
+  height: min(680px, 88vh);
+  max-width: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line-2);
+}
+.fx-head-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.fx-head-icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.fx-head-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.fx-head-text strong { font-size: 14px; }
+.fx-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.fx-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-2);
+  background: var(--surface-foot);
+}
+.fx-path { flex: 1 1 220px; min-width: 180px; display: flex; gap: 6px; }
+.fx-path-input { flex: 1; min-width: 0; height: 32px; font-size: 12.5px; padding: 0 10px; }
+.fx-body { flex: 1; display: flex; min-height: 0; position: relative; }
+.fx-side {
+  width: 170px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line-2);
+}
+.fx-root { width: 100%; text-align: left; padding: 6px 10px; font-size: 12.5px; }
+.fx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; transition: background 0.15s ease; }
+.fx-main.dropping {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.fx-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+.fx-state { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.fx-list { flex: 1; overflow-y: auto; }
+.fx-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  transition: background 0.12s ease;
+}
+.fx-row:hover { background: var(--hover); }
+.fx-row-icon { flex: none; display: inline-flex; color: var(--text-3); }
+.fx-row-icon.dir { color: var(--accent); }
+.fx-row-name { flex: 1; min-width: 0; font-size: 13px; }
+.fx-row-size { width: 76px; text-align: right; flex: none; }
+.fx-row-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.fx-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  font-size: 12px;
+  border-top: 1px solid var(--line-2);
+}
+.fx-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-card);
+}
+@media (max-width: 720px) {
+  .fx-modal { width: 100vw; height: 100dvh; border-radius: 0; }
+  .fx-side { display: none; }
+  .fx-row-size { width: auto; }
+  .fx-foot-hint { display: none; }
+  .fx-action span { display: none; }
+  .fx-path { flex-basis: 140px; }
+}

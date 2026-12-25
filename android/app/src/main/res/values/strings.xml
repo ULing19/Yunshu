@@ -1094,7 +1094,6 @@
     <string name="auth_sending">Sending…</string>
     <string name="auth_resend_after">%1$ds</string>
     <string name="auth_sms_sent">Verification SMS sent</string>
-    <string name="auth_also_set_password">Also set an account password (recommended)</string>
     <string name="auth_password">Password</string>
     <string name="auth_new_password">New Password</string>
     <string name="auth_confirm_password">Confirm Password</string>
@@ -1103,6 +1102,11 @@
     <string name="auth_login_btn">Sign In</string>
     <string name="auth_reset_submit">Reset &amp; Sign In</string>
     <string name="auth_auto_register_hint">Your first SMS sign-in creates an account</string>
+    <string name="auth_set_password_title">Set a login password</string>
+    <string name="auth_set_password_subtitle">Add a password to your account so you can sign in with your phone number and password on any device</string>
+    <string name="auth_set_password_submit">Save password and continue</string>
+    <string name="auth_saving">Saving…</string>
+    <string name="auth_set_password_skip">Set it later</string>
     <string name="auth_scan_pc_qr">Scan to Sign In PC</string>
     <string name="auth_scan_pc_qr_desc">Scan the Windows login QR code to authorize sign-in</string>
     <string name="auth_qr_pending_after_login">PC login QR captured — sign in here first, then confirm authorization</string>

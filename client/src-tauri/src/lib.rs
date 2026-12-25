@@ -2378,18 +2378,8 @@ async fn apply_webdav_result(
                 set_synced_lang(app, l, language_revision).await?;
             }
         }
-        #[cfg(not(target_os = "ios"))]
-        if let Some(lock_on_end) = desk.get("lockOnEnd").and_then(|v| v.as_bool()) {
-            if let Some(h) = &state.services.lock().unwrap().host {
-                h.set_lock_on_end(&state.hub, lock_on_end);
-            }
-        }
-        #[cfg(not(target_os = "ios"))]
-        if let Some(prevent_sleep) = desk.get("preventSleep").and_then(|v| v.as_bool()) {
-            if let Some(h) = &state.services.lock().unwrap().host {
-                h.set_prevent_sleep(&state.hub, prevent_sleep);
-            }
-        }
+        // 锁屏 / 防睡眠等属于本机设置（见 webdav::DEVICE_LOCAL_DESKTOP_SETTINGS）：
+        // 云同步只同步账号级偏好，不覆盖这台电脑本机的行为。
         #[cfg(not(target_os = "ios"))]
         {
             let chan = desk

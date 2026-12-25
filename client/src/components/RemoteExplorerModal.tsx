@@ -310,40 +310,27 @@ export function RemoteExplorerModal({
       style={{ zIndex: 1200 }}
     >
       <div
-        className="modal"
+        className="modal fx-modal"
         role="dialog"
         aria-modal="true"
         style={{
-          width: IOS ? "100vw" : "min(980px, 94vw)",
-          height: IOS ? "var(--ios-height, 100dvh)" : "min(680px, 88vh)",
-          maxWidth: "none",
-          padding: 0,
-          paddingTop: IOS ? "env(safe-area-inset-top, 0px)" : 0,
-          paddingBottom: IOS ? "var(--safe-bottom, 0px)" : 0,
+          width: IOS ? "100vw" : undefined,
+          height: IOS ? "var(--ios-height, 100dvh)" : undefined,
+          paddingTop: IOS ? "env(safe-area-inset-top, 0px)" : undefined,
+          paddingBottom: IOS ? "var(--safe-bottom, 0px)" : undefined,
           borderRadius: IOS ? 0 : undefined,
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
         }}
       >
         {/* 顶栏 */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "12px 16px",
-            borderBottom: "1px solid var(--border)",
-            gap: 10,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <IconFolder size={18} />
-            <strong className="ellipsis">
-              {t("explorer.title")} · {target.name}
-            </strong>
+        <div className="fx-head">
+          <div className="fx-head-title">
+            <span className="fx-head-icon"><IconFolder size={18} /></span>
+            <div className="fx-head-text">
+              <strong className="ellipsis">{target.name}</strong>
+              <span className="muted small ellipsis">{t("explorer.title")}</span>
+            </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="fx-head-actions">
             {onOpenTerminal && (
               <button
                 type="button"
@@ -362,37 +349,29 @@ export function RemoteExplorerModal({
         </div>
 
         {/* 地址栏 + 操作按钮 */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "10px 14px",
-            borderBottom: "1px solid var(--border)",
-            flexWrap: "wrap",
-          }}
-        >
+        <div className="fx-bar">
           <button
             type="button"
-            className="btn btn-sm"
+            className="icon-btn fx-up"
             disabled={connecting || parentPath === null}
             onClick={() => parentPath !== null && void loadDir(parentPath)}
             title={t("explorer.up")}
+            aria-label={t("explorer.up")}
           >
             ↑
           </button>
           <form
-            style={{ flex: 1, minWidth: 200, display: "flex", gap: 6 }}
+            className="fx-path"
             onSubmit={(e) => {
               e.preventDefault();
               void loadDir(pathInput);
             }}
           >
             <input
-              className="input mono"
-              style={{ flex: 1, height: 32, fontSize: 12.5, padding: "0 10px" }}
+              className="input mono fx-path-input"
               value={pathInput}
               placeholder={t("explorer.pathPlaceholder")}
+              aria-label={t("explorer.pathPlaceholder")}
               disabled={connecting}
               onChange={(e) => setPathInput(e.target.value)}
             />
@@ -411,7 +390,7 @@ export function RemoteExplorerModal({
           </button>
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm fx-action"
             disabled={connecting || !cwd || !!busyTask}
             onClick={() => void createFolder()}
           >
@@ -420,7 +399,7 @@ export function RemoteExplorerModal({
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-primary"
+            className="btn btn-sm btn-primary fx-action"
             disabled={connecting || !cwd || !!busyTask}
             onClick={() => fileInputRef.current?.click()}
           >
@@ -440,27 +419,15 @@ export function RemoteExplorerModal({
         </div>
 
         {/* 主区域：左侧快捷入口 + 右侧文件列表 */}
-        <div style={{ flex: 1, display: "flex", minHeight: 0, position: "relative" }}>
-          <aside
-            style={{
-              width: 170,
-              flexShrink: 0,
-              borderRight: "1px solid var(--border)",
-              padding: "8px 6px",
-              overflowY: "auto",
-              display: "flex",
-              flexDirection: "column",
-              gap: 2,
-            }}
-          >
+        <div className="fx-body">
+          <aside className="fx-side" aria-label={t("explorer.roots")}>
             {roots.map((r) => {
               const active = cwd.toLowerCase() === r.path.toLowerCase();
               return (
                 <button
                   key={`${r.kind}:${r.path}`}
                   type="button"
-                  className={`dd-item ${active ? "active" : ""}`}
-                  style={{ width: "100%", textAlign: "left", padding: "6px 10px", fontSize: 12.5 }}
+                  className={`dd-item fx-root ${active ? "active" : ""}`}
                   onClick={() => void loadDir(r.path)}
                   title={r.path}
                 >
@@ -471,13 +438,7 @@ export function RemoteExplorerModal({
           </aside>
 
           <div
-            style={{
-              flex: 1,
-              minWidth: 0,
-              display: "flex",
-              flexDirection: "column",
-              background: dragOver ? "rgba(59, 130, 246, 0.08)" : undefined,
-            }}
+            className={`fx-main ${dragOver ? "dropping" : ""}`}
             onDragOver={(e) => {
               if (!cwd) return;
               e.preventDefault();
@@ -491,21 +452,12 @@ export function RemoteExplorerModal({
             }}
           >
             {(connError || listError) && (
-              <div
-                style={{
-                  padding: "8px 14px",
-                  background: "rgba(239, 68, 68, 0.12)",
-                  color: "var(--err, #ef4444)",
-                  fontSize: 12.5,
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                }}
-              >
+              <div className="fx-error" role="alert">
                 <span className="ellipsis">{connError || listError}</span>
                 <button
                   type="button"
                   className="text-btn"
+                  aria-label={t("common.close")}
                   onClick={() => {
                     setConnError(null);
                     setListError(null);
@@ -517,54 +469,41 @@ export function RemoteExplorerModal({
             )}
 
             {connecting ? (
-              <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}>
+              <div className="fx-state">
                 <span className="spinner" />
                 <span className="muted">{t("session.connecting")}</span>
               </div>
             ) : loadingList ? (
-              <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}>
+              <div className="fx-state">
                 <span className="spinner" />
                 <span className="muted">{t("sd.loading")}</span>
               </div>
             ) : entries.length === 0 ? (
-              <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <div className="fx-state">
                 <span className="muted small">{t("explorer.empty")}</span>
               </div>
             ) : (
-              <div style={{ flex: 1, overflowY: "auto" }}>
+              <div className="fx-list">
                 {entries.map((entry) => {
                   const previewable = !entry.isDir && detectPreviewKind(entry.name) !== null;
                   return (
                     <div
                       key={entry.path}
-                      className="st-row"
-                      style={{
-                        padding: "8px 14px",
-                        cursor: "pointer",
-                        gap: 10,
-                        borderBottom: "1px solid var(--border)",
-                      }}
+                      className="fx-row"
                       onClick={() => {
                         if (entry.isDir) void loadDir(entry.path);
                         else if (previewable) void openPreview(entry);
                         else void downloadEntry(entry);
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: 9, flex: 1, minWidth: 0 }}>
-                        <span style={{ color: entry.isDir ? "var(--accent, #3b82f6)" : "var(--muted)", flexShrink: 0 }}>
-                          {entry.isDir ? <IconFolder size={16} /> : <IconFileText size={16} />}
-                        </span>
-                        <span className="ellipsis" style={{ fontSize: 13 }}>
-                          {entry.name}
-                        </span>
-                      </div>
-                      <span className="muted small mono" style={{ width: 76, textAlign: "right", flexShrink: 0 }}>
+                      <span className={`fx-row-icon ${entry.isDir ? "dir" : ""}`}>
+                        {entry.isDir ? <IconFolder size={16} /> : <IconFileText size={16} />}
+                      </span>
+                      <span className="ellipsis fx-row-name">{entry.name}</span>
+                      <span className="muted small mono fx-row-size">
                         {entry.isDir ? "—" : fmtBytes(entry.size)}
                       </span>
-                      <div
-                        style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
+                      <div className="fx-row-actions" onClick={(e) => e.stopPropagation()}>
                         {previewable && (
                           <button
                             type="button"
@@ -610,36 +549,17 @@ export function RemoteExplorerModal({
             )}
 
             {/* 底部状态条 */}
-            <div
-              style={{
-                padding: "6px 14px",
-                borderTop: "1px solid var(--border)",
-                fontSize: 12,
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 10,
-              }}
-            >
+            <div className="fx-foot">
               <span className="muted ellipsis">
                 {busyTask || statusMsg || t("explorer.count", { count: entries.length })}
               </span>
-              <span className="muted small">{t("explorer.dropHint")}</span>
+              <span className="muted small fx-foot-hint">{t("explorer.dropHint")}</span>
             </div>
           </div>
 
           {/* 常见格式直接预览浮层 */}
           {preview && (
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                background: "var(--surface, #111827)",
-                zIndex: 10,
-                display: "flex",
-                flexDirection: "column",
-              }}
-            >
+            <div className="fx-preview">
               <div
                 style={{
                   display: "flex",

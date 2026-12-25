@@ -402,6 +402,60 @@ fn opt_env(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// 本机 Tailscale 地址（CGNAT `100.64.0.0/10` 或 ULA `fd7a:115c:a1e0::/48`）。
+/// 用 UDP connect 查内核路由表，不发任何包。
+fn local_tailscale_ip() -> Option<std::net::IpAddr> {
+    use std::net::{IpAddr, UdpSocket};
+    let is_tailscale = |ip: IpAddr| match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 100 && (64..=127).contains(&o[1])
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    };
+    for (bind, probe) in [
+        ("0.0.0.0:0", "100.100.100.100:53"),
+        ("[::]:0", "[fd7a:115c:a1e0::53]:53"),
+    ] {
+        let Ok(sock) = UdpSocket::bind(bind) else {
+            continue;
+        };
+        if sock.connect(probe).is_err() {
+            continue;
+        }
+        if let Ok(local) = sock.local_addr() {
+            let ip = local.ip().to_canonical();
+            if is_tailscale(ip) {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+/// 客户端连接用的对外地址：优先 `AIRHAND_PUBLIC_ADDR`；没设置时如果本机加入了 Tailscale，
+/// 就用 Tailscale 地址（经 tailnet 访问中转，P2P 也更容易打通）。
+fn default_public_addr() -> Option<String> {
+    if let Some(addr) = opt_env("AIRHAND_PUBLIC_ADDR") {
+        return Some(addr);
+    }
+    let port = opt_env("AIRHAND_LISTEN")
+        .and_then(|listen| {
+            listen
+                .rsplit_once(':')
+                .and_then(|(_, port)| port.parse::<u16>().ok())
+        })
+        .unwrap_or(4433);
+    let ip = local_tailscale_ip()?;
+    Some(match ip {
+        std::net::IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        ip => format!("{ip}:{port}"),
+    })
+}
+
 /// 将字符串渲染为终端可扫描的 Unicode 半块二维码
 fn render_qr_terminal(payload: &str) -> Result<String> {
     use qrcode::render::unicode;
@@ -416,12 +470,17 @@ fn render_qr_terminal(payload: &str) -> Result<String> {
 
 /// 启动日志中输出客户端配置码与二维码（未配置 AIRHAND_PUBLIC_ADDR 时输出按需生成命令，不画假二维码）
 fn log_share_invite(fingerprint: &str) {
-    let Some(public_addr) = opt_env("AIRHAND_PUBLIC_ADDR") else {
+    let Some(public_addr) = default_public_addr() else {
         info!(
             "Share server config: set AIRHAND_PUBLIC_ADDR=<your-host:4433> or run:              docker compose exec airhand airhand-server invite <your-host:4433> [name]"
         );
         return;
     };
+    if opt_env("AIRHAND_PUBLIC_ADDR").is_none() {
+        info!(
+            "AIRHAND_PUBLIC_ADDR is not set; using this host's Tailscale address {public_addr} for the invite (clients reach the relay over the tailnet)"
+        );
+    }
     let name = opt_env("AIRHAND_SERVER_NAME");
     match airhand_link::invite::ServerInvite::new(&public_addr, fingerprint, name.as_deref()) {
         Ok(invite) => {
@@ -450,7 +509,7 @@ fn run_invite_cmd(args: &[String]) -> Result<()> {
     let addr = args
         .first()
         .cloned()
-        .or_else(|| opt_env("AIRHAND_PUBLIC_ADDR"))
+        .or_else(default_public_addr)
         .context("missing <public_addr> (e.g. airhand-server invite relay.example.com:4433 [name])")?;
     let name = args
         .get(1)
