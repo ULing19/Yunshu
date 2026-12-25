@@ -19,7 +19,7 @@ report_controller_result() {
   local result
   result=$(cat "$1")
   case "$result" in
-    passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|\
+    passed|failed:CONTROLLER_SESSION_UI_*|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|\
     failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|\
     failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_STORAGE_ERROR|failed:AUTH_APPINFO_TIMEOUT|\
     failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_IDLE_SHARE_STATE|\
