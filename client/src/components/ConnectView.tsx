@@ -1104,6 +1104,8 @@ export function MyDevices({
   const t = useT();
   const devices = useRemoteDevices();
   const saved = useStore((s) => s.devicesSaved);
+  const accountHosts = useStore(s => s.accountHosts);
+  const directory = [...devices, ...accountHosts.filter(host => !host.code)];
   const owner = useStore(s => s.account?.loggedIn ? s.account.userId : undefined);
   const accountLoggedIn = useStore((s) => !!s.account?.loggedIn);
   const online = useStore((s) => s.server.state === "connected");
@@ -1277,7 +1279,7 @@ export function MyDevices({
     }
   };
 
-  if (devices.length === 0 && !removed && !tsPeers.length && !tsErr && (!desktopSshEnabled || sshHosts.length === 0)) {
+  if (directory.length === 0 && !removed && !tsPeers.length && !tsErr && (!desktopSshEnabled || sshHosts.length === 0)) {
     return (
       <div className="st-stack">
         <div className="st-card st-empty-box">
@@ -1325,13 +1327,15 @@ export function MyDevices({
   }
 
   const open = new Map(sessions.map((s) => [s.code, s]));
-  const filteredDevices = devices.filter((d) => {
+  const matches = directory.filter((d) => {
     if (!matchDevice(d, query)) return false;
     if (osFilter === "all") return true;
     const k = osKey(d.os);
     if (osFilter === "mobile") return k === "android" || k === "ios";
     return k === osFilter;
   });
+  const filteredDevices = matches.filter(d => d.code);
+  const waiting = matches.filter(d => !d.code);
   const includeSsh = desktopSshEnabled && (osFilter === "all" || osFilter === "linux");
   const qLower = query.trim().toLowerCase();
   const filteredSsh = includeSsh
@@ -1345,12 +1349,12 @@ export function MyDevices({
           classifyHostNetwork(h.host).includes(qLower),
       )
     : [];
-  const totalCount = devices.length + (desktopSshEnabled ? sshHosts.length : 0);
-  const winCount = devices.filter((d) => osKey(d.os) === "win").length;
-  const macCount = devices.filter((d) => osKey(d.os) === "mac").length;
+  const totalCount = directory.length + (desktopSshEnabled ? sshHosts.length : 0);
+  const winCount = directory.filter((d) => osKey(d.os) === "win").length;
+  const macCount = directory.filter((d) => osKey(d.os) === "mac").length;
   const linuxCount =
-    devices.filter((d) => osKey(d.os) === "linux").length + (desktopSshEnabled ? sshHosts.length : 0);
-  const mobileCount = devices.filter((d) => {
+    directory.filter((d) => osKey(d.os) === "linux").length + (desktopSshEnabled ? sshHosts.length : 0);
+  const mobileCount = directory.filter((d) => {
     const k = osKey(d.os);
     return k === "android" || k === "ios";
   }).length;
@@ -2002,7 +2006,20 @@ export function MyDevices({
         </div>
       )}
 
-      {unifiedEntries.length === 0 ? (
+      {waiting.length > 0 && (
+        <div className="st-card">
+          {waiting.map((peer, index) => (
+            <div className="st-row" key={index}>
+              <IconMonitor size={18} />
+              <div className="st-row-main">
+                <span className="st-row-title ellipsis">{peer.name}</span>
+                <span className="st-row-hint">{t("devices.waitingForShare")}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {unifiedEntries.length === 0 ? waiting.length ? null : (
         <div className="st-card st-empty-box">
           <p className="nt-empty muted small">{t("devices.noMatch")}</p>
         </div>

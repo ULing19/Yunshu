@@ -298,7 +298,7 @@ class AccountManager(
             if (hosts != null) for (i in 0 until hosts.length()) {
                 val host = hosts.optJSONObject(i) ?: continue
                 val hostId = host.optString("code")
-                if (!hostId.matches(Regex("[1-9][0-9]{5}")) || hostId == hostCode) continue
+                if (hostId.isNotEmpty() && (!hostId.matches(Regex("[1-9][0-9]{5}")) || hostId == hostCode)) continue
                 add(SavedDevice(hostId, hostName = host.optString("name"), hostOs = host.optString("os")))
             }
         }

@@ -660,7 +660,7 @@ export function useRemoteDevices(): SavedDevice[] {
   const hosts = useStore((s) => s.accountHosts);
   const list = useMemo(() => {
     const saved = new Set(devices.map(d => d.code));
-    return [...hosts.filter(host => !saved.has(host.code)), ...devices];
+    return [...hosts.filter(host => host.code && !saved.has(host.code)), ...devices];
   }, [devices, hosts]);
   return useRemoteHosts(list);
 }

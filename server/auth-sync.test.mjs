@@ -296,7 +296,10 @@ test("account hosts wake peers, filter self and other accounts, and honor revoca
   const other = watchAccountHosts("owner", "b", "222222", read);
   assert.deepEqual(pending.data.hosts, [{ code: "222222", name: "Work", os: "windows" }]);
   assert.equal(other()[0].code, "123456");
-  const revoked = request(pending.data.revision);
+  const stopped = request(pending.data.revision);
+  watchAccountHosts("owner", "b", "none", read);
+  assert.deepEqual(stopped.data.hosts, [{ code: "", name: "Work", os: "windows" }]);
+  const revoked = request(stopped.data.revision);
   user.sessions.shift();
   notifyRepoChanged(user.id, "airhand-sync.json");
   assert.equal(revoked.status, 401);

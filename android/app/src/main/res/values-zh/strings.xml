@@ -90,7 +90,8 @@
     <string name="share_code_message">用云枢连接我的手机，控制码：%1$s</string>
     <string name="share_codes_message">用云枢连接我的手机，控制码 %1$s，配对码 %2$s</string>
     <string name="share_pairing">配对码</string>
-    <string name="share_pairing_desc">首次配对和跨账号连接都需要配对码。已配对设备验证为同一账号后可免输。</string>
+    <string name="device_waiting_for_share">已登录 · 等待对方开启屏幕共享</string>
+    <string name="share_pairing_desc">同账号验证通过后可直接连接。跨账号每次都需输入配对码，并由被控端同意。</string>
     <string name="share_pairing_locked">有人多次输错配对码，配对已暂停。换一个配对码就恢复</string>
     <string name="share_pairing_new">换一个配对码</string>
     <plurals name="share_forget_paired">
@@ -106,7 +107,7 @@
     <string name="connected_can_view">对方能看到这台手机的屏幕。</string>
     <string name="connected_text">%1$s来自 %2$s。安全码 %3$s：中间没有人的话，对方显示的是同一个。</string>
     <string name="settings_paired">配对过的设备</string>
-    <string name="settings_paired_none">还没有（第一次连接本机的设备要输入配对码）</string>
+    <string name="settings_paired_none">暂无保存的配对记录</string>
     <plurals name="settings_paired_count">
         <item quantity="other">%1$d 台设备只用控制码就能连本机 · 点一下忘掉它们</item>
     </plurals>

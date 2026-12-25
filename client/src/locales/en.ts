@@ -611,7 +611,8 @@ const en: Record<MsgKey, Msg> = {
   "problem.hostOffline": "The remote computer is offline",
   "problem.hostKeyChanged":
     "The remote device's identity differs from the last connection: it may have reinstalled 云枢, or someone may be impersonating it. Once you've confirmed it was reinstalled, enter its current pairing code to pair again",
-  "problem.pairingRequired": "Enter the pairing code for this connection. Paired devices can skip it after both verify the same account.",
+  "devices.waitingForShare": "Signed in · Waiting for screen sharing",
+  "problem.pairingRequired": "Devices on the same verified account connect directly. Other accounts need a code and approval every time.",
   "problem.pairingFailed": "Wrong pairing code, check the one shown on the remote device",
   "problem.connectionRejected": "The host declined the connection or approval timed out",
   "problem.pairingUnavailable": "The remote device paused pairing (too many wrong codes): ask its user to pick a new pairing code",

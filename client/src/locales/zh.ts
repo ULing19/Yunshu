@@ -623,7 +623,8 @@ export default {
   // 端到端加密（见 Rust 的 airhand_proto::handshake）
   "problem.hostKeyChanged":
     "对方的身份和上次连接时不一样：可能是对方重装了云枢，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",
-  "problem.pairingRequired": "本次连接需要配对码。已配对设备在双方验证为同一账号后可免输。",
+  "devices.waitingForShare": "已登录 · 等待对方开启屏幕共享",
+  "problem.pairingRequired": "同账号验证通过后可直接连接。跨账号每次都需输入配对码，并由被控端同意。",
   "problem.pairingFailed": "配对码不对，请核对对方显示的配对码",
   "problem.connectionRejected": "被控端拒绝了连接或确认已超时",
   "problem.pairingUnavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",

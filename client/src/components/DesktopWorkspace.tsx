@@ -68,7 +68,8 @@ export function DesktopWorkspace() {
   const sshHostsCount = useSshStore((s) => s.hosts.length);
   const sshUnread = useSshStore((s) => s.tabs.some((tab) => tab.unread));
   const web = api.kind === "web";
-  const totalDevicesCount = devices.length + (web ? 0 : sshHostsCount);
+  const waitingCount = useStore(s => s.accountHosts.filter(host => !host.code).length);
+  const totalDevicesCount = devices.length + waitingCount + (web ? 0 : sshHostsCount);
 
   const hasDrop = !web && !!api.scandrop;
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");

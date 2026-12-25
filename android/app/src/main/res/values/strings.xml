@@ -90,7 +90,8 @@
     <string name="share_code_message">Connect to my phone with 云枢, control code: %1$s</string>
     <string name="share_codes_message">Connect to my phone with 云枢, control code %1$s, pairing code %2$s</string>
     <string name="share_pairing">Pairing code</string>
-    <string name="share_pairing_desc">Enter this code for first pairing and each connection from another account. Paired devices can skip it after both verify the same account.</string>
+    <string name="device_waiting_for_share">Signed in · Waiting for screen sharing</string>
+    <string name="share_pairing_desc">Devices on the same verified account connect directly. Other accounts need a code and approval every time.</string>
     <string name="share_pairing_locked">Pairing is paused after too many wrong codes. Pick a new pairing code to allow pairing again</string>
     <string name="share_pairing_new">New pairing code</string>
     <plurals name="share_forget_paired">
@@ -107,7 +108,7 @@
     <string name="connected_can_view">It can see this phone\'s screen.</string>
     <string name="connected_text">%1$s From %2$s. Safety code %3$s: the other device shows the same one if nobody is in between.</string>
     <string name="settings_paired">Paired devices</string>
-    <string name="settings_paired_none">None yet (a device enters the pairing code the first time it connects)</string>
+    <string name="settings_paired_none">No saved pairings</string>
     <plurals name="settings_paired_count">
         <item quantity="one">%1$d device connects with the control code alone · tap to forget</item>
         <item quantity="other">%1$d devices connect with the control code alone · tap to forget</item>

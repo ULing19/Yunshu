@@ -204,8 +204,8 @@ export function watchAccountHosts(userId, sid, code, loadAccount) {
   const previous = advertised.get(key);
   if (previous) clearTimeout(previous.timer);
   advertised.delete(key);
-  const next = /^[1-9][0-9]{5}$/.test(code) ? code : null;
-  if (next) {
+  const next = code === "none" ? "" : /^[1-9][0-9]{5}$/.test(code) ? code : null;
+  if (next !== null) {
     const timer = setTimeout(() => {
       advertised.delete(key);
       notifyRepoChanged(userId, file);
@@ -225,9 +225,9 @@ export function watchAccountHosts(userId, sid, code, loadAccount) {
     for (const session of sessions) {
       if (session.id === sid) continue;
       const entry = advertised.get(JSON.stringify([userId, session.id]));
-      if (!entry || entry.code === next) continue;
-      hosts.set(entry.code, {
-        code: entry.code, name: session.deviceName || entry.code, os: session.platform || "",
+      if (!entry || (entry.code && entry.code === next)) continue;
+      hosts.set(entry.code || session.id, {
+        code: entry.code, name: session.deviceName || session.platform || entry.code || "Yunshu", os: session.platform || "",
       });
     }
     return [...hosts.values()].sort((a, b) => a.code.localeCompare(b.code));

@@ -131,7 +131,7 @@ private fun TvHome(onSettings: () -> Unit) {
     val savedDevices by app.devices.flow.collectAsState()
     val accountHosts by app.remoteHosts.collectAsState()
     val devices = remember(savedDevices, accountHosts) {
-        (savedDevices + accountHosts).distinctBy { it.code }
+        (savedDevices + accountHosts.filter { it.code.isNotEmpty() }).distinctBy { it.code }
     }
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value

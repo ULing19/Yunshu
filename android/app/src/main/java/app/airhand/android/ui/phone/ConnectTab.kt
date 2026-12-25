@@ -285,7 +285,7 @@ fun ConnectTab(
     val savedDevices by app.devices.flow.collectAsState()
     val accountHosts by app.remoteHosts.collectAsState()
     val rawDevices = remember(savedDevices, accountHosts) {
-        (savedDevices + accountHosts).distinctBy { it.code }
+        (savedDevices + accountHosts.filter { it.code.isNotEmpty() }).distinctBy { it.code }
     }
     val hostState by HostState.flow.collectAsState()
     val selfHostCode = remember(hostState.code) {
@@ -528,10 +528,11 @@ fun ConnectTab(
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
-    val filteredDevices = remember(devices, deviceQuery, osFilter) {
+    val directory = remember(devices, accountHosts) { devices + accountHosts.filter { it.code.isEmpty() } }
+    val matches = remember(directory, deviceQuery, osFilter) {
         val q = deviceQuery.trim()
         val digits = q.filterNot { it.isWhitespace() || it == '-' }
-        devices.filter { d ->
+        directory.filter { d ->
             val matchText = q.isEmpty() ||
                 d.title().contains(q, ignoreCase = true) ||
                 d.hostName.contains(q, ignoreCase = true) ||
@@ -550,13 +551,15 @@ fun ConnectTab(
             }
         }
     }
-    val winCount = remember(devices) { devices.count { OsKind.of(it.hostOs) == OsKind.WINDOWS } }
-    val macCount = remember(devices) { devices.count { OsKind.of(it.hostOs) == OsKind.MAC } }
-    val linuxCount = devices.count { OsKind.of(it.hostOs) == OsKind.LINUX } + app.ssh.hosts.size
-    val mobileCount = remember(devices) {
-        devices.count { OsKind.of(it.hostOs).let { k -> k == OsKind.ANDROID || k == OsKind.IOS } }
+    val winCount = remember(directory) { directory.count { OsKind.of(it.hostOs) == OsKind.WINDOWS } }
+    val macCount = remember(directory) { directory.count { OsKind.of(it.hostOs) == OsKind.MAC } }
+    val linuxCount = directory.count { OsKind.of(it.hostOs) == OsKind.LINUX } + app.ssh.hosts.size
+    val mobileCount = remember(directory) {
+        directory.count { OsKind.of(it.hostOs).let { k -> k == OsKind.ANDROID || k == OsKind.IOS } }
     }
-    val totalCount = devices.size + app.ssh.hosts.size
+    val totalCount = directory.size + app.ssh.hosts.size
+    val filteredDevices = matches.filter { it.code.isNotEmpty() }
+    val waiting = matches.filter { it.code.isEmpty() }
     // Keep an active empty filter reachable when a peer disappears.
     val allLabel = stringResource(R.string.device_filter_all)
     val mobileLabel = stringResource(R.string.device_filter_mobile)
@@ -1509,9 +1512,25 @@ fun ConnectTab(
                 emptyList()
             }
 
+            if (waiting.isNotEmpty()) {
+                item {
+                    SettingsGroupCard(modifier = Modifier.widthIn(max = devicesMaxWidth)) {
+                        waiting.forEach { peer ->
+                            Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+                                Text(peer.hostName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    stringResource(R.string.device_waiting_for_share),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (totalCount == 0) {
                 item { EmptyDevices() }
-            } else if (filteredDevices.isEmpty() && filteredSsh.isEmpty()) {
+            } else if (matches.isEmpty() && filteredSsh.isEmpty()) {
                 item {
                     SettingsGroupCard(modifier = Modifier.widthIn(max = devicesMaxWidth)) {
                         Text(
