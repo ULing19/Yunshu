@@ -71,6 +71,17 @@ async fn connect(
     peer_account: Option<&str>,
     pairing: Option<&str>,
 ) -> Result<Admission, Problem> {
+    connect_with_key(me, host, account, peer_account, pairing, true).await
+}
+
+async fn connect_with_key(
+    me: &Identity,
+    host: &dyn Gate,
+    account: Option<&str>,
+    peer_account: Option<&str>,
+    pairing: Option<&str>,
+    saved: bool,
+) -> Result<Admission, Problem> {
     let intro = secure::controller_intro(
         "controller",
         "test",
@@ -83,7 +94,7 @@ async fn connect(
     let (initiator, init) = secure::initiate(InitiatorParams {
         code: 123_456,
         me,
-        host_key: Some(*host.identity().public()),
+        host_key: saved.then(|| *host.identity().public()),
         pairing,
         intro: &intro,
     })
@@ -119,7 +130,7 @@ async fn connect(
 }
 
 #[tokio::test]
-async fn only_confirmed_same_account_known_devices_skip_the_pin() {
+async fn verified_same_account_skips_pin_even_on_first_connection() {
     account_pairing::require_account();
     let me = Identity::generate();
     let mut host = Host {
@@ -147,10 +158,17 @@ async fn only_confirmed_same_account_known_devices_skip_the_pin() {
         connect(&me, &host, a, b, None).await,
         Err(Problem::PairingRequired)
     ));
-    assert!(matches!(
-        connect(&Identity::generate(), &host, a, a, None).await,
-        Err(Problem::PairingRequired)
-    ));
+    let fresh = Identity::generate();
+    for saved in [false, true] {
+        assert_eq!(
+            connect_with_key(&fresh, &host, a, a, None, saved).await.unwrap(),
+            Admission::Known
+        );
+        assert!(matches!(
+            connect_with_key(&fresh, &host, b, a, None, saved).await,
+            Err(Problem::PairingRequired)
+        ));
+    }
     // A legacy host accepts a known key without returning an account proof.
     host.requires_account = false;
     assert!(matches!(

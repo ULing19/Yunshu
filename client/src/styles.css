@@ -5536,18 +5536,6 @@ input[type="range"]::-webkit-slider-thumb {
 .auth-head p {
   margin: 0;
 }
-.auth-invite-pill {
-  margin-top: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 550;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
 .auth-tabs {
   width: 100%;
 }

@@ -669,6 +669,7 @@ export interface SyncActionResult {
 }
 
 export interface RepoWatchSnapshot {
+  hosts?: Pick<SavedDevice, "code" | "name" | "os">[];
   revision: string;
   profileRevisions: Record<string, string>;
 }

@@ -149,7 +149,10 @@ class HostService : Service() {
                 Native.hostCall(h, JSONObject().put("op", "textInputFocus").put("active", active).toString())
             }
         }
-        saved?.let { c -> HostState.update { it.copy(code = c.code.toString()) } }
+        saved?.let { c ->
+            HostState.update { it.copy(code = c.code.toString()) }
+            app.hostCodeChanged()
+        }
         thread(name = "airhand-host-events", isDaemon = true) { pump(h) }
     }
 
@@ -225,12 +228,15 @@ class HostService : Service() {
             "registered" -> {
                 val code = e.getInt("code")
                 app.hostCodes.save(HostCode(code, e.getString("secret")))
+                val changed = HostState.value.code != code.toString()
                 HostState.update { it.copy(code = code.toString()) }
+                if (changed) app.hostCodeChanged()
                 updateNotification()
             }
             "released" -> {
                 app.hostCodes.save(null)
                 HostState.update { it.copy(code = null) }
+                app.hostCodeChanged()
             }
             "controllers" -> {
                 val list = e.optJSONArray("list") ?: JSONArray()
@@ -463,6 +469,7 @@ class HostService : Service() {
         scope?.cancel()
         scope = null
         HostState.update { HostStatus(running = false, stoppedReason = reason) }
+        app.hostCodeChanged()
         @Suppress("DEPRECATION")
         stopForeground(true)
         stopSelf()

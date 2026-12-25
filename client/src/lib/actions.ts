@@ -583,6 +583,10 @@ export function watchAccountSync(dav: WebDavApi, userId: string) {
         const started = Date.now();
         const snapshot = await dav.watch(revision, userId);
         if (!current()) return;
+        const hosts = (snapshot.hosts ?? []).filter(host => devices.isSixDigitCode(host.code));
+        store.setAccountHosts(hosts.map(({ code, name, os }) => ({
+          code, name, os, alias: null, resume: null, hostKey: null, quality: null, lastUsed: 0,
+        })));
         if (revision === snapshot.revision) {
           // A proxy returning the same snapshot immediately must not spin.
           retryDelay = 2500;

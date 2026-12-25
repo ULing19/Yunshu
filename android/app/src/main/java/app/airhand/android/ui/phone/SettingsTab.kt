@@ -1397,6 +1397,10 @@ fun SettingsTab(
                     SectionTitle(stringResource(R.string.settings_about))
                     SettingsGroupCard {
                         Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
+                        Item(Icons.Outlined.Share, stringResource(R.string.settings_qq_group), "1134888620") {
+                            app.clipboard.write("1134888620", "QQ")
+                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                        }
                         if (app.updater.enabled) {
                             UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
                                 app.updateSettings { it.copy(checkUpdates = v) }

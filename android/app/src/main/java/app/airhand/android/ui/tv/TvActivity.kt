@@ -128,7 +128,11 @@ private fun TvHome(onSettings: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val server by app.controller.server.collectAsState()
-    val devices by app.devices.flow.collectAsState()
+    val savedDevices by app.devices.flow.collectAsState()
+    val accountHosts by app.remoteHosts.collectAsState()
+    val devices = remember(savedDevices, accountHosts) {
+        (savedDevices + accountHosts).distinctBy { it.code }
+    }
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     var code by remember { mutableStateOf("") }

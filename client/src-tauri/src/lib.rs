@@ -2542,13 +2542,15 @@ async fn webdav_pull_remote(
 #[tauri::command]
 async fn webdav_watch(
     app: AppHandle,
+    state: tauri::State<'_, AppState>,
     revision: Option<String>,
     expected_user_id: Option<String>,
 ) -> Result<webdav::RepoWatchSnapshot, Problem> {
     // Capture the authenticated account, then release the gate for the long poll.
     let cfg = webdav_load_config(expected_user_id).await?;
+    let host_code = current_host_code_str(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        webdav::watch_account_repo(&cfg, revision.as_deref())
+        webdav::watch_account_repo(&cfg, revision.as_deref(), host_code.as_deref())
     })
     .await
     .map_err(Problem::failed)?

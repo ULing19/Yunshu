@@ -20,6 +20,7 @@ import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
 import app.airhand.android.data.PairingStore
+import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.UnlockVault
@@ -89,6 +90,12 @@ class AirhandApp : Application() {
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
     private var accountSyncWatchJob: Job? = null
+    private val accountHosts = MutableStateFlow<List<SavedDevice>>(emptyList())
+    val remoteHosts = accountHosts.asStateFlow()
+
+    fun hostCodeChanged() {
+        if (account.enabled && account.isAuthenticatedLocal()) startAccountSyncWatch()
+    }
     private val syncWake = MutableStateFlow(Any())
     private var sessionPollJob: Job? = null
     @Volatile private var inForeground = false
@@ -267,6 +274,7 @@ class AirhandApp : Application() {
         periodicSyncJob?.cancel()
         accountSyncWatchJob?.cancel()
         accountSyncWatchJob = null
+        accountHosts.value = emptyList()
         endAllSessions()
         if (::terminal.isInitialized) terminal.close()
         if (::ssh.isInitialized) ssh.closeAll()
@@ -299,13 +307,19 @@ class AirhandApp : Application() {
             while (isActive && account.syncScope === scope) {
                 val wake = syncWake.value
                 val started = android.os.SystemClock.elapsedRealtime()
-                val result = account.watchRepoChange(revision)
+                val code = HostState.value.code
+                val result = account.watchRepoChange(revision, code)
                 if (!isActive || account.syncScope !== scope) break
                 if (result.isFailure) {
                     retry(wake)
                     continue
                 }
                 val snapshot = result.getOrThrow()
+                runCatching {
+                    account.withSyncScope(scope) {
+                        if (isActive && HostState.value.code == code) accountHosts.value = snapshot.hosts
+                    }
+                }.getOrElse { return@launch }
                 if (snapshot.revision == revision) {
                     retryMs = 2_500L
                     if (android.os.SystemClock.elapsedRealtime() - started < 1_000L) delay(1_000L)

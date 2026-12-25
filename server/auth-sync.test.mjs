@@ -6,6 +6,7 @@ import {
   notifyRepoChanged,
   repoRevision,
   waitForRepoChange,
+  watchAccountHosts,
   withRepoFileLock,
 } from "./auth-sync.mjs";
 
@@ -272,4 +273,32 @@ test("long polls enforce the per-account watcher limit and return a valid respon
   assert.equal(limited.res.headers.ETag, revision);
   assert.deepEqual(JSON.parse(limited.res.body), { error: "too_many_watchers" });
   for (const entry of pending) entry.req.emit("aborted");
+});
+
+test("account hosts wake peers, filter self and other accounts, and honor revocation", () => {
+  const session = id => ({ id, deviceName: "Work", platform: "windows", expiresAt: Date.now() / 1000 + 300 });
+  const user = { id: "owner", sessions: [session("a"), session("b")] };
+  const read = () => user;
+  const currentHosts = watchAccountHosts("owner", "a", "123456", read);
+  const request = revision => {
+    const req = Object.assign(new EventEmitter(), { headers: { "if-none-match": revision } });
+    const res = Object.assign(new EventEmitter(), {
+      writeHead(status) { this.status = status; }, end(body) { this.data = JSON.parse(body); },
+    });
+    waitForRepoChange({ req, res, userId: user.id, fileName: "airhand-sync.json", currentHosts, currentBytes: () => null });
+    return res;
+  };
+  const initial = request();
+  assert.deepEqual(initial.data.hosts, []);
+  const pending = request(initial.data.revision);
+  watchAccountHosts("other", "b", "333333", read);
+  assert.equal(pending.data, undefined);
+  const other = watchAccountHosts("owner", "b", "222222", read);
+  assert.deepEqual(pending.data.hosts, [{ code: "222222", name: "Work", os: "windows" }]);
+  assert.equal(other()[0].code, "123456");
+  const revoked = request(pending.data.revision);
+  user.sessions.shift();
+  notifyRepoChanged(user.id, "airhand-sync.json");
+  assert.equal(revoked.status, 401);
+  assert.deepEqual(other(), []);
 });

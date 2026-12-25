@@ -1087,10 +1087,10 @@ where
     } else {
         None
     };
+    // A current account proof also covers the first connection and a new
+    // installation. A cached device key alone grants no account access.
     let known = if account_required {
-        same_account
-            && p.gate
-                .is_known_for_account(&secured.peer, host_account_id.as_deref())
+        same_account && account_proof.is_some()
     } else {
         p.gate.is_known(&secured.peer)
     };
@@ -1098,7 +1098,7 @@ where
         None
     } else if pattern == Pattern::Pairing {
         Some(Admission::Paired)
-    } else if known && (!p.gate.account_binding_required() || account_proof.is_some()) {
+    } else if known {
         Some(Admission::Known)
     } else {
         None

@@ -1072,7 +1072,7 @@
     <string name="qr_unified_paired_notice">Paired device and joined ScanDrop room</string>
     <string name="auth_title">Sign in to 云枢</string>
     <string name="auth_subtitle">Sign in to use remote control, file transfer, and cloud sync</string>
-    <string name="auth_invite_only_badge">Invite-Only Private Edition</string>
+    <string name="settings_qq_group">QQ community · Tap to copy</string>
     <string name="auth_tab_qr">QR Sign-In</string>
     <string name="auth_tab_sms">SMS / Sign Up</string>
     <string name="auth_tab_sms_short">SMS</string>
@@ -1087,7 +1087,7 @@
     <string name="auth_qr_remaining">Expires in %1$ds</string>
     <string name="auth_qr_refresh">Refresh QR</string>
     <string name="auth_phone">Phone Number</string>
-    <string name="auth_phone_placeholder">Invited 11-digit Mainland China mobile</string>
+    <string name="auth_phone_placeholder">11-digit Mainland China mobile number</string>
     <string name="auth_sms_code">SMS Code</string>
     <string name="auth_send_code">Send Code</string>
     <string name="auth_sending">Sending…</string>
@@ -1101,7 +1101,7 @@
     <string name="auth_sms_submit">Sign In / Register</string>
     <string name="auth_login_btn">Sign In</string>
     <string name="auth_reset_submit">Reset &amp; Sign In</string>
-    <string name="auth_auto_register_hint">Invited numbers register automatically on first SMS sign-in</string>
+    <string name="auth_auto_register_hint">Your first SMS sign-in creates an account</string>
     <string name="auth_scan_pc_qr">Scan to Sign In PC</string>
     <string name="auth_scan_pc_qr_desc">Scan the Windows login QR code to authorize sign-in</string>
     <string name="auth_qr_pending_after_login">PC login QR captured — sign in here first, then confirm authorization</string>
@@ -1113,7 +1113,7 @@
     <string name="auth_qr_approved_toast">Authorized device sign-in</string>
     <string name="auth_qr_rejected_toast">Cancelled sign-in request</string>
     <string name="auth_login_required_toast">Please sign in to 云枢 first</string>
-    <string name="auth_err_not_allowed">This phone number is not on the invite allowlist</string>
+    <string name="auth_err_not_allowed">Sign-in is unavailable for this account</string>
     <string name="auth_err_user_disabled">This account has been disabled</string>
     <string name="auth_err_session_revoked">This device was signed out remotely — please sign in again</string>
     <string name="auth_err_unauthorized">Session expired — please sign in again</string>
@@ -1148,8 +1148,8 @@
     <string name="auth_captcha_refresh">Refresh</string>
     <string name="auth_captcha_confirm">Verify</string>
     <string name="account_section_title">Account &amp; Security</string>
-    <string name="account_status_verified">Verified against invite allowlist</string>
-    <string name="account_status_offline_grace">Offline grace mode · will re-verify when online</string>
+    <string name="account_status_verified">Verified · Connect directly to your other devices</string>
+    <string name="account_status_offline_grace">Offline · Verification resumes when online</string>
     <string name="account_set_password">Set Password</string>
     <string name="account_change_password">Change Password</string>
     <string name="account_password_set_desc">Password set — sign in with phone &amp; password on any device</string>

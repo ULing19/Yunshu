@@ -366,10 +366,6 @@ export function AccountSettingsTab() {
               <div className="st-row-text">
                 <div className="account-phone-line">
                   <span className="account-phone">{maskPhoneDisplay(account?.phone ?? "")}</span>
-                  <span className="account-badge">
-                    <IconCheck size={11} />
-                    <span>{t("auth.inviteOnlyShort")}</span>
-                  </span>
                 </div>
                 <div className="st-row-desc">
                   {account?.offlineGrace ? t("account.statusOfflineGrace") : t("account.statusVerified")}

@@ -482,31 +482,6 @@ fun AuthScreen(
                     modifier = Modifier.padding(horizontal = 10.dp),
                 )
 
-                Spacer(Modifier.height(12.dp))
-
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.09f),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.VerifiedUser,
-                            null,
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            stringResource(R.string.auth_invite_only_badge),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-
                 if (accountState.savedAccounts.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
                     Surface(

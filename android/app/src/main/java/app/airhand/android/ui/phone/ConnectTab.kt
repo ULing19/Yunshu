@@ -282,7 +282,11 @@ fun ConnectTab(
     val server by app.controller.server.collectAsState()
     val settings by app.settings.flow.collectAsState()
     val activePreset = remember(settings.preset) { Preset.of(settings.preset) }
-    val rawDevices by app.devices.flow.collectAsState()
+    val savedDevices by app.devices.flow.collectAsState()
+    val accountHosts by app.remoteHosts.collectAsState()
+    val rawDevices = remember(savedDevices, accountHosts) {
+        (savedDevices + accountHosts).distinctBy { it.code }
+    }
     val hostState by HostState.flow.collectAsState()
     val selfHostCode = remember(hostState.code) {
         hostState.code?.takeIf { it.length == 6 }

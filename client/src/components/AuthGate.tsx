@@ -5,7 +5,7 @@ import { useT } from "../lib/i18n";
 import { QrMatrixSvg } from "./QrModal";
 import { useStore } from "../lib/store";
 import { CaptchaModal } from "./CaptchaModal";
-import { IconCheck, IconEye, IconEyeOff, IconQr, IconRefresh, IconShield, IconWarn } from "./Icons";
+import { IconCheck, IconEye, IconEyeOff, IconQr, IconRefresh, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 
 type AuthMode = "qr" | "sms" | "password" | "reset";
@@ -448,10 +448,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: (st: AccountSta
           </div>
           <h1>{t("auth.title")}</h1>
           <p className="muted small">{t("auth.subtitle")}</p>
-          <div className="auth-invite-pill">
-            <IconShield size={13} />
-            <span>{t("auth.inviteOnlyBadge")}</span>
-          </div>
         {account?.savedAccounts?.some((saved) => !saved.active) && (
           <div className="auth-saved-accounts">
             <div className="auth-saved-accounts-title">{t("auth.savedAccountsTitle")}</div>

@@ -82,6 +82,7 @@ interface State {
   recent: Recent[];
   /** 我的设备：连接过的电脑，最近连过的在前面 */
   devices: SavedDevice[];
+  accountHosts: SavedDevice[];
   /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
   confirm: Confirm;
@@ -361,6 +362,7 @@ let state: State = {
   draft: emptyDraft(),
   recent: [],
   devices: [],
+  accountHosts: [],
   devicesSaved: false,
   confirm: null,
   server: { state: "connecting" },
@@ -444,10 +446,11 @@ export const store = {
     const changed = state.account?.userId !== account?.userId || state.account?.loggedIn !== account?.loggedIn;
     if (!changed) return set({ account });
     set({
-      account, accountSync: null, ...switchPreferences(account),
+      account, accountSync: null, accountHosts: [], ...switchPreferences(account),
       recent: [], draft: emptyDraft(), qrModal: null, authQrId: null, dropOfferBadge: false, iosShareActive: false, confirm: null,
     });
   },
+  setAccountHosts: (accountHosts: SavedDevice[]) => set({ accountHosts }),
   setAccountSync: (accountSync: State["accountSync"]) => set({ accountSync }),
   onPreferencesChanged: (callback: () => void) => { onPreferencesChanged = callback; },
   setTray: (tray: TraySnapshot | null) => set({ tray }),
@@ -654,7 +657,12 @@ export function useRemoteHosts<T extends DeviceIdentity>(items: T[]): T[] {
 
 export function useRemoteDevices(): SavedDevice[] {
   const devices = useStore((s) => s.devices);
-  return useRemoteHosts(devices);
+  const hosts = useStore((s) => s.accountHosts);
+  const list = useMemo(() => {
+    const saved = new Set(devices.map(d => d.code));
+    return [...hosts.filter(host => !saved.has(host.code)), ...devices];
+  }, [devices, hosts]);
+  return useRemoteHosts(list);
 }
 
 /** 导出当前前端偏好快照供 WebDAV 备份/同步 */

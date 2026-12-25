@@ -193,9 +193,55 @@ function repoProfileRevisions(bytes) {
   }
 }
 
-function sendRepoSnapshot(res, revision, profileRevisions) {
+// Peers are session-scoped, never written to preferences. A control code
+// identifies a route only. The connection still requires mutual account proof.
+const advertised = new Map();
+const hostLifetimeMs = 75_000;
+
+export function watchAccountHosts(userId, sid, code, loadAccount) {
+  const file = "airhand-sync.json";
+  const key = JSON.stringify([userId, sid]);
+  const previous = advertised.get(key);
+  if (previous) clearTimeout(previous.timer);
+  advertised.delete(key);
+  const next = /^[1-9][0-9]{5}$/.test(code) ? code : null;
+  if (next) {
+    const timer = setTimeout(() => {
+      advertised.delete(key);
+      notifyRepoChanged(userId, file);
+    }, hostLifetimeMs);
+    timer.unref();
+    advertised.set(key, { code: next, timer });
+  }
+  if (next !== (previous?.code ?? null)) notifyRepoChanged(userId, file);
+
+  return () => {
+    const user = loadAccount(userId);
+    if (!user || user.disabled || user.id !== userId) return null;
+    const now = Math.floor(Date.now() / 1000);
+    const sessions = (user.sessions ?? []).filter(s => s.expiresAt > now);
+    if (!sessions.some(s => s.id === sid)) return null;
+    const hosts = new Map();
+    for (const session of sessions) {
+      if (session.id === sid) continue;
+      const entry = advertised.get(JSON.stringify([userId, session.id]));
+      if (!entry || entry.code === next) continue;
+      hosts.set(entry.code, {
+        code: entry.code, name: session.deviceName || entry.code, os: session.platform || "",
+      });
+    }
+    return [...hosts.values()].sort((a, b) => a.code.localeCompare(b.code));
+  };
+}
+
+function sendRepoSnapshot(res, { revision, profileRevisions, hosts }) {
   if (res.destroyed || res.writableEnded) return;
-  const body = JSON.stringify({ revision, profileRevisions });
+  if (hosts === null) {
+    res.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ error: "session_revoked" }));
+    return;
+  }
+  const body = JSON.stringify({ revision, profileRevisions, hosts });
   res.writeHead(200, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
@@ -249,19 +295,24 @@ export function waitForRepoChange({
   userId,
   fileName,
   currentBytes,
+  currentHosts,
   timeoutMs = DEFAULT_WATCH_TIMEOUT_MS,
 }) {
   const currentSnapshot = () => {
+    const hosts = currentHosts?.();
+    if (hosts === null) return { hosts, revision: null };
     const bytes = currentBytes();
+    const repo = bytes === null ? '"missing"' : repoRevision(bytes);
     return {
-      revision: bytes === null ? '"missing"' : repoRevision(bytes),
+      hosts,
+      revision: hosts ? repoRevision(JSON.stringify([repo, hosts])) : repo,
       profileRevisions: repoProfileRevisions(bytes),
     };
   };
   const initialSnapshot = currentSnapshot();
   const requestedRevision = req.headers["if-none-match"];
   if (typeof requestedRevision !== "string" || requestedRevision !== initialSnapshot.revision) {
-    return sendRepoSnapshot(res, initialSnapshot.revision, initialSnapshot.profileRevisions);
+    return sendRepoSnapshot(res, initialSnapshot);
   }
 
   const key = watcherKey(userId, fileName);
@@ -292,7 +343,7 @@ export function waitForRepoChange({
   const finish = (snapshot = currentSnapshot()) => {
     if (settled) return;
     cleanup();
-    sendRepoSnapshot(res, snapshot.revision, snapshot.profileRevisions);
+    sendRepoSnapshot(res, snapshot);
   };
   const wake = () => {
     const snapshot = currentSnapshot();

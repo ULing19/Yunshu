@@ -685,6 +685,13 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
               <span className="st-row-label">云枢</span>
               <span className="am-value mono">v{app?.version ?? "—"}</span>
             </div>
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t("settings.qqGroup")}</span>
+                <span className="st-row-hint mono">1134888620</span>
+              </div>
+              <CopyButton text="1134888620" />
+            </div>
             {devices.length > 0 && (
               <div className="st-row">
                 <div className="st-row-main">

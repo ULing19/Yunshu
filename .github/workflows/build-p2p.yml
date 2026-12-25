@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.9.33"
+        default: "0.10.0"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.9.33' }}
+          INPUT_VERSION: ${{ inputs.version || '0.10.0' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -152,7 +152,9 @@ jobs:
           test -x target/x86_64-unknown-linux-musl/release/airhand-server
           strip --strip-all target/x86_64-unknown-linux-musl/release/airhand-server
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         with:
+          retention-days: 7
           name: relay-service
           path: target/x86_64-unknown-linux-musl/release/airhand-server
           if-no-files-found: error
@@ -225,7 +227,9 @@ jobs:
           ls -lh dist
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         with:
+          retention-days: 7
           name: windows-x64
           path: dist/*
           if-no-files-found: error
@@ -355,7 +359,9 @@ jobs:
           script: bash .github/scripts/test-android-startup.sh
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         with:
+          retention-days: 7
           name: android
           path: dist/*
           if-no-files-found: error
@@ -443,7 +449,9 @@ jobs:
           EXPECT_LOGIN: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.apple_service_defaults) && (secrets.AIRHAND_AUTH_URL != '' || vars.AIRHAND_AUTH_URL != '') }}
         run: bash .github/scripts/test-macos-launch.sh "dist/Yunshu_${VERSION}_macos-${ARCH}.dmg"
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         with:
+          retention-days: 7
           name: macos-arm64
           path: dist/*
           if-no-files-found: error
@@ -557,7 +565,9 @@ jobs:
           (cd "$RUNNER_TEMP/device" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/$ipa.new.zip" Payload)
           mv "$ipa.new.zip" "$ipa"
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         with:
+          retention-days: 7
           name: ios
           path: dist/*.ipa
           if-no-files-found: error
@@ -613,7 +623,7 @@ jobs:
         if: ${{ inputs.reuse_run_id != '' }}
         run: |
           meta=$(gh api "repos/$GH_REPO/actions/runs/$REUSE_RUN_ID")
-          jq -e --arg repo "$GH_REPO" '.conclusion == "success" and .path == ".github/workflows/build-p2p.yml" and .head_repository.full_name == $repo and .event == "workflow_dispatch"' <<< "$meta" > /dev/null
+          jq -e --arg sha "$GITHUB_SHA" --arg repo "$GH_REPO" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/build-p2p.yml" and .head_repository.full_name == $repo and .event == "workflow_dispatch"' <<< "$meta" > /dev/null
           echo "RELEASE_SHA=$(jq -r .head_sha <<< "$meta")" >> "$GITHUB_ENV"
           gh run download "$REUSE_RUN_ID" --repo "$GH_REPO" -D dist_raw
           mkdir -p dist
@@ -648,6 +658,17 @@ jobs:
 
           本版提供 Windows x64、Android、Apple Silicon Mac 和 iOS 安装包。
           EOF
+          if [ "$v" = 0.10.0 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 账号与远控
+
+          - 同账号设备通过双向账号验证后可直接连接，首次连接也免输配对码。建议两端一同更新。
+          - 跨账号协助仍需输入配对码并由对方同意。设备列表实时发现同账号已开启共享的设备，手机和平板共享屏幕仍需系统授权。
+          - 手机号验证后即可使用 P2P 直连，持续中继按账号单独授权。
+          - 简化登录和账号设置，在「设置 → 关于」可复制 QQ 交流群号 1134888620。
+          CHANGES
+          fi
           if [ "$v" = 0.9.33 ]; then
             cat >> notes.md <<'CHANGES'
 

@@ -74,6 +74,7 @@ function Console() {
   const immersive = useStore((s) => s.immersive);
   const app = useStore((s) => s.app);
   const account = useStore((s) => s.account);
+  const localCode = useStore(s => IOS ? s.iosHost?.code : s.tray?.hostCode);
   const skipRelay = useStore((s) => s.skipRelayOnboarding);
   const qrModal = useStore((s) => s.qrModal);
   const authQrId = useStore((s) => s.authQrId);
@@ -225,8 +226,9 @@ function Console() {
     const dav = api.kind === "desktop" ? api.webdav : undefined;
     if (!dav || !account?.loggedIn || !account.userId) return;
 
+    // Re-register immediately on first host startup and control code rotation.
     return watchAccountSync(dav, account.userId);
-  }, [account?.loggedIn, account?.userId]);
+  }, [account?.loggedIn, account?.userId, localCode]);
 
   // 退出沉浸模式（包括关掉了全屏中的会话、切到了别的页面）时，窗口也退出全屏
   const wasImmersive = useRef(immersive);

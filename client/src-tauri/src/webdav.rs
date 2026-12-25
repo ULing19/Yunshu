@@ -45,6 +45,15 @@ static LEGACY_CONFIG_MIGRATION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mute
 pub struct RepoWatchSnapshot {
     pub revision: String,
     pub profile_revisions: BTreeMap<String, String>,
+    #[serde(default)]
+    pub hosts: Vec<AccountHost>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountHost {
+    pub code: String,
+    pub name: String,
+    pub os: String,
 }
 
 /// Serialize manual, startup, periodic, and realtime sync actions within this process.
@@ -911,10 +920,12 @@ fn request_repo_watch(
     url: &str,
     token: &str,
     revision: Option<&str>,
+    host_code: Option<&str>,
 ) -> Result<(u16, String)> {
     let mut request = agent
         .get(url)
-        .header("Authorization", &format!("Bearer {token}"));
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("X-Yunshu-Host", host_code.unwrap_or("none"));
     if let Some(revision) = revision {
         request = request.header("If-None-Match", revision);
     }
@@ -927,7 +938,11 @@ fn request_repo_watch(
 }
 
 /// Wait for a change to this authenticated account's shared sync document.
-pub fn watch_account_repo(cfg: &WebDavConfig, revision: Option<&str>) -> Result<RepoWatchSnapshot> {
+pub fn watch_account_repo(
+    cfg: &WebDavConfig,
+    revision: Option<&str>,
+    host_code: Option<&str>,
+) -> Result<RepoWatchSnapshot> {
     if !account_sync_mode() {
         bail!("AUTH:disabled");
     }
@@ -938,6 +953,7 @@ pub fn watch_account_repo(cfg: &WebDavConfig, revision: Option<&str>) -> Result<
         &url,
         &session.access_token,
         revision,
+        host_code,
     ) {
         Ok(response) => response,
         Err(first_error) => match request_repo_watch(
@@ -945,6 +961,7 @@ pub fn watch_account_repo(cfg: &WebDavConfig, revision: Option<&str>) -> Result<
             &url,
             &session.access_token,
             revision,
+            host_code,
         ) {
             Ok(response) => response,
             Err(_) => return Err(first_error),

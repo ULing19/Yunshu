@@ -55,6 +55,7 @@ class AccountManager(
     data class RepoChangeSnapshot(
         val revision: String,
         val profileRevisions: Map<String, String>,
+        val hosts: List<SavedDevice>,
     )
 
     data class QrCreateResult(
@@ -259,14 +260,17 @@ class AccountManager(
     }
 
     /** Long-poll account-owned sync changes. The server authenticates the bearer token and scopes the watch by user ID. */
-    fun watchRepoChange(revision: String?): Result<RepoChangeSnapshot> = runCatching {
+    fun watchRepoChange(revision: String?, hostCode: String?): Result<RepoChangeSnapshot> = runCatching {
         val snapshot = loadSession() ?: error("AUTH:unauthorized")
         val validRevision = AccountValidation.repoRevision(revision)
         val resp = requestJsonWithDate(
             "GET",
             "/v1/repo/changes",
             bearer = snapshot.accessToken,
-            headers = validRevision?.let { mapOf("If-None-Match" to it) } ?: emptyMap(),
+            headers = buildMap {
+                put("X-Yunshu-Host", hostCode ?: "none")
+                if (validRevision != null) put("If-None-Match", validRevision)
+            },
             readTimeoutMs = REPO_WATCH_TIMEOUT_MS,
         )
         val code = resp.code
@@ -289,7 +293,16 @@ class AccountManager(
             }
         }
         if (loadSession()?.accessToken != snapshot.accessToken) error("AUTH:account_changed")
-        RepoChangeSnapshot(nextRevision, profileRevisions)
+        val hosts = response.optJSONArray("hosts")
+        val peers = buildList {
+            if (hosts != null) for (i in 0 until hosts.length()) {
+                val host = hosts.optJSONObject(i) ?: continue
+                val hostId = host.optString("code")
+                if (!hostId.matches(Regex("[1-9][0-9]{5}")) || hostId == hostCode) continue
+                add(SavedDevice(hostId, hostName = host.optString("name"), hostOs = host.optString("os")))
+            }
+        }
+        RepoChangeSnapshot(nextRevision, profileRevisions, peers)
     }
 
     private fun savedSessionFile(userId: String): File {
