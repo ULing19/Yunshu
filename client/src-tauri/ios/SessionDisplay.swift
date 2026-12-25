@@ -4,10 +4,19 @@ import UIKit
 // two writable properties at runtime and notifies UIKit when they change.
 @MainActor
 @_cdecl("yunshu_ios_set_fullscreen")
-public func yunshuIOSSetFullscreen(_ raw: UnsafeMutableRawPointer?, _ enabled: Int32) -> Int32 {
-    guard let raw else { return 0 }
+public func yunshuIOSSetFullscreen(
+    _ raw: UnsafeMutableRawPointer?, _ rawWebView: UnsafeMutableRawPointer?, _ enabled: Int32
+) -> Int32 {
+    guard let raw, let rawWebView else { return 0 }
     let controller = Unmanaged<UIViewController>.fromOpaque(raw).takeUnretainedValue()
+    let webView = Unmanaged<UIView>.fromOpaque(rawWebView).takeUnretainedValue()
     let hidden = enabled != 0
+    // CSS applies safe-area insets to controls and fit mode. The web view itself
+    // needs the full parent bounds, including after a change of orientation.
+    if hidden, let parent = webView.superview, !parent.bounds.isEmpty {
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        webView.frame = parent.bounds
+    }
     if controller.responds(to: NSSelectorFromString("setPrefersStatusBarHidden:")) {
         controller.setValue(hidden, forKey: "prefersStatusBarHidden")
     }

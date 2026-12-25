@@ -19,6 +19,29 @@ async function until(check, label) {
 
 let controllerStage = "CONTROLLER_INITIALIZE";
 
+// The stage occupies the whole display above the optional Android navigation row.
+// Fit shares the controls' safe area. Fill must cover the full stage, including the insets.
+function checkPhoneViewport(fit) {
+  return until(() => {
+    const stage = document.querySelector(".phone-session .stage")?.getBoundingClientRect();
+    const nav = document.querySelector(".phone-nav")?.getBoundingClientRect();
+    const canvas = document.querySelector(".phone-canvas");
+    const screen = canvas?.querySelector(".remote-screen")?.getBoundingClientRect();
+    if (!stage || !screen || !screen.width || !screen.height || canvas.classList.contains("safe-fit") !== fit) return false;
+    const near = (a, b) => Math.abs(a - b) <= 1;
+    if (!near(stage.left, 0) || !near(stage.top, 0) || !near(stage.right, innerWidth) ||
+        !near(stage.bottom + (nav?.height ?? 0), window.visualViewport?.height ?? innerHeight)) return false;
+    const expected = fit ? document.querySelector(".phone-handle-area")?.getBoundingClientRect() : stage;
+    const box = canvas.getBoundingClientRect();
+    if (!expected || !box.width || !box.height ||
+        !["top", "right", "bottom", "left"].every(edge => near(box[edge], expected[edge]))) return false;
+    const [inner, outer] = fit ? [screen, box] : [box, screen];
+    return inner.left >= outer.left - 1 && inner.top >= outer.top - 1 &&
+      inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1 &&
+      (near(inner.width, outer.width) || near(inner.height, outer.height));
+  }, fit ? "complete frame inside safe area" : "edge-to-edge video");
+}
+
 // Exercise the shipping iOS session controls in WKWebView before sending test input.
 async function checkSessionControls() {
   const visible = selector => until(() => {
@@ -31,12 +54,8 @@ async function checkSessionControls() {
   if (document.querySelector(".titlebar, .toolbar")) throw new Error("desktop session chrome");
   controllerStage = "CONTROLLER_SESSION_UI_FULLSCREEN";
   await api.setWindowFullscreen(true);
-  await until(() => {
-    const host = document.querySelector(".phone-canvas")?.getBoundingClientRect();
-    const nav = document.querySelector(".phone-nav")?.clientHeight ?? 0;
-    return host && host.x === 0 && host.y === 0 && Math.abs(host.width - innerWidth) <= 1 &&
-      Math.abs(host.height + nav - (visualViewport?.height ?? innerHeight)) <= 1;
-  }, "edge-to-edge session");
+  controllerStage = "CONTROLLER_SESSION_UI_FIT";
+  await checkPhoneViewport(true);
   controllerStage = "CONTROLLER_SESSION_UI_DOCK";
   orb.click();
   controllerStage = "CONTROLLER_SESSION_UI_SHORTCUTS";
@@ -58,14 +77,20 @@ async function checkSessionControls() {
   if (modes.children.length !== 3) throw new Error("input modes");
   document.querySelector(".phone-back").click();
   await visible(".phone-primary");
-  controllerStage = "CONTROLLER_SESSION_UI_SCALE";
-  action("scale.title").click();
-  await visible(".phone-sheet .scale-menu");
-  if (![...document.querySelectorAll(".scale-menu button")].some(button => button.textContent === t("scale.fill"))) {
-    throw new Error("phone display modes");
+  for (const fit of [false, true]) {
+    controllerStage = fit ? "CONTROLLER_SESSION_UI_REFIT" : "CONTROLLER_SESSION_UI_FILL";
+    action("scale.title").click();
+    await visible(".phone-sheet .scale-menu");
+    const label = t(fit ? "scale.fitScreen" : "scale.fill");
+    const button = [...document.querySelectorAll(".scale-menu button")].find(item => item.textContent === label);
+    if (!button) throw new Error("phone display modes");
+    button.click();
+    await visible(".phone-orb");
+    await checkPhoneViewport(fit);
+    orb.click();
+    (await visible(`.phone-pill button[aria-label="${t("session.moreControls")}"]`)).click();
+    await visible(".phone-primary");
   }
-  document.querySelector(".phone-back").click();
-  await visible(".phone-primary");
   controllerStage = "CONTROLLER_SESSION_UI_QUALITY";
   action("session.quality").click();
   await visible(".phone-sheet .quality-panel .uu-liq-bar");

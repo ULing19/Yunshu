@@ -433,6 +433,8 @@ jobs:
           cargo test --locked -p airhand-server unauthorized_or_legacy_controller
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::term::tests::unix_pty_launches_an_interactive_shell_and_applies_resizes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib host::fs::tests::
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib ending_guest_session_rotates_pairing_code_and_keeps_account_trust
+          cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib restarted_host_reclaims_the_current_code
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib independent_recipients_receive_bytes
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib unlock_vault::tests::
           cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib maps_power_actions_without_executing_them

@@ -19,7 +19,13 @@ report_controller_result() {
   local result
   result=$(cat "$1")
   case "$result" in
-    passed|failed:CONTROLLER_SESSION_UI_*|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|\
+    passed|failed:AUTH_RUNTIME_DISABLED|failed:AUTH_PERMISSION_STATE|failed:AUTH_PERMISSION_START|\
+    failed:CONTROLLER_SESSION_UI_ORB|failed:CONTROLLER_SESSION_UI_FULLSCREEN|failed:CONTROLLER_SESSION_UI_FIT|\
+    failed:CONTROLLER_SESSION_UI_DOCK|failed:CONTROLLER_SESSION_UI_SHORTCUTS|failed:CONTROLLER_SESSION_UI_ACTIONS|\
+    failed:CONTROLLER_SESSION_UI_MODES|failed:CONTROLLER_SESSION_UI_FILL|failed:CONTROLLER_SESSION_UI_REFIT|\
+    failed:CONTROLLER_SESSION_UI_QUALITY|failed:CONTROLLER_SESSION_UI_KEYBOARD|failed:CONTROLLER_SESSION_UI_FUNCTION_KEYS|\
+    failed:CONTROLLER_SESSION_UI_SYSTEM_INPUT|failed:CONTROLLER_SESSION_UI_MOUSE|failed:CONTROLLER_SESSION_UI_FLOATING_MOUSE|\
+    failed:CONTROLLER_SESSION_UI_MOUSE_RESTORE|failed:CONTROLLER_SESSION_UI_MOUSE_EXIT|\
     failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|\
     failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_STORAGE_ERROR|failed:AUTH_APPINFO_TIMEOUT|\
     failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_IDLE_SHARE_STATE|\
@@ -40,7 +46,7 @@ account_failure_diagnostics() {
   local container=$1
   local screenshot="$RUNNER_TEMP/airhand-ios-account-failure.png"
   xcrun simctl io "$udid" screenshot "$screenshot" >/dev/null 2>&1 || true
-  echo "::error::Account login fixture failed; simulator screenshot: $screenshot"
+  echo "::error::Account-mode controller check failed; simulator screenshot: $screenshot"
   echo 'Account fixture checkpoints (fixed marker contents only):'
   for marker in "$container"/Documents/step-auth-*.txt; do
     [[ -f $marker ]] || continue
