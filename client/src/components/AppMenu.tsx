@@ -439,6 +439,16 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const localCursorId = useId();
   const showStatsId = useId();
 
+  const communityRow = (
+    <div className="st-row">
+      <div className="st-row-main">
+        <span className="st-row-title">{t("settings.qqGroup")}</span>
+        <span className="st-row-hint mono">1134888620</span>
+      </div>
+      <CopyButton text="1134888620" />
+    </div>
+  );
+
   const appSection = (
     <section className="st-section">
       <div className="st-section-title">{t("settings.section.app")}</div>
@@ -685,13 +695,7 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
               <span className="st-row-label">云枢</span>
               <span className="am-value mono">v{app?.version ?? "—"}</span>
             </div>
-            <div className="st-row">
-              <div className="st-row-main">
-                <span className="st-row-title">{t("settings.qqGroup")}</span>
-                <span className="st-row-hint mono">1134888620</span>
-              </div>
-              <CopyButton text="1134888620" />
-            </div>
+            {communityRow}
             {devices.length > 0 && (
               <div className="st-row">
                 <div className="st-row-main">
@@ -739,6 +743,10 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
       <div className="st-col">
         {appSection}
         {lifecycleSection}
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.about")}</div>
+          <div className="st-card">{communityRow}</div>
+        </section>
       </div>
       <div className="st-col">
         {startupSection}
