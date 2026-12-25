@@ -26,6 +26,8 @@ report_controller_result() {
     failed:CONTROLLER_SESSION_UI_QUALITY|failed:CONTROLLER_SESSION_UI_KEYBOARD|failed:CONTROLLER_SESSION_UI_FUNCTION_KEYS|\
     failed:CONTROLLER_SESSION_UI_SYSTEM_INPUT|failed:CONTROLLER_SESSION_UI_MOUSE|failed:CONTROLLER_SESSION_UI_FLOATING_MOUSE|\
     failed:CONTROLLER_SESSION_UI_MOUSE_RESTORE|failed:CONTROLLER_SESSION_UI_MOUSE_EXIT|\
+    failed:CONTROLLER_RESUME_CONSOLE|failed:CONTROLLER_RESUME_SILENCE|failed:CONTROLLER_RESUME_PATH|\
+    failed:CONTROLLER_RESUME_ENDED|failed:CONTROLLER_RESUME_CLOSED|\
     failed:AUTH_GATE_RENDER|failed:AUTH_GATE_MARKUP|failed:AUTH_PASSWORD_FORM|failed:AUTH_FIELD_LABELS|\
     failed:AUTH_NATIVE_SESSION_MISSING|failed:AUTH_STORAGE_ERROR|failed:AUTH_APPINFO_TIMEOUT|\
     failed:CONTROLLER_INITIALIZE|failed:CONTROLLER_AUTH_LOGIN|failed:CONTROLLER_IDLE_SHARE_STATE|\
@@ -235,6 +237,9 @@ for runtime, devices in reversed(list(json.load(sys.stdin)["devices"].items())):
 sys.exit("No iPhone simulator available")')
 xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid"
 xcrun simctl bootstatus "$udid" -b
+# Launch Settings once before the timed switch so first-run setup does not
+# consume the controller's short iOS background task.
+xcrun simctl launch "$udid" com.apple.Preferences
 # Scope these build defaults to the two disposable simulators after the IPA archive.
 export AIRHAND_SERVER="$relay"
 export AIRHAND_SERVER_FP="$relay_fp"

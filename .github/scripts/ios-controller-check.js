@@ -355,18 +355,31 @@ async function testController() {
     let backgrounded = false;
     let resumed = false;
     let freshStats = false;
+    let disconnected = false;
     const visibility = () => {
       if (document.hidden) backgrounded = true;
       else if (backgrounded) resumed = true;
     };
     document.addEventListener("visibilitychange", visibility);
     const unsubscribe = session.addEventListener(event => {
+      if (event.type === "closed" && !disconnected) {
+        disconnected = true;
+        const reasons = {
+          consoleLost: "CONTROLLER_RESUME_CONSOLE",
+          hostUnresponsive: "CONTROLLER_RESUME_SILENCE",
+          directRequired: "CONTROLLER_RESUME_PATH",
+          sessionEnded: "CONTROLLER_RESUME_ENDED",
+        };
+        controllerStage = reasons[event.reason?.kind] ?? "CONTROLLER_RESUME_CLOSED";
+      }
       if (resumed && event.type === "stats" && event.direct) freshStats = true;
     });
     try {
       await progress("switch-app");
-      await until(() => freshStats && session.state === "live" && session.visible, "live after switching apps");
-      if (session.sid !== before) throw new Error("reconnected during a short background interval");
+      await until(() => {
+        if (disconnected || session.sid !== before) throw new Error("session ended during an app switch");
+        return freshStats && session.state === "live" && session.visible;
+      }, "live after switching apps");
       await progress("resume");
     } finally {
       unsubscribe();

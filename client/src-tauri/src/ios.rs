@@ -2,7 +2,7 @@ use super::*;
 use std::io::Write;
 
 unsafe extern "C" {
-    fn yunshu_ios_session_delta(delta: i32);
+    fn yunshu_ios_session_delta(delta: i32, on_pause: extern "C" fn(i32));
     fn yunshu_ios_host_code() -> i32;
     fn yunshu_ios_set_fullscreen(
         controller: *mut std::ffi::c_void,
@@ -45,14 +45,18 @@ unsafe extern "C" {
 
 struct SessionLifetime;
 
+extern "C" fn session_paused(paused: i32) {
+    airhand_link::controller::ios_lifecycle::APP_SWITCH.set_paused(paused != 0);
+}
+
 impl Drop for SessionLifetime {
     fn drop(&mut self) {
-        unsafe { yunshu_ios_session_delta(-1) };
+        unsafe { yunshu_ios_session_delta(-1, session_paused) };
     }
 }
 
 pub(super) fn session_guard() -> airhand_link::console::SessionGuard {
-    unsafe { yunshu_ios_session_delta(1) };
+    unsafe { yunshu_ios_session_delta(1, session_paused) };
     Box::new(SessionLifetime)
 }
 
