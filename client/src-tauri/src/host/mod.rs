@@ -246,7 +246,6 @@ impl HostService {
         });
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();
-        gate.set_commands(cmd.clone());
         let reload = Arc::new(tokio::sync::Notify::new());
         let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx, reload.clone()));
         Self {

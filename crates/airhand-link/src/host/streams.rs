@@ -413,8 +413,8 @@ pub struct Admitted {
     pub safety: String,
     /// Account identity authenticated inside the Noise introduction.
     pub account_id: Option<String>,
-    /// Rotate the control code after a confirmed session from another account.
-    pub rotate_control_code_after_session: bool,
+    /// Rotate the pairing code after a confirmed session from another account.
+    pub rotate_pairing_code_after_session: bool,
     /// 为什么让它进来（刚配对的还是配对过的）
     pub admission: Admission,
     /// 开始时的画质（已经做过范围校验）：编码管线一开始就按它建
@@ -485,7 +485,7 @@ impl HostStreams {
             os: r.intro.os.chars().take(64).collect(),
             safety: r.secured.safety.clone(),
             account_id: r.intro.account_id.clone(),
-            rotate_control_code_after_session: r.rotate_control_code_after_session,
+            rotate_pairing_code_after_session: r.rotate_pairing_code_after_session,
             admission: r.admission,
             settings: r.intro.settings.sanitized(),
             audio: r.intro.audio,

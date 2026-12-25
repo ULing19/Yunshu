@@ -26,8 +26,10 @@ async function checkSessionControls() {
     const bounds = element?.getBoundingClientRect();
     return bounds?.width && bounds.height && element;
   }, "session controls");
+  controllerStage = "CONTROLLER_SESSION_UI_ORB";
   const orb = await visible(".phone-session .phone-orb");
   if (document.querySelector(".titlebar, .toolbar")) throw new Error("desktop session chrome");
+  controllerStage = "CONTROLLER_SESSION_UI_FULLSCREEN";
   await api.setWindowFullscreen(true);
   await until(() => {
     const host = document.querySelector(".phone-canvas")?.getBoundingClientRect();
@@ -35,7 +37,9 @@ async function checkSessionControls() {
     return host && host.x === 0 && host.y === 0 && Math.abs(host.width - innerWidth) <= 1 &&
       Math.abs(host.height + nav - (visualViewport?.height ?? innerHeight)) <= 1;
   }, "edge-to-edge session");
+  controllerStage = "CONTROLLER_SESSION_UI_DOCK";
   orb.click();
+  controllerStage = "CONTROLLER_SESSION_UI_SHORTCUTS";
   const more = await visible(`.phone-pill button[aria-label="${t("session.moreControls")}"]`);
   await until(() => {
     const actions = [...document.querySelectorAll(".phone-pill button")]
@@ -43,15 +47,18 @@ async function checkSessionControls() {
     return actions.length === 6 && actions[0].getAttribute("aria-label") === t("virtual.keyboard") &&
       actions[1].getAttribute("aria-label") === t("virtual.mouse") && actions[4] === more && actions[5] === orb;
   }, "right-docked shortcut order");
+  controllerStage = "CONTROLLER_SESSION_UI_ACTIONS";
   more.click();
   const action = key => [...document.querySelectorAll(".phone-actions button")]
     .find(button => button.textContent === t(key));
   await visible(".phone-primary");
+  controllerStage = "CONTROLLER_SESSION_UI_MODES";
   action("virtual.mode").click();
   const modes = await visible(".phone-modes");
   if (modes.children.length !== 3) throw new Error("input modes");
   document.querySelector(".phone-back").click();
   await visible(".phone-primary");
+  controllerStage = "CONTROLLER_SESSION_UI_SCALE";
   action("scale.title").click();
   await visible(".phone-sheet .scale-menu");
   if (![...document.querySelectorAll(".scale-menu button")].some(button => button.textContent === t("scale.fill"))) {
@@ -59,22 +66,27 @@ async function checkSessionControls() {
   }
   document.querySelector(".phone-back").click();
   await visible(".phone-primary");
+  controllerStage = "CONTROLLER_SESSION_UI_QUALITY";
   action("session.quality").click();
   await visible(".phone-sheet .quality-panel .uu-liq-bar");
   document.querySelector(".phone-sheet header button:last-child").click();
   (await visible(".phone-orb")).click();
   const keyboard = await visible(`.phone-pill button[aria-label="${t("virtual.keyboard")}"]`);
+  controllerStage = "CONTROLLER_SESSION_UI_KEYBOARD";
   keyboard.click();
   await visible(".vi-keys");
   const functions = Array.from(document.querySelectorAll(".vi-tabs button"))
     .find(button => button.textContent === t("virtual.functions"));
+  controllerStage = "CONTROLLER_SESSION_UI_FUNCTION_KEYS";
   functions.click();
   await visible('.vi-key[data-code="F12"]');
   await visible('.vi-key[data-code="PrintScreen"]');
+  controllerStage = "CONTROLLER_SESSION_UI_SYSTEM_INPUT";
   document.querySelector(".vi-input-mode button:last-child").click();
   await visible(".vi-text textarea");
   document.querySelector(".vi-input-mode button:first-child").click();
   await visible('.vi-key[data-code="F1"]');
+  controllerStage = "CONTROLLER_SESSION_UI_MOUSE";
   document.querySelector(".vi-close").click();
   (await visible(".phone-orb")).click();
   (await visible(`.phone-pill button[aria-label="${t("virtual.mouse")}"]`)).click();
@@ -83,13 +95,16 @@ async function checkSessionControls() {
   // Put the minimized mouse over the normal right-hand dock. Both must be tappable.
   restore.style.setProperty("--vi-left", "100%");
   restore.style.setProperty("--vi-top", "35%");
+  controllerStage = "CONTROLLER_SESSION_UI_FLOATING_MOUSE";
   await until(() => [orb, restore].every(button => {
     const r = button.getBoundingClientRect();
     return button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
   }), "overlapping floating controls");
+  controllerStage = "CONTROLLER_SESSION_UI_MOUSE_RESTORE";
   restore.click();
   await visible(".vi-mouse-device");
   orb.click();
+  controllerStage = "CONTROLLER_SESSION_UI_MOUSE_EXIT";
   (await visible(`.phone-pill button[aria-label="${t("virtual.exitMouse")}"]`)).click();
   await visible(".phone-orb");
 }

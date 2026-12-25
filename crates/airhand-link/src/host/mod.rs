@@ -67,8 +67,6 @@ pub enum HostCmd {
     KickAll,
     /// 断开所有控制端并更换控制码（旧控制码立即失效）
     NewCode,
-    /// Guest credentials were already revoked locally. Release the old broker code.
-    GuestDisconnected,
 }
 
 impl HostCmd {
@@ -76,7 +74,7 @@ impl HostCmd {
     pub fn reason(self) -> ByeReason {
         match self {
             HostCmd::KickAll => ByeReason::Kicked,
-            HostCmd::NewCode | HostCmd::GuestDisconnected => ByeReason::CodeChanged,
+            HostCmd::NewCode => ByeReason::CodeChanged,
         }
     }
 }
@@ -358,11 +356,7 @@ where
                 }
                 events.kicked(cmd);
                 kick_tx.send_replace(cmd.reason());
-                if cmd == HostCmd::GuestDisconnected {
-                    // 跨账户会话结束时，Gate 已经轮换了配对码。保留服务器控制码，
-                    // 让同账户设备继续使用原控制码快速连接。
-                    continue;
-                }
+
                 if cmd == HostCmd::NewCode {
                     // 给会话一点时间把 Bye 发出去，然后放弃旧控制码重新注册
                     let _ = tokio::time::timeout(Duration::from_millis(800), async {

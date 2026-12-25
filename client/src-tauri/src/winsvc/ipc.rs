@@ -92,6 +92,7 @@ pub enum ToAgent {
     },
     KickAll,
     NewCode,
+    /// Kept for compatibility with older tray processes. Guest session completion is a no-op here.
     GuestDisconnected,
     ApprovePairing { id: u64 },
     RejectPairing { id: u64 },
@@ -357,7 +358,8 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub, owner: &TrayOwner)
             let _ = cmds.send(HostCmd::NewCode);
         }
         ToAgent::GuestDisconnected => {
-            let _ = cmds.send(HostCmd::GuestDisconnected);
+            // Older tray processes sent this after a guest ended. The host gate rotates
+            // pairing credentials without disconnecting other active controllers.
         }
         ToAgent::ApprovePairing { id } => {
             agent.gate.decide_pairing(id, true);

@@ -258,7 +258,7 @@ async fn lan_guest_scenarios() {
             let gate = gate.clone();
             async move {
                 if let Ok((mut io, admitted)) = HostStreams::open(&inc, 4, 4, &*gate).await {
-                    assert!(admitted.rotate_control_code_after_session);
+                    assert!(admitted.rotate_pairing_code_after_session);
                     let _ = io.incoming.confirmation().await;
                     let _ = io.close(inc.session_id, Ok(())).await;
                 }
@@ -399,7 +399,9 @@ async fn account_isolation_scenarios() {
         Err(Problem::ConnectionRejected)
     ));
     assert!(!host.pairing.is_known(guest.public()));
+    let previous_guest_code = host.pairing.state().code;
     host.pairing.rotate_shared_code();
+    assert_ne!(host.pairing.state().code, previous_guest_code);
     assert!(
         host.pairing
             .is_known_for_account(owner.public(), Some("ab"))
