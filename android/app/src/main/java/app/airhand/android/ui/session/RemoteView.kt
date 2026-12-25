@@ -313,7 +313,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             getLocationInWindow(windowLocation)
             val x = windowLocation[0]
             val y = windowLocation[1]
-            val safe = safeInsets(cutout)
+            val safe = if (Build.VERSION.SDK_INT >= 28) safeInsets(cutout) else ScreenMargins()
             val obstruction = ScreenMargins(
                 safe.left - x,
                 safe.top - y,
