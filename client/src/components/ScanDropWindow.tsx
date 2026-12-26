@@ -1300,7 +1300,7 @@ export function ScanDropWindow() {
           }}
         >
           <span className={`sd-dot ${dotKind}`} data-tauri-drag-region />
-          <span className="sd-status-text" data-tauri-drag-region>{headerStatus}</span>
+          <span className="sd-status-text" data-tauri-drag-region title={headerStatus}>{headerStatus}</span>
         </div>
         <div className="sd-header-actions">
           <button
@@ -1337,7 +1337,7 @@ export function ScanDropWindow() {
       {tab !== "settings" && (
         <div className="sd-tabs">
           <div
-            className="segmented sliding"
+            className="segmented sliding sd-seg"
             role="tablist"
             style={{ "--seg-count": 2, "--seg-idx": tab === "transfer" ? 0 : 1 } as React.CSSProperties}
           >
@@ -1349,8 +1349,8 @@ export function ScanDropWindow() {
               className={tab === "transfer" ? "active" : ""}
               onClick={() => setTab("transfer")}
             >
-              {t("sd.tabTransfer")}
-              {snap.records.length > 0 ? ` (${snap.records.length})` : ""}
+              <span className="sd-seg-label">{t("sd.tabTransfer")}</span>
+              {snap.records.length > 0 && <span className="sd-seg-badge">{snap.records.length}</span>}
             </button>
             <button
               type="button"
@@ -1359,7 +1359,7 @@ export function ScanDropWindow() {
               className={tab === "pair" ? "active" : ""}
               onClick={() => setTab("pair")}
             >
-              {hasScanDrop ? t("sd.tabShare") : t("sd.tabPair")}
+              <span className="sd-seg-label">{hasScanDrop ? t("sd.tabShare") : t("sd.tabPair")}</span>
             </button>
           </div>
         </div>
@@ -1369,17 +1369,15 @@ export function ScanDropWindow() {
       <main className="sd-body">
         <DownloadRequests snap={snap} />
         {snap.errorText && (
-          <div className="wd-status err" role="alert">
-            {snap.errorText}
-          </div>
+          <div className="wd-status err sd-err" role="alert">{snap.errorText}</div>
         )}
 
         {/* 设置页 */}
         {tab === "settings" && (
           <div className="sd-settings">
             {!snap.scandropUrlLocked && (
-              <label className="sp-input-group">
-                <span className="am-label">{t("drop.urlLabel")}</span>
+              <label className="sd-field">
+                <span className="sd-field-label">{t("drop.urlLabel")}</span>
                 <input
                   className="sp-input mono"
                   value={urlInput}
@@ -1389,29 +1387,31 @@ export function ScanDropWindow() {
                 />
               </label>
             )}
-            <label className="sp-input-group">
-              <span className="am-label">{t("drop.hotkeyLabel")}</span>
-              <input
-                className="sp-input mono"
-                value={hotkeyInput}
-                onChange={(e) => setHotkeyInput(e.target.value)}
-                placeholder={t("drop.hotkeyPlaceholder")}
-                spellCheck={false}
-              />
-            </label>
-            <label className="sp-input-group">
-              <span className="am-label">{t("drop.tempDaysLabel")}</span>
-              <input
-                className="sp-input mono"
-                type="number"
-                min={0}
-                value={tempDaysInput}
-                onChange={(e) => setTempDaysInput(e.target.value)}
-              />
-              <span className="am-hint">{t("drop.tempDaysHint")}</span>
-            </label>
+            <div className="sd-settings-grid">
+              <label className="sd-field">
+                <span className="sd-field-label">{t("drop.hotkeyLabel")}</span>
+                <input
+                  className="sp-input mono"
+                  value={hotkeyInput}
+                  onChange={(e) => setHotkeyInput(e.target.value)}
+                  placeholder={t("drop.hotkeyPlaceholder")}
+                  spellCheck={false}
+                />
+              </label>
+              <label className="sd-field">
+                <span className="sd-field-label">{t("drop.tempDaysLabel")}</span>
+                <input
+                  className="sp-input mono"
+                  type="number"
+                  min={0}
+                  value={tempDaysInput}
+                  onChange={(e) => setTempDaysInput(e.target.value)}
+                />
+              </label>
+            </div>
+            <span className="sd-field-hint">{t("drop.tempDaysHint")}</span>
             <label className="sd-switch-row">
-              <span>{t("drop.floatToggle")}</span>
+              <span className="sd-switch-label">{t("drop.floatToggle")}</span>
               <input
                 type="checkbox"
                 className="switch"
@@ -1419,7 +1419,7 @@ export function ScanDropWindow() {
                 onChange={(e) => setFloatEnabledInput(e.target.checked)}
               />
             </label>
-            <button type="button" className="primary-btn small" style={{ width: "100%" }} onClick={() => void saveConfig()}>
+            <button type="button" className="btn btn-primary sd-save-btn" onClick={() => void saveConfig()}>
               {t("drop.save")}
             </button>
           </div>
@@ -1435,12 +1435,14 @@ export function ScanDropWindow() {
           <div className="sd-transfer">
             {hasRemote && !hasScanDrop && (
               <div className="sd-banner ok">
-                <span>{t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })}</span>
+                <span className="sd-banner-text" title={t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })}>
+                  {t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })}
+                </span>
               </div>
             )}
             {!paired && (
               <div className="sd-banner info">
-                <span>{t("sd.noPeerBanner")}</span>
+                <span className="sd-banner-text" title={t("sd.noPeerBanner")}>{t("sd.noPeerBanner")}</span>
                 <button
                   type="button"
                   className="chip-btn accent"
@@ -1459,11 +1461,13 @@ export function ScanDropWindow() {
               onClick={() => paired && fileInputRef.current?.click()}
               onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && paired && fileInputRef.current?.click()}
             >
-              <div className="sd-dropzone-icon">
-                <IconDrop size={20} />
-              </div>
-              <div className="sd-dropzone-title">{t("sd.dropTitle")}</div>
-              <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
+              <span className="sd-dropzone-icon">
+                <IconDrop size={18} />
+              </span>
+              <span className="sd-dropzone-copy">
+                <span className="sd-dropzone-title" title={t("sd.dropTitle")}>{t("sd.dropTitle")}</span>
+                <span className="sd-dropzone-sub" title={t("sd.dropSub")}>{t("sd.dropSub")}</span>
+              </span>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1487,7 +1491,7 @@ export function ScanDropWindow() {
               />
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
+                className="btn btn-sm btn-primary sd-send-btn"
                 disabled={!paired || !textDraft.trim()}
                 onClick={() => void sendText()}
               >
@@ -1498,33 +1502,30 @@ export function ScanDropWindow() {
             {/* 剪贴板同步条 */}
             <div className="sd-card sd-clip">
               <div className="sd-clip-top">
-                <div className="sd-clip-preview ellipsis" title={snap.clipPreview.summary}>
-                  <span className="muted">{t("sd.clipboard")}：</span>
-                  <span>{snap.clipPreview.summary}</span>
-                </div>
+                <span className="sd-clip-label">{t("sd.clipboard")}</span>
+                <span className="sd-clip-preview ellipsis" title={snap.clipPreview.summary}>{snap.clipPreview.summary}</span>
                 <button
                   type="button"
-                  className="icon-btn"
-                  style={{ width: 24, height: 24 }}
+                  className="icon-btn sd-mini-btn"
                   onClick={() => void invoke("scandrop_refresh_clipboard")}
                   title={t("sd.clipRefresh")}
                   aria-label={t("sd.clipRefresh")}
                 >
-                  <IconRefresh size={13} />
+                  <IconRefresh size={12} />
                 </button>
               </div>
               <div className="sd-clip-bottom">
-                <label className="wd-check small">
+                <label className="sd-check">
                   <input
                     type="checkbox"
                     checked={snap.autoSendOnJoin}
                     onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
                   />
-                  <span className="muted">{t("sd.autoSendClip")}</span>
+                  <span>{t("sd.autoSendClip")}</span>
                 </label>
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
+                  className="btn btn-sm btn-primary sd-send-btn"
                   disabled={snap.clipPreview.kind === "none" || !paired}
                   onClick={() => void sendClipboard()}
                 >
@@ -1539,67 +1540,81 @@ export function ScanDropWindow() {
             {snap.records.length > 0 && (
               <div className="sd-records">
                 <div className="sd-records-head">
-                  <span className="muted small">{t("sd.recent", { count: snap.records.length })}</span>
+                  <span className="sd-records-title">{t("sd.recent", { count: snap.records.length })}</span>
                   <button type="button" className="text-btn sd-clear-btn" onClick={() => void clearRecords()}>
                     {t("sd.clearRecords")}
                   </button>
                 </div>
-                {snap.records.map((rec) => (
-                  <div key={rec.id} className={`sd-rec ${rec.dangerous ? "danger" : ""}`}>
-                    <div className="sd-rec-top">
-                      <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
-                        {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
-                      </span>
-                      <span className="sd-rec-title ellipsis">{rec.title}</span>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 20, height: 20 }}
-                        title={t("sd.removeRecord")}
-                        onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
-                      >
-                        <IconClose size={11} />
-                      </button>
+                {snap.records.map((rec) => {
+                  const time = formatRecordTime(rec.timestampMs);
+                  return (
+                    <div key={rec.id} className={`sd-rec ${rec.dangerous ? "danger" : ""}`}>
+                      <div className="sd-rec-line">
+                        <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
+                          {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
+                        </span>
+                        <span className="sd-rec-title ellipsis" title={rec.title}>{rec.title}</span>
+                        {time && <span className="sd-rec-time">{time}</span>}
+                      </div>
+                      <div className="sd-rec-preview ellipsis" title={rec.preview}>{rec.preview}</div>
+                      <div className="sd-rec-actions">
+                        {rec.url && (
+                          <button
+                            type="button"
+                            className="icon-btn sd-mini-btn"
+                            title={t("sd.openUrl")}
+                            aria-label={t("sd.openUrl")}
+                            onClick={() => void invoke("scandrop_open_url", { url: rec.url })}
+                          >
+                            <IconExternal size={12} />
+                          </button>
+                        )}
+                        {rec.path && !rec.dangerous && (
+                          <button
+                            type="button"
+                            className="icon-btn sd-mini-btn"
+                            title={t("sd.openFile")}
+                            aria-label={t("sd.openFile")}
+                            onClick={() => void invoke("scandrop_open_file", { path: rec.path })}
+                          >
+                            <IconFileText size={12} />
+                          </button>
+                        )}
+                        {rec.path && (
+                          <button
+                            type="button"
+                            className="icon-btn sd-mini-btn"
+                            title={t("sd.openFolder")}
+                            aria-label={t("sd.openFolder")}
+                            onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
+                          >
+                            <IconFolder size={12} />
+                          </button>
+                        )}
+                        {!rec.dangerous && (
+                          <button
+                            type="button"
+                            className="icon-btn sd-mini-btn"
+                            title={t("sd.copy")}
+                            aria-label={t("sd.copy")}
+                            onClick={() => void copyRecord(rec.id)}
+                          >
+                            <IconCopy size={12} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn sd-mini-btn sd-rec-remove"
+                          title={t("sd.removeRecord")}
+                          aria-label={t("sd.removeRecord")}
+                          onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
+                        >
+                          <IconClose size={11} />
+                        </button>
+                      </div>
                     </div>
-                    <div className="sd-rec-preview">{rec.preview}</div>
-                    <div className="sd-rec-actions">
-                      {rec.url && (
-                        <button
-                          type="button"
-                          className="chip-btn"
-                          onClick={() => void invoke("scandrop_open_url", { url: rec.url })}
-                        >
-                          <IconExternal size={11} />
-                          <span>{t("sd.openUrl")}</span>
-                        </button>
-                      )}
-                      {rec.path && !rec.dangerous && (
-                        <button
-                          type="button"
-                          className="chip-btn"
-                          onClick={() => void invoke("scandrop_open_file", { path: rec.path })}
-                        >
-                          <span>{t("sd.openFile")}</span>
-                        </button>
-                      )}
-                      {rec.path && (
-                        <button
-                          type="button"
-                          className="chip-btn"
-                          onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
-                        >
-                          <span>{t("sd.openFolder")}</span>
-                        </button>
-                      )}
-                      {!rec.dangerous && (
-                        <button type="button" className="chip-btn" onClick={() => void copyRecord(rec.id)}>
-                          <IconCopy size={11} />
-                          <span>{t("sd.copy")}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
