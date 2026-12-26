@@ -419,6 +419,8 @@ export default {
   "scale.followAndroid": "窗口跟随 Android 屏幕比例",
   "scale.fit": "适应窗口",
   "scale.fitScreen": "完整显示",
+  "scale.safeAreaOn": "圆角与挖孔留边：开",
+  "scale.safeAreaOff": "圆角与挖孔留边：关",
   "scale.fill": "铺满屏幕",
   "scale.pan": "拖动取景框移动画面",
   "scale.native": "原始大小（1:1）",

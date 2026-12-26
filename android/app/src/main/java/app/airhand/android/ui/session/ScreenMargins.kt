@@ -6,6 +6,7 @@ import kotlin.math.ceil
 internal data class ScreenMargins(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0) {
     companion object {
         fun fit(width: Int, height: Int, cutout: ScreenMargins, radius: Int, extraPercent: Int): ScreenMargins {
+            if (extraPercent < 0) return ScreenMargins()
             val short = minOf(width, height).coerceAtLeast(0)
             // A square inset of r * (1 - 1/sqrt(2)) clears a quarter circle.
             val corner = ceil(radius * 0.293).toInt()

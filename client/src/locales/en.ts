@@ -410,6 +410,8 @@ const en: Record<MsgKey, Msg> = {
   "scale.followAndroid": "Match window to Android screen",
   "scale.fit": "Fit window",
   "scale.fitScreen": "Fit screen",
+  "scale.safeAreaOn": "Corner and cutout margins: On",
+  "scale.safeAreaOff": "Corner and cutout margins: Off",
   "scale.fill": "Fill screen",
   "scale.pan": "Drag the viewport to pan",
   "scale.native": "Actual size (1:1)",

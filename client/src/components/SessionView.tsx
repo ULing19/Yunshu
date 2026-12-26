@@ -67,7 +67,7 @@ export function CanvasHost({ s, interactive, phone = false }: { s: RemoteSession
     };
   }, [s, interactive, phone]);
   const native = (interactive || phone) && s.scaleMode === "native";
-  if (phone) return <div ref={ref} className={`canvas-host phone-canvas ${s.scaleMode === "fit" ? "safe-fit" : ""} ${native ? "native" : ""}`} />;
+  if (phone) return <div ref={ref} className={`canvas-host phone-canvas ${s.scaleMode === "fit" && s.safeAreaMargin ? "safe-fit" : ""} ${native ? "native" : ""}`} />;
   // 自动滚动、边缘滚动时不显示滚动条（见 scroll-style.ts）
   return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }
@@ -1431,6 +1431,10 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const zoomed = s.scaleMode === "native" && s.zoom !== 1;
   return (
     <Dropdown onClose={onClose} className="scale-menu">
+      {IOS && s.scaleMode === "fit" && <button type="button" className="dd-item"
+        aria-pressed={s.safeAreaMargin} onClick={() => s.setSafeAreaMargin(!s.safeAreaMargin)}>
+        {t(s.safeAreaMargin ? "scale.safeAreaOn" : "scale.safeAreaOff")}
+      </button>}
       {s.hostPlatform === "android" && api.frame?.fitAndroidScreen && (
         <button type="button" aria-pressed={s.followAndroidAspect} className={`dd-item ${s.followAndroidAspect ? "active" : ""}`}
           onClick={() => { s.setFollowAndroidAspect(!s.followAndroidAspect); onClose(); }}>

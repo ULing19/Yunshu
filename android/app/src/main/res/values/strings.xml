@@ -500,6 +500,7 @@
     <string name="extend_not_allowed">The remote computer\'s settings don\'t allow extended virtual displays (extend_display in config.toml)</string>
     <string name="screen_margin">Corner and cutout margins</string>
     <string name="screen_margin_auto">Automatic</string>
+    <string name="screen_margin_off">Off</string>
     <string name="extend_resolution">Aspect ratio &amp; resolution</string>
     <string name="extend_follow_screen">Auto · %1$d×%2$d</string>
     <string name="extend_manual">Manual</string>

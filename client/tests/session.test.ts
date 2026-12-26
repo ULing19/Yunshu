@@ -394,7 +394,7 @@ test("手机完整显示和铺满切换时立即使用新视口，保留远程�
     };
   };
   Object.assign(s, {
-    scaleMode: "fit", zoom: 1, hostEl: host, screen, phoneViewport: true,
+    scaleMode: "fit", safeAreaMargin: true, zoom: 1, hostEl: host, screen, phoneViewport: true,
     frames: [{ w: 1600, h: 1000 }], applyCursor() {},
   });
   s.layout();
@@ -407,6 +407,10 @@ test("手机完整显示和铺满切换时立即使用新视口，保留远程�
   assert.deepEqual(plain(s.viewport), { w: 400, h: 700 });
   assert.equal(screen.style.width, "400px");
   assert.equal(host.scrollLeft, 0);
+  s.setSafeAreaMargin(false);
+  assert.deepEqual(plain(s.viewport), { w: 400, h: 800 });
+  s.setSafeAreaMargin(true);
+  assert.deepEqual(plain(s.viewport), { w: 400, h: 700 });
 });
 
 test("720p 本地放大保留可见区域中心，不要求被控端改传 4K", () => {

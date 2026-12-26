@@ -11,5 +11,6 @@ class ScreenMarginsTest {
         assertEquals(ScreenMargins(42, 110, 42, 42), portrait)
         assertEquals(ScreenMargins(), ScreenMargins.fit(2560, 1600, ScreenMargins(), 0, 0))
         assertEquals(ScreenMargins(44, 44, 44, 44), ScreenMargins.fit(2436, 1120, ScreenMargins(), 0, 4))
+        assertEquals(ScreenMargins(), ScreenMargins.fit(1120, 2436, ScreenMargins(top = 110), 140, -1))
     }
 }

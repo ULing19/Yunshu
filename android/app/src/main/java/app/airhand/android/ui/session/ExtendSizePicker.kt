@@ -46,11 +46,15 @@ internal fun ScreenMarginPicker(session: RemoteSession) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Text(stringResource(R.string.screen_margin), style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (percent in listOf(0, 4, 8)) {
+            for (percent in listOf(-1, 0, 4, 8)) {
                 FilterChip(
                     selected = current == percent,
                     onClick = { session.extraMarginPercent.value = percent },
-                    label = { Text(if (percent == 0) stringResource(R.string.screen_margin_auto) else "+$percent%") },
+                    label = { Text(when (percent) {
+                        -1 -> stringResource(R.string.screen_margin_off)
+                        0 -> stringResource(R.string.screen_margin_auto)
+                        else -> "+$percent%"
+                    }) },
                 )
             }
         }

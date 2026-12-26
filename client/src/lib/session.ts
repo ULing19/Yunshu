@@ -253,6 +253,16 @@ export class RemoteSession {
   audioError: string | null = null;
   settings: QualitySettings;
   scaleMode: ScaleMode = "fit";
+  safeAreaMargin = true;
+
+  setSafeAreaMargin(enabled: boolean) {
+    if (this.safeAreaMargin === enabled) return;
+    this.safeAreaMargin = enabled;
+    this.hostEl?.classList.toggle("safe-fit", this.phoneViewport && this.scaleMode === "fit" && enabled);
+    this.layout();
+    this.updateView(true);
+    this.emit();
+  }
   followAndroidAspect = true;
   private lastAndroidRatio = 0;
   private decodedFirstFrame = false;
@@ -1269,7 +1279,7 @@ export class RemoteSession {
     this.zoom = nextZoom;
     host?.classList.toggle("native", this.nativeScale);
     // Measure the new phone viewport before laying out the frame and requesting a resolution.
-    if (this.phoneViewport) host?.classList.toggle("safe-fit", m === "fit");
+    if (this.phoneViewport) host?.classList.toggle("safe-fit", m === "fit" && this.safeAreaMargin);
     this.layout();
     this.updateView(true);
     if (host && m === "fit") {
