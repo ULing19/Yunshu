@@ -171,7 +171,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             }
         }
         lifecycleScope.launch {
-            s.extraMarginPercent.collect { view.extraMarginPercent = it }
+            app.settings.flow.collect { view.extraMarginPercent = it.extraMarginPercent }
         }
         // 画质/目标帧率变化时实时按整数倍刷新率策略更新屏幕模式与 Surface 帧率提示（吸收自 PR #100）
         lifecycleScope.launch {

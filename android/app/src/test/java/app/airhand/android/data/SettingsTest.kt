@@ -8,6 +8,19 @@ import org.junit.Test
 
 class SettingsTest {
     @Test
+    fun remembersScreenMarginsAndMonitorScale() {
+        for (margin in listOf(-1, 0, 4, 8)) {
+            val saved = Settings(extraMarginPercent = margin, monitorScale = ScaleMode.FILL)
+            val restored = Settings.parse(saved.toJson())
+            assertEquals(margin, restored.extraMarginPercent)
+            assertEquals(ScaleMode.FILL, restored.monitorScale)
+            assertEquals(ScaleMode.FIT, restored.phoneScale)
+        }
+        assertEquals(0, Settings.parse(JSONObject()).extraMarginPercent)
+        assertEquals(0, Settings.parse(JSONObject().put("extraMarginPercent", -8)).extraMarginPercent)
+    }
+
+    @Test
     fun showsOneCursorByDefaultIncludingAfterUpgrade() {
         assertFalse(Settings().localCursor)
         assertFalse(Settings.parse(JSONObject().put("localCursor", true)).localCursor)

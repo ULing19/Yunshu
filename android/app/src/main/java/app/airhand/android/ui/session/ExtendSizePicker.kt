@@ -41,15 +41,14 @@ private val sizesByRatio = linkedMapOf(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ScreenMarginPicker(session: RemoteSession) {
-    val current by session.extraMarginPercent.collectAsState()
+internal fun ScreenMarginPicker(current: Int, onSelect: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Text(stringResource(R.string.screen_margin), style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (percent in listOf(-1, 0, 4, 8)) {
                 FilterChip(
                     selected = current == percent,
-                    onClick = { session.extraMarginPercent.value = percent },
+                    onClick = { onSelect(percent) },
                     label = { Text(when (percent) {
                         -1 -> stringResource(R.string.screen_margin_off)
                         0 -> stringResource(R.string.screen_margin_auto)

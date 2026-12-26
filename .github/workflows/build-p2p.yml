@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.3"
+        default: "0.11.4"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.2' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.4' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -670,6 +670,9 @@ jobs:
           - 收紧工作区页面、设置卡片、首页工作台和桌面端文件传输页的边距与间距，对齐左右边界，减少留白、提高屏幕利用率。
           - 本版同时包含 0.11.1 的圆角与挖孔适配、帧率与码率优化、配对码轮换和 iOS 恢复画面等修复。
           CHANGES
+          fi
+          if [ "$v" = 0.11.4 ]; then
+            echo "Android 和 iOS 会按本机账号记住圆角与挖孔留边选项，Android 还会单独记住副屏显示方式。" >> notes.md
           fi
           if [ "$v" = 0.11.3 ]; then
             cat >> notes.md <<'CHANGES'

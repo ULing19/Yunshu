@@ -130,6 +130,7 @@ interface State {
   autoKeyboard: AutoKeyboard;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  safeAreaMargin: boolean;
   /** 界面外观主题：跟随系统（auto）/ 浅色（light）/ 深色（dark） */
   themeMode: ThemeMode;
   /** 播放远程声音时是否默认静音被控端本机扬声器（所有会话通用） */
@@ -338,6 +339,7 @@ function loadPreferences() {
     localCursor: loadLocalCursor(),
     autoKeyboard: loadAutoKeyboard(),
     scrollStyle: loadScrollStyle(),
+    safeAreaMargin: readLocal("yunshu.safeAreaMargin") !== "0",
     themeMode: preferenceScope ? THEME_MODES.find((mode) => mode === saved) ?? "auto" : loadThemeMode(),
     muteHostAudio: loadMuteHostAudio(),
     autoClipboardSync: loadAutoClipboardSync(),
@@ -525,6 +527,10 @@ export const store = {
     notePreferenceChange("shared.autoKeyboard", "desktop.autoKeyboard");
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
+  setSafeAreaMargin: (safeAreaMargin: boolean) => {
+    saveLocal("yunshu.safeAreaMargin", safeAreaMargin ? "1" : "0");
+    set({ safeAreaMargin });
+  },
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);

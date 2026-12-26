@@ -253,11 +253,12 @@ export class RemoteSession {
   audioError: string | null = null;
   settings: QualitySettings;
   scaleMode: ScaleMode = "fit";
-  safeAreaMargin = true;
+  safeAreaMargin = store.get().safeAreaMargin;
 
   setSafeAreaMargin(enabled: boolean) {
     if (this.safeAreaMargin === enabled) return;
     this.safeAreaMargin = enabled;
+    store.setSafeAreaMargin(enabled);
     this.hostEl?.classList.toggle("safe-fit", this.phoneViewport && this.scaleMode === "fit" && enabled);
     this.layout();
     this.updateView(true);

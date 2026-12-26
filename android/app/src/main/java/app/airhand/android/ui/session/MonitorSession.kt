@@ -125,7 +125,7 @@ fun MonitorSession(
     var osdVisible by remember { mutableStateOf(true) }
     var settingsOpen by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
-    var scaleMode by remember { mutableStateOf(ScaleMode.FIT) }
+    val scaleMode = settings.monitorScale
     var showStats by remember { mutableStateOf(settings.showStats) }
     var unsupportedHost by remember(session) { mutableStateOf(false) }
 
@@ -394,7 +394,7 @@ fun MonitorSession(
             extendDisplay = extendDisplay,
             scaleMode = scaleMode,
             showStats = showStats,
-            onScaleMode = { scaleMode = it },
+            onScaleMode = { mode -> app.updateSettings { it.copy(monitorScale = mode) } },
             onShowStats = { showStats = it },
             onDisconnect = {
                 settingsOpen = false
@@ -587,7 +587,11 @@ private fun MonitorSettingsSheet(
                     )
                 }
             }
-            if (scaleMode == ScaleMode.FIT) ScreenMarginPicker(session)
+            if (scaleMode == ScaleMode.FIT) {
+                ScreenMarginPicker(settings.extraMarginPercent) { percent ->
+                    app.updateSettings { it.copy(extraMarginPercent = percent) }
+                }
+            }
             ListItem(
                 headlineContent = { Text(stringResource(R.string.show_stats)) },
                 trailingContent = { YunshuSwitch(checked = showStats, onCheckedChange = onShowStats) },

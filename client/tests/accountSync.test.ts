@@ -51,6 +51,20 @@ function harness(storage = new Map<string, string>(), ios = false) {
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
+test("safe margins survive restart and stay local to the signed-in account", () => {
+  const storage = new Map<string, string>();
+  const first = harness(storage);
+  first.login("A");
+  assert.equal(first.store.get().safeAreaMargin, true);
+  first.store.setSafeAreaMargin(false);
+  const restarted = harness(storage);
+  restarted.login("B");
+  assert.equal(restarted.store.get().safeAreaMargin, true);
+  restarted.login("A");
+  assert.equal(restarted.store.get().safeAreaMargin, false);
+  assert.deepEqual(restarted.edits(), []);
+});
+
 test("legacy preferences migrate once, pending edits stay with their owner across switches and restart", () => {
   const storage = new Map([["airhand.theme", "dark"], ["airhand.localCursor", "0"]]);
   const h = harness(storage);

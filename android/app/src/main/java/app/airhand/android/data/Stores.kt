@@ -204,6 +204,8 @@ data class Settings(
     val adaptiveResolution: Boolean = false,
     /** 手机/平板画面缩放方式（完整显示 / 铺满全屏 / 拉伸） */
     val phoneScale: ScaleMode = ScaleMode.FIT,
+    val monitorScale: ScaleMode = ScaleMode.FIT,
+    val extraMarginPercent: Int = 0,
     /** 外接鼠标与 POGO/蓝牙触控板用于控制远端电脑；关闭时完全留给平板本机系统使用 */
     val externalPointerToRemote: Boolean = true,
     /** 外接物理键盘用于控制远端电脑；关闭时完全留给平板本机输入法与快捷键使用 */
@@ -315,6 +317,8 @@ data class Settings(
         .put("hdr", hdr)
         .put("adaptiveResolution", adaptiveResolution)
         .put("phoneScale", phoneScale.id)
+        .put("monitorScale", monitorScale.id)
+        .put("extraMarginPercent", extraMarginPercent)
         .put("externalPointerToRemote", externalPointerToRemote)
         .put("externalKeyboardToRemote", externalKeyboardToRemote)
         .put("dropOriginalQuality", dropOriginalQuality)
@@ -422,6 +426,8 @@ data class Settings(
                 hdr = o.optBoolean("hdr", d.hdr),
                 adaptiveResolution = o.optBoolean("adaptiveResolution", d.adaptiveResolution),
                 phoneScale = ScaleMode.of(o.optStringOrNull("phoneScale")),
+                monitorScale = ScaleMode.of(o.optStringOrNull("monitorScale")),
+                extraMarginPercent = o.optInt("extraMarginPercent", 0).takeIf { it in listOf(-1, 0, 4, 8) } ?: 0,
                 externalPointerToRemote = o.optBoolean("externalPointerToRemote", d.externalPointerToRemote),
                 externalKeyboardToRemote = o.optBoolean("externalKeyboardToRemote", d.externalKeyboardToRemote),
                 dropOriginalQuality = o.optBoolean("dropOriginalQuality", d.dropOriginalQuality),

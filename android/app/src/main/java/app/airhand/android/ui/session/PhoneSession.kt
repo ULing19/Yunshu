@@ -2400,7 +2400,11 @@ private fun VideoCategoryPage(
             )
         }
     }
-    if (settings.phoneScale == ScaleMode.FIT) ScreenMarginPicker(session)
+    if (settings.phoneScale == ScaleMode.FIT) {
+        ScreenMarginPicker(settings.extraMarginPercent) { percent ->
+            onUpdate { it.copy(extraMarginPercent = percent) }
+        }
+    }
     if (view.zoomed) {
         MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc)) {
             view.fit()

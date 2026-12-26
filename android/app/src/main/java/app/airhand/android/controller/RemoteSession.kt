@@ -233,7 +233,7 @@ class RemoteSession(
 
     /** 本会话选择的扩展副屏规格 */
     val extendSpec = MutableStateFlow(initialExtend ?: VirtualDisplaySpec(1920, 1200))
-    val extraMarginPercent = MutableStateFlow(0)
+
     val followScreen = MutableStateFlow(true)
     val rotateExtend = MutableStateFlow(true)
     private var oppositeOrientation = false
