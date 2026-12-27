@@ -470,7 +470,7 @@ struct Inner {
     sessions: Mutex<HashMap<u32, SessionHandle>>,
     // Last authenticated local routes, for unicast discovery on networks
     // where broadcast delivery is unreliable. Never used as proof of identity.
-    recent_direct: Mutex<VecDeque<([u8; 32], std::net::IpAddr)>>,
+    recent_direct: Mutex<VecDeque<([u8; 32], std::net::SocketAddr)>>,
     next_req: AtomicU32,
     next_sid: AtomicU32,
     host_online: HostOnline,
@@ -506,15 +506,26 @@ const P2P_DIAL_BUDGET: Duration = Duration::from_millis(3800);
 const RELAY_RESERVE: Duration = Duration::from_secs(2);
 
 fn is_direct_transport_failure(error: &anyhow::Error) -> bool {
+    if let Some(problem) = error.downcast_ref::<Problem>() {
+        return matches!(problem, Problem::HostUnresponsive | Problem::ServerTimeout);
+    }
     if error.chain().any(|cause| {
         cause.is::<std::io::Error>()
             || cause.is::<quinn::ConnectionError>()
             || cause.is::<quinn::ConnectError>()
+            || cause.is::<tokio::time::error::Elapsed>()
     }) {
         return true;
     }
-    let message = format!("{error:#}").to_ascii_lowercase();
-    message.contains("direct handshake closed by peer")
+    error.root_cause().to_string() == "direct handshake closed by peer"
+}
+
+fn direct_problem(error: anyhow::Error) -> Problem {
+    if is_direct_transport_failure(&error) {
+        Problem::HostUnresponsive
+    } else {
+        Problem::from_error(error, Problem::failed)
+    }
 }
 
 fn intro_for_options(
@@ -609,21 +620,41 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
+        let mut frontend = Some(frontend);
+        if let Some(session) = self
+            .try_local_session(code, &opts, ui.clone(), &mut frontend)
+            .await?
+        {
+            return Ok(session);
+        }
+        self.connect_public(Some(code), opts, ui, &mut frontend)
+            .await
+    }
+
+    async fn connect_public(
+        &self,
+        code: Option<&str>,
+        opts: ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: &mut Option<Frontend>,
+    ) -> Result<SessionInfo, Problem> {
+        if self.inner.live.lock().unwrap().is_none() {
+            return Err(Problem::NotConnected);
+        }
         let attempt = crate::account_pairing::PairingAttempt::prepare(
             opts.host_key.as_deref(),
             opts.pairing.as_deref(),
         )
         .await;
-        let mut frontend = Some(frontend);
         match self
-            .connect_once(code, opts.clone(), ui.clone(), &mut frontend)
+            .connect_once(code, opts.clone(), ui.clone(), frontend)
             .await
         {
             Err(Problem::PairingRequired) if frontend.is_some() => {
                 if let Some(attempt) = attempt
                     && attempt.retry().await
                 {
-                    self.connect_once(code, opts, ui, &mut frontend).await
+                    self.connect_once(code, opts, ui, frontend).await
                 } else {
                     Err(Problem::PairingRequired)
                 }
@@ -632,9 +663,60 @@ impl ControllerService {
         }
     }
 
-    async fn connect_once(
+    async fn try_local_session(
         &self,
         code: &str,
+        opts: &ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: &mut Option<Frontend>,
+    ) -> Result<Option<SessionInfo>, Problem> {
+        let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
+        let Some(key) = opts
+            .host_key
+            .as_deref()
+            .and_then(secure::unhex32)
+            .filter(|key| key != self.inner.identity.public())
+        else {
+            return Ok(None);
+        };
+        let hint = self
+            .inner
+            .recent_direct
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(peer, _)| *peer == key)
+            .map(|(_, addr)| *addr);
+        let hosts = tokio::time::timeout(
+            DIRECT_DISCOVERY_BUDGET,
+            crate::lan_discovery::discover_known_host(
+                DIRECT_DISCOVERY_REPLY_WINDOW,
+                &secure::hex(&key),
+                hint.map(|addr| addr.ip()),
+            ),
+        )
+        .await
+        .unwrap_or_default();
+        let Some((dialed, mut initiator)) = self
+            .dial_discovered_known_host(hosts, key, hint, opts)
+            .await?
+        else {
+            return Ok(None);
+        };
+        initiator.pin_rendezvous_host(key);
+        match self.finish_address_dial(dialed, initiator, opts, ui, frontend, Some(code))
+            .await
+        {
+            // Never replay a PIN after a request may have reached the approval UI.
+            Err(Problem::HostUnresponsive | Problem::ServerTimeout)
+                if opts.pairing.as_deref().is_none_or(|pin| pin.trim().is_empty()) => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    async fn connect_once(
+        &self,
+        code: Option<&str>,
         mut opts: ConnectOptions,
         ui: Arc<dyn SessionUi>,
         frontend: &mut Option<Frontend>,
@@ -651,7 +733,6 @@ impl ControllerService {
         };
         // Leave time for an authorized relay even when multiple interfaces are unreachable.
         let direct_deadline = deadline - RELAY_RESERVE;
-        let parsed_code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
         if opts.resume == Some([0; 16]) {
             opts.resume = None;
         }
@@ -660,65 +741,6 @@ impl ControllerService {
             .as_deref()
             .filter(|key| !key.trim().is_empty())
             .and_then(secure::unhex32);
-        if let Some(saved_host_key) =
-            saved_host_key.filter(|key| key != self.inner.identity.public())
-        {
-            let discovery_deadline = (TokioInstant::now() + DIRECT_DISCOVERY_BUDGET).min(deadline);
-            let hint = self
-                .inner
-                .recent_direct
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|(key, _)| *key == saved_host_key)
-                .map(|(_, ip)| *ip);
-            if let Ok(hosts) = tokio::time::timeout_at(
-                discovery_deadline,
-                crate::lan_discovery::discover_known_host(
-                    DIRECT_DISCOVERY_REPLY_WINDOW,
-                    &secure::hex(&saved_host_key),
-                    hint,
-                ),
-            )
-            .await
-            {
-                let connected = self
-                    .dial_discovered_known_host(hosts, saved_host_key, &opts, direct_deadline)
-                    .await?;
-                if let Some((dialed, mut initiator)) = connected {
-                    initiator.pin_rendezvous_host(saved_host_key);
-                    let link = match tokio::time::timeout_at(
-                        handshake_deadline,
-                        establish_direct(
-                            &dialed.router,
-                            &dialed.conn,
-                            dialed.session_id,
-                            initiator,
-                        ),
-                    )
-                    .await
-                    {
-                        Ok(Ok(link)) => link,
-                        Ok(Err(error)) => {
-                            return Err(Problem::from_error(error, Problem::failed));
-                        }
-                        Err(_) => return Err(Problem::ServerTimeout),
-                    };
-
-                    let code = airhand_proto::format_code(parsed_code);
-                    let resume = opts.resume.unwrap_or([0; 16]);
-                    return Ok(self.finish_direct_session(
-                        dialed,
-                        link,
-                        code,
-                        resume,
-                        ui,
-                        frontend.take().expect("frontend available"),
-                    ));
-                }
-            }
-        }
-
         let resolved_code = if opts
             .pairing
             .as_deref()
@@ -734,11 +756,12 @@ impl ControllerService {
         };
         if resolved_code
             .as_deref()
-            .is_some_and(|resolved| resolved != code)
+            .is_some_and(|resolved| Some(resolved) != code)
         {
             opts.resume = None;
         }
-        let code = resolved_code.as_deref().unwrap_or(code);
+        // Address-only handoff must resolve a code owned by the authenticated account.
+        let code = resolved_code.as_deref().or(code).ok_or(Problem::HostUnresponsive)?;
         let parsed_code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
         let mut rendezvous_host = None;
         let lookup_live = self
@@ -912,17 +935,23 @@ impl ControllerService {
         &self,
         hosts: Vec<DiscoveredHost>,
         saved_host_key: [u8; 32],
+        hint: Option<std::net::SocketAddr>,
         opts: &ConnectOptions,
-        deadline: TokioInstant,
     ) -> Result<Option<(direct_listen::DirectDialed, secure::Initiator)>, Problem> {
         let expected_key = secure::hex(&saved_host_key);
-        let addrs = hosts
+        let mut addrs: Vec<std::net::SocketAddr> = hosts
             .into_iter()
             .filter(|host| host.host_key.eq_ignore_ascii_case(&expected_key))
             .flat_map(|host| host.addrs)
             .filter_map(|addr| addr.parse().ok())
             .collect();
-        let until = (TokioInstant::now() + LAN_DIAL_BUDGET).min(deadline);
+        // Only reuse authenticated listener ports. Negotiated P2P ports are ephemeral.
+        if let Some(addr) = hint.filter(|a| a.port() != 0 && direct::is_lan_ip(a.ip()))
+            && !addrs.contains(&addr)
+        {
+            addrs.push(addr);
+        }
+        let until = TokioInstant::now() + LAN_DIAL_BUDGET;
         self.try_direct_candidates(addrs, opts, None, until).await
     }
 
@@ -1099,7 +1128,7 @@ impl ControllerService {
                 if matches!(kind, direct::PathKind::Lan | direct::PathKind::Tailscale) {
                     let mut recent = recent_inner.recent_direct.lock().unwrap();
                     recent.retain(|(key, _)| *key != peer);
-                    recent.push_front((peer, direct::canonical(addr).ip()));
+                    recent.push_front((peer, std::net::SocketAddr::new(direct::canonical(addr).ip(), 0)));
                     recent.truncate(50);
                 }
             })),
@@ -1192,21 +1221,40 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
-        let attempt = crate::account_pairing::PairingAttempt::prepare(
-            opts.host_key.as_deref(),
-            opts.pairing.as_deref(),
-        )
-        .await;
+        let target = direct_listen::sanitize_direct_target(addr);
+        let local = target
+            .parse::<std::net::SocketAddr>()
+            .map(|a| a.ip())
+            .ok()
+            .or_else(|| target.trim_matches(['[', ']']).parse().ok())
+            .is_some_and(direct::is_lan_ip);
+        // Only a pinned device can be resolved through the account directory.
+        let handoff = local
+            && opts.host_key.as_deref().and_then(secure::unhex32).is_some()
+            && opts.pairing.as_deref().is_none_or(|pin| pin.trim().is_empty());
+        let attempt = if local {
+            None
+        } else {
+            crate::account_pairing::PairingAttempt::prepare(
+                opts.host_key.as_deref(),
+                opts.pairing.as_deref(),
+            )
+            .await
+        };
+        let budget = if handoff { LAN_DIAL_BUDGET } else { CONNECT_BUDGET };
         let mut frontend = Some(frontend);
         match self
-            .connect_direct_once(addr, &opts, ui.clone(), &mut frontend)
+            .connect_direct_once(addr, &opts, ui.clone(), &mut frontend, budget)
             .await
         {
+            Err(Problem::HostUnresponsive | Problem::ServerTimeout) if handoff => {
+                self.connect_public(None, opts, ui, &mut frontend).await
+            }
             Err(Problem::PairingRequired) if frontend.is_some() => {
                 if let Some(attempt) = attempt
                     && attempt.retry().await
                 {
-                    self.connect_direct_once(addr, &opts, ui, &mut frontend)
+                    self.connect_direct_once(addr, &opts, ui, &mut frontend, budget)
                         .await
                 } else {
                     Err(Problem::PairingRequired)
@@ -1222,8 +1270,26 @@ impl ControllerService {
         opts: &ConnectOptions,
         ui: Arc<dyn SessionUi>,
         frontend: &mut Option<Frontend>,
+        budget: Duration,
     ) -> Result<SessionInfo, Problem> {
         let (initiator, init) = self.direct_request(opts)?;
+        let dialed = tokio::time::timeout(budget, direct_listen::dial_direct(addr, init))
+            .await
+            .map_err(|_| Problem::ServerTimeout)?
+            .map_err(direct_problem)?;
+        self.finish_address_dial(dialed, initiator, opts, ui, frontend, None)
+            .await
+    }
+
+    async fn finish_address_dial(
+        &self,
+        dialed: direct_listen::DirectDialed,
+        initiator: secure::Initiator,
+        opts: &ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: &mut Option<Frontend>,
+        code: Option<u32>,
+    ) -> Result<SessionInfo, Problem> {
         let budget = CONNECT_BUDGET
             + if opts
                 .pairing
@@ -1234,18 +1300,18 @@ impl ControllerService {
             } else {
                 Duration::ZERO
             };
-        let (dialed, link) = tokio::time::timeout(budget, async {
-            let dialed = direct_listen::dial_direct(addr, init).await?;
-            let link = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
-                .await?;
-            anyhow::Ok((dialed, link))
-        })
+        let link = tokio::time::timeout(
+            budget,
+            establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator),
+        )
         .await
         .map_err(|_| Problem::ServerTimeout)?
-        .map_err(|e| Problem::from_error(e, Problem::failed))?;
+        .map_err(direct_problem)?;
 
         let resume = opts.resume.unwrap_or([0; 16]);
-        let peer_addr = dialed.conn.remote_address().to_string();
+        let peer_addr = code
+            .map(airhand_proto::format_code)
+            .unwrap_or_else(|| dialed.conn.remote_address().to_string());
         Ok(self.finish_direct_session(
             dialed,
             link,
@@ -1297,7 +1363,7 @@ impl ControllerService {
         ) {
             let mut recent = self.inner.recent_direct.lock().unwrap();
             recent.retain(|(key, _)| *key != peer);
-            recent.push_front((peer, direct::canonical(dialed.conn.remote_address()).ip()));
+            recent.push_front((peer, direct::canonical(dialed.conn.remote_address())));
             recent.truncate(50);
         }
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
@@ -2061,6 +2127,18 @@ mod tests {
         assert!(!is_direct_transport_failure(&anyhow!(
             "host identity changed"
         )));
+        for problem in [
+            Problem::HostKeyChanged,
+            Problem::PairingRequired,
+            Problem::PairingFailed,
+            Problem::ConnectionRejected,
+        ] {
+            assert_eq!(direct_problem(anyhow::Error::new(problem.clone())), problem);
+        }
+        assert_eq!(
+            direct_problem(anyhow::Error::new(Problem::HostUnresponsive)),
+            Problem::HostUnresponsive
+        );
     }
 
     #[tokio::test]
@@ -2151,12 +2229,7 @@ mod tests {
         ];
 
         let (dialed, initiator) = service
-            .dial_discovered_known_host(
-                hosts,
-                saved_host_key,
-                &opts,
-                TokioInstant::now() + Duration::from_secs(1),
-            )
+            .dial_discovered_known_host(hosts, saved_host_key, None, &opts)
             .await
             .expect("known host transport connects")
             .expect("exact saved host key is discovered");
@@ -2183,5 +2256,10 @@ mod tests {
         // 静止桌面没有新视频，跨过探测窗口后仍可依靠 Pong 保持同一个会话。
         assert_eq!(service.session_host_key(info.sid), Some(info.host_key));
         service.disconnect(info.sid);
+        // Discovery is disabled here. Reconnect using the authenticated listener port.
+        let again = service.connect("123456", opts, Arc::new(TestSessionUi), Frontend::Browser)
+            .await.expect("saved LAN endpoint works without a broker");
+        assert_eq!(again.host_key, secure::hex(&saved_host_key));
+        service.disconnect(again.sid);
     }
 }

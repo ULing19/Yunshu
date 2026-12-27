@@ -741,6 +741,7 @@ const en: Record<MsgKey, Msg> = {
   "hostCard.autostartShort": "Auto-start",
   "hostCard.online": "Ready",
   "hostCard.connecting": "Connecting…",
+  "hostCard.lanReady": "LAN available",
   "hostCard.offline": "Offline",
   "hostCard.serviceStopped": "Host service stopped",
   "hostCard.serviceElsewhere": "Host running in another user session",

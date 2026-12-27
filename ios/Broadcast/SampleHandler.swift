@@ -20,14 +20,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
             return
         }
         // Never share the account's access token with the extension.
+        let expires = permit.expires
         var lastLease = permit.pairingLease
         if let lease = lastLease {
-            lease.withCString { ah_broadcast_account($0) }
+            lease.withCString { ah_broadcast_account($0, expires) }
         } else {
-            ah_broadcast_account(nil)
+            ah_broadcast_account(nil, expires)
         }
         let id = permit.id
-        let expires = permit.expires
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
@@ -41,9 +41,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
             if latestLease != lastLease {
                 lastLease = latestLease
                 if let lease = latestLease {
-                    lease.withCString { ah_broadcast_account($0) }
+                    lease.withCString { ah_broadcast_account($0, expires) }
                 } else {
-                    ah_broadcast_account(nil)
+                    ah_broadcast_account(nil, expires)
                 }
             }
         }

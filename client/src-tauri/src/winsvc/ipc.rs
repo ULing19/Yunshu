@@ -89,6 +89,8 @@ fn default_true() -> bool {
 pub enum ToAgent {
     AccountLease {
         lease: Option<AccountLease>,
+        #[serde(default)]
+        local_until: i64,
     },
     KickAll,
     NewCode,
@@ -296,15 +298,17 @@ impl TrayOwner {
         let id = {
             let mut current = generation.lock().unwrap();
             *current = current.wrapping_add(1);
+            account_pairing::set_local_login_until(0);
             account_pairing::set_active(None);
             *current
         };
         Self { generation, id }
     }
 
-    fn publish(&self, lease: Option<AccountLease>) {
+    fn publish(&self, lease: Option<AccountLease>, local_until: i64) {
         let current = self.generation.lock().unwrap();
         if self.id == *current {
+            account_pairing::set_local_login_until(local_until);
             account_pairing::set_active(lease);
         }
     }
@@ -312,7 +316,7 @@ impl TrayOwner {
 
 impl Drop for TrayOwner {
     fn drop(&mut self) {
-        self.publish(None);
+        self.publish(None, 0);
     }
 }
 
@@ -350,7 +354,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent, owner: 
 async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub, owner: &TrayOwner) {
     let (cmds, autostart) = (&agent.cmds, &agent.autostart);
     match msg {
-        ToAgent::AccountLease { lease } => owner.publish(lease),
+        ToAgent::AccountLease { lease, local_until } => owner.publish(lease, local_until),
         ToAgent::KickAll => {
             let _ = cmds.send(HostCmd::KickAll);
         }
@@ -669,7 +673,8 @@ async fn talk(
     let mut leases = account_pairing::subscribe();
     if account_pairing::required() {
         let lease = leases.borrow_and_update().clone();
-        send_line(&mut w, &ToAgent::AccountLease { lease }).await?;
+        let local_until = crate::account::local_login_until();
+        send_line(&mut w, &ToAgent::AccountLease { lease, local_until }).await?;
     }
     for msg in first.into_iter().flatten() {
         send_line(&mut w, &msg).await?;
@@ -680,7 +685,8 @@ async fn talk(
             changed = leases.changed(), if account_pairing::required() => {
                 changed?;
                 let lease = leases.borrow_and_update().clone();
-                send_line(&mut w, &ToAgent::AccountLease { lease }).await?;
+                let local_until = crate::account::local_login_until();
+                send_line(&mut w, &ToAgent::AccountLease { lease, local_until }).await?;
             }
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };

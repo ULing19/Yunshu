@@ -602,7 +602,10 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
               <span>
                 {problemText(serverProblem)}
                 <span className="muted small block">
-                  {t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}
+                  <button type="button" className="link-btn" disabled={busy || scanningLan}
+                    onClick={() => { setConnectMode("direct"); void scanLan(); }}>
+                    {t(scanningLan ? "connect.scanningLan" : "connect.scanLan")}
+                  </button>
                 </span>
               </span>
             </div>
@@ -825,9 +828,11 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
         ? t("hostCard.serviceElsewhere")
         : hostState === "connected"
           ? t("hostCard.online")
-          : hostState === "connecting"
-            ? t("hostCard.connecting")
-            : t("hostCard.offline");
+          : tray.directPort
+            ? t("hostCard.lanReady")
+            : hostState === "connecting"
+              ? t("hostCard.connecting")
+              : t("hostCard.offline");
 
   const controlledName = tray.controllerNames?.[0]?.trim() || `${tray.controllerCount}`;
 

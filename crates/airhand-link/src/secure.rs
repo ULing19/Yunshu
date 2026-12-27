@@ -551,7 +551,9 @@ async fn read_step<R: AsyncRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> Result
     let got = tokio::time::timeout(STEP_TIMEOUT, read_frame(r, MAX_MSG, buf))
         .await
         .context("the end-to-end handshake timed out")??;
-    anyhow::ensure!(got, "the session closed during the end-to-end handshake");
+    if !got {
+        return Err(Problem::HostUnresponsive.into());
+    }
     Ok(())
 }
 
@@ -690,6 +692,19 @@ impl Initiator {
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
+        self.finish_on_path(recv, send, false).await
+    }
+
+    pub(crate) async fn finish_on_path<R, W>(
+        self,
+        recv: &mut R,
+        send: &mut W,
+        lan: bool,
+    ) -> Result<Initiated>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
         let Self {
             mut hs,
             pattern,
@@ -784,6 +799,7 @@ impl Initiator {
                     .is_some_and(|lease| lease.accepts(hs.get_handshake_hash(), proof))
             });
             if !authenticated
+                && !lan
                 && let Some(proof) = verdict.account_proof.as_deref()
                 && account_pairing::refresh_now(true).await
                 && let Some(lease) = account_pairing::active()
@@ -866,6 +882,9 @@ pub trait Gate: Send + Sync + 'static {
     fn account_binding_required(&self) -> bool {
         account_pairing::required()
     }
+    fn local_login_valid(&self) -> bool {
+        account_pairing::local_login_valid()
+    }
     /// Ask the local user before accepting a pairing from another account.
     /// Legacy gates keep the old behavior unless they opt into account binding.
     fn approve_pairing(
@@ -923,6 +942,21 @@ pub async fn respond<W, R, F>(
     send: &mut W,
     recv: F,
     p: ResponderParams<'_>,
+) -> Result<(Responded, Option<R>)>
+where
+    W: AsyncWrite + Unpin,
+    R: AsyncRead + Unpin,
+    F: Future<Output = Result<R>>,
+{
+    respond_on_path(init, send, recv, p, false).await
+}
+
+pub(crate) async fn respond_on_path<W, R, F>(
+    init: &[u8],
+    send: &mut W,
+    recv: F,
+    p: ResponderParams<'_>,
+    lan: bool,
 ) -> Result<(Responded, Option<R>)>
 where
     W: AsyncWrite + Unpin,
@@ -1065,6 +1099,7 @@ where
         .is_some_and(|(local, remote)| local != remote);
     let renew_for_approval = pattern == Pattern::Pairing && account_pairing::needs_refresh();
     if compatible
+        && !lan
         && account_required
         && (renew_for_approval || (!different_account
             && binding.is_some()
@@ -1102,11 +1137,17 @@ where
     } else {
         None
     };
+    let local_approval = lan
+        && account_required
+        && pattern == Pattern::Pairing
+        && p.approval_id.is_some()
+        && host_account_id.is_none()
+        && p.gate.local_login_valid();
     let mut refused = if !compatible {
         Some(Refusal::Incompatible)
     } else if admission.is_none() {
         Some(Refusal::PairingRequired)
-    } else if account_required && host_account_id.is_none() {
+    } else if account_required && host_account_id.is_none() && !local_approval {
         Some(Refusal::Rejected)
     } else {
         None
@@ -1137,7 +1178,8 @@ where
     }
     if account_required
         && (account_pairing::epoch() != account_epoch
-            || account_pairing::account_id() != host_account_id)
+            || account_pairing::account_id() != host_account_id
+            || (local_approval && !p.gate.local_login_valid()))
     {
         refused = Some(Refusal::Rejected);
     }

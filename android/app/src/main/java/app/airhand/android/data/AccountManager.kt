@@ -129,6 +129,7 @@ class AccountManager(
         val sess = loadSession()?.takeIf { AccountValidation.recent(it.verifiedAt, it.expiresAt, System.currentTimeMillis()) }
             ?: return AccountState(enabled = true, loggedIn = false, savedAccounts = readSavedAccounts(null))
         activeSession = sess
+        Native.setAccountLease(null, AccountValidation.localLoginUntil(sess.verifiedAt, sess.expiresAt))
         return AccountState(
             enabled = true,
             loggedIn = true,
@@ -177,7 +178,7 @@ class AccountManager(
         } else {
             lease
         }
-        Native.setAccountLease(normalized?.toString(), session.expiresAt)
+        Native.setAccountLease(normalized?.toString(), AccountValidation.localLoginUntil(session.verifiedAt, session.expiresAt))
     }
 
     fun hasSavedSession(): Boolean = loadSession() != null
@@ -418,6 +419,7 @@ class AccountManager(
         }
         if (activeSession?.accessToken != s.accessToken || activeSession?.userId != s.userId) {
             changeScope(s.userId)
+            if (enabled) Native.setAccountLease(null, AccountValidation.localLoginUntil(s.verifiedAt, s.expiresAt))
         }
         activeSession = s
         _state.value = AccountState(

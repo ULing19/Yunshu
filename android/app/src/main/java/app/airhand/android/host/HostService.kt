@@ -607,13 +607,13 @@ class HostService : Service() {
             instance?.restartNative()
         }
 
-        /** 底层物理网卡或 VPN 状态切换时，在无观看者或已断线时重建被控端 socket，避免继续沿用旧 netId */
+        /** 公网掉线期间仍可能有活跃的局域网会话，只重建空闲监听。 */
         fun onPhysicalNetworkChanged() {
             val svc = instance ?: return
             val st = HostState.value
-            if (st.running && (st.viewers.isEmpty() || st.server is ServerState.Disconnected)) {
+            if (st.running && st.viewers.isEmpty()) {
                 svc.main.post {
-                    if (instance === svc && svc.projection != null) svc.restartNative()
+                    if (instance === svc && svc.projection != null && HostState.value.viewers.isEmpty()) svc.restartNative()
                 }
             }
         }

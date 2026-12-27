@@ -237,6 +237,8 @@ fn as_string<S: serde::Serializer>(v: &u64, s: S) -> std::result::Result<S::Ok, 
 /// 告诉 Kotlin 的控制端列表里的一项
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ControllerView {
+    #[serde(skip)]
+    direct_only: bool,
     /// 会话 id。是随机的 u64，转成字符串（Kotlin 的 JSON 解析会把超过 Long 的数字变成浮点数）
     #[serde(serialize_with = "as_string")]
     id: u64,
@@ -280,6 +282,7 @@ impl Shared {
     ) {
         self.controllers.lock().unwrap().push(ControllerView {
             id: session_id,
+            direct_only: admitted.direct_only,
             key: hex(&admitted.key),
             name: admitted.name.clone(),
             ip: ip.to_string(),
@@ -603,7 +606,7 @@ impl HostEvents for Shared {
     }
 
     fn offline(&self) {
-        self.controllers.lock().unwrap().clear();
+        self.controllers.lock().unwrap().retain(|c| c.direct_only);
         self.report_controllers();
     }
 
@@ -630,6 +633,7 @@ mod tests {
     fn controller_ids_are_strings() {
         let v = ControllerView {
             id: u64::MAX,
+            direct_only: false,
             key: "ab".repeat(32),
             name: "PC".into(),
             ip: "1.2.3.4".into(),

@@ -133,6 +133,7 @@ impl DesktopGate {
         self.hub.send_modify(|s| {
             s.host.controllers.push(crate::status::Controller {
                 session_id,
+                direct_only: a.direct_only,
                 peer: airhand_proto::signal::Peer {
                     name: a.name.clone(),
                     ip,
@@ -162,6 +163,14 @@ impl Gate for DesktopGate {
             return self.pairing.is_known(key);
         }
         self.pairing.is_known_for_account(key, account_id)
+    }
+
+    fn local_login_valid(&self) -> bool {
+        #[cfg(windows)]
+        if crate::winsvc::is_agent() {
+            return airhand_link::account_pairing::local_login_valid();
+        }
+        crate::account::is_authenticated_local()
     }
 
     fn approve_pairing(

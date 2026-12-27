@@ -42,6 +42,21 @@ enum Refresher {
 
 static ACTIVE: LazyLock<watch::Sender<Option<AccountLease>>> =
     LazyLock::new(|| watch::channel(None).0);
+// Local login only permits a fresh, explicitly approved LAN pairing.
+// It cannot produce a same-account proof or authorize the public broker.
+static LOCAL_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn set_local_login_until(deadline_ms: i64) {
+    if LOCAL_UNTIL.swap(deadline_ms, Ordering::AcqRel) != 0 && deadline_ms == 0 {
+        ACCOUNT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+pub fn local_login_valid() -> bool {
+    let now = now_ms();
+    now > 0 && now < LOCAL_UNTIL.load(Ordering::Acquire)
+}
+
 static REQUIRED: AtomicBool = AtomicBool::new(false);
 static ACCOUNT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
@@ -139,7 +154,9 @@ impl AccountLease {
 pub fn set_active(lease: Option<AccountLease>) {
     let lease = lease.filter(|value| value.keys(now_ms()).is_some());
     ACTIVE.send_modify(|active| {
-        if active.as_ref().and_then(|l| l.account_id.as_deref())
+        // A logout also invalidates pending offline approvals when there was
+        // no short-lived lease to clear.
+        if lease.is_none() || active.as_ref().and_then(|l| l.account_id.as_deref())
             != lease.as_ref().and_then(|l| l.account_id.as_deref())
         {
             ACCOUNT_EPOCH.fetch_add(1, Ordering::AcqRel);

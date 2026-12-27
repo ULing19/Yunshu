@@ -111,10 +111,8 @@ pub(crate) fn update_broadcast_lease(
 #[tauri::command]
 async fn ios_share_start(app: AppHandle) -> Result<(), String> {
     let _guard = ACCOUNT_SYNC_GATE.lock().await;
-    if airhand_link::account_pairing::needs_refresh() {
-        let _ = tokio::task::spawn_blocking(account::verify_session).await;
-    }
     let expires = account::broadcast_expiry().ok_or("Sign in before sharing this device")?;
+    airhand_link::account_pairing::set_local_login_until((expires * 1000.0) as i64);
     let lease = airhand_link::account_pairing::subscribe().borrow().as_ref()
         .and_then(|value| serde_json::to_vec(value).ok())
         .and_then(|value| std::ffi::CString::new(value).ok());
@@ -421,6 +419,7 @@ pub(super) fn activate_authenticated_services(app: &AppHandle) {
 }
 
 pub(super) fn deactivate_authenticated_services(app: &AppHandle, auth: &account::AccountState) {
+    airhand_link::account_pairing::set_local_login_until(0);
     stop_foreground_sharing(app);
     scandrop::cleanup_room_state();
     let state = app.state::<AppState>();

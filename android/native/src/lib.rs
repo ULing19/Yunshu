@@ -239,6 +239,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_setAccountLease(
     let lease = get_string(&mut env, &json)
         .and_then(|value| serde_json::from_str::<AccountLease>(&value).ok())
         .map(|lease| lease.limit_to(session_expiry));
+    account_pairing::set_local_login_until(session_expiry);
     account_pairing::set_active(lease);
 }
 

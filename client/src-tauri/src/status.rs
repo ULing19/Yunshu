@@ -138,6 +138,8 @@ pub struct PendingApproval {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Controller {
+    #[serde(default)]
+    pub direct_only: bool,
     pub session_id: u64,
     pub peer: Peer,
     /// 端到端握手之后才有：安全码（控制端显示的是同一个，见 `airhand_proto::handshake`）

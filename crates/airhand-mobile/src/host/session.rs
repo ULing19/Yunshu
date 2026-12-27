@@ -517,6 +517,7 @@ mod tests {
         phone.publish = Some((
             "10.0.0.2".parse().unwrap(),
             Admitted {
+                direct_only: true,
                 key: [0; 32],
                 name: "PC".into(),
                 os: "Windows".into(),
@@ -547,6 +548,8 @@ mod tests {
             got[0]["list"],
             json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true }])
         );
+        airhand_link::host::HostEvents::offline(&*host.shared);
+        assert_eq!(lists(&host)[0]["list"], got[0]["list"]);
         // 只发布一次
         phone.confirmed();
         assert!(lists(&host).is_empty());

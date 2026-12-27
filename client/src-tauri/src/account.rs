@@ -714,6 +714,13 @@ pub fn broadcast_expiry() -> Option<f64> {
     Some(deadline as f64 / 1000.0)
 }
 
+#[cfg(windows)]
+pub fn local_login_until() -> i64 {
+    current_session().map_or(0, |session| {
+        session.expires_at.min(session.verified_at.saturating_add(OFFLINE_GRACE_MS))
+    })
+}
+
 pub fn is_authenticated_local() -> bool {
     if !crate::config::auth_required() {
         return true;

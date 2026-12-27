@@ -618,6 +618,7 @@ mod tests {
 
     fn admitted(admission: Admission) -> Admitted {
         Admitted {
+            direct_only: false,
             key: [1; 32],
             name: "ctl".into(),
             os: "test".into(),

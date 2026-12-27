@@ -341,7 +341,7 @@ async fn run(
             hub.send_modify(|s| {
                 s.host.server = ServerState::Unconfigured;
                 s.host.code = None;
-                s.host.controllers.clear();
+                s.host.controllers.retain(|c| c.direct_only);
             });
             tokio::select! {
                 _ = reload.notified() => {
@@ -418,7 +418,7 @@ async fn run(
         hub.send_modify(|s| {
             s.host.server = ServerState::Connecting;
             s.host.code = None;
-            s.host.controllers.clear();
+            s.host.controllers.retain(|c| c.direct_only);
         });
     }
 }
@@ -477,7 +477,7 @@ impl HostEvents for TrayStatus {
     fn offline(&self) {
         self.hub.send_modify(|s| {
             s.host.code = None;
-            s.host.controllers.clear();
+            s.host.controllers.retain(|c| c.direct_only);
         });
     }
 

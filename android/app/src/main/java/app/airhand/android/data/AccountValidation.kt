@@ -31,6 +31,8 @@ internal object AccountValidation {
         return now + seconds * 1000
     }
 
+    fun localLoginUntil(verified: Long, expires: Long) = minOf(verified + OFFLINE_GRACE_MS, expires)
+
     fun recent(verified: Long, expires: Long, now: Long) =
         verified > 0 && verified <= now && now < expires && now - verified <= OFFLINE_GRACE_MS
 }

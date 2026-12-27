@@ -752,6 +752,7 @@ export default {
   "hostCard.autostartShort": "开机自启",
   "hostCard.online": "可被连接",
   "hostCard.connecting": "连接中…",
+  "hostCard.lanReady": "局域网可直连",
   "hostCard.offline": "未在线",
   "hostCard.serviceStopped": "系统服务未运行",
   "hostCard.serviceElsewhere": "被控端正在其他用户会话运行",

@@ -1276,7 +1276,7 @@ fun ConnectTab(
         if (!devicesOnly && connectMode == 0 && server is ServerState.Disconnected) {
             item {
                 ServerProblemCard(
-                    text = (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
+                    text = Messages.problem(ctx, (server as ServerState.Disconnected).reason) + "\n" + stringResource(R.string.lan_offline_hint),
                     onOpenSettings = if (BuildConfig.LOCK_SERVERS) null else onOpenSettings,
                 )
             }

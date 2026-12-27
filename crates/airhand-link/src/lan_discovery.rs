@@ -760,7 +760,7 @@ async fn scan(
 
     loop {
         let now = Instant::now();
-        if !resolving && now >= deadline {
+        if (!resolving || wanted_key.is_some()) && now >= deadline {
             break;
         }
         let step = if !second_sent {
@@ -819,7 +819,7 @@ async fn scan(
             } => {
                 res.ok().and_then(|(n, src)| record_packet(&ts_v6_buf[..n], src))
             }
-            () = &mut sleep_step, if !resolving || !second_sent => {
+            () = &mut sleep_step, if !resolving || !second_sent || wanted_key.is_some() => {
                 if !second_sent {
                     second_sent = true;
                     for &t in &lan_targets {

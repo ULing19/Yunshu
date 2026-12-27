@@ -83,7 +83,8 @@ async fn establish_inner(
         _ = conn.closed() => return Err(crate::Problem::HostUnresponsive.into()),
     };
     let mut control = open_lane(conn, session_id, SessionLane::Control).await?;
-    let done = initiator.finish(&mut control_in, &mut control).await?;
+    let lan = direct_only && crate::direct::is_lan_ip(conn.remote_address().ip());
+    let done = initiator.finish_on_path(&mut control_in, &mut control, lan).await?;
     let bulk = open_lane(conn, session_id, SessionLane::Bulk).await?;
     let mut secured = done.secured;
     let paths = if direct_only {

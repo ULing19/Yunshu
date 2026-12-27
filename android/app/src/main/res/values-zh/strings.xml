@@ -377,6 +377,7 @@
     <string name="connect_mode_direct">地址直连</string>
     <string name="connect_direct_addr">目标地址</string>
     <string name="connect_direct_hint">输入局域网或 Tailscale 地址</string>
+    <string name="lan_offline_hint">同一局域网内可扫描附近设备，或输入局域网地址直连。</string>
     <string name="connect_direct_go">发起直连</string>
     <string name="connect_scan_lan">扫描设备</string>
     <string name="connect_scanning_lan">正在扫描…</string>

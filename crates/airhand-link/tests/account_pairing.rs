@@ -297,6 +297,7 @@ async fn lan_guest_scenarios() {
     ).unwrap();
     let target = format!("127.0.0.1:{}", listener.port());
     let guest = Identity::generate();
+    let offline = std::cell::Cell::new(false);
     let dial = async |pin: Option<&str>, saved: bool| {
         activate(Some("cd"));
         let intro = secure::controller_intro("guest", "Android", Default::default(), false, vec![], false);
@@ -307,7 +308,7 @@ async fn lan_guest_scenarios() {
             pairing: pin,
             intro: &intro,
         }).unwrap();
-        activate(Some("ab"));
+        activate((!offline.get()).then_some("ab"));
         let dialed = dial_direct(&target, init).await.unwrap();
         let mut session = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
             .await
@@ -362,6 +363,48 @@ async fn lan_guest_scenarios() {
     }
     assert_eq!(dial(Some(&pin), true).await, Err(Problem::PairingFailed));
     assert!(approval.borrow().is_none());
+
+    // The account endpoint is unavailable on both attempts. A signed-out host
+    // refuses even a correct PIN. Offline login still requires local consent.
+    offline.set(true);
+    let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = refreshes.clone();
+    account_pairing::register_refresher(Some(Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    })));
+    let pin = host.pairing.state().code;
+    assert_eq!(dial(Some(&pin), true).await, Err(Problem::ConnectionRejected));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    account_pairing::set_local_login_until(now + 60_000);
+    assert_eq!(dial(None, true).await, Err(Problem::PairingRequired));
+    // Switching logins while the dialog is visible invalidates even an
+    // affirmative response, including when both sessions have no lease.
+    let switch = async {
+        let id = approval.wait_for(Option::is_some).await.unwrap().unwrap();
+        account_pairing::set_local_login_until(0);
+        account_pairing::set_local_login_until(now + 60_000);
+        host.pairing.decide_approval(id, true);
+    };
+    let result = timeout(Duration::from_secs(5), async {
+        tokio::join!(dial(Some(&pin), true), switch).0
+    }).await.unwrap();
+    assert_eq!(result, Err(Problem::ConnectionRejected));
+    assert!(!host.pairing.is_known(guest.public()));
+    for allow in [false, true] {
+        let approve = async {
+            let id = approval.wait_for(Option::is_some).await.unwrap().unwrap();
+            host.pairing.decide_approval(id, allow);
+        };
+        let result = timeout(Duration::from_secs(5), async {
+            tokio::join!(dial(Some(&pin), true), approve).0
+        }).await.unwrap();
+        assert_eq!(result, if allow { Ok(()) } else { Err(Problem::ConnectionRejected) });
+    }
+    assert!(!host.pairing.is_known(guest.public()));
+    assert_ne!(host.pairing.state().code, pin);
+    account_pairing::set_local_login_until(0);
+    account_pairing::register_refresher(None);
+    assert_eq!(refreshes.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
 struct IsolatedHost {

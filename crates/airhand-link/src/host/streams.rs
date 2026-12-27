@@ -404,6 +404,8 @@ impl Writer {
 /// （[`ControllerReceiver::confirmation`]）：确认之前不要在托盘、Android 的列表里显示它，不要提醒本机用户
 #[derive(Debug, Clone)]
 pub struct Admitted {
+    /// A dedicated listener owns this session independently of broker reconnects.
+    pub direct_only: bool,
     /// 控制端的公钥（它的身份）
     pub key: PublicKey,
     /// 控制端自己报的名称（空字符串表示不知道）和系统：在加密的握手里，服务器改不了
@@ -453,7 +455,7 @@ impl HostStreams {
         let stopped = send.stopped();
         let mut kick = inc.kick.clone();
         let response = tokio::select! {
-            result = secure::respond(
+            result = secure::respond_on_path(
                 &inc.init,
                 &mut send,
                 first_stream(&mut inbox.control, STEP_TIMEOUT),
@@ -462,6 +464,7 @@ impl HostStreams {
                     gate,
                     approval_id: Some(rand::random()),
                 },
+                inc.direct_only && crate::direct::is_lan_ip(conn.remote_address().ip()),
             ) => result,
             _ = stopped => return Err(anyhow!("controller left during the handshake")),
             _ = kick.changed() => return Err(anyhow!("handshake cancelled by host")),
@@ -480,6 +483,7 @@ impl HostStreams {
             }
         };
         let admitted = Admitted {
+            direct_only: inc.direct_only,
             key: r.secured.peer,
             name: r.intro.name.chars().take(64).collect(),
             os: r.intro.os.chars().take(64).collect(),

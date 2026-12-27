@@ -383,6 +383,7 @@
     <string name="connect_mode_direct">Direct</string>
     <string name="connect_direct_addr">Address</string>
     <string name="connect_direct_hint">LAN or Tailscale address</string>
+    <string name="lan_offline_hint">On the same network, scan for nearby devices or enter a LAN address.</string>
     <string name="connect_direct_go">Direct connect</string>
     <string name="connect_scan_lan">Scan</string>
     <string name="connect_scanning_lan">Scanning…</string>
