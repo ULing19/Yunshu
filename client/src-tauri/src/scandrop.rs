@@ -1607,17 +1607,18 @@ pub fn open_or_focus(app: &AppHandle) -> Result<()> {
         #[cfg(windows)]
         let builder = builder.additional_browser_args("--no-proxy-server");
 
+        let theme = crate::current_theme_mode();
         let built = builder
             .title("云枢 × ScanDrop")
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?};",
                 crate::i18n::current().code(),
-                crate::current_theme_mode()
+                theme
             ))
             .decorations(false)
             .shadow(true)
             .incognito(true)
-            .theme(crate::tauri_window_theme(&crate::current_theme_mode()))
+            .theme(crate::tauri_window_theme(&theme))
             .inner_size(372.0, 536.0)
             .min_inner_size(320.0, 420.0)
             .center()

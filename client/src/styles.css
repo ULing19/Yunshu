@@ -5041,7 +5041,7 @@ input[type="range"]::-webkit-slider-thumb {
   height: 100vh;
   display: grid;
   place-items: center;
-  background: #090b12;
+  background: var(--bg);
   user-select: none;
 }
 .sd-ball-shell.dragging .sd-ball-btn {
@@ -5065,27 +5065,26 @@ input[type="range"]::-webkit-slider-thumb {
   filter: brightness(1.1);
   transform: scale(1.04);
 }
-.sd-ball-dot {
+.sd-dot.sd-ball-dot {
   position: absolute;
   top: 1px;
   right: 1px;
   width: 9px;
   height: 9px;
-  border: 2px solid #090b12;
+  border: 2px solid var(--bg);
 }
 
 /* ───────── 独立文件快传（ScanDrop）悬浮窗 ───────── */
 .sd-shell {
+  --text-3: color-mix(in srgb, var(--text-2) 92%, var(--bg));
+  --brand: linear-gradient(135deg, #3565d0, #2d56c1);
   height: 100vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   user-select: none;
   font-size: 12.5px;
-  background:
-    radial-gradient(340px 200px at 0% 0%, rgba(123, 92, 255, 0.16), transparent 70%),
-    radial-gradient(300px 200px at 100% 100%, rgba(18, 211, 238, 0.08), transparent 70%),
-    #0b0e15;
+  background: var(--bg);
   color: var(--text);
   border: 1px solid var(--edge-2);
 }
@@ -5109,7 +5108,7 @@ input[type="range"]::-webkit-slider-thumb {
   justify-content: space-between;
   gap: 8px;
   border-bottom: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--surface-card);
 }
 .sd-drag {
   flex: 1;
@@ -5203,10 +5202,6 @@ input[type="range"]::-webkit-slider-thumb {
   font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--accent);
-}
-.sd-seg button.active .sd-seg-badge {
-  background: rgba(255, 255, 255, 0.22);
-  color: #fff;
 }
 
 /* 内容区 */
@@ -5415,11 +5410,17 @@ input[type="range"]::-webkit-slider-thumb {
   min-width: 64px;
   justify-content: center;
 }
+.sd-shell .btn:disabled {
+  background: var(--glass-3);
+  box-shadow: none;
+  color: var(--text-2);
+  opacity: 0.8;
+}
 
 /* 通用卡片 */
 .sd-card {
   border-radius: 12px;
-  background: var(--glass-1);
+  background: var(--surface-card);
   border: 1px solid var(--line-2);
   padding: 9px 10px;
 }
@@ -5542,7 +5543,7 @@ input[type="range"]::-webkit-slider-thumb {
   min-width: 0;
   padding: 8px 8px 6px 10px;
   border-radius: 11px;
-  background: var(--well);
+  background: var(--surface-card);
   border: 1px solid var(--line-2);
 }
 .sd-rec.danger {
@@ -5658,7 +5659,7 @@ input[type="range"]::-webkit-slider-thumb {
   padding: 8px;
   border-radius: 14px;
   background: #ffffff;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  box-shadow: var(--shadow-soft);
   line-height: 0;
 }
 .sd-qr-wrap svg {
@@ -5747,7 +5748,7 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 10px;
   padding: 8px 10px;
   border-radius: 10px;
-  background: var(--glass-1);
+  background: var(--surface-card);
   border: 1px solid var(--line-2);
   font-size: 12px;
   color: var(--text);
@@ -5768,14 +5769,10 @@ input[type="range"]::-webkit-slider-thumb {
   white-space: nowrap;
 }
 
-:root[data-theme="light"] .sd-header {
-  background: rgba(255, 255, 255, 0.72);
-}
-:root[data-theme="light"] .sd-dropzone {
-  background: rgba(15, 23, 42, 0.025);
-}
-:root[data-theme="light"] .sd-rec {
-  background: rgba(15, 23, 42, 0.04);
+:root[data-theme="light"] .sd-shell {
+  --accent: #285ac5;
+  --good: #047255;
+  --bad: #bb2747;
 }
 :root[data-theme="light"] .sd-clip-label {
   background: rgba(15, 23, 42, 0.06);
@@ -5784,10 +5781,6 @@ input[type="range"]::-webkit-slider-thumb {
 :root[data-theme="light"] .sd-seg-badge {
   background: rgba(37, 99, 235, 0.12);
   color: #1d4ed8;
-}
-:root[data-theme="light"] .sd-seg button.active .sd-seg-badge {
-  background: rgba(255, 255, 255, 0.28);
-  color: #fff;
 }
 :root[data-theme="light"] .sd-banner.ok {
   color: #057a55;
@@ -5801,12 +5794,6 @@ input[type="range"]::-webkit-slider-thumb {
 }
 :root[data-theme="light"] .sd-clear-btn {
   color: #be123c;
-}
-:root[data-theme="light"] .sd-ball-shell {
-  background: var(--bg);
-}
-:root[data-theme="light"] .sd-ball-dot {
-  border-color: var(--bg);
 }
 
 /* Tray unification, Pro settings & ShareConfig panel */

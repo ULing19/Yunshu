@@ -1647,11 +1647,12 @@ async fn devices_save_inner(
 }
 
 #[cfg(not(target_os = "ios"))]
-/// 控制台切换界面语言
+/// Shared by the console and the independent transfer window.
 static THEME_MODE: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
 
 #[cfg(not(target_os = "ios"))]
-pub(crate) fn current_theme_mode() -> String {
+#[tauri::command]
+fn current_theme_mode() -> String {
     THEME_MODE
         .get_or_init(|| Mutex::new("auto".to_string()))
         .lock()
@@ -2697,6 +2698,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             set_language,
+            current_theme_mode,
             set_theme_mode,
             clipboard_text,
             set_fullscreen,

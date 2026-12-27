@@ -94,21 +94,26 @@ export function initThemeSync(
   let unlistenTauri: (() => void) | null = null;
   let disposed = false;
   if (receiveOnly && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        listen<string>("theme-changed", (ev) => {
-          if (disposed) return;
-          const next = THEME_MODES.find((m) => m === ev.payload);
-          if (!next) return;
-          if (next === getMode() && document.documentElement.dataset.themeMode === next) return;
-          window.__AIRHAND_THEME__ = next;
-          applyThemeDom(next);
-          onExternalMode?.(next);
-        }),
-      )
-      .then((un) => {
-        if (disposed) un();
-        else unlistenTauri = un;
+    const receive = (value: string) => {
+      const next = THEME_MODES.find((mode) => mode === value);
+      if (disposed || !next) return;
+      window.__AIRHAND_THEME__ = next;
+      applyThemeDom(next);
+      onExternalMode?.(next);
+    };
+    void Promise.all([import("@tauri-apps/api/event"), import("@tauri-apps/api/core")])
+      .then(async ([{ listen }, { invoke }]) => {
+        // The main window may have changed theme since this WebView was created.
+        // Subscribe first so a late snapshot cannot overwrite a newer event.
+        let receivedChange = false;
+        const unlisten = await listen<string>("theme-changed", ({ payload }) => {
+          receivedChange = true;
+          receive(payload);
+        });
+        if (disposed) return unlisten();
+        unlistenTauri = unlisten;
+        const current = await invoke<string>("current_theme_mode");
+        if (!receivedChange) receive(current);
       })
       .catch(() => {});
   }
