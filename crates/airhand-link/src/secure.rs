@@ -552,7 +552,12 @@ async fn read_step<R: AsyncRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> Result
         .await
         .context("the end-to-end handshake timed out")??;
     if !got {
-        return Err(Problem::HostUnresponsive.into());
+        // An unavailable rendezvous can close this stream without a verdict.
+        // Leave transport fallback to the caller for the selected path.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the session closed during the end-to-end handshake",
+        ).into());
     }
     Ok(())
 }
