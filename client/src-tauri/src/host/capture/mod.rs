@@ -397,6 +397,16 @@ impl FrameSlot {
         self.state.lock().unwrap().drawn = None;
     }
 
+    fn clear_capture_frames(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.seq = 0;
+        state.frame = None;
+        state.drawn_seq = 0;
+        state.drawn = None;
+        state.error = None;
+        self.cv.notify_all();
+    }
+
     fn set_error(&self, e: Option<String>) {
         self.state.lock().unwrap().error = e;
     }
@@ -463,6 +473,7 @@ struct CaptureShared {
     key: Key,
     slot: FrameSlot,
     stop: AtomicBool,
+    restart: AtomicBool,
     subs: Mutex<HashMap<u64, Want>>,
 }
 
@@ -519,6 +530,20 @@ type Hub = HashMap<Key, Weak<CaptureShared>>;
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
 static NEXT_SUB: AtomicU64 = AtomicU64::new(1);
 
+/// Reopen shared capture objects after display mode or desktop placement changes.
+pub fn reopen_display(index: u8) {
+    let captures = {
+        let hub = HUB.lock().unwrap();
+        hub.iter()
+            .filter(|((display, _, _), _)| *display == index)
+            .filter_map(|(_, shared)| shared.upgrade())
+            .collect::<Vec<_>>()
+    };
+    for shared in captures {
+        shared.restart.store(true, Ordering::Release);
+    }
+}
+
 /// 订阅显示器画面。若该显示器已在按同样的方式采集则直接复用。
 /// `max_short`：macOS 让系统按这个短边上限直接交付 NV12；其余平台由编码器缩放。
 /// `draw`：要带光标的画面（见模块说明，读的时候给 [`FrameSlot::wait_change`] 和 [`FrameSlot::try_newer`] 也带上它）
@@ -541,6 +566,7 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
         key,
         slot: FrameSlot::new(),
         stop: AtomicBool::new(false),
+        restart: AtomicBool::new(false),
         subs: Mutex::new(HashMap::from([(id, want)])),
     });
     hub.insert(key, Arc::downgrade(&shared));
@@ -575,6 +601,15 @@ fn capture_loop(shared: Arc<CaptureShared>) {
     let mut fps = shared.max_fps();
     let mut pacer = Pacer::new(fps);
     while !shared.stop.load(Ordering::Acquire) {
+        if shared.restart.swap(false, Ordering::AcqRel) {
+            cap = None;
+            pool = FramePool::default();
+            failures = 0;
+            got_first_frame = false;
+            no_frame_reopens = 0;
+            shared.slot.clear_capture_frames();
+            info!(screen = index, "reopening capture after display change");
+        }
         let c = match cap.as_mut() {
             Some(c) => c,
             None => match open(
@@ -1034,6 +1069,32 @@ pub(crate) fn sleep_precise(d: Duration) {
 #[cfg(test)]
 mod tests {
     use anyhow::Context;
+
+    #[test]
+    fn reopening_capture_discards_the_old_frame_and_sequence() {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let slot = super::FrameSlot::new();
+        slot.publish(super::CaptureUpdate {
+            frame: Some(Arc::new(super::Frame::from_pixels(
+                1,
+                1,
+                vec![0; 4],
+                Instant::now(),
+            ))),
+            ..Default::default()
+        });
+        assert!(slot.try_newer(0, false).is_some());
+
+        slot.clear_capture_frames();
+
+        assert!(slot.try_newer(0, false).is_none());
+        assert_eq!(
+            slot.wait_change(0, 0, std::time::Duration::ZERO, false),
+            (0, 0)
+        );
+    }
 
     /// The encoder waits on network room while ScreenCaptureKit continues publishing frames.
     /// Compare the age a FIFO backlog would leave with the latest-frame slot the capture

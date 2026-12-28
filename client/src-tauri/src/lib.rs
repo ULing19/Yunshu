@@ -2661,6 +2661,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     awdl::init(&hub);
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {

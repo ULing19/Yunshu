@@ -27,6 +27,7 @@ airhand-link = { path = "../../crates/airhand-link", features = ["console"] }
 # 共享纯 Rust SSH / SFTP / Linux 实时探针核心（兼容 Tailscale / 局域网 / 公网）
 airhand-ssh = { path = "../../crates/airhand-ssh" }
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }

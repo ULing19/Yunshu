@@ -859,6 +859,7 @@ export default {
   "sd.toastNoPeer": "尚未连接手机或平板，请先扫码配对或在手机端远控连接本机",
   "sd.toastSending": "正在发送 {count} 个文件…",
   "sd.toastSentFiles": "已发送 {count} 个文件",
+  "sd.toastQueuedFiles": "已发起 {count} 个文件传输，等待对方确认",
   "sd.toastSendFail": "发送失败：{err}",
   "sd.toastSentClip": "已发送剪贴板",
   "sd.toastSentText": "已发送文本",

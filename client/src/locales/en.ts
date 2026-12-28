@@ -848,6 +848,7 @@ const en: Record<MsgKey, Msg> = {
   "sd.toastNoPeer": "No phone or tablet connected — scan QR or connect via remote control first",
   "sd.toastSending": "Sending {count} file(s)…",
   "sd.toastSentFiles": "Sent {count} file(s)",
+  "sd.toastQueuedFiles": "Transfer started for {count} file(s), waiting for the recipient",
   "sd.toastSendFail": "Send failed: {err}",
   "sd.toastSentClip": "Clipboard sent",
   "sd.toastSentText": "Text sent",

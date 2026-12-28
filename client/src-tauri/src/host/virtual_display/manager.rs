@@ -26,6 +26,8 @@ const WATCHDOG_NO_SESSION: Duration = Duration::from_secs(95);
 const BUSY: Duration = Duration::from_millis(500);
 /// 有会话的时候多久看一次（发现显示器关了电源）
 const WATCH: Duration = Duration::from_secs(1);
+/// Check display topology more often while an extended virtual display is active.
+const EXTEND_WATCH: Duration = Duration::from_millis(250);
 /// 没事的时候多久看一次（有会话加入、开关防窥都会马上叫醒它）
 const IDLE: Duration = Duration::from_secs(30);
 /// 启用之后这么久虚拟显示器还没出来，防窥就算失败
@@ -483,7 +485,9 @@ fn run() {
         }
         let period = if busy {
             BUSY
-        } else if wants.privacy || wants.extend || wants.sessions || facts.enabled || plan.isolated {
+        } else if wants.extend {
+            EXTEND_WATCH
+        } else if wants.privacy || wants.sessions || facts.enabled || plan.isolated {
             WATCH
         } else {
             IDLE

@@ -71,7 +71,7 @@ const PLATFORM: airhand_proto::session::Platform = airhand_proto::session::Platf
 /// 检查系统权限是否有变化的间隔
 const PERMISSION_CHECK: Duration = Duration::from_secs(2);
 /// 检查显示器有没有变化（插拔、旋转、改分辨率 / 缩放 / 排列）的间隔
-const DISPLAY_CHECK: Duration = Duration::from_secs(2);
+const DISPLAY_CHECK: Duration = Duration::from_millis(500);
 /// 没有虚拟麦克风（或者打不开）时隔多久再找一次，例如对方刚装好 Steam
 const MIC_CHECK: Duration = Duration::from_secs(5);
 /// macOS / Windows（无虚拟屏补屏时）：会话开始时列不出显示器（睡着了）的话，叫醒它之后最多等这么久
@@ -83,6 +83,31 @@ const AWDL_CHECK: Duration = Duration::from_secs(5);
 const LOCK_CHECK: Duration = Duration::from_millis(500);
 /// 首帧前等待防窥虚拟显示器隔离并稳定目标分辨率的最长时限
 const PRIVACY_STABILIZE_WAIT: Duration = Duration::from_secs(6);
+
+/// Return selected streams whose display geometry or desktop placement changed.
+fn capture_changed_streams(
+    old: &[DisplayInfo],
+    view: &[StreamView],
+    new: &[DisplayInfo],
+) -> Vec<usize> {
+    view.iter()
+        .enumerate()
+        .filter_map(|(stream, selected)| {
+            let previous = old.get(selected.display as usize)?;
+            let (current_index, current) = new
+                .iter()
+                .enumerate()
+                .find(|(_, display)| display.name == previous.name)?;
+            let changed = current_index != selected.display as usize
+                || previous.x != current.x
+                || previous.y != current.y
+                || previous.width != current.width
+                || previous.height != current.height
+                || previous.primary != current.primary;
+            changed.then_some(stream)
+        })
+        .collect()
+}
 
 /// 显示器列表变了之后，每一路画面看的显示器在新列表里的序号：按名字找（插拔别的显示器时序号可能变），
 /// 找不到（被拔掉了）的那一路不要了；一路都不剩就改看主显示器（新列表的第一个，见 [`resolve_view`]）。
@@ -777,6 +802,14 @@ impl Desktop {
     /// 改看 `view`（[`resolve_view`] 过的）：换了显示器的那几路停掉现在的编码管线、重新开始（新管线从关键帧开始，
     /// 旧的编码帧不能夹在中间），只是大小变了的更新画质，不再看的停掉。返回看的显示器变没变
     async fn apply_view(&mut self, view: Vec<StreamView>) -> bool {
+        self.apply_view_with_refresh(view, &[]).await
+    }
+
+    async fn apply_view_with_refresh(
+        &mut self,
+        view: Vec<StreamView>,
+        refresh_streams: &[usize],
+    ) -> bool {
         let old = std::mem::replace(&mut self.view, view);
         self.injector.set_displays(self.stream_displays());
         let moved = old.len() != self.view.len()
@@ -784,6 +817,17 @@ impl Desktop {
                 .iter()
                 .zip(&self.view)
                 .any(|(a, b)| a.display != b.display);
+        let refreshed = refresh_streams
+            .iter()
+            .any(|stream| *stream < self.view.len());
+        for stream in refresh_streams {
+            if let Some(display) = old.get(*stream) {
+                capture::reopen_display(display.display);
+            }
+            if let Some(display) = self.view.get(*stream) {
+                capture::reopen_display(display.display);
+            }
+        }
         if moved {
             // 按着的鼠标键、按键不要带到另一个显示器上
             self.injector.release_all();
@@ -802,7 +846,9 @@ impl Desktop {
                         }
                     }
                 }
-                (Some(w), Some(n)) if running && w.display == n.display => {
+                (Some(w), Some(n))
+                    if running && w.display == n.display && !refresh_streams.contains(&stream) =>
+                {
                     if w.max_short != n.max_short
                         && let Some(p) = &self.pipelines[stream]
                     {
@@ -832,8 +878,13 @@ impl Desktop {
                 }
             }
         }
-        if moved {
-            info!(session_id = self.session_id, view = ?self.view, "showing displays");
+        if moved || refreshed {
+            info!(
+                session_id = self.session_id,
+                view = ?self.view,
+                refreshed = ?refresh_streams,
+                "refreshing displayed screens"
+            );
         }
         moved
     }
@@ -1529,6 +1580,8 @@ impl Platform for Desktop {
                         self.displays = now;
                         self.maybe_start_deferred_view(false).await?;
                     } else {
+                        let refresh_streams =
+                            capture_changed_streams(&self.displays, &self.view, &now);
                         let mut next = if self.extend_only {
                             if let Some(status) = self.screens.as_ref().and_then(|s| s.extend())
                                 && status.state == ExtendState::On
@@ -1577,7 +1630,7 @@ impl Platform for Desktop {
                         info!(session_id, ?now, view = ?next, "displays changed");
                         self.displays = now;
                         // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
-                        self.apply_view(next).await;
+                        self.apply_view_with_refresh(next, &refresh_streams).await;
                         // 只留最新的一个（见 airhand_link::host::queue）
                         self.out.send(&self.displays_msg())?;
                     }
@@ -1749,6 +1802,35 @@ mod tests {
         );
         // 序号本来就不对
         assert_eq!(follow_view(&old, &view(&[7]), &old, None), view(&[0]));
+    }
+
+    #[test]
+    fn refreshes_capture_when_a_shown_display_changes_geometry() {
+        let old = [
+            d(0, "DISPLAY1", 0, 1920, 1080),
+            d(1, "DISPLAY2", 1920, 1920, 1080),
+        ];
+        let rotated = [
+            d(0, "DISPLAY1", 0, 1920, 1080),
+            d(1, "DISPLAY2", 1920, 1080, 1920),
+        ];
+        assert_eq!(
+            capture_changed_streams(&old, &view(&[1]), &rotated),
+            vec![0]
+        );
+
+        let moved = [
+            d(0, "DISPLAY1", -1920, 1920, 1080),
+            d(1, "DISPLAY2", 0, 1920, 1080),
+        ];
+        assert_eq!(capture_changed_streams(&old, &view(&[1]), &moved), vec![0]);
+
+        let reordered = [
+            d(0, "DISPLAY2", 1920, 1920, 1080),
+            d(1, "DISPLAY1", 0, 1920, 1080),
+        ];
+        assert_eq!(capture_changed_streams(&old, &view(&[1]), &reordered), vec![0]);
+        assert!(capture_changed_streams(&old, &view(&[0]), &rotated).is_empty());
     }
 
     /// 补屏的时候本机的显示器回到了桌面上：不再跟着马上就要停用的虚拟显示器，改看本机的（不管谁排在前面）；

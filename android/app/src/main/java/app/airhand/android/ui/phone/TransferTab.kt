@@ -957,7 +957,10 @@ fun TransferTab(
                                 shadowElevation = if (selected) 1.dp else 0.dp,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Box(Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier.padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Text(
                                         stringResource(resId),
                                         style = MaterialTheme.typography.labelMedium,

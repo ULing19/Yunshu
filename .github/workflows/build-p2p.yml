@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.6"
+        default: "0.11.7"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.6' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.7' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,16 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.11.7 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 副屏画面与文件快传
+
+          - 修复虚拟副屏创建、旋转、位置变化和显示器编号重排后仍显示旧画面的情况。检测到变化时重启对应采集器并刷新关键帧。
+          - 桌面文件快传的点击选择与拖放共用本机文件路径流式传输，大文件不再整包读入界面内存。发送提示会说明当前正在等待接收端确认。
+          - 压缩文件快传记录筛选和各端通用分段按钮的留白。
           CHANGES
           fi
           if [ "$v" = 0.11.5 ]; then

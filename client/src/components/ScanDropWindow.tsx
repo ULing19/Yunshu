@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { open } from "@tauri-apps/plugin-dialog";
 import { applyNativeLang, useT, type LanguageChange } from "../lib/i18n";
 import { IOS } from "../lib/ios";
+import { api } from "../lib/api";
 import { openIosUrl, readIosClipboard, shareIosFile, writeIosClipboard } from "../lib/download";
 import { applyInvitePayload, scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { QrCopyButton, QrMatrixSvg } from "./QrModal";
@@ -134,6 +136,7 @@ interface ScanDropSnapshot {
 }
 
 type ViewTab = "transfer" | "pair" | "settings";
+const USE_NATIVE_FILE_PATHS = api.kind === "desktop" && !IOS && !/Android/i.test(navigator.userAgent);
 
 const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   configured: false,
@@ -465,17 +468,25 @@ export function EmbeddedDropPanel({
 
   // 监听 Tauri 原生文件拖放事件（桌面端）：直接把本地文件路径交给 Rust 后台流式发送，避免大文件卡死 WebView2
   useEffect(() => {
-    if (IOS || mode !== "transfer") return;
+    if (!USE_NATIVE_FILE_PATHS || mode !== "transfer") return;
     let alive = true;
     const unlistenDrop = getCurrentWebviewWindow()
       .onDragDropEvent((ev) => {
         if (!alive) return;
-        if (ev.payload.type === "over" || ev.payload.type === "enter") {
-          setDragActive(true);
-        } else if (ev.payload.type === "leave") {
+        if (ev.payload.type === "leave") {
           setDragActive(false);
+          return;
+        }
+        const position = "position" in ev.payload ? ev.payload.position : null;
+        const scale = devicePixelRatio || 1;
+        const inDropZone = position !== null && Boolean(
+          document.elementFromPoint(position.x / scale, position.y / scale)?.closest(".dp-dropzone"),
+        );
+        if (ev.payload.type === "over" || ev.payload.type === "enter") {
+          setDragActive(inDropZone);
         } else if (ev.payload.type === "drop") {
           setDragActive(false);
+          if (!inDropZone) return;
           const paths = ev.payload.paths || [];
           if (paths.length === 0) return;
           if (!pairedRef.current) {
@@ -484,7 +495,7 @@ export function EmbeddedDropPanel({
           }
           showToast(t("sd.toastSending", { count: paths.length }), 4000);
           void invoke("scandrop_send_files", { paths })
-            .then(() => showToast(t("sd.toastSentFiles", { count: paths.length })))
+            .then(() => showToast(t("sd.toastQueuedFiles", { count: paths.length })))
             .catch((e) => showToast(t("sd.toastSendFail", { err: String(e) }), 3200));
         }
       })
@@ -521,6 +532,31 @@ export function EmbeddedDropPanel({
     if (ok > 0) showToast(t("sd.toastSentFiles", { count: ok }));
     if (fileInputRef.current) fileInputRef.current.value = "";
     if (photoInputRef.current) photoInputRef.current.value = "";
+  };
+
+  const chooseFiles = async () => {
+    if (!paired) {
+      showToast(t("sd.toastNoPeer"), 3000);
+      return;
+    }
+    if (USE_NATIVE_FILE_PATHS) {
+      try {
+        const selected = await open({
+          multiple: true,
+          directory: false,
+          title: t("sd.chooseFiles"),
+        });
+        const paths = selected === null ? [] : Array.isArray(selected) ? selected : [selected];
+        if (paths.length === 0) return;
+        showToast(t("sd.toastSending", { count: paths.length }), 4000);
+        await invoke("scandrop_send_files", { paths });
+        showToast(t("sd.toastQueuedFiles", { count: paths.length }));
+      } catch (e) {
+        showToast(t("sd.toastSendFail", { err: String(e) }), 3200);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
   };
 
   const sendText = async () => {
@@ -707,8 +743,8 @@ export function EmbeddedDropPanel({
                 className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
                 role="button"
                 tabIndex={0}
-                onClick={() => fileInputRef.current?.click()}
-                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && fileInputRef.current?.click()}
+                onClick={() => void chooseFiles()}
+                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && void chooseFiles()}
                 onDragOver={(e) => {
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "copy";
@@ -734,7 +770,7 @@ export function EmbeddedDropPanel({
                     type="button"
                     className="btn btn-sm btn-primary"
                     disabled={!paired}
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => void chooseFiles()}
                   >
                     <IconDrop size={13} />
                     <span>{t("sd.chooseFiles")}</span>
@@ -1073,7 +1109,7 @@ export function ScanDropWindow() {
           try {
             await invoke("scandrop_send_files", { paths });
             setTab("transfer");
-            showToast(t("sd.toastSentFiles", { count: paths.length }));
+            showToast(t("sd.toastQueuedFiles", { count: paths.length }));
           } catch (e) {
             showToast(t("sd.toastSendFail", { err: String(e) }), 3200);
           }
@@ -1210,6 +1246,33 @@ export function ScanDropWindow() {
   const hasScanDrop = snap.peerCount > 0;
   const hasRemote = (snap.remotePeerCount ?? 0) > 0;
   const paired = hasScanDrop || hasRemote;
+
+  const chooseFiles = async () => {
+    if (!paired) {
+      showToast(t("sd.toastNoPeer"), 3200);
+      return;
+    }
+    if (USE_NATIVE_FILE_PATHS) {
+      try {
+        const selected = await open({
+          multiple: true,
+          directory: false,
+          title: t("sd.chooseFiles"),
+        });
+        const paths = selected === null ? [] : Array.isArray(selected) ? selected : [selected];
+        if (paths.length === 0) return;
+        showToast(t("sd.toastSending", { count: paths.length }), 4000);
+        await invoke("scandrop_send_files", { paths });
+        setTab("transfer");
+        showToast(t("sd.toastQueuedFiles", { count: paths.length }));
+      } catch (e) {
+        showToast(t("sd.toastSendFail", { err: String(e) }), 3200);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
   const dotKind = paired ? "live" : snap.wsConnected ? "connecting" : "idle";
   const routeLabel = snap.p2pConnected
     ? snap.p2pRoute === "lan"
@@ -1458,8 +1521,8 @@ export function ScanDropWindow() {
               className={`sd-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
               role="button"
               tabIndex={paired ? 0 : -1}
-              onClick={() => paired && fileInputRef.current?.click()}
-              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && paired && fileInputRef.current?.click()}
+              onClick={() => void chooseFiles()}
+              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && void chooseFiles()}
             >
               <span className="sd-dropzone-icon">
                 <IconDrop size={18} />

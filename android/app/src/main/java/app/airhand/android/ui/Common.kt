@@ -438,7 +438,7 @@ fun YunshuSegmentedBar(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     showIcons: Boolean = true,
-    height: Dp = 44.dp,
+    height: Dp = 40.dp,
 ) {
     if (items.isEmpty()) return
     val isDark = LocalAirhandDark.current
@@ -455,7 +455,7 @@ fun YunshuSegmentedBar(
     val trackBorder = if (isDark) Color.White.copy(alpha = 0.06f) else Color(0xFF1E293B).copy(alpha = 0.05f)
     val pillBg = if (isDark) Color(0xFF28344E) else Color.White
     val pillBorder = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    val pad = 4.dp
+    val pad = 3.dp
 
     BoxWithConstraints(
         modifier = modifier
@@ -517,8 +517,8 @@ fun YunshuSegmentedBar(
                                 onSelect(idx)
                             }
                         }
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        .padding(horizontal = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showIcons && item.icon != null) {
@@ -527,7 +527,7 @@ fun YunshuSegmentedBar(
                     Text(
                         item.label,
                         color = fg,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,

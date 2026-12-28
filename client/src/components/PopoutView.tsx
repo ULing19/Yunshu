@@ -1,7 +1,8 @@
 // 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
 // 事件、状态都和主窗口共用。平时是窗口顶上的一条工具栏；全屏时和主窗口一样悬浮在顶端，鼠标碰到屏幕顶端时出现
 // （useToolbarReveal）。这里只有这个窗口自己的操作：全屏、放回主窗口；画质、声音、键盘这些还在主窗口的工具栏里。
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { api } from "../lib/api";
 import { createPortal } from "react-dom";
 import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
@@ -50,6 +51,47 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   const revealed = useToolbarReveal(fullscreen, bar, p.win);
   const live = s.state === "live";
   const st = s.stats;
+  const [toast, setToast] = useState<string | null>(null);
+  const [dropping, setDropping] = useState(false);
+
+  useEffect(() => {
+    const offerDropPaths = api.offerDropPaths;
+    if (api.kind !== "desktop" || !offerDropPaths) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void p.onNativeFileDrop((event) => {
+      if (!active) return;
+      if (event.type === "leave") {
+        p.setDropping(false);
+        setDropping(false);
+        return;
+      }
+      if (event.type === "enter" || event.type === "over") {
+        p.setDropping(true);
+        setDropping(true);
+        return;
+      }
+      p.setDropping(false);
+      setDropping(false);
+      if (s.sid === null || !live || s.viewOnly || event.paths.length === 0) return;
+      void offerDropPaths(s.sid, event.paths)
+        .then(() => setToast(t("session.filesTransferred")))
+        .catch((error) => {
+          console.warn("couldn't transfer the dropped files from the secondary screen", error);
+          setToast(t("session.filesTransferFailed"));
+        });
+    }).then((stop) => {
+      if (active) unlisten = stop;
+      else stop();
+    }).catch((error) => {
+      console.warn("couldn't listen for files dropped on the secondary screen", error);
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+      p.setDropping(false);
+    };
+  }, [p, s.sid, live, s.viewOnly]);
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
 
   return (
@@ -91,6 +133,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </div>
       )}
       {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+      {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
+      {toast && <div className="toast">{toast}</div>}
     </>
   );
 }

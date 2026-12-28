@@ -11,6 +11,8 @@
 //
 // 全屏和主窗口一样（actions.ts 的 applyFullscreen）：网页全屏 + 键盘锁定（Win、Alt+Tab 等发给对方）+ 窗口全屏；
 // macOS 桌面版只有窗口全屏（弹出窗口用的是系统全屏）。
+import { Webview } from "@tauri-apps/api/webview";
+import type { NativeFileDropEvent } from "./api";
 import { api } from "./api";
 import { OS } from "./platform";
 
@@ -230,6 +232,35 @@ export class Popout {
   /** 这个窗口的设备像素比例（所在显示器的缩放，可能和主窗口不一样） */
   get dpr(): number {
     return this.win.devicePixelRatio || 1;
+  }
+
+  async onNativeFileDrop(
+    callback: (event: NativeFileDropEvent) => void,
+  ): Promise<() => void> {
+    if (api.kind !== "desktop") return () => {};
+    const webview = await Webview.getByLabel(this.label);
+    if (!webview) return () => {};
+    return webview.onDragDropEvent((event) => {
+      const payload = event.payload;
+      if (payload.type === "leave") {
+        callback({ type: "leave" });
+        return;
+      }
+      if (!("position" in payload)) return;
+      const x = payload.position.x / this.dpr;
+      const y = payload.position.y / this.dpr;
+      if (payload.type === "drop") {
+        callback({ type: "drop", paths: payload.paths, x, y });
+      } else if (payload.type === "enter") {
+        callback({ type: "enter", paths: payload.paths, x, y });
+      } else {
+        callback({ type: "over", x, y });
+      }
+    });
+  }
+
+  setDropping(active: boolean) {
+    this.host.parentElement?.classList.toggle("dropping", active);
   }
 
   setTitle(title: string) {
