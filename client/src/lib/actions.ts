@@ -106,6 +106,7 @@ export async function readIosShareState(): Promise<IosShareState | null> {
 export function hydrateAuthorized() {
   const scope = captureAccountDataScope();
   const langRevision = getLangRevision();
+  privacyLoad = loadOfficePrivacy(scope);
   void readIosShareState().catch(() => {});
   store.onPreferencesChanged(() => scheduleWebDavAutoSync(600));
   void api.appInfo().then((info) => {
@@ -133,6 +134,36 @@ export interface AccountDataScope {
 }
 
 let accountDataRevision = 0;
+let privacyRevision = 0;
+let privacyLoad: Promise<void> = Promise.resolve();
+let privacyWrite: Promise<void> = Promise.resolve();
+
+// 桌面控制台使用临时 WebView，启动时从该账号的本机配置恢复。
+async function loadOfficePrivacy(scope: AccountDataScope) {
+  if (IOS || !api.webdav) return;
+  const revision = privacyRevision;
+  await privacyWrite;
+  if (!isCurrentAccountDataScope(scope)) return;
+  const cfg = await api.webdav.loadConfig(scope.userId ?? undefined).catch(() => null);
+  if (isCurrentAccountDataScope(scope) && revision === privacyRevision && typeof cfg?.autoPrivacy === "boolean") {
+    store.setAutoPrivacy(cfg.autoPrivacy);
+  }
+}
+
+export function setOfficePrivacy(on: boolean) {
+  const scope = captureAccountDataScope();
+  const revision = ++privacyRevision;
+  store.setAutoPrivacy(on);
+  if (IOS || api.kind !== "desktop") return;
+  privacyWrite = privacyWrite.then(async () => {
+    if (!isCurrentAccountDataScope(scope)) return;
+    await invoke("set_auto_privacy", { on, expectedUserId: scope.userId });
+  }).catch(() => {
+    if (isCurrentAccountDataScope(scope) && revision === privacyRevision) {
+      store.showToast(t("privacy.saveFailed"), false);
+    }
+  });
+}
 
 function activeAccountUserId(): string | null {
   const account = store.get().account;
@@ -220,6 +251,8 @@ export async function openSession(code: string, settings: QualitySettings, opts:
       opts.extend ?? null,
     );
     pending = session;
+    await privacyLoad;
+    if (pending !== session) return;
     await session.open();
     if (pending !== session) return;
     store.add(session);

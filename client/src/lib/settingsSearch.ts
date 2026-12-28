@@ -3,6 +3,7 @@ import type { PresetId } from "./presets";
 import type { SettingsSection } from "./store";
 
 export type QuickActionKind =
+  | "toggle_privacy"
   | "toggle_device_preview"
   | "toggle_clipboard"
   | "toggle_autostart"
@@ -21,6 +22,15 @@ export interface SettingsSearchEntry {
 }
 
 export const SETTINGS_CATALOG: SettingsSearchEntry[] = [
+  {
+    id: "auto_privacy",
+    section: "general",
+    titleKey: "privacy.auto",
+    descKey: "privacy.autoHint",
+    keywords: "办公防窥 关闭显示器 黑屏 息屏 privacy blank monitor",
+    action: "toggle_privacy",
+    requires: ["desktop"],
+  },
   {
     id: "device_preview",
     section: "general",
@@ -157,6 +167,7 @@ export type SettingsScenarioId = "personal_lan" | "office_secure" | "laptop_batt
 export interface SettingsScenarioSpec {
   id: SettingsScenarioId;
   preset: PresetId;
+  autoPrivacy: boolean;
   autoClipboardSync: boolean;
   lockOnEnd: boolean;
   preventSleep: boolean;
@@ -166,6 +177,7 @@ export const SETTINGS_SCENARIOS: SettingsScenarioSpec[] = [
   {
     id: "personal_lan",
     preset: "smooth",
+    autoPrivacy: false,
     autoClipboardSync: true,
     lockOnEnd: false,
     preventSleep: true,
@@ -173,6 +185,7 @@ export const SETTINGS_SCENARIOS: SettingsScenarioSpec[] = [
   {
     id: "office_secure",
     preset: "balanced",
+    autoPrivacy: true,
     autoClipboardSync: true,
     lockOnEnd: true,
     preventSleep: false,
@@ -180,6 +193,7 @@ export const SETTINGS_SCENARIOS: SettingsScenarioSpec[] = [
   {
     id: "laptop_battery",
     preset: "saver",
+    autoPrivacy: false,
     autoClipboardSync: true,
     lockOnEnd: false,
     preventSleep: false,
@@ -188,6 +202,7 @@ export const SETTINGS_SCENARIOS: SettingsScenarioSpec[] = [
 
 export interface CurrentSettingsSnapshot {
   preset: PresetId;
+  autoPrivacy: boolean;
   autoClipboardSync: boolean;
   lockOnEnd: boolean | null;
   preventSleep: boolean | null;
@@ -196,6 +211,7 @@ export interface CurrentSettingsSnapshot {
 export function detectActiveScenario(cur: CurrentSettingsSnapshot): SettingsScenarioId | null {
   for (const sc of SETTINGS_SCENARIOS) {
     if (cur.preset !== sc.preset) continue;
+    if (cur.autoPrivacy !== sc.autoPrivacy) continue;
     if (cur.autoClipboardSync !== sc.autoClipboardSync) continue;
     if (cur.lockOnEnd !== null && cur.lockOnEnd !== sc.lockOnEnd) continue;
     if (cur.preventSleep !== null && cur.preventSleep !== sc.preventSleep) continue;

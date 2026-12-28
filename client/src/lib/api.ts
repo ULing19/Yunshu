@@ -592,6 +592,7 @@ export interface WebDavConfig {
   password: string;
   remoteFile: string;
   profileId: string;
+  autoPrivacy?: boolean;
   autoSync: boolean;
   /** 自动同步周期（分钟）：0 = 仅启动/变更触发，>0 = 按周期定时合并同步 */
   autoSyncIntervalMin: number;

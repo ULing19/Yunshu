@@ -144,7 +144,7 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         if let Some(idx) = dup_idx {
             let prev = &mut out[idx];
             if !valid_code(&prev.code) && valid_code(&d.code) {
-                prev.code = d.code;
+                prev.code.clone_from(&d.code);
                 prev.resume = d.resume;
             }
             if prev.alias.is_none() {
@@ -159,7 +159,7 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
             if prev.os.is_empty() {
                 prev.os = d.os;
             }
-            if prev.resume.is_none() {
+            if prev.resume.is_none() && prev.code == d.code && prev.host_key == d.host_key {
                 prev.resume = d.resume;
             }
             if prev.quality.is_none() {
@@ -182,8 +182,8 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
 }
 
 /// 64 位十六进制的公钥（小写）；不像样的不要
-fn host_key(s: &str) -> Option<String> {
-    let k = s.trim().to_ascii_lowercase();
+pub(crate) fn host_key(s: &str) -> Option<String> {
+    let k = s.trim().replace([':', '-', ' '], "").to_ascii_lowercase();
     airhand_link::secure::unhex32(&k).map(|_| k)
 }
 

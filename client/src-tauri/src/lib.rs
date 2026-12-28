@@ -2240,6 +2240,19 @@ async fn webdav_load_config(expected_user_id: Option<String>) -> Result<webdav::
         .map_err(Problem::failed)?
 }
 
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+async fn set_auto_privacy(on: bool, expected_user_id: Option<String>) -> Result<(), Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = sync_config_for(expected_user_id.as_deref())?;
+        cfg.auto_privacy = on;
+        webdav::save_config(&cfg).map_err(Problem::failed)
+    })
+    .await
+    .map_err(Problem::failed)?
+}
+
 #[tauri::command]
 async fn webdav_save_config(
     mut config: webdav::WebDavConfig,
@@ -2252,6 +2265,7 @@ async fn webdav_save_config(
         // Only preferences belong to that panel, never identity or sync metadata.
         config.account_scope = existing.account_scope;
         config.profile_id = existing.profile_id;
+        config.auto_privacy = existing.auto_privacy;
         config.deleted_devices = existing.deleted_devices;
         config.cached_peer_direct_addrs = existing.cached_peer_direct_addrs;
         config.last_sync_at = existing.last_sync_at;
@@ -2798,6 +2812,7 @@ pub fn run() {
             scandrop_p2p_text,
             scandrop_p2p_binary,
             webdav_load_config,
+            set_auto_privacy,
             webdav_save_config,
             ssh::ssh_connect,
             ssh::ssh_input,

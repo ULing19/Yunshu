@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { detectActiveScenario, SETTINGS_SCENARIOS } from "../src/lib/settingsSearch.ts";
 import { isSixDigitCode } from "../src/lib/devices.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
@@ -795,6 +796,49 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   s.micState = "unsupported";
   s.syncMic();
   assert.equal(mics().length, sent);
+});
+
+test("办公防窥只在普通远控握手请求，手动恢复后重连尊重本次选择", async () => {
+  const office = SETTINGS_SCENARIOS.find(sc => sc.id === "office_secure")!;
+  assert.equal(detectActiveScenario({ ...office, autoPrivacy: false }), null);
+  assert.equal(detectActiveScenario(office), "office_secure");
+  for (const mode of ["control", "viewOnly", "extend"]) {
+    const requests: boolean[] = [];
+    const h = sessionHarness(async (_code, _resume, opts) => {
+      requests.push(opts.privacy);
+      return granted;
+    });
+    h.store.autoPrivacy = office.autoPrivacy;
+    const s = h.session;
+    s.viewOnly = mode === "viewOnly";
+    if (mode === "extend") s.extendWanted = { width: 1920, height: 1080, hz: 60 };
+    await s.open();
+    assert.deepEqual(requests, [mode === "control"]);
+    if (mode !== "control") continue;
+    h.event({ type: "privacy", state: "on", detail: null });
+    s.setPrivacy(false);
+    await s.start();
+    assert.deepEqual(requests, [true, false]);
+    assert.equal(s.officePrivacyRequested, false);
+  }
+});
+
+test("办公防窥可在已连接电脑上启用，跳过受限设备和无线副屏", () => {
+  const { session: s, calls } = sessionHarness();
+  Object.assign(s, { state: "live", hostPlatform: "windows", sid: 0 });
+  for (const state of ["notAllowed", "unavailable", "starting", "on", null]) {
+    s.privacyState = state;
+    s.requestOfficePrivacy();
+  }
+  s.privacyState = "off";
+  s.extendState = "on";
+  s.requestOfficePrivacy();
+  assert.deepEqual(calls, []);
+  s.extendState = "off";
+  s.requestOfficePrivacy();
+  s.requestOfficePrivacy();
+  assert.deepEqual(calls, [["privacy", 0, true]]);
+  assert.equal(s.privacyState, "starting");
 });
 
 test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {

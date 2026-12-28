@@ -16,7 +16,7 @@ import {
 } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { problemText } from "../lib/messages";
-import { useStore } from "../lib/store";
+import { store, useStore } from "../lib/store";
 import { AuthGate, PasswordInput, formatAuthError, validatePasswordLocal } from "./AuthGate";
 import { CaptchaModal } from "./CaptchaModal";
 import { IOS } from "../lib/ios";
@@ -73,6 +73,7 @@ export function AccountSettingsTab() {
   const [accountSwitchNotice, setAccountSwitchNotice] = useState<string | null>(null);
   const [addingAccount, setAddingAccount] = useState(false);
   const [removingProfile, setRemovingProfile] = useState<string | null>(null);
+  const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
 
   // 修改 / 设置密码
   const [pwOpen, setPwOpen] = useState(false);
@@ -223,17 +224,23 @@ export function AccountSettingsTab() {
       .finally(() => setSavingConfig(false));
   };
 
-  const syncDisabled = !configReady || savingConfig || busySync !== null || (!cfg.syncDevices && !cfg.syncSettings);
+  const syncDisabled = !configReady || savingConfig || busySync !== null || removingProfile !== null || (!cfg.syncDevices && !cfg.syncSettings);
+  const removalTarget = profiles.find(p => p.profileId === pendingRemoval && !p.isSelf);
   const removeSharedProfile = async (profile: (typeof profiles)[number]) => {
     const profileIds = profile.profileIds.filter((id) => id !== cfg.profileId);
-    if (!syncApi || !account?.loggedIn || removingProfile || profile.isSelf || profileIds.length === 0) return;
+    if (!syncApi || !account?.loggedIn || !configReady || removingProfile || profile.isSelf || profileIds.length === 0) return;
+    setPendingRemoval(null);
     setRemovingProfile(profile.profileId);
     setSyncNotice(null);
     const scope = captureAccountDataScope();
     try {
       await syncApi.removeProfiles(profileIds, scope.userId ?? undefined);
       if (!isCurrentAccountDataScope(scope)) return;
-      await runCloudSync("pull", scope);
+      const current = store.get().accountSync;
+      if (current) {
+        store.setAccountSync({ ...current, profiles: current.profiles.filter(p => !profileIds.includes(p.profileId)) });
+      }
+      if (cfg.syncDevices || cfg.syncSettings) await runCloudSync("pull", scope);
       if (isCurrentAccountDataScope(scope)) {
         setSyncNotice({ ok: true, text: t("account.sync.profileRemoved") });
       }
@@ -779,10 +786,10 @@ export function AccountSettingsTab() {
                           <button
                             type="button"
                             className="account-device-remove"
-                            disabled={removingProfile === p.profileId}
+                            disabled={!configReady || !!removingProfile || !!busySync || savingConfig}
                             title={t("account.sync.removeProfile")}
-                            aria-label={t("account.sync.removeProfile")}
-                            onClick={() => void removeSharedProfile(p)}
+                            aria-label={t("account.sync.removeProfile") + " " + p.deviceName}
+                            onClick={() => setPendingRemoval(p.profileId)}
                           >
                             ×
                           </button>
@@ -790,6 +797,22 @@ export function AccountSettingsTab() {
                       </span>
                     ))}
                   </div>
+                  {removalTarget && (
+                    <div className="account-sync-foot-bar" role="group" aria-label={t("account.sync.removeProfile")}>
+                      <span className="small">{t("account.sync.confirmRemoval", {
+                        name: removalTarget.deviceName, count: removalTarget.profileIds.length,
+                      })}</span>
+                      <div className="account-sync-secondary-btns">
+                        <button type="button" className="btn btn-sm" onClick={() => setPendingRemoval(null)}>
+                          {t("confirm.cancel")}
+                        </button>
+                        <button type="button" className="btn btn-sm btn-danger-soft" disabled={!!busySync || savingConfig}
+                          onClick={() => void removeSharedProfile(removalTarget)}>
+                          {t("account.sync.removeProfile")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

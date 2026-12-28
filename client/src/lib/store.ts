@@ -131,6 +131,8 @@ interface State {
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
   safeAreaMargin: boolean;
+  /** 本控制端按账号保存的远控防窥偏好。 */
+  autoPrivacy: boolean;
   /** 界面外观主题：跟随系统（auto）/ 浅色（light）/ 深色（dark） */
   themeMode: ThemeMode;
   /** 播放远程声音时是否默认静音被控端本机扬声器（所有会话通用） */
@@ -340,6 +342,7 @@ function loadPreferences() {
     autoKeyboard: loadAutoKeyboard(),
     scrollStyle: loadScrollStyle(),
     safeAreaMargin: readLocal("yunshu.safeAreaMargin") !== "0",
+    autoPrivacy: readLocal("yunshu.autoPrivacy") === "1",
     themeMode: preferenceScope ? THEME_MODES.find((mode) => mode === saved) ?? "auto" : loadThemeMode(),
     muteHostAudio: loadMuteHostAudio(),
     autoClipboardSync: loadAutoClipboardSync(),
@@ -552,6 +555,10 @@ export const store = {
     saveLocal(MUTE_HOST_AUDIO_KEY, muteHostAudio ? "1" : "0");
     set({ muteHostAudio });
     notePreferenceChange("shared.muteHostAudio");
+  },
+  setAutoPrivacy: (autoPrivacy: boolean) => {
+    saveLocal("yunshu.autoPrivacy", autoPrivacy ? "1" : "0");
+    set({ autoPrivacy });
   },
   /** 自动双向同步剪贴板：记下来并立即同步到当前已打开的所有会话 */
   setAutoClipboardSync: (autoClipboardSync: boolean) => {

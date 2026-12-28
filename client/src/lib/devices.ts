@@ -36,7 +36,11 @@ function validResume(token: ResumeToken | null) {
   return token?.some((byte) => byte !== 0) ? token : null;
 }
 
-const normKey = (k?: string | null) => k?.trim().toLowerCase() || "";
+function normKey(key?: string | null): string {
+  const raw = key?.trim().toLowerCase() || "";
+  const hex = raw.replace(/[: -]/g, "");
+  return /^[a-f0-9]{64}$/.test(hex) ? hex : raw;
+}
 
 /** 判断两条设备记录是否指向同一台物理设备（按控制码/直连地址或端到端公钥 hostKey 匹配） */
 export type DeviceIdentity = { code?: string | null; hostKey?: string | null };
@@ -82,7 +86,7 @@ function mergePair(newest: SavedDevice, older: SavedDevice): SavedDevice {
     quality: newest.quality ?? older.quality ?? null,
     mouse: newest.mouse ?? older.mouse ?? null,
     swapCtrlCommand: newest.swapCtrlCommand ?? older.swapCtrlCommand ?? false,
-    hostKey: newest.hostKey?.trim() || older.hostKey?.trim() || null,
+    hostKey: normKey(newest.hostKey) || normKey(older.hostKey) || null,
   };
 }
 
@@ -150,7 +154,7 @@ export function remember(
     mouse: seen.mouse ?? old?.mouse ?? null,
     swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
-    hostKey: seen.hostKey ?? old?.hostKey ?? null,
+    hostKey: normKey(seen.hostKey) || normKey(old?.hostKey) || null,
   };
   return dedupDevices([d, ...list.filter((x) => !isSameDevice(x, seen) && x.code !== keepCode)]);
 }
@@ -203,7 +207,7 @@ export const forgetDevice = (list: SavedDevice[], code: string) => list.filter((
 
 /** 撤销移除：放回原来的位置（按最后连接时间） */
 export const restoreDevice = (list: SavedDevice[], d: SavedDevice) =>
-  sortDevices([d, ...list.filter((x) => x.code !== d.code)]).slice(0, MAX_DEVICES);
+  dedupDevices([d, ...list]);
 
 /** 搜索：名字（不分大小写）或控制码（可以带空格） */
 export function matchDevice(d: SavedDevice, query: string): boolean {

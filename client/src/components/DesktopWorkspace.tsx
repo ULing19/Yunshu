@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { openSession, toggleHostPreference } from "../lib/actions";
+import { openSession, setOfficePrivacy, toggleHostPreference } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { clearDevicePreviews } from "../lib/devicePreview";
@@ -456,6 +456,7 @@ function SettingsPage() {
   const update = useStore((s) => s.update);
   const devicePreview = useStore((s) => s.devicePreview);
   const autoClipboardSync = useStore((s) => s.autoClipboardSync);
+  const autoPrivacy = useStore((s) => s.autoPrivacy);
   const draftPreset = useStore((s) => s.draft?.preset ?? "balanced");
   const [searchQuery, setSearchQuery] = useState("");
   const web = api.kind === "web";
@@ -478,6 +479,7 @@ function SettingsPage() {
 
   const activeScenario = detectActiveScenario({
     preset: draftPreset,
+    autoPrivacy,
     autoClipboardSync,
     lockOnEnd: tray?.lockOnEnd ?? null,
     preventSleep: tray?.preventSleep ?? null,
@@ -486,17 +488,27 @@ function SettingsPage() {
   const applyScenario = (sc: SettingsScenarioSpec) => {
     store.patchDraft({ preset: sc.preset });
     store.setAutoClipboardSync(sc.autoClipboardSync);
+    setOfficePrivacy(sc.autoPrivacy);
     if (tray && tray.lockOnEnd !== null && tray.lockOnEnd !== sc.lockOnEnd) {
       void toggleHostPreference("lock_on_end");
     }
     if (tray && tray.preventSleep !== null && tray.preventSleep !== sc.preventSleep) {
       void toggleHostPreference("prevent_sleep");
     }
-    store.showToast(t("settings.scenario.applied", { name: t(`settings.scenario.${sc.id}` as never) }), true);
+    if (sc.autoPrivacy) {
+      const live = store.get().sessions.filter(s => s.state === "live" && !s.viewOnly);
+      if (live.length === 1) live[0].requestOfficePrivacy();
+      store.showToast(t(live.length > 1 ? "privacy.multipleSessions" : "privacy.presetApplied"), true);
+    } else {
+      store.showToast(t("settings.scenario.applied", { name: t(`settings.scenario.${sc.id}` as never) }), true);
+    }
   };
 
   const runSearchAction = (item: SettingsSearchEntry) => {
     switch (item.action) {
+      case "toggle_privacy":
+        setOfficePrivacy(!autoPrivacy);
+        return;
       case "toggle_device_preview": {
         const next = !devicePreview;
         store.setDevicePreview(next);
@@ -523,6 +535,7 @@ function SettingsPage() {
 
   const searchToggleChecked = (item: SettingsSearchEntry): boolean | null => {
     switch (item.action) {
+      case "toggle_privacy": return autoPrivacy;
       case "toggle_device_preview": return devicePreview;
       case "toggle_clipboard": return autoClipboardSync;
       case "toggle_autostart": return tray?.autostart ?? null;
@@ -631,6 +644,7 @@ function SettingsPage() {
                           key={sc.id}
                           type="button"
                           className={`st-scenario-pill ${active ? "active" : ""}`}
+                          aria-pressed={active}
                           onClick={() => applyScenario(sc)}
                         >
                           <div className="st-scenario-head">
@@ -642,6 +656,14 @@ function SettingsPage() {
                       );
                     })}
                   </div>
+                  <label className="st-row">
+                    <span className="st-row-main">
+                      <span className="st-row-title">{t("privacy.auto")}</span>
+                      <span className="st-row-hint">{t("privacy.autoHint")}</span>
+                    </span>
+                    <input type="checkbox" className="switch" checked={autoPrivacy}
+                      onChange={(e) => setOfficePrivacy(e.target.checked)} />
+                  </label>
                 </section>
               )}
               {update?.enabled && api.updates && (

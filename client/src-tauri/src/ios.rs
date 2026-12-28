@@ -565,6 +565,7 @@ pub fn run() {
             webdav_restore,
             webdav_sync,
             webdav_pull_remote,
+            webdav_remove_profiles,
             webdav_watch,
             ssh::ssh_connect,
             ssh::ssh_input,

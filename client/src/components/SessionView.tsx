@@ -454,6 +454,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
     return () => clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    if (!live || !s.officePrivacyRequested || s.viewOnly ||
+        (s.hostPlatform !== "windows" && s.hostPlatform !== "mac") || s.privacyState === "on") return;
+    // 握手初期可能先收到 off，等被控端完成虚拟屏切换再判断。
+    if (s.privacyState === "failed" || s.privacyState === "notAllowed" || s.privacyState === "unavailable") {
+      setToast(privacyHint(s));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (s.officePrivacyRequested && s.privacyState !== "on") setToast(t("privacy.unconfirmed"));
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [s, live, s.sid, s.hostPlatform, s.officePrivacyRequested, s.privacyState, s.viewOnly, t]);
+
   // 第一次锁定鼠标时（自动模式里被控端隐藏光标、进入游戏模式）提示怎么放开：
   // 全屏时 Esc 发给了对方，指针也碰不到顶端叫出工具栏
   const pointerLocked = s.pointerLocked;
@@ -1532,7 +1546,7 @@ function privacyActive(s: RemoteSession): boolean {
 
 /** 对方能开防窥模式（Windows 装了虚拟显示器驱动、Mac 允许了辅助功能，设置也允许） */
 function privacyUsable(s: RemoteSession): boolean {
-  return s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
+  return (!s.viewOnly || privacyActive(s)) && s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
 }
 
 /** 防窥模式现在怎么样。对方是 Mac 时不换虚拟显示器，开不了的原因也不一样 */

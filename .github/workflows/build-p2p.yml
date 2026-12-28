@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.7"
+        default: "0.11.8"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.7' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.8' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,17 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.11.8 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 办公防窥与设备管理
+
+          - 在桌面设置中选择「办公防窥」，普通远控连接会自动请求防窥。仅有一台正在控制的受支持电脑时，选择预设也会立即向它发送请求。仅观看和无线副屏会跳过自动防窥。
+          - Windows 被控端通过虚拟显示器停用实体屏输出，需安装虚拟显示器驱动。Mac 被控端遮黑本机屏幕，需授予辅助功能权限。请以会话盾牌上的绿点确认生效，点开盾牌可恢复显示。
+          - 修复设置搜索框提示文字显示不全。改进设备重新配对和历史同步档案去重，保留同名的不同设备。
+          - 桌面端和 iOS 可在「账号与云同步」中确认移除其他设备的云端档案。设备继续登录并再次同步后会重新出现。
           CHANGES
           fi
           if [ "$v" = 0.11.7 ]; then

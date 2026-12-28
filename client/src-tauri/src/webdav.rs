@@ -114,6 +114,9 @@ pub struct WebDavConfig {
     pub remote_file: String,
     #[serde(default)]
     pub profile_id: String,
+    /// 只由该控制端显式选择，不写入跨端同步档案。
+    #[serde(default)]
+    pub auto_privacy: bool,
     #[serde(default)]
     pub auto_sync: bool,
     /// 自动同步周期（分钟）：0 = 仅启动/变更触发，>0 = 按周期定时合并同步
@@ -157,6 +160,7 @@ impl Default for WebDavConfig {
             password: String::new(),
             remote_file: default_remote_file(),
             profile_id: String::new(),
+            auto_privacy: false,
             auto_sync: account_mode,
             auto_sync_interval_min: DEFAULT_AUTO_SYNC_INTERVAL_MIN,
             backup_retention: if account_mode { 1 } else { DEFAULT_BACKUP_RETENTION },
@@ -1337,22 +1341,38 @@ fn archive_and_prune(
 // ───────────────────────────── 多档案合并与选择性复用 ─────────────────────────────
 
 pub fn list_profiles(doc: &SyncDocument, self_profile_id: &str) -> Vec<RemoteProfileSummary> {
-    let mut merged: HashMap<String, RemoteProfileSummary> = HashMap::new();
+    // 老档案可能只有控制码。只有控制码唯一指向一个公钥时，才把它归到该设备。
+    let mut code_keys = HashMap::new();
     for p in doc.profiles.values() {
+        if let Some(code) = p.host_code.as_deref().filter(|code| devices::valid_code(code))
+            && let Some(key) = p.host_key.as_deref().and_then(devices::host_key)
+        {
+            let known = code_keys.entry(code).or_insert_with(|| Some(key.clone()));
+            if known.as_ref() != Some(&key) {
+                *known = None;
+            }
+        }
+    }
+    let mut merged: HashMap<String, RemoteProfileSummary> = HashMap::new();
+    for (id, p) in &doc.profiles {
+        let key = p.host_key.as_deref().and_then(devices::host_key).or_else(|| {
+            let code = p.host_code.as_deref()?;
+            code_keys.get(code)?.clone()
+        });
         let summary = RemoteProfileSummary {
-            profile_id: p.profile_id.clone(),
+            profile_id: id.clone(),
             device_name: if p.device_name.is_empty() {
-                p.profile_id.clone()
+                id.clone()
             } else {
                 p.device_name.clone()
             },
             platform: p.platform.clone(),
             host_code: p.host_code.clone(),
-            host_key: p.host_key.clone(),
-            profile_ids: vec![p.profile_id.clone()],
+            host_key: key,
+            profile_ids: vec![id.clone()],
             device_count: p.devices.len(),
             updated_at: p.updated_at,
-            is_self: p.profile_id == self_profile_id,
+            is_self: id == self_profile_id,
         };
         let identity = profile_summary_identity(&summary);
         match merged.entry(identity) {
@@ -1384,6 +1404,9 @@ pub fn list_profiles(doc: &SyncDocument, self_profile_id: &str) -> Vec<RemotePro
     }
     let mut out: Vec<_> = merged.into_values().collect();
     for profile in &mut out {
+        if profile.is_self {
+            profile.profile_id = self_profile_id.to_owned();
+        }
         profile.profile_ids.sort();
         profile.profile_ids.dedup();
     }
@@ -1392,15 +1415,8 @@ pub fn list_profiles(doc: &SyncDocument, self_profile_id: &str) -> Vec<RemotePro
 }
 
 fn profile_summary_identity(profile: &RemoteProfileSummary) -> String {
-    if let Some(key) = profile.host_key.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        let normalized: String = key
-            .chars()
-            .filter(|c| !matches!(c, ':' | '-' | ' '))
-            .flat_map(char::to_lowercase)
-            .collect();
-        if !normalized.is_empty() {
-            return format!("key:{normalized}");
-        }
+    if let Some(key) = &profile.host_key {
+        return format!("key:{key}");
     }
     if let Some(code) = profile.host_code.as_deref().map(str::trim).filter(|v| devices::valid_code(v)) {
         return format!("code:{code}");
@@ -1443,6 +1459,7 @@ pub fn remove_account_profiles(cfg: &WebDavConfig, profile_ids: &[String]) -> Re
         let mut resp = agent
             .post(&url)
             .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
             .send(body.to_string().as_bytes())
             .context("account sync profile removal failed")?;
         let status = resp.status().as_u16();
@@ -2293,6 +2310,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profile_groups_follow_repair_without_coalescing_different_keys_or_namesakes() {
+        let doc: SyncDocument = serde_json::from_value(serde_json::json!({
+            "profiles": {
+                "old": {"profileId":"old", "hostCode":"123456", "deviceName":"PC"},
+                "first": {"profileId":"first", "hostCode":"123456", "hostKey":"AB:".repeat(32), "deviceName":"PC"},
+                "current": {"profileId":"current", "hostCode":"654321", "hostKey":"ab".repeat(32), "deviceName":"PC"},
+                "other": {"profileId":"other", "hostCode":"654321", "hostKey":"cd".repeat(32), "deviceName":"PC"},
+                "unknown": {"profileId":"unknown", "hostCode":"654321", "deviceName":"PC"}
+            }
+        })).unwrap();
+        let groups = list_profiles(&doc, "current");
+        assert_eq!(groups.len(), 3);
+        let local = groups.iter().find(|group| group.is_self).unwrap();
+        assert_eq!(local.profile_id, "current");
+        assert_eq!(local.profile_ids, ["current", "first", "old"]);
+    }
+
+    #[test]
     fn account_upload_only_sends_the_local_profile() {
         let mut doc = SyncDocument::default();
         for id in ["desktop", "phone"] {
@@ -2459,6 +2494,7 @@ mod tests {
             password: "other-account-password".into(),
             remote_file: "other-account-sync.json".into(),
             profile_id: "other-device-profile".into(),
+            auto_privacy: true,
             auto_sync: false,
             auto_sync_interval_min: 17,
             backup_retention: 12,
@@ -2481,6 +2517,7 @@ mod tests {
         assert!(scoped.password.is_empty());
         assert_eq!(scoped.remote_file, DEFAULT_REMOTE_FILE);
         assert!(scoped.profile_id.is_empty());
+        assert!(!scoped.auto_privacy);
         assert_eq!(scoped.auto_sync, legacy.auto_sync);
         assert_eq!(scoped.auto_sync_interval_min, legacy.auto_sync_interval_min);
         assert_eq!(scoped.sync_devices, legacy.sync_devices);

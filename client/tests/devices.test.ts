@@ -192,6 +192,15 @@ test("配对中转、局域网、Tailscale 连接到同一 hostKey 设备自动�
   assert.equal(merged[0].lastUsed, 2000);
 });
 
+test("重新配对并更换控制码后，旧格式公钥仍匹配同一设备，撤销移除也保留新码", () => {
+  const old = remember([], { ...seen("632971"), hostKey: Array(32).fill("AB").join(":") }, 1);
+  const next = remember(old, { ...seen("482913"), hostKey: "ab".repeat(32), resume: null }, 2);
+  assert.equal(next.length, 1);
+  assert.equal(next[0].code, "482913");
+  assert.equal(next[0].resume, null);
+  assert.deepEqual(restoreDevice(next, old[0]), next);
+});
+
 test("同账号在线设备与已保存设备按控制码 / hostKey 去重后合并", () => {
   const saved = [
     { ...seen("482913", "STUDIO-PC"), hostKey: "aa".repeat(32), lastUsed: 100 },

@@ -305,6 +305,8 @@ export class RemoteSession {
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
+  /** 自动防窥请求与被控端确认分开记录，方便提示开启失败。 */
+  officePrivacyRequested = false;
   /** 对方的扩展虚拟显示器（无线副屏）状态；对方不支持、还没说时为 null */
   extendState: ExtendState | null = null;
   /** 扩展虚拟显示器对应的显示器名 */
@@ -647,7 +649,7 @@ export class RemoteSession {
         settings: sent,
         audio,
         view,
-        privacy: this.privacyWanted,
+        privacy: this.privacyWanted && !this.viewOnly && !this.extendWanted,
         muteHostAudio: this.muteHostAudio,
         ...(this.extendWanted ? { extend: this.extendWanted } : {}),
       };
@@ -730,6 +732,8 @@ export class RemoteSession {
    * 所以对方不在线时不用再拿控制码试一次——那样会算一次猜错，占掉这个 IP 的额度
    */
   async open(): Promise<void> {
+    this.officePrivacyRequested = !!store.get().autoPrivacy && !this.viewOnly && !this.extendWanted;
+    this.privacyWanted = this.officePrivacyRequested;
     try {
       await this.connect();
     } catch (e) {
@@ -1691,11 +1695,24 @@ export class RemoteSession {
     this.emit();
   }
 
+  /** 对已经在控制的电脑应用办公预设，保留正在使用的无线副屏。 */
+  requestOfficePrivacy() {
+    if (this.state !== "live" || this.sid === null || this.viewOnly || this.extendWanted ||
+        this.extendState === "on" || this.extendState === "starting" ||
+        (this.hostPlatform !== "windows" && this.hostPlatform !== "mac")) return;
+    if (this.privacyState === "off" || this.privacyState === "failed") {
+      this.officePrivacyRequested = true;
+      this.setPrivacy(true);
+    }
+  }
+
   /**
    * 打开 / 关闭对方的防窥模式。先显示成正在打开 / 已关闭，对方换好了再说（换成虚拟显示器要几秒）。
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
+    if (on && (this.viewOnly || this.privacyState === "unavailable" || this.privacyState === "notAllowed")) return;
+    if (!on) this.officePrivacyRequested = false;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });

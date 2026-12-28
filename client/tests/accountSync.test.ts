@@ -39,7 +39,7 @@ function harness(storage = new Map<string, string>(), ios = false) {
       .replace(/^export \{ .* \} from .*;\r?\n/gm, "")
   ).join("\n");
   const bindings = ["store", "sshStore", "updateAccountState", "captureAccountDataScope", "runCloudSync",
-    "exportFrontendPrefs", "watchAccountSync", "readIosShareState"];
+    "exportFrontendPrefs", "watchAccountSync", "readIosShareState", "loadOfficePrivacy", "setOfficePrivacy"];
   vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") +
     "\nObject.assign(globalThis, {" + bindings.join(",") + "});", context);
   const login = (userId: string) =>
@@ -50,6 +50,38 @@ function harness(storage = new Map<string, string>(), ios = false) {
 }
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("native office privacy survives a fresh WebView and stale reads cannot override a new choice", async () => {
+  const h = harness();
+  h.login("A");
+  const writes: unknown[] = [];
+  h.context.api.kind = "desktop";
+  h.context.invoke = async (cmd: string, params: any) => writes.push([cmd, params.on, params.expectedUserId]);
+  h.dav.loadConfig = async () => ({ autoPrivacy: true });
+  await h.context.loadOfficePrivacy(h.context.captureAccountDataScope());
+  assert.equal(h.store.get().autoPrivacy, true);
+  const stale = h.context.loadOfficePrivacy(h.context.captureAccountDataScope());
+  h.context.setOfficePrivacy(false);
+  await stale;
+  await tick();
+  assert.equal(h.store.get().autoPrivacy, false);
+  assert.deepEqual(writes, [["set_auto_privacy", false, "A"]]);
+  assert.deepEqual(h.edits(), []);
+});
+
+test("office privacy requires an explicit choice per controller account and survives restart", () => {
+  const storage = new Map<string, string>();
+  const first = harness(storage);
+  first.login("A");
+  assert.equal(first.store.get().autoPrivacy, false);
+  first.store.setAutoPrivacy(true);
+  const restarted = harness(storage);
+  restarted.login("B");
+  assert.equal(restarted.store.get().autoPrivacy, false);
+  restarted.login("A");
+  assert.equal(restarted.store.get().autoPrivacy, true);
+  assert.deepEqual(restarted.edits(), []);
+});
 
 test("safe margins survive restart and stay local to the signed-in account", () => {
   const storage = new Map<string, string>();
