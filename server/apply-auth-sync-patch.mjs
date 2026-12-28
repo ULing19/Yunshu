@@ -1,6 +1,7 @@
 import fs from "node:fs";
 
-const helperImport = "import { mergeSyncDocuments, notifyRepoChanged, repoRevision, waitForRepoChange, withRepoFileLock } from './auth-sync.mjs';";
+const helperImport = "import { mergeSyncDocuments, notifyRepoChanged, removeAccountProfiles, repoRevision, waitForRepoChange, withRepoFileLock } from './auth-sync.mjs';";
+const legacyHelperImport = "import { mergeSyncDocuments, notifyRepoChanged, repoRevision, waitForRepoChange, withRepoFileLock } from './auth-sync.mjs';";
 
 function replaceOnce(source, before, after, description) {
   const first = source.indexOf(before);
@@ -12,6 +13,9 @@ function replaceOnce(source, before, after, description) {
 
 function patchSyncRoutes(source) {
   if (source.includes(helperImport)) return source;
+  if (source.includes(legacyHelperImport) && source.includes("p === '/v1/repo/changes'")) {
+    return source.replace(legacyHelperImport, helperImport);
+  }
 
   let patched = replaceOnce(
     source,
@@ -165,6 +169,42 @@ function patchSyncRoutes(source) {
   return replaceOnce(patched, oldDispatch, newDispatch, "repo route");
 }
 
+const profileRoute = `      if (p === '/v1/repo/profiles' && req.method === 'POST') {
+        const repoFile = safeRepoFile(user.id, 'airhand-sync.json');
+        return withRepoFileLock(user.id, 'airhand-sync.json', async () => {
+          if (!fs.existsSync(repoFile)) return json(res, 200, { ok: true, removed: 0 });
+          let document;
+          let request;
+          try {
+            document = JSON.parse(fs.readFileSync(repoFile, 'utf8'));
+            request = JSON.parse((await readBody(req)).toString('utf8'));
+          } catch {
+            return json(res, 400, { error: 'invalid_profile_removal' });
+          }
+          let result;
+          try {
+            result = removeAccountProfiles(document, request?.profileIds);
+          } catch {
+            return json(res, 400, { error: 'invalid_profile_removal' });
+          }
+          if (!result.removed) return json(res, 200, { ok: true, removed: 0 });
+          const nextBody = Buffer.from(JSON.stringify(result.document));
+          if (nextBody.length > MAX_BODY) return text(res, 413, 'sync document too large');
+          const tmp = repoFile + '.tmp';
+          fs.writeFileSync(tmp, nextBody, { mode: 0o640 });
+          fs.renameSync(tmp, repoFile);
+          notifyRepoChanged(user.id, 'airhand-sync.json');
+          return json(res, 200, { ok: true, removed: 1, revision: repoRevision(nextBody) });
+        });
+      }
+`;
+
+function patchAccountProfileRoute(source) {
+  if (source.includes("p === '/v1/repo/profiles'")) return source;
+  const anchor = "      if (p.startsWith('/v1/repo/')) {";
+  return replaceOnce(source, anchor, profileRoute + anchor, "profile removal route");
+}
+
 function patchUnchangedWrites(source) {
   if (source.includes("if (previousBody?.equals(nextBody))")) {
     if (source.split("if (previousBody?.equals(nextBody))").length !== 3) {
@@ -186,8 +226,8 @@ function patchUnchangedWrites(source) {
 
 export function patchAuthServer(source) {
   const pairingImport = "import { accountPairingLease } from './auth-sync.mjs';";
-  const paired = patchUnchangedWrites(patchSyncRoutes(source));
-  if (paired.includes(pairingImport)) return paired;
+  const paired = patchAccountProfileRoute(patchUnchangedWrites(patchSyncRoutes(source)));
+  if (paired.includes(pairingImport) || /import \{[^}]*accountPairingLease/.test(paired)) return paired;
   const withImport = replaceOnce(paired, helperImport, helperImport + "\n" + pairingImport, "pairing import");
   const before = `function handleMe(req, res, user, currentSid) {
   const sessions = formatSessionList(user, currentSid);

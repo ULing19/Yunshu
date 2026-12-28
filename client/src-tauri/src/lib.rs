@@ -2531,6 +2531,28 @@ async fn webdav_pull_remote(
 }
 
 #[tauri::command]
+async fn webdav_remove_profiles(
+    app: AppHandle,
+    profile_ids: Vec<String>,
+    expected_user_id: Option<String>,
+) -> Result<(), Problem> {
+    let _scope_guard = ACCOUNT_SYNC_GATE.lock().await;
+    let cfg = sync_config_for(expected_user_id.as_deref())?;
+    let account_scope = cfg.account_scope.clone();
+    tauri::async_runtime::spawn_blocking(move || webdav::remove_account_profiles(&cfg, &profile_ids))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|error| {
+            let message = format!("{error:#}");
+            check_sync_auth_revoke(&app, &message);
+            Problem::failed(message)
+        })?;
+    webdav::ensure_current_account_scope(account_scope.as_deref())
+        .map_err(|error| Problem::failed(format!("{error:#}")))?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn webdav_watch(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
@@ -2796,6 +2818,7 @@ pub fn run() {
             webdav_restore,
             webdav_sync,
             webdav_pull_remote,
+            webdav_remove_profiles,
             webdav_watch,
             tray_state,
             tray_action,

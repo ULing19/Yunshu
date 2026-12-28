@@ -72,6 +72,7 @@ export function AccountSettingsTab() {
   const [switchingAccount, setSwitchingAccount] = useState<string | null>(null);
   const [accountSwitchNotice, setAccountSwitchNotice] = useState<string | null>(null);
   const [addingAccount, setAddingAccount] = useState(false);
+  const [removingProfile, setRemovingProfile] = useState<string | null>(null);
 
   // 修改 / 设置密码
   const [pwOpen, setPwOpen] = useState(false);
@@ -223,6 +224,28 @@ export function AccountSettingsTab() {
   };
 
   const syncDisabled = !configReady || savingConfig || busySync !== null || (!cfg.syncDevices && !cfg.syncSettings);
+  const removeSharedProfile = async (profile: (typeof profiles)[number]) => {
+    const profileIds = profile.profileIds.filter((id) => id !== cfg.profileId);
+    if (!syncApi || !account?.loggedIn || removingProfile || profile.isSelf || profileIds.length === 0) return;
+    setRemovingProfile(profile.profileId);
+    setSyncNotice(null);
+    const scope = captureAccountDataScope();
+    try {
+      await syncApi.removeProfiles(profileIds, scope.userId ?? undefined);
+      if (!isCurrentAccountDataScope(scope)) return;
+      await runCloudSync("pull", scope);
+      if (isCurrentAccountDataScope(scope)) {
+        setSyncNotice({ ok: true, text: t("account.sync.profileRemoved") });
+      }
+    } catch (error) {
+      if (isCurrentAccountDataScope(scope)) {
+        setSyncNotice({ ok: false, text: problemText(toProblem(error)) });
+      }
+    } finally {
+      setRemovingProfile(null);
+    }
+  };
+
   const runSyncAction = async (kind: "sync" | "backup" | "restore") => {
     if (!syncApi || syncDisabled || !account?.loggedIn) return;
     setBusySync(kind);
@@ -748,8 +771,22 @@ export function AccountSettingsTab() {
                   <div className="account-device-chips">
                     {profiles.map((p) => (
                       <span key={p.profileId} className={`account-device-chip ${p.isSelf ? "self" : ""}`}>
-                        {p.deviceName}
-                        {p.isSelf ? ` (${t("webdav.profileSelf")})` : ""} · {p.platform}
+                        <span className="account-device-chip-label" title={`${p.deviceName} · ${p.platform}`}>
+                          {p.deviceName}
+                          {p.isSelf ? ` (${t("webdav.profileSelf")})` : ""} · {p.platform}
+                        </span>
+                        {!p.isSelf && (
+                          <button
+                            type="button"
+                            className="account-device-remove"
+                            disabled={removingProfile === p.profileId}
+                            title={t("account.sync.removeProfile")}
+                            aria-label={t("account.sync.removeProfile")}
+                            onClick={() => void removeSharedProfile(p)}
+                          >
+                            ×
+                          </button>
+                        )}
                       </span>
                     ))}
                   </div>

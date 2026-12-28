@@ -1059,6 +1059,8 @@ const en: Record<MsgKey, Msg> = {
   "account.sync.working": "Syncing…",
   "account.sync.lastSync": "Last synced: {time}",
   "account.sync.sharedDevices": "Devices sharing this profile ({count})",
+  "account.sync.removeProfile": "Remove this device",
+  "account.sync.profileRemoved": "Shared device removed",
   "account.sync.devicesDesc": "Sync saved devices across platforms while automatically excluding this machine",
   "account.sync.settingsDesc": "Sync theme, quality presets, and general client preferences",
   "sd.chooseFiles": "Choose Files",

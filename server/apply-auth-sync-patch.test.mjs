@@ -71,6 +71,7 @@ test("patches only once and wires the authenticated change route", () => {
   const patched = patchAuthServer(source);
   assert.match(patched, /auth-sync\.mjs/);
   assert.match(patched, /p === '\/v1\/repo\/changes'/);
+  assert.match(patched, /p === '\/v1\/repo\/profiles'/);
   assert.match(patched, /mergeSyncDocuments\(/);
   assert.equal(patched.split("if (previousBody?.equals(nextBody))").length, 3);
   assert.match(patched, /if \(previousBody\?\.equals\(nextBody\)\) return text\(res, 201, 'Created'\)/);

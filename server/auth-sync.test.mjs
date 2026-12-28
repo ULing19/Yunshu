@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import {
   mergeSyncDocuments,
+  removeAccountProfiles,
   notifyRepoChanged,
   repoRevision,
   waitForRepoChange,
@@ -273,6 +274,23 @@ test("long polls enforce the per-account watcher limit and return a valid respon
   assert.equal(limited.res.headers.ETag, revision);
   assert.deepEqual(JSON.parse(limited.res.body), { error: "too_many_watchers" });
   for (const entry of pending) entry.req.emit("aborted");
+});
+
+test("removes selected account profiles while preserving the latest remaining profile", () => {
+  const document = {
+    latestProfileId: "phone",
+    profiles: {
+      desktop: { profileId: "desktop", updatedAt: 20 },
+      phone: { profileId: "phone", updatedAt: 30 },
+      tablet: { profileId: "tablet", updatedAt: 10 },
+    },
+  };
+  const result = removeAccountProfiles(document, ["phone", "tablet"]);
+  assert.equal(result.removed, true);
+  assert.deepEqual(Object.keys(result.document.profiles), ["desktop"]);
+  assert.equal(result.document.latestProfileId, "desktop");
+  assert.equal(document.profiles.phone.profileId, "phone");
+  assert.throws(() => removeAccountProfiles(document, ["constructor"]));
 });
 
 test("account hosts wake peers, filter self and other accounts, and honor revocation", () => {

@@ -59,6 +59,47 @@ export function repoRevision(bytes) {
   return `"${createHash("sha256").update(bytes).digest("hex")}"`;
 }
 
+/** Remove authenticated account device profiles in one locked document update. */
+export function removeAccountProfiles(document, profileIds) {
+  if (!isRecord(document) || !isRecord(document.profiles) || !Array.isArray(profileIds) ||
+      profileIds.length < 1 || profileIds.length > 32) {
+    throw new Error("invalid profile removal request");
+  }
+  const unique = new Set();
+  for (const profileId of profileIds) {
+    if (typeof profileId !== "string" || !validProfileId(profileId)) {
+      throw new Error("invalid profile id");
+    }
+    unique.add(profileId);
+  }
+  const profiles = Object.assign(Object.create(null), document.profiles);
+  let removed = false;
+  for (const profileId of unique) {
+    if (Object.hasOwn(profiles, profileId)) {
+      delete profiles[profileId];
+      removed = true;
+    }
+  }
+  if (!removed) return { document, removed: false };
+  const latestProfileId = Object.hasOwn(profiles, document.latestProfileId)
+    ? document.latestProfileId
+    : Object.entries(profiles).reduce((best, [profileId, profile]) =>
+      profileUpdatedAt(profile) > best.updatedAt
+        ? { profileId, updatedAt: profileUpdatedAt(profile) }
+        : best,
+      { profileId: "", updatedAt: 0 },
+    ).profileId;
+  return {
+    removed: true,
+    document: {
+      ...document,
+      profiles,
+      latestProfileId,
+      updatedAt: Math.max(Number(document.updatedAt) || 0, Date.now()),
+    },
+  };
+}
+
 // The server serializes independent field edits in commit order. A profile's
 // device timestamp never decides which account preference should win.
 const preferenceGroups = ["shared", "desktop", "android"];

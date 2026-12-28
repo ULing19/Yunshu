@@ -6021,12 +6021,42 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 6px;
 }
 .account-device-chip {
-  padding: 4px 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 8px 4px 11px;
   border-radius: 999px;
   font-size: 11.5px;
   background: var(--well);
   border: none;
   color: var(--text-2);
+}
+.account-device-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-device-remove {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-3);
+  background: transparent;
+  cursor: pointer;
+  line-height: 1;
+}
+.account-device-remove:hover:not(:disabled) {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+.account-device-remove:disabled {
+  opacity: .45;
+  cursor: wait;
 }
 
 /* 浅色模式下修正深色专属淡彩字体，保证深/浅两套主题文字清晰高对比度 */
@@ -8118,7 +8148,15 @@ html[data-os="win"] .settings-modal {
 
 /* 设置中心 2 列高利用率 Bento 网格 + 场景胶囊 + 全局搜索 */
 .st-global-search {
-  width: min(260px, 42vw);
+  flex: 0 1 340px;
+  width: min(340px, 42vw);
+  min-width: 220px;
+}
+.st-global-search input {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .st-scenario-grid {
   display: grid;

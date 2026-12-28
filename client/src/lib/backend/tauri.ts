@@ -161,6 +161,8 @@ const webdavApi: WebDavApi = {
     invoke<SyncActionResult>("webdav_pull_remote", { frontend, expectedUserId }),
   watch: (revision, expectedUserId) =>
     invoke<RepoWatchSnapshot>("webdav_watch", { revision, expectedUserId }),
+  removeProfiles: (profileIds, expectedUserId) =>
+    invoke<void>("webdav_remove_profiles", { profileIds, expectedUserId }),
 };
 
 /** 托盘与控制台同源同步（见 src-tauri/src/lib.rs 的 tray_state / tray_action） */

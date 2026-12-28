@@ -636,6 +636,8 @@ export interface RemoteProfileSummary {
   deviceName: string;
   platform: string;
   hostCode?: string | null;
+  hostKey?: string | null;
+  profileIds: string[];
   deviceCount: number;
   updatedAt: number;
   isSelf: boolean;
@@ -820,6 +822,7 @@ export interface WebDavApi {
   sync(selection: SyncSelection, frontend: FrontendPrefs, expectedUserId?: string): Promise<SyncActionResult>;
   pullRemote(frontend: FrontendPrefs, expectedUserId: string): Promise<SyncActionResult>;
   watch(revision: string | null, expectedUserId: string): Promise<RepoWatchSnapshot>;
+  removeProfiles(profileIds: string[], expectedUserId?: string): Promise<void>;
 }
 
 /** 与系统托盘同源于 Rust StatusHub 的本机状态快照（仅桌面版） */

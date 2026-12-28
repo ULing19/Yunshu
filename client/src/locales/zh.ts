@@ -1070,6 +1070,8 @@ export default {
   "account.sync.working": "同步中…",
   "account.sync.lastSync": "上次同步：{time}",
   "account.sync.sharedDevices": "当前共享此配置的设备（{count} 台）",
+  "account.sync.removeProfile": "移除这台设备",
+  "account.sync.profileRemoved": "已移除共享配置设备",
   "account.sync.devicesDesc": "跨设备同步已保存的远控列表，并自动排除本机避免重复显示",
   "account.sync.settingsDesc": "同步主题外观、画质预设与常规使用偏好",
   "sd.chooseFiles": "选择文件",

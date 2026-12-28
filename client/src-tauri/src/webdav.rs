@@ -234,6 +234,10 @@ pub struct RemoteProfileSummary {
     pub platform: String,
     #[serde(default)]
     pub host_code: Option<String>,
+    #[serde(default)]
+    pub host_key: Option<String>,
+    #[serde(default)]
+    pub profile_ids: Vec<String>,
     pub device_count: usize,
     pub updated_at: i64,
     pub is_self: bool,
@@ -1333,10 +1337,9 @@ fn archive_and_prune(
 // ───────────────────────────── 多档案合并与选择性复用 ─────────────────────────────
 
 pub fn list_profiles(doc: &SyncDocument, self_profile_id: &str) -> Vec<RemoteProfileSummary> {
-    let mut out: Vec<RemoteProfileSummary> = doc
-        .profiles
-        .values()
-        .map(|p| RemoteProfileSummary {
+    let mut merged: HashMap<String, RemoteProfileSummary> = HashMap::new();
+    for p in doc.profiles.values() {
+        let summary = RemoteProfileSummary {
             profile_id: p.profile_id.clone(),
             device_name: if p.device_name.is_empty() {
                 p.profile_id.clone()
@@ -1345,13 +1348,112 @@ pub fn list_profiles(doc: &SyncDocument, self_profile_id: &str) -> Vec<RemotePro
             },
             platform: p.platform.clone(),
             host_code: p.host_code.clone(),
+            host_key: p.host_key.clone(),
+            profile_ids: vec![p.profile_id.clone()],
             device_count: p.devices.len(),
             updated_at: p.updated_at,
             is_self: p.profile_id == self_profile_id,
-        })
-        .collect();
+        };
+        let identity = profile_summary_identity(&summary);
+        match merged.entry(identity) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(summary);
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let current = slot.get_mut();
+                let newer = summary.updated_at >= current.updated_at;
+                if newer {
+                    let previous = current.clone();
+                    *current = summary;
+                    if current.host_code.is_none() {
+                        current.host_code = previous.host_code;
+                    }
+                    if current.host_key.is_none() {
+                        current.host_key = previous.host_key;
+                    }
+                    current.device_count = current.device_count.max(previous.device_count);
+                    current.is_self |= previous.is_self;
+                    current.profile_ids.extend(previous.profile_ids);
+                } else {
+                    current.device_count = current.device_count.max(summary.device_count);
+                    current.is_self |= summary.is_self;
+                    current.profile_ids.extend(summary.profile_ids);
+                }
+            }
+        }
+    }
+    let mut out: Vec<_> = merged.into_values().collect();
+    for profile in &mut out {
+        profile.profile_ids.sort();
+        profile.profile_ids.dedup();
+    }
     out.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
     out
+}
+
+fn profile_summary_identity(profile: &RemoteProfileSummary) -> String {
+    if let Some(key) = profile.host_key.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        let normalized: String = key
+            .chars()
+            .filter(|c| !matches!(c, ':' | '-' | ' '))
+            .flat_map(char::to_lowercase)
+            .collect();
+        if !normalized.is_empty() {
+            return format!("key:{normalized}");
+        }
+    }
+    if let Some(code) = profile.host_code.as_deref().map(str::trim).filter(|v| devices::valid_code(v)) {
+        return format!("code:{code}");
+    }
+    format!("profile:{}", profile.profile_id)
+}
+
+/// Remove one other device's account-sync profile from the authenticated cloud document.
+/// The current device profile is deliberately protected from this operation.
+pub fn remove_account_profiles(cfg: &WebDavConfig, profile_ids: &[String]) -> Result<()> {
+    if !account_sync_mode() {
+        bail!("AUTH:disabled");
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for id in profile_ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty()) {
+        let valid = !id.is_empty()
+            && id.chars().count() <= 128
+            && id.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            && !matches!(id, "__proto__" | "constructor" | "prototype");
+        if !valid {
+            bail!("invalid profile id");
+        }
+        if id == cfg.profile_id {
+            bail!("cannot remove the current device profile");
+        }
+        ids.insert(id.to_owned());
+    }
+    if ids.is_empty() || ids.len() > 32 {
+        bail!("invalid profile removal count");
+    }
+    let session = current_sync_session(cfg)?;
+    let base = crate::config::auth_url();
+    if base.trim().is_empty() {
+        bail!("AUTH:not_configured");
+    }
+    let url = format!("{base}/v1/repo/profiles");
+    let auth = format!("Bearer {}", session.access_token);
+    let body = serde_json::json!({"profileIds": ids});
+    let (status, response_body) = call_with_fallback(|agent| {
+        let mut resp = agent
+            .post(&url)
+            .header("Authorization", &auth)
+            .send(body.to_string().as_bytes())
+            .context("account sync profile removal failed")?;
+        let status = resp.status().as_u16();
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        Ok((status, body))
+    })?;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(handle_account_http_failure(status, &response_body, Some(&auth)))
+    }
 }
 
 /// 从远端文档按所选来源档案提取设备列表，并按需与本机列表智能合并。
