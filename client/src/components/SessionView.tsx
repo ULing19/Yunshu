@@ -1,3 +1,4 @@
+import { PairingInput } from "./PairingCode";
 import { TextFocusOptions, VirtualKeyboard, VirtualPointer, type PointerMode } from "./VirtualInput";
 import { PhoneNavigation, PhoneSessionControls, PhoneViewportMap, type SessionMenu } from "./PhoneSessionControls";
 import { IOS } from "../lib/ios";
@@ -1232,11 +1233,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <div className="overlay-title">{s.retries > 0 ? t("session.reconnectFailed") : t("session.lost")}</div>
                 <div className="muted">{s.closedReason ? problemText(s.closedReason) : t("session.ended")}</div>
                 {needsPairing && (
-                  <input
+                  <PairingInput
                     className="pairing-input"
                     value={pairing}
-                    inputMode="numeric"
-                    autoComplete="off"
                     placeholder="000 000"
                     aria-label={t("connect.pairing")}
                     autoFocus

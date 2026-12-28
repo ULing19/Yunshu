@@ -764,7 +764,7 @@ const en: Record<MsgKey, Msg> = {
   "iosShare.viewers": "Viewing now: {count}",
   "hostCard.pairing": "Pairing code",
   "hostCard.showPairing": "Show pairing code",
-  "hostCard.hidePairing": "Hide",
+  "hostCard.hidePairing": "Hide pairing code",
   "hostCard.manage": "Host settings",
   "hostCard.qrUnavailable": "Control code isn't ready yet. Make sure the relay server is connected and the host is running.",
   "hostCard.controlledBy": "Controlled by {name}",
@@ -818,6 +818,7 @@ const en: Record<MsgKey, Msg> = {
   "sd.routeP2p": "P2P Direct",
   "sd.routeRelay": "Encrypted Relay",
   "sd.remoteBanner": "Directly bridged to {name} via active remote control — drop files or send text instantly",
+  "sd.noPeer": "No device connected",
   "sd.noPeerBanner": "No device connected yet (connect via remote control or scan QR)",
   "sd.goPair": "Scan QR",
   "sd.goConfig": "Configure URL",
@@ -894,7 +895,7 @@ const en: Record<MsgKey, Msg> = {
   "nav.openDropFloat": "Launch floating window",
   "nav.dropFloatDesc": "Always-on-top drop window for dragging files, images, and clipboard across devices",
   "sd.collapseBall": "Collapse to floating ball (auto-hides in fullscreen/games)",
-  "drop.inlineTitle": "Drop files, images, or send text right here",
+  "drop.inlineTitle": "Drop files or images",
   "drop.inlineSettings": "Quick Drop & floating window settings",
   "drop.floatWindowMode": "Desktop floating ball / window (auto-hides in fullscreen & games)",
 
@@ -1161,7 +1162,7 @@ const en: Record<MsgKey, Msg> = {
   "terminal.inputPlaceholder": "Type a command and press Enter (or click output area for raw keys)…",
 
   // Quick connect, clipboard sense, inspector & command palette
-  "quick.placeholder": "Enter control code, LAN/Tailscale IP, or paste invite and press Enter…",
+  "quick.placeholder": "Device, code or IP",
   "quick.connect": "Connect",
   "quick.clipboardTitle": "Detected target in clipboard",
   "quick.clipboardWithPair": "Includes pairing code · 1-click connect",

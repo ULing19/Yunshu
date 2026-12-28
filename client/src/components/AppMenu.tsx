@@ -59,15 +59,11 @@ import {
   IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
+import { formatCode6, PairingCode } from "./PairingCode";
 import { Popover } from "./Popover";
 import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 
 // ───────────────────────── 通用辅助 ─────────────────────────
-
-export function formatCode6(raw: number | string): string {
-  const s = String(raw).replace(/\D/g, "").padStart(6, "0");
-  return s.length === 6 ? `${s.slice(0, 3)} ${s.slice(3)}` : String(raw);
-}
 
 /** 二次确认按钮：危险操作点第一次进入确认态，4 秒内再点执行，防止误触 */
 function ConfirmActionButton({
@@ -124,6 +120,8 @@ export function CopyButton({ text, compact = false }: { text: string; compact?: 
     <button
       type="button"
       className={`chip-btn ${done ? "done" : ""}`}
+      aria-label={compact ? t(done ? "menu.copied" : "menu.copy") : undefined}
+      title={compact ? t(done ? "menu.copied" : "menu.copy") : undefined}
       onClick={(e) => {
         e.stopPropagation();
         void writeIosClipboard(text).then(
@@ -848,7 +846,7 @@ export function HostSettingsTab() {
                     </div>
                   ) : tray.pairing ? (
                     <div className="am-code-wrap">
-                      <code className="am-code">{formatCode6(tray.pairing)}</code>
+                      <PairingCode code={tray.pairing} />
                       <CopyButton text={tray.pairing} />
                     </div>
                   ) : (

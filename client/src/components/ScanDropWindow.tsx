@@ -637,7 +637,7 @@ export function EmbeddedDropPanel({
     <div className="dp-studio-wrap">
       {busyMsg && <div className="sd-toast dp-floating-toast">{busyMsg}</div>}
       <div className="dp-studio-grid">
-        {/* 左栏：连接态、发送工作台、剪贴板与远端文件快捷入口 */}
+        {/* 连接状态、发送区、剪贴板与远端文件 */}
         <div className="dp-studio-left">
           <div className="st-card dp-status-card">
             <div className="dp-status-hero">
@@ -653,12 +653,12 @@ export function EmbeddedDropPanel({
                         ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
                         : paired
                           ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
-                          : t("sd.noPeerBanner")}
+                          : t("sd.noPeer")}
                     </span>
                   </div>
                   <div className="dp-status-meta">
                     {snap.roomId && (
-                      <span className="dp-meta-pill">
+                      <span className="dp-meta-pill" title={snap.roomId}>
                         {t("sd.roomId")} {snap.roomId}
                       </span>
                     )}
@@ -668,7 +668,7 @@ export function EmbeddedDropPanel({
                       </span>
                     )}
                     {snap.peerNames.map((name, index) => (
-                      <span className="dp-meta-pill" key={`${name}-${index}`}>{name}</span>
+                      <span className="dp-meta-pill" title={name} key={`${name}-${index}`}>{name}</span>
                     ))}
                   </div>
                 </div>
@@ -741,10 +741,9 @@ export function EmbeddedDropPanel({
             ) : (
               <div
                 className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
-                role="button"
-                tabIndex={0}
+                role="group"
+                aria-label={t("drop.inlineTitle")}
                 onClick={() => void chooseFiles()}
-                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && void chooseFiles()}
                 onDragOver={(e) => {
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "copy";
@@ -760,11 +759,13 @@ export function EmbeddedDropPanel({
                   void sendFilesList(list);
                 }}
               >
-                <div className="sd-dropzone-icon dp-drop-icon">
-                  <IconDrop size={24} />
+                <span className="sd-dropzone-icon dp-drop-icon" aria-hidden="true">
+                  <IconDrop size={20} />
+                </span>
+                <div className="sd-dropzone-copy">
+                  <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
+                  <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
                 </div>
-                <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
-                <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
                 <div className="dp-drop-btn-row" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
@@ -789,7 +790,8 @@ export function EmbeddedDropPanel({
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  style={{ display: "none" }}
+                  hidden
+                  onClick={(e) => e.stopPropagation()}
                   onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
                 />
               </div>
@@ -823,7 +825,7 @@ export function EmbeddedDropPanel({
                 <div className="st-row-text">
                   <div className="st-row-title">
                     {t("sd.clipboard")}
-                    <span className="dp-clip-summary">{snap.clipPreview.summary || "—"}</span>
+                    <span className="dp-clip-summary" title={snap.clipPreview.summary}>{snap.clipPreview.summary || "—"}</span>
                   </div>
                   <div className="st-row-desc">{t("sd.autoSendClip")}</div>
                 </div>
@@ -888,7 +890,7 @@ export function EmbeddedDropPanel({
           )}
         </div>
 
-        {/* 右栏：接收邀请 + 传输记录时间轴 */}
+        {/* 接收邀请与传输记录 */}
         <div className="dp-studio-right">
           <DownloadRequests snap={snap} />
           <div className="st-card dp-history-card">

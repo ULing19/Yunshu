@@ -9,7 +9,8 @@ import { bestCodec } from "../lib/codec";
 import { matchPreset, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useRemoteDevices, useRemoteHosts, useSession, useStore, type Draft } from "../lib/store";
-import { CopyButton, formatCode6 } from "./AppMenu";
+import { CopyButton } from "./AppMenu";
+import { formatCode6, PairingCode, PairingInput } from "./PairingCode";
 import {
   IconArrowRight,
   IconBolt,
@@ -562,11 +563,9 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
               <div className="nt-label">
                 <span>{t("connect.pairing")}</span>
               </div>
-              <input
+              <PairingInput
                 className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
                 value={pairing}
-                inputMode="numeric"
-                autoComplete="off"
                 maxLength={7}
                 placeholder="000 000"
                 disabled={busy}
@@ -805,7 +804,6 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
   const app = useStore((s) => s.app);
   const account = useStore((s) => s.account);
   const tray = useStore((s) => s.tray);
-  const [revealPairing, setRevealPairing] = useState(false);
   const lockSwitchId = useId();
   const autoSwitchId = useId();
   const sleepSwitchId = useId();
@@ -866,7 +864,10 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
           <div className="uu-code-block">
             <span className="uu-code-label">{t("hostCard.code")}</span>
             <div className="uu-code-main-row">
-              <code className="uu-big-code">{tray.hostCode !== null ? formatCode6(tray.hostCode) : "— — —"}</code>
+              <div className="host-code-value">
+                <code className="uu-big-code">{tray.hostCode !== null ? formatCode6(tray.hostCode) : "— — —"}</code>
+                {tray.hostCode !== null && <CopyButton text={String(tray.hostCode).padStart(6, "0")} compact />}
+              </div>
               {tray.hostCode !== null && (
                 <div className="uu-code-actions">
                   <button
@@ -877,7 +878,7 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                       const shareText = formatHostShareText({
                         hostCode: tray.hostCode,
                         directAddr: tray.directAddrs?.[0] ?? app?.directAddrs?.[0] ?? null,
-                        pairing: tray.pairing,
+                        pairing: tray.pairingLocked ? null : tray.pairing,
                         online: hostState === "connected",
                         lang: getLang(),
                       });
@@ -893,7 +894,6 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                     <IconQr size={13} />
                     <span>{t("qr.shareHostBtn")}</span>
                   </button>
-                  <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
                 </div>
               )}
             </div>
@@ -927,9 +927,7 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                 {tray.pairingLocked ? (
                   <span className="badge err">{t("tray.pairingLocked")}</span>
                 ) : tray.pairing ? (
-                  <code className="uu-sub-code">
-                    {tray.paired === 0 || revealPairing ? formatCode6(tray.pairing) : "••• •••"}
-                  </code>
+                  <PairingCode code={tray.pairing} />
                 ) : (
                   <span className="muted small">—</span>
                 )}
@@ -942,16 +940,6 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                 ) : (
                   tray.pairing && (
                     <>
-                      {tray.paired > 0 && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title={t(revealPairing ? "hostCard.hidePairing" : "hostCard.showPairing")}
-                          onClick={() => setRevealPairing((v) => !v)}
-                        >
-                          <IconEye size={14} />
-                        </button>
-                      )}
                       <CopyButton text={tray.pairing} compact />
                       <button
                         type="button"
@@ -2680,7 +2668,7 @@ function DevicePreviewCard(props: DeviceItemProps) {
         : "online"
       : preview.status;
   const isLive = session?.state === "live" || effectiveStatus === "online" || effectiveStatus === "locked";
-  const showImage = devicePreview && !!preview.imageUrl;
+  const showImage = devicePreview && !!preview.imageUrl && effectiveStatus !== "offline" && effectiveStatus !== "locked";
   const canRefreshPreview = devicePreview && (!!d.hostKey || accountLoggedIn);
   const statusLabel =
     session?.state === "live"
@@ -2721,8 +2709,9 @@ function DevicePreviewCard(props: DeviceItemProps) {
       <div
         role="button"
         tabIndex={0}
-        className={`device-card-stage ${effectiveStatus}`}
+        className={`device-card-stage ${effectiveStatus}${showImage ? " has-preview" : ""}`}
         data-os={platform}
+        aria-label={title}
         onClick={handleCardClick}
         onDoubleClick={() => !off && !editing && onOpen()}
         onKeyDown={(e) => {
@@ -2745,15 +2734,6 @@ function DevicePreviewCard(props: DeviceItemProps) {
               live={isLive}
               className="device-card-artwork"
             />
-            {effectiveStatus === "locked" || effectiveStatus === "offline" || effectiveStatus === "probing" ? (
-              <span className="device-card-placeholder-hint">
-                {effectiveStatus === "locked"
-                  ? t("devices.statusLocked")
-                  : effectiveStatus === "offline"
-                    ? t("devices.previewOfflineHint")
-                    : t("devices.statusProbing")}
-              </span>
-            ) : null}
           </div>
         )}
         {statusLabel && (
@@ -2864,8 +2844,10 @@ function DevicePreviewCard(props: DeviceItemProps) {
                 />
               )}
             </div>
-            <button type="button" className="btn btn-sm btn-primary device-card-go" disabled={off} onClick={onOpen}>
+            <button type="button" className="btn btn-sm btn-primary device-card-go" disabled={off} onClick={onOpen}
+              aria-label={session ? t("devices.open") : t("connect.go")}>
               <span>{session ? t("devices.open") : t("connect.go")}</span>
+              <IconArrowRight size={15} />
             </button>
           </div>
         )}

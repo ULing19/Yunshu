@@ -4,8 +4,9 @@ import { readIosShareState, type IosShareState } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { formatDeviceInvite } from "../lib/qrInvite";
 import { store, useStore } from "../lib/store";
-import { CopyButton, formatCode6 } from "./AppMenu";
-import { IconEye, IconMonitor, IconQr, IconRefresh, IconShield } from "./Icons";
+import { CopyButton } from "./AppMenu";
+import { formatCode6, PairingCode } from "./PairingCode";
+import { IconMonitor, IconQr, IconRefresh, IconShield } from "./Icons";
 
 const empty: IosShareState = {
   broadcastAvailable: false,
@@ -31,7 +32,6 @@ export function IosScreenShare() {
   const [state, setState] = useState(empty);
   const [starting, setStarting] = useState(false);
   const [cmdBusy, setCmdBusy] = useState<string | null>(null);
-  const [revealPairing, setRevealPairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mounted = useRef(false);
@@ -201,24 +201,10 @@ export function IosScreenShare() {
                 {state.pairingLocked ? (
                   <span className="badge err">{t("tray.pairingLocked")}</span>
                 ) : (
-                  <code className="uu-sub-code">
-                    {state.pairedCount === 0 || revealPairing
-                      ? formatCode6(state.pairingCode)
-                      : "••• •••"}
-                  </code>
+                  <PairingCode code={state.pairingCode} />
                 )}
               </div>
               <div className="uu-pairing-actions">
-                {!state.pairingLocked && state.pairedCount > 0 && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={t(revealPairing ? "hostCard.hidePairing" : "hostCard.showPairing")}
-                    onClick={() => setRevealPairing((v) => !v)}
-                  >
-                    <IconEye size={14} />
-                  </button>
-                )}
                 {!state.pairingLocked && <CopyButton text={state.pairingCode} compact />}
                 <button
                   type="button"

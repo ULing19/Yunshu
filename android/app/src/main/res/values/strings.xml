@@ -93,6 +93,8 @@
     <string name="device_waiting_for_share">Signed in · Waiting for screen sharing</string>
     <string name="share_pairing_desc">Devices on the same verified account connect directly. Other accounts need a code and approval every time.</string>
     <string name="share_pairing_locked">Pairing is paused after too many wrong codes. Pick a new pairing code to allow pairing again</string>
+    <string name="share_pairing_show">Show pairing code</string>
+    <string name="share_pairing_hide">Hide pairing code</string>
     <string name="share_pairing_new">New pairing code</string>
     <plurals name="share_forget_paired">
         <item quantity="one">Forget %1$d paired device</item>

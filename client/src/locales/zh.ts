@@ -775,7 +775,7 @@ export default {
   "iosShare.viewers": "正在查看：{count}",
   "hostCard.pairing": "配对码",
   "hostCard.showPairing": "查看配对码",
-  "hostCard.hidePairing": "收起",
+  "hostCard.hidePairing": "隐藏配对码",
   "hostCard.manage": "被控设置",
   "hostCard.qrUnavailable": "本机尚未获取控制码，请确认中转服务器已连接且被控端已运行",
   "hostCard.controlledBy": "正在被 {name} 控制",
@@ -829,6 +829,7 @@ export default {
   "sd.routeP2p": "P2P 直连",
   "sd.routeRelay": "中继加密",
   "sd.remoteBanner": "已通过远控直连 {name}，拖入文件或发文字将直接传到对方设备",
+  "sd.noPeer": "暂无已连接设备",
   "sd.noPeerBanner": "暂无已连接设备（可手机远控本机或扫码配对）",
   "sd.goPair": "去扫码配对",
   "sd.goConfig": "配置中继地址",
@@ -905,7 +906,7 @@ export default {
   "nav.openDropFloat": "唤起桌面独立浮窗",
   "nav.dropFloatDesc": "可在任意桌面窗口上置顶悬浮，支持直接拖入文件与图片，不遮挡工作区",
   "sd.collapseBall": "收起为悬浮球（全屏/游戏自动隐藏）",
-  "drop.inlineTitle": "直接拖入文件、图片或发送文字",
+  "drop.inlineTitle": "拖入文件或图片",
   "drop.inlineSettings": "快传与浮窗设置",
   "drop.floatWindowMode": "桌面悬浮球 / 独立浮窗（全屏与游戏时自动隐藏）",
 
@@ -1172,7 +1173,7 @@ export default {
   "terminal.inputPlaceholder": "输入命令并回车发送（也可直接点击上方屏幕键盘交互）…",
 
   // 快捷连接、剪贴板感知、多栏设备检查器与命令面板
-  "quick.placeholder": "输入控制码、局域网/Tailscale IP 或粘贴邀请文本，回车直连…",
+  "quick.placeholder": "搜索设备、控制码或 IP",
   "quick.connect": "直连",
   "quick.clipboardTitle": "剪贴板发现连接目标",
   "quick.clipboardWithPair": "含配对码 · 一键填入连接",

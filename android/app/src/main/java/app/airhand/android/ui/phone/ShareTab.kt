@@ -497,7 +497,7 @@ private fun UnifiedHostPanel(
     onStop: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    var revealPairing by remember { mutableStateOf(false) }
+    var revealPairing by remember(pairingCode, pairingLocked, code) { mutableStateOf(false) }
 
     Card(
         Modifier
@@ -585,7 +585,7 @@ private fun UnifiedHostPanel(
                                 when {
                                     pairingLocked -> stringResource(R.string.share_pairing_locked)
                                     pairingCode == null -> "––– –––"
-                                    pairedCount == 0 || revealPairing -> Code.format(pairingCode)
+                                    revealPairing -> Code.format(pairingCode)
                                     else -> "••• •••"
                                 },
                                 fontFamily = if (pairingLocked) null else Mono,
@@ -594,14 +594,12 @@ private fun UnifiedHostPanel(
                             )
                         }
                         if (!pairingLocked && pairingCode != null) {
-                            if (pairedCount > 0) {
-                                IconButton(onClick = { revealPairing = !revealPairing }) {
-                                    Icon(
-                                        if (revealPairing) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                        null,
-                                        Modifier.size(19.dp),
-                                    )
-                                }
+                            IconButton(onClick = { revealPairing = !revealPairing }) {
+                                Icon(
+                                    if (revealPairing) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    stringResource(if (revealPairing) R.string.share_pairing_hide else R.string.share_pairing_show),
+                                    Modifier.size(19.dp),
+                                )
                             }
                             IconButton(onClick = onCopyPairing) {
                                 Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy), Modifier.size(19.dp))

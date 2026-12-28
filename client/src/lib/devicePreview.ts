@@ -93,6 +93,9 @@ function ensureScope() {
   if (scope !== cacheScope) {
     cacheScope = scope;
     generation++;
+    watchGeneration = (watchGeneration + 1) >>> 0 || 1;
+    knownDevicesByCode.clear();
+    snapshotMemo.clear();
     cache = new Map();
     serverPresence = new Map();
     lanOnlineKeys = new Map();
@@ -414,7 +417,7 @@ function pumpQueue() {
     activeWorkers++;
     emit();
     void probeOne(next.device, gen).finally(() => {
-      inFlight.delete(next.key);
+      if (gen === generation) inFlight.delete(next.key);
       activeWorkers = Math.max(0, activeWorkers - 1);
       emit();
       pumpQueue();
@@ -481,6 +484,7 @@ export function setPreviewQueueActive(active: boolean) {
 export function acquirePreviewQueue(): () => void {
   activeConsumers++;
   if (activeConsumers === 1) {
+    ensureScope();
     setPreviewQueueActive(true);
   } else {
     pumpQueue();
@@ -572,6 +576,7 @@ export function scheduleDevicePreviews(devices: SavedDevice[], force = false) {
 
 export function clearDevicePreviews() {
   generation++;
+  snapshotMemo.clear();
   cache = new Map();
   inFlight.clear();
   pendingQueue.length = 0;
@@ -579,7 +584,8 @@ export function clearDevicePreviews() {
 }
 
 function resolveEntry(device: Pick<SavedDevice, "code" | "hostKey">): DevicePreviewEntry {
-  ensureScope();
+  // 渲染时只读取当前账号的快照。队列激活或订阅事件到达时再清空旧缓存并通知组件。
+  if (currentScope() !== cacheScope) return EMPTY_ENTRY;
   const key = previewKeyOf(device);
   const cached = cache.get(key);
   const num = parseSixDigitCode(device.code);
