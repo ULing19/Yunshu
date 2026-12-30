@@ -509,23 +509,34 @@ private fun UnifiedHostPanel(
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // 顶部状态条
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(server)))
-                Spacer(Modifier.width(8.dp))
                 Text(
                     if (server == ServerState.Connected) stringResource(R.string.share_ready) else Messages.server(ctx, server),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 FilledTonalButton(
                     onClick = onShowQr,
                     enabled = code != null,
                     shape = CircleShape,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
-                    Icon(Icons.Outlined.QrCode2, null, Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.qr_share_device))
+                    Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        stringResource(R.string.qr_share_device),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                 }
             }
 

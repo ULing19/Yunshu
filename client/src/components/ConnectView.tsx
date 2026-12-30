@@ -1308,35 +1308,43 @@ export function MyDevices({
   if (directory.length === 0 && !removed && !tsPeers.length && !tsErr && (!desktopSshEnabled || sshHosts.length === 0)) {
     return (
       <div className="st-stack">
-        <div className="st-card st-empty-box">
-          <div className="nt-empty-icon">
-            <IconMonitor size={22} />
-          </div>
+        <div className="st-card st-empty-box uu-empty-devices">
+          <DeviceArtwork kind="workstation" live={false} className="uu-empty-art" />
           <p className="nt-empty muted small">{t(saved ? "devices.empty" : "devices.hintWeb")}</p>
-          {desktopSshEnabled && (
-            <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "center" }}>
-              <button
-                type="button"
-                className="chip-btn"
-                style={{ height: 28, padding: "0 11px" }}
-                disabled={scanningTs}
-                onClick={() => void scanTailscaleSsh()}
-              >
-                <IconRefresh size={12} />
-                <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
-              </button>
-              <button
-                type="button"
-                className="chip-btn accent"
-                style={{ height: 28, padding: "0 12px" }}
-                onClick={() =>
-                  setSshEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
-                }
-              >
-                + 添加 SSH 主机
-              </button>
-            </div>
-          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 4, justifyContent: "center", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => store.setNavPage("remote")}
+            >
+              <IconBolt size={14} />
+              <span>{t("devices.emptyAction")}</span>
+            </button>
+            {desktopSshEnabled && (
+              <>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  style={{ height: 30, padding: "0 11px" }}
+                  disabled={scanningTs}
+                  onClick={() => void scanTailscaleSsh()}
+                >
+                  <IconRefresh size={12} />
+                  <span>{scanningTs ? "扫描中..." : "扫描 Tailscale"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="chip-btn accent"
+                  style={{ height: 30, padding: "0 12px" }}
+                  onClick={() =>
+                    setSshEditorHost({ name: "", host: "", port: 22, username: "root", authType: "password" })
+                  }
+                >
+                  + SSH
+                </button>
+              </>
+            )}
+          </div>
         </div>
         {sshEditorHost && (
           <SshHostEditorModal
@@ -2750,115 +2758,117 @@ function DevicePreviewCard(props: DeviceItemProps) {
       className={`device-card ${session ? "open" : ""} ${selected ? "selected" : ""} ${off ? "disabled" : ""} ${effectiveStatus === "offline" ? "is-offline" : ""}`}
       title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
     >
-      <div
-        role="button"
-        tabIndex={0}
-        className={`device-card-stage ${effectiveStatus}${showImage ? " has-preview" : ""}`}
-        data-os={platform}
-        aria-label={title}
-        onClick={handleCardClick}
-        onDoubleClick={() => !off && !editing && onOpen()}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget || off || editing || !["Enter", " "].includes(e.key)) return;
-          e.preventDefault();
-          onOpen();
-        }}
-      >
-        {showImage ? (
-          <>
-            <img
-              className="device-card-img"
-              src={preview.imageUrl!}
-              alt={title}
-              draggable={false}
-            />
-            {!off && (
-              <div className="device-card-stage-launch" aria-hidden="true">
-                <span className="device-card-stage-launch-pill">
-                  <IconBolt size={13} />
-                  <span>{session ? t("devices.open") : t("connect.go")}</span>
-                </span>
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="device-card-placeholder">
-            <DeviceArtwork
-              kind={inferDeviceKind(d.os, title)}
-              live={isLive}
-              className="device-card-artwork"
-            />
-          </div>
-        )}
-        {statusLabel && (
-          <span className={`device-card-pill ${session?.state === "live" ? "live" : effectiveStatus}`}>
-            <span className="device-card-pill-dot" />
-            <span>{statusLabel}</span>
-          </span>
-        )}
-        <div className="device-card-stage-actions">
-          <button
-            type="button"
-            className={`device-card-pin ${pinned ? "pinned" : ""}`}
-            title={t(pinned ? "devices.unpin" : "devices.pin")}
-            aria-label={t(pinned ? "devices.unpin" : "devices.pin")}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePin();
-            }}
-          >
-            <IconStar size={12} filled={pinned} />
-          </button>
-          {canRefreshPreview && (
+      <div className="device-card-main">
+        <div
+          role="button"
+          tabIndex={0}
+          className={`device-card-stage ${effectiveStatus}${showImage ? " has-preview" : ""}`}
+          data-os={platform}
+          aria-label={title}
+          onClick={handleCardClick}
+          onDoubleClick={() => !off && !editing && onOpen()}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget || off || editing || !["Enter", " "].includes(e.key)) return;
+            e.preventDefault();
+            onOpen();
+          }}
+        >
+          {showImage ? (
+            <>
+              <img
+                className="device-card-img"
+                src={preview.imageUrl!}
+                alt={title}
+                draggable={false}
+              />
+              {!off && (
+                <div className="device-card-stage-launch" aria-hidden="true">
+                  <span className="device-card-stage-launch-pill">
+                    <IconBolt size={13} />
+                    <span>{session ? t("devices.open") : t("connect.go")}</span>
+                  </span>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="device-card-placeholder">
+              <DeviceArtwork
+                kind={inferDeviceKind(d.os, title)}
+                live={isLive}
+                className="device-card-artwork"
+              />
+            </div>
+          )}
+          {statusLabel && (
+            <span className={`device-card-pill ${session?.state === "live" ? "live" : effectiveStatus}`}>
+              <span className="device-card-pill-dot" />
+              <span>{statusLabel}</span>
+            </span>
+          )}
+          <div className="device-card-stage-actions">
             <button
               type="button"
-              className={`device-card-refresh ${effectiveStatus === "probing" ? "spinning" : ""}`}
-              title={t("devices.refreshPreviews")}
-              aria-label={t("devices.refreshPreviews")}
+              className={`device-card-pin ${pinned ? "pinned" : ""}`}
+              title={t(pinned ? "devices.unpin" : "devices.pin")}
+              aria-label={t(pinned ? "devices.unpin" : "devices.pin")}
               onClick={(e) => {
                 e.stopPropagation();
-                enqueueDevicePreview(d, true);
+                onTogglePin();
               }}
             >
-              <IconRefresh size={12} />
+              <IconStar size={12} filled={pinned} />
             </button>
-          )}
-        </div>
-      </div>
-
-      <div
-        className="device-card-foot"
-        onClick={handleCardClick}
-        onDoubleClick={() => !off && !editing && onOpen()}
-      >
-        <div className="device-row-left">
-          <span className="avatar device-card-avatar" data-os={platform}>
-            {title.slice(0, 1).toUpperCase()}
-          </span>
-          <div className="device-meta">
-            {editing ? (
-              <input
-                className="device-rename"
-                autoFocus
-                defaultValue={title}
-                maxLength={60}
-                onClick={(e) => e.stopPropagation()}
-                onFocus={(e) => e.target.select()}
-                onKeyDown={(e) => {
+            {canRefreshPreview && (
+              <button
+                type="button"
+                className={`device-card-refresh ${effectiveStatus === "probing" ? "spinning" : ""}`}
+                title={t("devices.refreshPreviews")}
+                aria-label={t("devices.refreshPreviews")}
+                onClick={(e) => {
                   e.stopPropagation();
-                  if (e.key === "Enter") finish(e.currentTarget.value);
-                  else if (e.key === "Escape") finish(null);
+                  enqueueDevicePreview(d, true);
                 }}
-                onBlur={(e) => finish(e.currentTarget.value)}
-              />
-            ) : (
-              <span className="device-name">{title}</span>
+              >
+                <IconRefresh size={12} />
+              </button>
             )}
-            <span className="device-sub">
-              <span className="mono">{fmtCode(d.code)}</span>
-              {d.os && ` · ${d.os}`}
-              {statusTime && ` · ${statusTime}`}
+          </div>
+        </div>
+
+        <div
+          className="device-card-foot"
+          onClick={handleCardClick}
+          onDoubleClick={() => !off && !editing && onOpen()}
+        >
+          <div className="device-row-left">
+            <span className="avatar device-card-avatar" data-os={platform}>
+              {title.slice(0, 1).toUpperCase()}
             </span>
+            <div className="device-meta">
+              {editing ? (
+                <input
+                  className="device-rename"
+                  autoFocus
+                  defaultValue={title}
+                  maxLength={60}
+                  onClick={(e) => e.stopPropagation()}
+                  onFocus={(e) => e.target.select()}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") finish(e.currentTarget.value);
+                    else if (e.key === "Escape") finish(null);
+                  }}
+                  onBlur={(e) => finish(e.currentTarget.value)}
+                />
+              ) : (
+                <span className="device-name">{title}</span>
+              )}
+              <span className="device-sub">
+                <span className="mono">{fmtCode(d.code)}</span>
+                {d.os && ` · ${d.os}`}
+                {statusTime && ` · ${statusTime}`}
+              </span>
+            </div>
           </div>
         </div>
       </div>

@@ -178,6 +178,8 @@ import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
+import app.airhand.android.ui.isPhoneLandscape
+import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
@@ -289,7 +291,10 @@ fun SettingsTab(
         label = "settingsCategoryTransition",
     ) { current ->
     val pageScroll = rememberScrollState()
-    val settingsMaxWidth = if (LocalConfiguration.current.screenWidthDp >= 720) 880.dp else ContentMaxWidth
+    val phoneLandscape = isPhoneLandscape()
+    val isWideSettings = isTabletLayout() || phoneLandscape
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val settingsMaxWidth = if (isWideSettings) 880.dp else ContentMaxWidth
     Box(
         Modifier
             .fillMaxSize()
@@ -372,19 +377,38 @@ fun SettingsTab(
                         )
                     }
                     if (accountMode && account.loggedIn) {
-                        FilledTonalButton(
-                            onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                stringResource(R.string.qr_scan),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                            )
+                        if (screenWidthDp < 440) {
+                            Surface(
+                                onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.QrCodeScanner,
+                                        contentDescription = stringResource(R.string.qr_scan),
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(36.dp),
+                            ) {
+                                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    stringResource(R.string.qr_scan),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -2306,10 +2330,11 @@ private fun SettingsBentoTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val compactHeight = isPhoneLandscape()
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 114.dp),
-        shape = RoundedCornerShape(22.dp),
+        modifier = modifier.heightIn(min = if (compactHeight) 92.dp else 110.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = if (MaterialTheme.colorScheme.background.red < 0.5f) 0.dp else 1.dp,
         border = cardBorder(alpha = 0.34f),
@@ -2317,8 +2342,8 @@ private fun SettingsBentoTile(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(if (compactHeight) 11.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactHeight) 7.dp else 10.dp),
         ) {
             Box(
                 Modifier

@@ -107,6 +107,8 @@ import app.airhand.android.ui.RemoteTerminalDialog
 import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.compactPhoneLayout
+import app.airhand.android.ui.isPhoneLandscape
+import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -179,7 +181,7 @@ fun TransferTab(
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val config = LocalConfiguration.current
-    val isWide = config.screenWidthDp >= 720
+    val isWide = isTabletLayout() || isPhoneLandscape()
     val compact = compactPhoneLayout()
     val scope = rememberCoroutineScope()
     val settings by app.settings.flow.collectAsState()

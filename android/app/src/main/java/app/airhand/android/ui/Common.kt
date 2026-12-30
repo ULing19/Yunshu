@@ -129,8 +129,19 @@ val ContentMaxWidth: Dp = 680.dp
 /** 大屏平板宽画布最大宽度 */
 val TabletMaxWidth: Dp = 1280.dp
 
+/** 真正的平板/折叠屏展开态：宽高同时达标，避免横屏手机被误判为平板导致侧边栏与卡片溢出 */
 @Composable
-internal fun isTabletLayout(): Boolean = LocalConfiguration.current.screenWidthDp >= 760
+internal fun isTabletLayout(): Boolean {
+    val cfg = LocalConfiguration.current
+    return cfg.screenWidthDp >= 760 && cfg.screenHeightDp >= 540
+}
+
+/** 手机横屏态：宽大于高且可用高度较矮，需使用紧凑可滚动侧轨与横向双列布局 */
+@Composable
+internal fun isPhoneLandscape(): Boolean {
+    val cfg = LocalConfiguration.current
+    return cfg.screenWidthDp > cfg.screenHeightDp && cfg.screenHeightDp < 540
+}
 
 /** 轻柔极细描边：仅作微弱层级提示，避免生硬线框感 */
 @Composable
@@ -231,7 +242,7 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
 /** 百分比滑块的值：按 [step] 取整，限制在 [min]..[max] */
 fun snapPercent(raw: Float, min: Int, max: Int, step: Int): Int = ((raw / step).roundToInt() * step).coerceIn(min, max)
 
-/** 主页签统一的顶部标题栏：支持按屏幕尺寸传入 maxWidth，手机与平板皆对齐舒展 */
+/** 主页签统一的顶部标题栏：支持按屏幕尺寸传入 maxWidth，手机横竖屏与平板皆不挤压截断 */
 @Composable
 fun PageHeader(
     title: String,
@@ -240,22 +251,32 @@ fun PageHeader(
     leading: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val landscapePhone = isPhoneLandscape()
     Row(
         modifier = modifier
             .widthIn(max = maxWidth)
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
+            .padding(
+                start = if (landscapePhone) 14.dp else 18.dp,
+                end = if (landscapePhone) 10.dp else 12.dp,
+                top = if (landscapePhone) 8.dp else 14.dp,
+                bottom = if (landscapePhone) 4.dp else 6.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
             leading()
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(if (landscapePhone) 8.dp else 10.dp))
         }
         Text(
             title,
-            style = if (compactPhoneLayout()) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+            style = when {
+                landscapePhone -> MaterialTheme.typography.titleMedium
+                compactPhoneLayout() -> MaterialTheme.typography.titleLarge
+                else -> MaterialTheme.typography.headlineSmall
+            },
             fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.4).sp,
+            letterSpacing = (-0.3).sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),

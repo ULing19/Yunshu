@@ -8772,7 +8772,13 @@ html[data-os="win"] .settings-modal {
   align-items: center;
   gap: 12px;
   min-width: 0;
-  flex: 1 1 320px;
+  flex: 1 1 260px;
+}
+.uu-panel-head {
+  flex-wrap: wrap;
+}
+.uu-panel-title-wrap {
+  flex: 1 1 180px;
 }
 .uu-this-pc-icon {
   width: 38px;
@@ -8925,8 +8931,53 @@ html[data-os="win"] .settings-modal {
   opacity: 0.78;
 }
 
-/* 5. UU 远程统一规整 16:10 设备卡片网格 + 底部快捷操作栏（进入桌面 / 副屏 / 文件 / 终端 / 更多） */
-@media (min-width: 521px) {
+/* 5. UU 远程统一规整 16:10 设备卡片网格 + 底部快捷操作栏（桌面端规整网格，手机端防截断横向紧凑卡） */
+.device-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+.uu-panel {
+  overflow: visible;
+}
+@media (max-width: 1060px) {
+  .uu-workbench.two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.uu-dir-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.uu-dir-toolbar .ws-subtabs {
+  max-width: 100%;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+}
+.uu-dir-toolbar .ws-subtabs::-webkit-scrollbar {
+  display: none;
+}
+.uu-dir-toolbar .ws-subtab {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.uu-dir-toolbar .directory-tools {
+  flex: 1 1 280px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.uu-dir-toolbar .uu-dir-search {
+  flex: 1 1 170px;
+  min-width: 140px;
+  max-width: 300px;
+}
+
+@media (min-width: 561px) {
   .device-group-body {
     display: flex;
     flex-direction: column;
@@ -8934,16 +8985,16 @@ html[data-os="win"] .settings-modal {
   }
   .device-group-body .device-preview-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(284px, 1fr));
     gap: 14px;
     align-items: stretch;
   }
   .desk-devices-split .device-group-body .device-preview-grid {
-    grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(264px, 1fr));
   }
   .device-group-body .ssh-card-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(276px, 1fr));
     gap: 12px;
   }
   .device-card:has(.has-preview) {
@@ -8953,6 +9004,7 @@ html[data-os="win"] .settings-modal {
     padding: 10px;
     gap: 9px;
     border-radius: 15px;
+    container-type: inline-size;
   }
   .device-card .device-card-stage,
   .device-card .device-card-stage.has-preview,
@@ -9022,20 +9074,30 @@ html[data-os="win"] .settings-modal {
   gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
+  min-width: 0;
 }
 .device-card-enter {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
-  height: 31px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: 10px;
   font-size: 12px;
   font-weight: 600;
+  overflow: hidden;
+}
+.device-card-enter span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-card-enter svg {
+  flex-shrink: 0;
 }
 .device-card-quick-tools {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   flex-shrink: 0;
 }
 .device-card-tool-btn {
@@ -9060,52 +9122,139 @@ html[data-os="win"] .settings-modal {
   opacity: 0.4;
   cursor: not-allowed;
 }
-
-@media (max-width: 720px) {
-  .device-card-actions {
-    padding-top: 6px;
-    gap: 4px;
-  }
-  .device-card-enter {
-    height: 30px;
-    padding: 0 8px;
-    font-size: 11.5px;
-    border-radius: 9px;
-  }
+@container (max-width: 274px) {
   .device-card-enter svg {
     display: none;
+  }
+  .device-card-enter {
+    padding: 0 8px;
   }
   .device-card-tool-btn {
     width: 28px;
     height: 28px;
-    border-radius: 8px;
-  }
-  /* 窄手机双列卡片上保留核心「副屏 + 更多」，文件/终端折叠在更多菜单里防拥挤 */
-  .device-preview-grid:not(:has(> .device-card:only-child)) .device-card-quick-tools > button:nth-child(2),
-  .device-preview-grid:not(:has(> .device-card:only-child)) .device-card-quick-tools > button:nth-child(3) {
-    display: none;
   }
 }
 
-/* 6. 桌面端远程会话顶部控制中心分组胶囊（UU 远程控制条质感） */
+/* 手机竖屏（<= 560px）：UU 远程单列全宽横向卡片，彻底消除窄双列按钮与文字显示不全 */
+@media (max-width: 560px) {
+  .uu-dir-toolbar .directory-tools {
+    width: 100%;
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .uu-dir-toolbar .uu-dir-search {
+    max-width: none;
+    flex: 1 1 140px;
+  }
+  .device-preview-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px;
+  }
+  .device-card {
+    padding: 10px;
+    gap: 9px;
+    border-radius: 16px;
+  }
+  .device-card-main {
+    flex-direction: row;
+    align-items: center;
+    gap: 11px;
+  }
+  .device-card .device-card-stage,
+  .device-card .device-card-stage.has-preview,
+  .device-card .device-card-stage:not(.has-preview) {
+    width: 110px;
+    height: 68px;
+    flex: 0 0 110px;
+    aspect-ratio: auto;
+    border-radius: 10px;
+    padding: 0;
+  }
+  .device-card-stage:not(.has-preview) .device-card-artwork {
+    width: 58px;
+    height: 38px;
+    margin-top: 10px;
+  }
+  .device-card-stage .device-card-pill {
+    top: 4px;
+    left: 4px;
+    padding: 1px 6px;
+    font-size: 9.5px;
+  }
+  .device-card-stage .device-card-stage-actions {
+    top: 4px;
+    right: 4px;
+    gap: 3px;
+  }
+  .device-card-stage :is(.device-card-pin, .device-card-refresh) {
+    width: 22px;
+    height: 22px;
+    opacity: 0.92;
+  }
+  .device-card-foot {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0;
+  }
+  .device-card-foot .device-card-avatar {
+    display: none;
+  }
+  .device-card-foot .device-name {
+    font-size: 14px;
+    font-weight: 650;
+  }
+  .device-card-foot .device-sub {
+    font-size: 11.5px;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .device-card-actions {
+    padding-top: 8px;
+    gap: 6px;
+  }
+  .device-card-enter {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+  .device-card-tool-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .uu-profile-hero {
+    padding: 12px 13px;
+  }
+  .uu-profile-hero-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+/* 6. 桌面端远程会话顶部控制中心分组胶囊（紧凑不挤压设备名与延迟状态） */
 .toolbar .tb-right {
-  gap: 6px;
+  gap: 4px;
 }
 .tb-group {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   padding: 2px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--well);
   border: 1px solid var(--line);
 }
 .tb-group .tb-btn {
   height: 28px;
   border-radius: 8px;
+  padding: 0 9px;
 }
 .tb-group .tb-btn.icon {
   width: 28px;
+  padding: 0;
 }
 .tb-group .tb-btn.danger {
   color: var(--bad);
@@ -9114,20 +9263,39 @@ html[data-os="win"] .settings-modal {
   color: #fff;
   background: var(--danger);
 }
-@media (max-width: 880px) {
+@media (max-width: 960px) {
+  .toolbar .tb-rail-toggle { display: inline-flex; flex-shrink: 0; }
+  .toolbar .tb-right { display: none; }
+  .toolbar .tb-right.rail-open {
+    display: grid;
+    position: absolute;
+    right: 8px;
+    top: calc(100% + 5px);
+    width: max-content;
+    padding: 5px;
+    border: 1px solid var(--edge-2);
+    border-radius: 12px;
+    background: var(--pop);
+    box-shadow: var(--shadow);
+  }
   .tb-right.rail-open .tb-group {
     display: contents;
   }
+  .tb-right.rail-open .tb-btn { width: 32px; justify-content: center; padding: 0; }
+  .tb-right.rail-open .tb-btn > span:not(.tb-dot),
+  .tb-right.rail-open .tb-sep,
+  .tb-right.rail-open .tb-btn > svg:nth-of-type(n + 2) { display: none; }
+  .tb-right.rail-open .menu-anchor { position: static; }
 }
 
-/* 7. iPadOS 宽屏专属 UU 远程左侧 NavigationRail（>= 768px 告别拉伸底栏） */
-@media (min-width: 768px) {
+/* 7. iPadOS 真平板左侧 NavigationRail（仅在宽高均达标 >=768x600 时启用，不误伤横屏手机） */
+@media (min-width: 768px) and (min-height: 600px) {
   .os-ios .ws-shell {
     flex-direction: row;
   }
   .os-ios .ws-sidebar {
     order: 0;
-    width: 86px;
+    width: 84px;
     padding: 14px 8px calc(14px + env(safe-area-inset-bottom, 0px));
     border-top: 0;
     border-right: 1px solid var(--line);
@@ -9135,11 +9303,12 @@ html[data-os="win"] .settings-modal {
     background: var(--surface-sidebar);
     align-items: center;
     gap: 10px;
+    overflow-y: auto;
   }
   .os-ios .ws-sidebar .ws-brand {
     display: flex;
     justify-content: center;
-    padding: 4px 0 12px;
+    padding: 4px 0 10px;
     width: 100%;
     margin-bottom: 2px;
   }
@@ -9156,7 +9325,7 @@ html[data-os="win"] .settings-modal {
   .os-ios .ws-nav-item {
     flex: 0 0 auto;
     width: 100%;
-    min-height: 54px;
+    min-height: 52px;
     padding: 6px 4px;
     border-radius: 13px;
     gap: 4px;
@@ -9180,6 +9349,105 @@ html[data-os="win"] .settings-modal {
     padding: 18px 24px 24px;
   }
   .os-ios .device-group-body .device-preview-grid {
-    grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+  }
+}
+
+/* 8. iPhone 横屏专属紧凑可滚动左侧导航轨（>=560px 且 高度 <=599px：不裁切底项、释放纵向高度） */
+@media (min-width: 560px) and (max-height: 599px) {
+  .os-ios .ws-shell {
+    flex-direction: row;
+  }
+  .os-ios .ws-sidebar {
+    order: 0;
+    width: 68px;
+    padding: 6px 4px;
+    border-top: 0;
+    border-right: 1px solid var(--line);
+    box-shadow: none;
+    background: var(--surface-sidebar);
+    align-items: center;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .os-ios .ws-sidebar::-webkit-scrollbar {
+    display: none;
+  }
+  .os-ios .ws-sidebar .ws-brand,
+  .os-ios .ws-sidebar-foot {
+    display: none;
+  }
+  .os-ios .ws-nav-group {
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 3px;
+    flex: 0 0 auto;
+    width: 100%;
+  }
+  .os-ios .ws-nav-item {
+    flex: 0 0 auto;
+    width: 100%;
+    min-height: 44px;
+    padding: 4px 2px;
+    border-radius: 11px;
+    gap: 2px;
+    font-size: 10.5px;
+  }
+  .os-ios .ws-nav-item.ws-nav-bottom {
+    margin-top: 0;
+  }
+  .os-ios .ws-nav-icon {
+    width: 40px;
+    height: 24px;
+  }
+  .os-ios .ws-nav-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+  .os-ios .ws-page {
+    padding: 10px 14px 16px;
+  }
+  .os-ios .ws-page-inner {
+    gap: 10px;
+  }
+  .os-ios .ws-page-head-text h1,
+  .os-ios .ios-brand-header h1 {
+    font-size: 17px;
+  }
+  /* iPhone 横屏双列紧凑横向卡片，兼顾高利用率与零截断 */
+  .os-ios .device-group-body .device-preview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .os-ios .device-card {
+    padding: 9px;
+    gap: 8px;
+  }
+  .os-ios .device-card-main {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+  }
+  .os-ios .device-card .device-card-stage,
+  .os-ios .device-card .device-card-stage.has-preview,
+  .os-ios .device-card .device-card-stage:not(.has-preview) {
+    width: 96px;
+    height: 60px;
+    flex: 0 0 96px;
+    aspect-ratio: auto;
+    border-radius: 9px;
+    padding: 0;
+  }
+  .os-ios .device-card-stage:not(.has-preview) .device-card-artwork {
+    width: 48px;
+    height: 32px;
+  }
+  .os-ios .device-card-foot {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0;
+  }
+  .os-ios .device-card-foot .device-card-avatar {
+    display: none;
   }
 }

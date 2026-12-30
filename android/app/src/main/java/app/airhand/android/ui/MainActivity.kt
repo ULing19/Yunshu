@@ -15,16 +15,24 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
@@ -51,6 +59,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,13 +70,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
@@ -378,9 +391,12 @@ private fun PhoneHome(
         if (r == SnackbarResult.ActionPerformed) onTab(MainActivity.TAB_SETTINGS)
     }
 
-    val useRail = isTabletLayout()
+    val useTabletRail = isTabletLayout()
+    val useLandscapeRail = !useTabletRail && isPhoneLandscape()
+    val useRail = useTabletRail || useLandscapeRail
 
     Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (!useRail) {
@@ -506,8 +522,8 @@ private fun PhoneHome(
                 }
             }
         }
-        if (useRail) {
-            // 平板 / 宽屏采用 UU 远程 Pad 版左侧常驻导航轨：设备首位，我的/设置沉底
+        if (useTabletRail) {
+            // 真平板 / 展开折叠屏：UU 远程 Pad 版左侧常驻导航轨，设备首位、我的/设置沉底
             Row(Modifier.fillMaxSize().padding(padding)) {
                 val railColors = NavigationRailItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -518,10 +534,11 @@ private fun PhoneHome(
                 )
                 NavigationRail(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     header = {
                         Column(
                             modifier = Modifier.padding(top = 12.dp, bottom = 10.dp),
-                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Logo(32.dp)
                         }
@@ -578,6 +595,97 @@ private fun PhoneHome(
                         label = { TabLabel(R.string.tab_settings, R.string.tab_settings_short, tab == MainActivity.TAB_SETTINGS) },
                     )
                     Spacer(Modifier.height(10.dp))
+                }
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .width(0.75.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                )
+                contentHost(Modifier.weight(1f).fillMaxHeight())
+            }
+        } else if (useLandscapeRail) {
+            // 手机横屏专属紧凑可滚动左侧导航轨：适配挖孔安全区、零底栏挤压、5 项永不裁切
+            Row(Modifier.fillMaxSize().padding(padding)) {
+                Column(
+                    modifier = Modifier
+                        .width(68.dp)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                ) {
+                    @Composable
+                    fun CompactRailItem(
+                        selected: Boolean,
+                        icon: androidx.compose.ui.graphics.vector.ImageVector,
+                        labelRes: Int,
+                        badge: Boolean = false,
+                        onClick: () -> Unit,
+                    ) {
+                        val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
+                        Surface(
+                            onClick = onClick,
+                            shape = RoundedCornerShape(12.dp),
+                            color = bg,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                BadgedBox(badge = { if (badge) Badge(containerColor = Brand.good) }) {
+                                    Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp))
+                                }
+                                Text(
+                                    stringResource(labelRes),
+                                    color = fg,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    CompactRailItem(
+                        selected = tab == MainActivity.TAB_DEVICES,
+                        icon = if (tab == MainActivity.TAB_DEVICES) Icons.Filled.Devices else Icons.Outlined.Devices,
+                        labelRes = R.string.tab_devices_short,
+                        onClick = { onTab(MainActivity.TAB_DEVICES) },
+                    )
+                    CompactRailItem(
+                        selected = tab == MainActivity.TAB_CONNECT,
+                        icon = if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt,
+                        labelRes = R.string.tab_home_short,
+                        onClick = { onTab(MainActivity.TAB_CONNECT) },
+                    )
+                    CompactRailItem(
+                        selected = tab == MainActivity.TAB_TRANSFER,
+                        icon = if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder,
+                        labelRes = R.string.tab_transfer,
+                        badge = dropState.connected,
+                        onClick = { onTab(MainActivity.TAB_TRANSFER) },
+                    )
+                    @Suppress("DEPRECATION")
+                    CompactRailItem(
+                        selected = tab == MainActivity.TAB_SHARE,
+                        icon = if (tab == MainActivity.TAB_SHARE) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare,
+                        labelRes = R.string.tab_share,
+                        badge = host.running,
+                        onClick = { onTab(MainActivity.TAB_SHARE) },
+                    )
+                    CompactRailItem(
+                        selected = tab == MainActivity.TAB_SETTINGS,
+                        icon = if (tab == MainActivity.TAB_SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
+                        labelRes = R.string.tab_settings_short,
+                        onClick = { onTab(MainActivity.TAB_SETTINGS) },
+                    )
                 }
                 Box(
                     Modifier

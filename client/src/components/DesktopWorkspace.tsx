@@ -419,10 +419,6 @@ function ThisPcHeroStrip() {
             </>
           )
         )}
-        <button type="button" className="btn btn-sm btn-tonal" onClick={() => store.setNavPage("remote")}>
-          <IconBolt size={14} />
-          <span>{t("nav.remote")}</span>
-        </button>
       </div>
     </section>
   );
@@ -492,14 +488,6 @@ function DevicesPage() {
             >
               <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
               <span>{t(`server.short.${status}`)}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => store.setNavPage("remote")}
-            >
-              <IconBolt size={14} />
-              <span>{t("nav.short.remote")}</span>
             </button>
           </div>
         }

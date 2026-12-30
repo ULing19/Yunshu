@@ -1745,19 +1745,21 @@ private fun MainMenu(
     val app = AirhandApp.instance
 
     val isDark = LocalAirhandDark.current
+    val cfg = LocalConfiguration.current
+    val menuCols = if (cfg.screenWidthDp >= 480) 4 else 3
     // UU 远程控制中心顶栏：主机状态遥测 + 一键挂起小窗 + 红色断开胶囊
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.84f else 0.96f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)),
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
         Row(
-            Modifier.padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+            Modifier.padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OsAvatar(hostOs, 38.dp)
+            OsAvatar(hostOs, 36.dp)
             Column(Modifier.weight(1f)) {
                 Text(
                     name.ifBlank { Code.format(session.code) },
@@ -1785,14 +1787,14 @@ private fun MainMenu(
                 onClick = onSuspend,
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.12f),
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(32.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Outlined.PictureInPictureAlt,
                         contentDescription = stringResource(R.string.vi_suspend),
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -1800,30 +1802,30 @@ private fun MainMenu(
                 onClick = onDisconnect,
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.error.copy(alpha = if (isDark) 0.22f else 0.14f),
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(32.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Outlined.LinkOff,
                         contentDescription = stringResource(R.string.disconnect),
                         tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Outlined.Close, stringResource(R.string.close), modifier = Modifier.size(18.dp))
             }
         }
     }
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(6.dp))
 
-    // UU 远程 4 列紧凑高密度控制中心瓷砖网格（高频输入与音画开关一屏直达）
+    // UU 远程响应式控制中心网格：竖屏手机 3 列零截断，横屏/平板 4 列高密度
     val muteHostOn by session.muteHostAudioOn.collectAsState()
     val settings by app.settings.flow.collectAsState()
     FlowRow(
         Modifier.padding(horizontal = 10.dp),
-        maxItemsInEachRow = 4,
+        maxItemsInEachRow = menuCols,
     ) {
         val cell = Modifier.weight(1f)
         if (!viewOnlyOn && os != OsKind.IOS) {
@@ -1969,6 +1971,7 @@ private fun Action(
 ) {
     val c = MaterialTheme.colorScheme
     val isDark = LocalAirhandDark.current
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 500
     val tileShape = RoundedCornerShape(15.dp)
     val tileBg = when {
         danger -> c.errorContainer.copy(alpha = if (isDark) 0.32f else 0.85f)
@@ -1991,13 +1994,13 @@ private fun Action(
             .alpha(if (enabled) 1f else 0.38f),
     ) {
         Column(
-            Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+            Modifier.padding(horizontal = 5.dp, vertical = if (compactHeight) 7.dp else 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(if (compactHeight) 32.dp else 36.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(
                         when {
                             danger -> c.errorContainer.copy(alpha = 0.72f)
@@ -2011,17 +2014,18 @@ private fun Action(
                     icon,
                     null,
                     tint = if (danger) c.error else if (active) c.primary else c.onSurface,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(if (compactHeight) 17.dp else 19.dp),
                 )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(if (compactHeight) 4.dp else 6.dp))
             Text(
                 label,
                 style = MaterialTheme.typography.labelMedium,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
                 color = if (danger) c.error else c.onSurface,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

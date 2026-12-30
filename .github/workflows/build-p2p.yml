@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.10"
+        default: "0.11.11"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.10' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.11' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,24 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.11.11 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 全端 UI 显示不全与手机横竖屏精细雕琢（Windows / macOS / Android / iOS）
+
+          - **修复手机横屏误判平板导致的导航裁切与挖孔遮挡（Android & iPhone）**：
+            - 严格区分真平板（宽高均达标：`Android ≥760×540dp` / `iPad ≥768×600px`）与横屏手机；手机横屏切换为专属紧凑可滚动左侧导航轨（适配刘海/挖孔安全区 `safeDrawing`、去除多余顶栏占位、5 项导航永不裁切）。
+            - 手机横屏下「我的设备」采用高利用率双列紧凑横向卡片，筛选与搜索同行排布；「传文件」「我的/设置」同步适配横屏双栏与紧凑瓷砖高度。
+          - **彻底消除手机竖屏标题、按钮与设备卡片截断（Android & iPhone）**：
+            - 「我的设备」手机顶栏精简为清爽 3 按钮（扫码 / 刷新 / 更多下拉菜单收纳视图切换与添加 SSH），彻底解决标题「我的设备」被挤压截断问题。
+            - 手机竖屏设备卡片改为单列全宽横向卡（左侧 16:10 缩略图 + 右侧完整名称/系统/状态，底栏全宽「进入桌面」主按钮 + 副屏 / 文件 / 终端快捷入口），彻底消除窄双列按钮与文字显示不全。
+            - 精修「我的」页账号卡（窄屏自动切换紧凑扫码图标不挤压手机号）、「共享本机」顶栏与空设备引导按钮防折行。
+            - Android 会话控制中心改为响应式列数（竖屏 3 列完整展示双行标签零省略、横屏/平板 4 列紧凑排布）；iOS 会话面板同步适配矮屏横屏紧凑高度。
+          - **Windows / macOS 桌面端防挤压与防裁切优化**：
+            - 放宽桌面设备卡片最小列宽并在窄卡容器下自动收起图标防溢出，彻底消除卡片底栏最右侧按钮或文字被裁切；精简「此设备」顶部速览条去重按钮，避免多行折行。
+            - 放宽「远程协助」双栏临界宽度至 `1060px` 并移除面板裁切（`overflow: visible`），避免中等窗口下左右两栏挤压控制码、画质滑条与底部按钮；收紧远控顶部工具栏分组胶囊间距并优化窄窗折叠阈值，优先保障主机名与延迟状态完整展示。
           CHANGES
           fi
           if [ "$v" = 0.11.10 ]; then

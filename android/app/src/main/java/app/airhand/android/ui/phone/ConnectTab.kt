@@ -184,6 +184,8 @@ import app.airhand.android.ui.osIcon
 import app.airhand.android.ui.pathLabelRes
 import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.compactPhoneLayout
+import app.airhand.android.ui.isPhoneLandscape
+import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.YunshuSegment
@@ -304,12 +306,23 @@ fun ConnectTab(
     val accountState by app.account.state.collectAsState()
     val config = LocalConfiguration.current
     val screenWidthDp = config.screenWidthDp
-    val isTablet = screenWidthDp >= 720
-    val devicesMaxWidth = if (isTablet) 1360.dp else ContentMaxWidth
-    val connectMaxWidth = if (isTablet) 920.dp else ContentMaxWidth
-    val contentDp = screenWidthDp.coerceAtMost(devicesMaxWidth.value.toInt()) - 32
-    val minCardDp = (204 * config.fontScale.coerceIn(1f, 1.35f)).toInt()
-    val gridCols = ((contentDp + 10) / (minCardDp + 10)).coerceIn(2, 6)
+    val isTablet = isTabletLayout()
+    val phoneLandscape = isPhoneLandscape()
+    val devicesMaxWidth = when {
+        isTablet -> 1360.dp
+        phoneLandscape -> 1080.dp
+        else -> ContentMaxWidth
+    }
+    val connectMaxWidth = if (isTablet || phoneLandscape) 920.dp else ContentMaxWidth
+    val effectiveContentWidthDp = (screenWidthDp - if (isTablet || phoneLandscape) 72 else 0)
+        .coerceAtMost(devicesMaxWidth.value.toInt()) - 32
+    val contentDp = effectiveContentWidthDp.coerceAtLeast(280)
+    val minCardDp = (232 * config.fontScale.coerceIn(1f, 1.35f)).toInt()
+    val gridCols = when {
+        isTablet -> ((contentDp + 10) / (minCardDp + 10)).coerceIn(2, 5)
+        phoneLandscape -> 2
+        else -> 1
+    }
     val recentCols = ((contentDp + 10) / 178).coerceIn(3, 6)
     val recentWidth = if (isTablet) ((contentDp + 10) / recentCols - 10).dp else 156.dp
 
@@ -379,6 +392,7 @@ fun ConnectTab(
     var terminalDevice by remember { mutableStateOf<Pair<SavedDevice, String?>?>(null) }
     var powerBusy by remember { mutableStateOf(false) }
     var deviceQuery by rememberSaveable { mutableStateOf("") }
+    var headerMoreMenu by remember { mutableStateOf(false) }
     // 设备分类筛选：all | win | mac | linux | mobile（与桌面端完全对齐）
     var osFilter by rememberSaveable { mutableStateOf("all") }
     val clipHasText = rememberClipHasText()
@@ -590,82 +604,115 @@ fun ConnectTab(
             PageHeader(
                 title = stringResource(if (devicesOnly) R.string.my_devices else R.string.connect_title),
                 maxWidth = if (devicesOnly) devicesMaxWidth else connectMaxWidth,
-                leading = if (devicesOnly) ({ Logo(if (compact) 24.dp else 28.dp) }) else null,
+                leading = if (devicesOnly && !phoneLandscape) ({ Logo(if (compact) 24.dp else 26.dp) }) else null,
                 actions = {
                     if (devicesOnly) {
-                        IconButton(onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
-                            Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
-                        }
-                        if (devices.isNotEmpty()) {
-                            IconButton(onClick = { toggleViewMode() }) {
-                                Icon(
-                                    if (useGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
-                                    contentDescription = null,
-                                )
+                        val canRefreshPreviews = devices.isNotEmpty() && (settings.devicePreview || server is ServerState.Connected)
+                        val triggerRefresh: () -> Unit = {
+                            if (canRefreshPreviews) {
+                                app.devicePreviews.scheduleAll(devices, force = true)
+                            }
+                            if (showSshSection && !scanningSsh) {
+                                scanningSsh = true
+                                scope.launch {
+                                    discoveredSsh = discoverAndroidSshPeers(app)
+                                    scanningSsh = false
+                                }
                             }
                         }
-                        val canRefreshPreviews = devices.isNotEmpty() && (settings.devicePreview || server is ServerState.Connected)
+                        IconButton(
+                            onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan), modifier = Modifier.size(21.dp))
+                        }
                         if (showSshSection || canRefreshPreviews) {
                             IconButton(
-                                onClick = {
-                                    if (canRefreshPreviews) {
-                                        app.devicePreviews.scheduleAll(devices, force = true)
-                                    }
-                                    if (showSshSection && !scanningSsh) {
-                                        scanningSsh = true
-                                        scope.launch {
-                                            discoveredSsh = discoverAndroidSshPeers(app)
-                                            scanningSsh = false
-                                        }
-                                    }
-                                },
+                                onClick = triggerRefresh,
+                                modifier = Modifier.size(38.dp),
                             ) {
                                 if (scanningSsh || previewBusy) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
                                 } else {
                                     Icon(
                                         Icons.Outlined.Refresh,
                                         stringResource(R.string.device_refresh_previews),
+                                        modifier = Modifier.size(21.dp),
                                     )
                                 }
                             }
                         }
-                        if (showSshSection) {
-                            IconButton(
-                                onClick = {
-                                    editingSshHost = null
-                                    sshEditorOpen = true
-                                },
-                            ) {
-                                Icon(Icons.Outlined.Add, "添加 SSH 主机")
+                        if (isTablet) {
+                            if (devices.isNotEmpty()) {
+                                IconButton(onClick = { toggleViewMode() }, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        if (useGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
                             }
-                        }
-                        if (!compact) {
-                            Surface(
-                                onClick = onOpenConnect,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f),
-                                modifier = Modifier.padding(start = 2.dp),
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            if (showSshSection) {
+                                IconButton(
+                                    onClick = {
+                                        editingSshHost = null
+                                        sshEditorOpen = true
+                                    },
+                                    modifier = Modifier.size(38.dp),
                                 ) {
-                                    Icon(Icons.Outlined.Bolt, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        stringResource(R.string.tab_home_short),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
+                                    Icon(Icons.Outlined.Add, "添加 SSH 主机", modifier = Modifier.size(21.dp))
+                                }
+                            }
+                        } else {
+                            // 手机顶栏保持清爽 3 按钮，视图切换与添加 SSH 收纳进更多菜单，标题永不挤压截断
+                            Box {
+                                IconButton(
+                                    onClick = { headerMoreMenu = true },
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Icon(Icons.Outlined.MoreVert, stringResource(R.string.more), modifier = Modifier.size(21.dp))
+                                }
+                                DropdownMenu(expanded = headerMoreMenu, onDismissRequest = { headerMoreMenu = false }) {
+                                    if (devices.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (useGridMode) "列表视图" else "卡片视图") },
+                                            leadingIcon = {
+                                                Icon(if (useGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView, null)
+                                            },
+                                            onClick = {
+                                                headerMoreMenu = false
+                                                toggleViewMode()
+                                            },
+                                        )
+                                    }
+                                    if (showSshSection) {
+                                        DropdownMenuItem(
+                                            text = { Text("添加 SSH 主机") },
+                                            leadingIcon = { Icon(Icons.Outlined.Add, null) },
+                                            onClick = {
+                                                headerMoreMenu = false
+                                                editingSshHost = null
+                                                sshEditorOpen = true
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.device_quick_connect)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Bolt, null) },
+                                        onClick = {
+                                            headerMoreMenu = false
+                                            onOpenConnect()
+                                        },
                                     )
                                 }
                             }
                         }
                     } else {
-                        IconButton(onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) }) {
-                            Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan))
+                        IconButton(
+                            onClick = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan), modifier = Modifier.size(21.dp))
                         }
                         Spacer(Modifier.width(4.dp))
                         ServerPill(server, onClick = if (BuildConfig.LOCK_SERVERS) null else ({ serverDetails = true }))
@@ -793,7 +840,7 @@ fun ConnectTab(
                 elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
                 border = cardBorder(alpha = if (isDark) 0.45f else 0.34f),
             ) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = if (isTablet) 12.dp else 18.dp)) {
+                Column(Modifier.padding(horizontal = if (phoneLandscape) 14.dp else 16.dp, vertical = if (isTablet || phoneLandscape) 10.dp else 16.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1418,7 +1465,7 @@ fun ConnectTab(
         if (devicesOnly) {
             // 与桌面端完全一致的系统分类筛选胶囊（全部 / Windows / macOS / Linux / 手机平板，均带括号数量）
             if (totalCount > 0) {
-                if (isTablet) {
+                if (isTablet || phoneLandscape) {
                     item {
                         Row(
                             modifier = Modifier
@@ -1752,11 +1799,11 @@ fun ConnectTab(
                     }
                     if (!collapsed) {
                         if (useGridMode && dList.isNotEmpty()) {
-                            val singlePhoneHero = dList.size == 1 && screenWidthDp < 600
+                            val useHorizontalCard = !isTablet
                             val effectiveCols = when {
-                                singlePhoneHero -> 1
-                                dList.size < gridCols -> dList.size.coerceAtLeast(if (gridCols >= 5) 3 else 2)
-                                else -> gridCols
+                                isTablet -> dList.size.coerceAtMost(gridCols).coerceAtLeast(if (gridCols >= 4) 3 else 2)
+                                phoneLandscape -> if (dList.size == 1) 1 else 2
+                                else -> 1
                             }
                             val gridRows = dList.chunked(effectiveCols)
                             gridRows.forEachIndexed { rowIdx, rowItems ->
@@ -1778,8 +1825,9 @@ fun ConnectTab(
                                             DevicePreviewCard(
                                                 d = d,
                                                 modifier = Modifier.weight(1f),
-                                                wideHero = singlePhoneHero,
-                                                showQuickTools = singlePhoneHero || isTablet,
+                                                horizontalCard = useHorizontalCard,
+                                                compactHorizontal = phoneLandscape && effectiveCols >= 2,
+                                                showQuickTools = true,
                                                 preview = preview,
                                                 liveSession = liveSess,
                                                 showScreenshot = settings.devicePreview,
@@ -2515,18 +2563,20 @@ private fun EmptyDevices(
                 FilledTonalButton(
                     onClick = onScanQr,
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                 ) {
                     Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.qr_scan))
+                    Spacer(Modifier.width(5.dp))
+                    Text(stringResource(R.string.qr_scan), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
                     onClick = onQuickConnect,
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                 ) {
                     Icon(Icons.Outlined.Bolt, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.device_quick_connect))
+                    Spacer(Modifier.width(5.dp))
+                    Text(stringResource(R.string.device_quick_connect), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -2537,7 +2587,8 @@ private fun EmptyDevices(
 private fun DevicePreviewCard(
     d: SavedDevice,
     modifier: Modifier = Modifier,
-    wideHero: Boolean = false,
+    horizontalCard: Boolean = false,
+    compactHorizontal: Boolean = false,
     showQuickTools: Boolean = false,
     preview: DevicePreviewManager.Entry?,
     liveSession: RemoteSession?,
@@ -2586,6 +2637,276 @@ private fun DevicePreviewCard(
     }
     var menu by remember { mutableStateOf(false) }
 
+    @Composable
+    fun PreviewThumbnail(thumbModifier: Modifier) {
+        Box(
+            thumbModifier
+                .clip(RoundedCornerShape(11.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            accent.copy(alpha = if (isDark) 0.19f else 0.12f),
+                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ),
+                    ),
+                ),
+        ) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = d.title(),
+                    contentScale = ContentScale.Crop,
+                    alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.45f else 1f,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Column(
+                    Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer.copy(
+                            alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.55f else 0.85f,
+                        ),
+                        modifier = Modifier.size(if (horizontalCard) 30.dp else 36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                if (status == DevicePreviewManager.Status.LOCKED) Icons.Outlined.Lock else osIcon(d.hostOs),
+                                contentDescription = null,
+                                tint = if (status == DevicePreviewManager.Status.OFFLINE) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else accent,
+                                modifier = Modifier.size(if (horizontalCard) 16.dp else 19.dp),
+                            )
+                        }
+                    }
+                    if (!horizontalCard && d.hostOs.isNotBlank()) {
+                        Text(
+                            d.hostOs,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (pillText != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0x990F172A),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(if (horizontalCard) 4.dp else 6.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = if (horizontalCard) 5.dp else 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(pillColor),
+                        )
+                        Text(
+                            pillText,
+                            color = Color(0xFFF8FAFC),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = if (horizontalCard) 9.sp else 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            if (showScreenshot && canRefreshPreview) {
+                Surface(
+                    onClick = onRefreshPreview,
+                    shape = CircleShape,
+                    color = Color(0x880F172A),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(if (horizontalCard) 4.dp else 6.dp)
+                        .size(if (horizontalCard) 22.dp else 24.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (status == DevicePreviewManager.Status.PROBING) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(10.dp),
+                            )
+                        } else {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.device_refresh_previews),
+                                tint = Color(0xFFF8FAFC),
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun DeviceInfoAndMenu(infoModifier: Modifier) {
+        Row(
+            infoModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    d.title().ifBlank { Code.format(d.code) },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontSize = if (horizontalCard) 14.sp else 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · ")
+                when {
+                    waiting -> Text(
+                        stringResource(R.string.device_waiting),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Brand.warnText(isDark),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    error != null -> Text(
+                        error,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    else -> Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (connecting || waiting) {
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text(stringResource(R.string.cancel), fontSize = 11.5.sp)
+                }
+            } else {
+                Box {
+                    IconButton(
+                        onClick = { menu = true },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.MoreVert,
+                            stringResource(R.string.more),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.view_only_enter)) },
+                            leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
+                            onClick = { menu = false; onViewOnly() },
+                        )
+                        if (onMonitor != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.connect_second_monitor)) },
+                                leadingIcon = { Icon(Icons.Outlined.Monitor, null) },
+                                onClick = { menu = false; onMonitor() },
+                            )
+                        }
+                        if (onExplorer != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.explorer_title)) },
+                                leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                                onClick = { menu = false; onExplorer() },
+                            )
+                        }
+                        if (onTerminal != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.terminal_title)) },
+                                leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
+                                onClick = { menu = false; onTerminal() },
+                            )
+                        }
+                        if (onPower != null) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.power_lock)) },
+                                leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                onClick = { menu = false; onPower("lock") },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.power_sleep)) },
+                                leadingIcon = { Icon(Icons.Outlined.Bedtime, null) },
+                                onClick = { menu = false; onPower("sleep") },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.power_restart)) },
+                                leadingIcon = { Icon(Icons.Outlined.RestartAlt, null) },
+                                onClick = { menu = false; onPower("restart") },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.power_shutdown), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = { menu = false; onPower("shutdown") },
+                            )
+                            HorizontalDivider()
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.device_rename)) },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                            onClick = { menu = false; onRename() },
+                        )
+                        if (onUnlock != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(if (OsKind.of(d.hostOs) == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)) },
+                                leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
+                                onClick = { menu = false; onUnlock() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (d.group.isNullOrBlank()) "设置分组" else "分组：${d.group}") },
+                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                            onClick = { menu = false; onGroup() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(if (':' in d.code) R.string.copy else R.string.copy_code)) },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                            onClick = { menu = false; onCopy() },
+                        )
+                        if (Code.parse(d.code) != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.qr_share_device)) },
+                                leadingIcon = { Icon(Icons.Outlined.QrCode2, null) },
+                                onClick = { menu = false; onShareQr() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.delete)) },
+                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
+                            onClick = { menu = false; onDelete() },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
@@ -2600,286 +2921,47 @@ private fun DevicePreviewCard(
             Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(if (horizontalCard) 10.dp else 9.dp),
+            verticalArrangement = Arrangement.spacedBy(if (horizontalCard) 9.dp else 8.dp),
         ) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(if (wideHero) 16f / 9f else 16f / 10f)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                accent.copy(alpha = if (isDark) 0.19f else 0.12f),
-                                MaterialTheme.colorScheme.surfaceContainerHigh,
-                            ),
-                        ),
-                    ),
-            ) {
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = d.title(),
-                        contentScale = ContentScale.Crop,
-                        alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.45f else 1f,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Column(
-                        Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer.copy(
-                                alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.55f else 0.85f,
-                            ),
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    if (status == DevicePreviewManager.Status.LOCKED) Icons.Outlined.Lock else osIcon(d.hostOs),
-                                    contentDescription = null,
-                                    tint = if (status == DevicePreviewManager.Status.OFFLINE) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else accent,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-                        if (d.hostOs.isNotBlank()) {
-                            Text(
-                                d.hostOs,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                if (pillText != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0x990F172A),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(5.5.dp)
-                                    .clip(CircleShape)
-                                    .background(pillColor),
-                            )
-                            Text(
-                                pillText,
-                                color = Color(0xFFF8FAFC),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-                if (showScreenshot && canRefreshPreview) {
-                    Surface(
-                        onClick = onRefreshPreview,
-                        shape = CircleShape,
-                        color = Color(0x880F172A),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(24.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (status == DevicePreviewManager.Status.PROBING) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 1.6.dp,
-                                    modifier = Modifier.size(11.dp),
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Outlined.Refresh,
-                                    contentDescription = stringResource(R.string.device_refresh_previews),
-                                    tint = Color(0xFFF8FAFC),
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(start = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        d.title().ifBlank { Code.format(d.code) },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontSize = 13.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    when {
-                        waiting -> Text(
-                            stringResource(R.string.device_waiting),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Brand.warnText(isDark),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        error != null -> Text(
-                            error,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        else -> Text(
-                            Code.format(d.code),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (connecting || waiting) {
-                    TextButton(
-                        onClick = onCancel,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    ) {
-                        Text(stringResource(R.string.cancel), fontSize = 11.5.sp)
-                    }
-                } else {
-                    Box {
-                        IconButton(
-                            onClick = { menu = true },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.MoreVert,
-                                stringResource(R.string.more),
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.view_only_enter)) },
-                                leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
-                                onClick = { menu = false; onViewOnly() },
-                            )
-                            if (onMonitor != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.connect_second_monitor)) },
-                                    leadingIcon = { Icon(Icons.Outlined.Monitor, null) },
-                                    onClick = { menu = false; onMonitor() },
-                                )
-                            }
-                            if (onExplorer != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.explorer_title)) },
-                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
-                                    onClick = { menu = false; onExplorer() },
-                                )
-                            }
-                            if (onTerminal != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.terminal_title)) },
-                                    leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
-                                    onClick = { menu = false; onTerminal() },
-                                )
-                            }
-                            if (onPower != null) {
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.power_lock)) },
-                                    leadingIcon = { Icon(Icons.Outlined.Lock, null) },
-                                    onClick = { menu = false; onPower("lock") },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.power_sleep)) },
-                                    leadingIcon = { Icon(Icons.Outlined.Bedtime, null) },
-                                    onClick = { menu = false; onPower("sleep") },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.power_restart)) },
-                                    leadingIcon = { Icon(Icons.Outlined.RestartAlt, null) },
-                                    onClick = { menu = false; onPower("restart") },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.power_shutdown), color = MaterialTheme.colorScheme.error) },
-                                    leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
-                                    onClick = { menu = false; onPower("shutdown") },
-                                )
-                                HorizontalDivider()
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.device_rename)) },
-                                leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                                onClick = { menu = false; onRename() },
-                            )
-                            if (onUnlock != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(if (OsKind.of(d.hostOs) == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)) },
-                                    leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
-                                    onClick = { menu = false; onUnlock() },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(if (d.group.isNullOrBlank()) "设置分组" else "分组：${d.group}") },
-                                leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
-                                onClick = { menu = false; onGroup() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(if (':' in d.code) R.string.copy else R.string.copy_code)) },
-                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                                onClick = { menu = false; onCopy() },
-                            )
-                            if (Code.parse(d.code) != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.qr_share_device)) },
-                                    leadingIcon = { Icon(Icons.Outlined.QrCode2, null) },
-                                    onClick = { menu = false; onShareQr() },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.delete)) },
-                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
-                                onClick = { menu = false; onDelete() },
-                            )
-                        }
-                    }
-                }
-            }
-            // UU 远程招牌卡片底栏：直接展示「进入桌面」主按钮 + 副屏 / 文件 / 终端快捷入口
-            if (!connecting && !waiting) {
+            if (horizontalCard) {
+                // 手机竖屏单列 / 横屏双列：左侧 16:10 缩略图 + 右侧完整名称/系统/菜单，告别窄卡片截断
                 Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PreviewThumbnail(
+                        Modifier
+                            .width(if (compactHorizontal) 92.dp else 108.dp)
+                            .height(if (compactHorizontal) 58.dp else 68.dp),
+                    )
+                    DeviceInfoAndMenu(Modifier.weight(1f))
+                }
+            } else {
+                PreviewThumbnail(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp),
+                        .aspectRatio(16f / 10f),
+                )
+                DeviceInfoAndMenu(Modifier.fillMaxWidth().padding(start = 2.dp))
+            }
+            // UU 远程招牌卡片底栏：宽裕的「进入桌面」主按钮 + 副屏 / 文件 / 终端快捷入口，绝不截断文字
+            if (!connecting && !waiting) {
+                val btnHeight = if (horizontalCard && !compactHorizontal) 34.dp else 31.dp
+                Row(
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
                         onClick = onClick,
                         shape = RoundedCornerShape(10.dp),
                         color = if (liveSession != null) Brand.good else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f).height(30.dp),
+                        modifier = Modifier.weight(1f).height(btnHeight),
                     ) {
                         Row(
-                            Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                            Modifier.fillMaxSize().padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
@@ -2887,16 +2969,17 @@ private fun DevicePreviewCard(
                                 Icons.Outlined.Bolt,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(13.dp),
+                                modifier = Modifier.size(14.dp),
                             )
-                            Spacer(Modifier.width(3.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 stringResource(if (liveSession != null) R.string.session_active else R.string.device_enter_desktop),
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelMedium,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -2906,48 +2989,48 @@ private fun DevicePreviewCard(
                             onClick = onMonitor,
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(btnHeight),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Outlined.Monitor,
                                     contentDescription = stringResource(R.string.connect_second_monitor),
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
                     }
-                    if (showQuickTools && onExplorer != null) {
+                    if (showQuickTools && !compactHorizontal && onExplorer != null) {
                         Surface(
                             onClick = onExplorer,
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(btnHeight),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Outlined.FolderOpen,
                                     contentDescription = stringResource(R.string.explorer_title),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
                     }
-                    if (showQuickTools && onTerminal != null) {
+                    if (showQuickTools && !compactHorizontal && onTerminal != null) {
                         Surface(
                             onClick = onTerminal,
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(btnHeight),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Outlined.Terminal,
                                     contentDescription = stringResource(R.string.terminal_title),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
