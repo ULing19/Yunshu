@@ -119,12 +119,12 @@
 .phone-resume svg { flex: none; }
 
 .phone-handle-area {
-  --pill-glass: linear-gradient(130deg, #171c2bc8, #0e121dc8);
-  --pill-line: #ffffff3d;
-  --pill-icon: #e6ecfa;
-  --pill-icon-bg: #ffffff1a;
-  --pill-selected: #dde4ff;
-  --pill-selected-bg: #85bcff42;
+  --pill-glass: linear-gradient(135deg, rgba(16, 22, 30, 0.88), rgba(11, 15, 22, 0.92));
+  --pill-line: rgba(0, 223, 196, 0.32);
+  --pill-icon: #e8f3f1;
+  --pill-icon-bg: rgba(255, 255, 255, 0.09);
+  --pill-selected: #a8fff2;
+  --pill-selected-bg: rgba(0, 223, 196, 0.28);
   position: absolute;
   z-index: 5;
   pointer-events: none;
@@ -133,12 +133,12 @@
   user-select: none;
 }
 :root[data-theme="light"] .phone-handle-area {
-  --pill-glass: linear-gradient(130deg, #ffffffcc, #eef2fac4);
-  --pill-line: #cbd5e199;
-  --pill-icon: #0f172a;
-  --pill-icon-bg: #0f172a14;
+  --pill-glass: linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(238, 245, 246, 0.9));
+  --pill-line: rgba(0, 166, 147, 0.28);
+  --pill-icon: #141e2c;
+  --pill-icon-bg: rgba(15, 27, 42, 0.07);
   --pill-selected: var(--accent);
-  --pill-selected-bg: #1464db24;
+  --pill-selected-bg: rgba(0, 166, 147, 0.16);
 }
 .phone-dismiss {
   position: absolute;
@@ -173,9 +173,9 @@
   border-radius: inherit;
   background: var(--pill-glass);
   border: 1px solid var(--pill-line);
-  box-shadow: 0 3px 12px #0004, 0 4px 10px #1474e133;
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), 0 0 12px rgba(0, 223, 196, 0.22);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 .phone-pill button {
   position: relative;
@@ -231,7 +231,7 @@
   width: 3.5px;
   height: 22px;
   border-radius: 2px;
-  background: linear-gradient(145deg, #1464db, #1474e1, #19b8d5);
+  background: linear-gradient(180deg, #00e5c4, #00a8e0);
 }
 .phone-handle-area[data-left=true][data-docked=true] .phone-pill::before {
   inset: 1px auto 1px 0;

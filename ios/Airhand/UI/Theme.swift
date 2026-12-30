@@ -1,24 +1,24 @@
 import SwiftUI
 
-/// 配色和图标的渐变一致（#7B5CFF → #4C7DFF → #12D3EE），深色界面，和 Android 版一样
+/// UU 远程风格配色（#00DFC4 → #00B8B0 → #009CE6），碳黑深色界面，与 Android / 桌面端统一
 enum Theme {
-    static let c1 = Color(hex: 0x7B5CFF)
-    static let c2 = Color(hex: 0x4C7DFF)
-    static let c3 = Color(hex: 0x12D3EE)
-    static let accent = Color(hex: 0x5B7CFF)
-    static let good = Color(hex: 0x35D49A)
-    static let warn = Color(hex: 0xF5B84A)
-    static let bad = Color(hex: 0xFF5D6C)
-    static let bg = Color(hex: 0x0B0D14)
-    static let card = Color(hex: 0x151925)
-    static let cardHi = Color(hex: 0x1D2231)
-    static let stroke = Color.white.opacity(0.07)
-    static let text = Color(hex: 0xE9ECF5)
-    static let sub = Color(hex: 0xA9B0C3)
-    static let faint = Color(hex: 0x6B7389)
+    static let c1 = Color(hex: 0x00DFC4)
+    static let c2 = Color(hex: 0x00B8B0)
+    static let c3 = Color(hex: 0x009CE6)
+    static let accent = Color(hex: 0x00DFC4)
+    static let good = Color(hex: 0x00E096)
+    static let warn = Color(hex: 0xFFB84D)
+    static let bad = Color(hex: 0xFF5C6E)
+    static let bg = Color(hex: 0x0D1015)
+    static let card = Color(hex: 0x151B23)
+    static let cardHi = Color(hex: 0x1D242E)
+    static let stroke = Color.white.opacity(0.08)
+    static let text = Color(hex: 0xF0F4F8)
+    static let sub = Color(hex: 0xA4B2C4)
+    static let faint = Color(hex: 0x6E7D91)
 
     static let gradient = LinearGradient(colors: [c1, c2, c3], startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let softGradient = LinearGradient(colors: [c1.opacity(0.28), c2.opacity(0.18), c3.opacity(0.10)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let softGradient = LinearGradient(colors: [c1.opacity(0.26), c2.opacity(0.16), c3.opacity(0.10)], startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
 extension Color {
@@ -37,8 +37,8 @@ struct Card<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Theme.stroke))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.stroke))
     }
 }
 

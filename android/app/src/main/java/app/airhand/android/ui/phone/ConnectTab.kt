@@ -580,6 +580,7 @@ fun ConnectTab(
         item {
             PageHeader(
                 title = stringResource(if (devicesOnly) R.string.my_devices else R.string.app_name),
+                maxWidth = if (devicesOnly) devicesMaxWidth else connectMaxWidth,
                 leading = if (devicesOnly) null else ({ Logo(if (compact) 24.dp else 30.dp) }),
                 actions = {
                     if (devicesOnly) {
@@ -655,10 +656,10 @@ fun ConnectTab(
                     .widthIn(max = connectMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.5.dp),
-                border = cardBorder(alpha = if (isDark) 0.42f else 0.34f),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
+                border = cardBorder(alpha = if (isDark) 0.45f else 0.34f),
             ) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = if (isTablet) 12.dp else 18.dp)) {
                     Row(
@@ -2418,11 +2419,11 @@ private fun DevicePreviewCard(
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = when {
-            liveSession != null -> androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.48f))
-            status == DevicePreviewManager.Status.ONLINE -> androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.28f))
+            liveSession != null -> androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.52f))
+            status == DevicePreviewManager.Status.ONLINE -> androidx.compose.foundation.BorderStroke(1.dp, Brand.c1.copy(alpha = 0.32f))
             else -> cardBorder(alpha = 0.5f)
         },
     ) {
@@ -2437,7 +2438,7 @@ private fun DevicePreviewCard(
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(if (wideHero) 16f / 9f else 16f / 10f)
-                    .clip(RoundedCornerShape(13.dp))
+                    .clip(RoundedCornerShape(11.dp))
                     .background(
                         Brush.linearGradient(
                             listOf(
@@ -2924,10 +2925,10 @@ private fun presetShortTick(p: Preset, zh: Boolean): String = if (zh) {
 }
 
 private fun presetAccentColor(p: Preset, dark: Boolean): Color = when (p) {
-    Preset.SAVER -> if (dark) Color(0xFF10B981) else Color(0xFF059669)
-    Preset.BALANCED -> if (dark) Color(0xFF3B82F6) else Color(0xFF2563EB)
-    Preset.SMOOTH -> if (dark) Color(0xFF4F7CFF) else Color(0xFF3D52DE)
-    Preset.HD -> if (dark) Color(0xFF6366F1) else Color(0xFF4F46E5)
+    Preset.SAVER -> if (dark) Color(0xFF00D492) else Color(0xFF00A870)
+    Preset.BALANCED -> if (dark) Color(0xFF00DFC4) else Color(0xFF00A693)
+    Preset.SMOOTH -> if (dark) Color(0xFF00B4E6) else Color(0xFF0088C2)
+    Preset.HD -> if (dark) Color(0xFF3B82F6) else Color(0xFF2563EB)
     Preset.NATIVE -> if (dark) Color(0xFF8B5CF6) else Color(0xFF7C3AED)
     Preset.ULTRA -> if (dark) Color(0xFFC026D3) else Color(0xFFA21CAF)
     Preset.EXTREME -> if (dark) Color(0xFFF43F5E) else Color(0xFFE11D48)
@@ -2956,10 +2957,10 @@ private fun presetInterpolatedSpecText(pos: Float, entries: List<Quality>): Stri
 }
 
 private val SLIDER_GRADIENT_COLORS = listOf(
-    Color(0xFF10B981),
-    Color(0xFF3B82F6),
-    Color(0xFF6366F1),
-    Color(0xFFA855F7),
+    Color(0xFF00D492),
+    Color(0xFF00DFC4),
+    Color(0xFF00A8D8),
+    Color(0xFF7C5CFF),
     Color(0xFFF43F5E),
 )
 
@@ -3023,7 +3024,7 @@ internal fun QualityDeck(
         presetInterpolatedSpecText(pos, specs)
     }
     val accent by animateColorAsState(presetAccentColor(displayPreset, isDark), label = "qualityAccent")
-    val wellBg = if (isDark) Color(0xFF20283A) else Color(0xFFE9EFF9)
+    val wellBg = if (isDark) Color(0xFF1D242E) else Color(0xFFEDF2F7)
     val wellBorder = if (dragging) {
         accent.copy(alpha = 0.44f)
     } else if (isDark) {

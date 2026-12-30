@@ -426,13 +426,13 @@ fun AuthScreen(
             ) {
                 // 品牌图标与主标题区
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = if (isDark) Color(0xFF151A2B) else Color.White,
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isDark) Color(0xFF151B23) else Color.White,
                     border = BorderStroke(
                         1.dp,
-                        if (isDark) Brand.accent.copy(alpha = 0.34f) else MaterialTheme.colorScheme.outlineVariant,
+                        if (isDark) Brand.accent.copy(alpha = 0.36f) else MaterialTheme.colorScheme.outlineVariant,
                     ),
-                    shadowElevation = if (isDark) 0.dp else 10.dp,
+                    shadowElevation = if (isDark) 0.dp else 8.dp,
                 ) {
                     Box(
                         modifier = Modifier
@@ -550,21 +550,28 @@ fun AuthScreen(
 
                 Spacer(Modifier.height(22.dp))
 
-                // 主登录卡片
+                // 主登录卡片（UU 远程极简科技感 + 顶部青绿装饰线）
                 Surface(
-                    shape = RoundedCornerShape(26.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
                     border = BorderStroke(
                         0.75.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
                     ),
                     shadowElevation = if (isDark) 0.dp else 6.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(Brand.gradient),
+                        )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 22.dp),
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         if (tab == AndroidAuthTab.RESET) {
@@ -1006,6 +1013,7 @@ fun AuthScreen(
                             }
                         }
                         }
+                    }
                     }
                 }
 

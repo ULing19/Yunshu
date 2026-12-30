@@ -123,8 +123,14 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
     OsKind.UNKNOWN -> Icons.Outlined.Computer
 }
 
-/** 平板/横屏内容区最大宽度，避免卡片在大屏上被拉成一整条 */
+/** 平板/横屏内容区默认最大宽度 */
 val ContentMaxWidth: Dp = 680.dp
+
+/** 大屏平板宽画布最大宽度 */
+val TabletMaxWidth: Dp = 1280.dp
+
+@Composable
+internal fun isTabletLayout(): Boolean = LocalConfiguration.current.screenWidthDp >= 760
 
 /** 轻柔极细描边：仅作微弱层级提示，避免生硬线框感 */
 @Composable
@@ -132,11 +138,11 @@ fun cardBorder(alpha: Float = 0.42f): BorderStroke =
     BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = alpha))
 
 fun osAccent(os: String?, fallback: Color): Color = when (OsKind.of(os)) {
-    OsKind.WINDOWS -> Color(0xFF4A78E8)
+    OsKind.WINDOWS -> Color(0xFF00A8D8)
     OsKind.MAC -> Color(0xFF8B6CEC)
-    OsKind.LINUX -> Color(0xFFD98A2B)
-    OsKind.ANDROID -> Color(0xFF129B73)
-    OsKind.IOS -> Color(0xFF6372F1)
+    OsKind.LINUX -> Color(0xFFE59A2B)
+    OsKind.ANDROID -> Color(0xFF00B88C)
+    OsKind.IOS -> Color(0xFF4F8FF6)
     OsKind.UNKNOWN -> fallback
 }
 
@@ -225,19 +231,20 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
 /** 百分比滑块的值：按 [step] 取整，限制在 [min]..[max] */
 fun snapPercent(raw: Float, min: Int, max: Int, step: Int): Int = ((raw / step).roundToInt() * step).coerceIn(min, max)
 
-/** 四个主页签统一的顶部标题栏：统一高度、字号、边距与右侧快捷操作区，消除各页顶栏参差不齐 */
+/** 主页签统一的顶部标题栏：支持按屏幕尺寸传入 maxWidth，手机与平板皆对齐舒展 */
 @Composable
 fun PageHeader(
     title: String,
     modifier: Modifier = Modifier,
+    maxWidth: Dp = ContentMaxWidth,
     leading: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
         modifier = modifier
-            .widthIn(max = ContentMaxWidth)
+            .widthIn(max = maxWidth)
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 10.dp),
+            .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -257,7 +264,7 @@ fun PageHeader(
     }
 }
 
-/** 规整圆角分组容器：浅色如纸张微浮，深色低对比细腻分隔 */
+/** 规整圆角分组容器：UU 远程清晰克制卡片质感 */
 @Composable
 fun SettingsGroupCard(
     modifier: Modifier = Modifier,
@@ -268,12 +275,12 @@ fun SettingsGroupCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = if (isDark) 0.dp else 1.5.dp,
-        border = cardBorder(alpha = if (isDark) 0.38f else 0.28f),
+        border = cardBorder(alpha = if (isDark) 0.42f else 0.30f),
     ) {
-        Column(Modifier.padding(vertical = 6.dp), content = content)
+        Column(Modifier.padding(vertical = 4.dp), content = content)
     }
 }
 
@@ -340,10 +347,10 @@ fun YunshuSwitch(
     val thumbW = (thumbH + thumbStretch).coerceAtLeast(thumbH)
     val p = progress.coerceIn(0f, 1f)
 
-    val offTrack = if (isDark) Color(0xFF283247) else Color(0xFFD6DFEE)
-    val offBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF1E293B).copy(alpha = 0.08f)
-    val onStart = if (isDark) Color(0xFF5D83FF) else Color(0xFF476EF4)
-    val onEnd = if (isDark) Color(0xFF7B6BFF) else Color(0xFF6B63F6)
+    val offTrack = if (isDark) Color(0xFF252F3D) else Color(0xFFD3DDE8)
+    val offBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF141E2C).copy(alpha = 0.08f)
+    val onStart = if (isDark) Color(0xFF00DFC4) else Color(0xFF00BFA8)
+    val onEnd = if (isDark) Color(0xFF00A2D8) else Color(0xFF0094BE)
 
     val clickableModifier = if (onCheckedChange != null) {
         Modifier.toggleable(
@@ -451,10 +458,10 @@ fun YunshuSegmentedBar(
             animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
         )
     }
-    val trackBg = if (isDark) Color(0xFF1A2233) else Color(0xFFE9EFF9)
-    val trackBorder = if (isDark) Color.White.copy(alpha = 0.06f) else Color(0xFF1E293B).copy(alpha = 0.05f)
-    val pillBg = if (isDark) Color(0xFF28344E) else Color.White
-    val pillBorder = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val trackBg = if (isDark) Color(0xFF12171F) else Color(0xFFE8EEF4)
+    val trackBorder = if (isDark) Color.White.copy(alpha = 0.07f) else Color(0xFF141E2C).copy(alpha = 0.05f)
+    val pillBg = if (isDark) Color(0xFF1E2936) else Color.White
+    val pillBorder = if (isDark) Color(0xFF00DFC4).copy(alpha = 0.26f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
     val pad = 3.dp
 
     BoxWithConstraints(
@@ -462,9 +469,9 @@ fun YunshuSegmentedBar(
             .alpha(if (enabled) 1f else 0.55f)
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(13.dp))
             .background(trackBg)
-            .border(0.75.dp, trackBorder, RoundedCornerShape(16.dp))
+            .border(0.75.dp, trackBorder, RoundedCornerShape(13.dp))
             .padding(pad),
     ) {
         val density = LocalDensity.current
@@ -479,14 +486,14 @@ fun YunshuSegmentedBar(
                 .width(slotWidth)
                 .fillMaxHeight()
                 .shadow(
-                    elevation = if (isDark) 0.dp else 3.dp,
-                    shape = RoundedCornerShape(12.dp),
-                    ambientColor = Color(0x1F1E3A8A),
-                    spotColor = Color(0x241E3A8A),
+                    elevation = if (isDark) 0.dp else 2.5.dp,
+                    shape = RoundedCornerShape(10.dp),
+                    ambientColor = Color(0x1F00665A),
+                    spotColor = Color(0x2400665A),
                 )
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(pillBg)
-                .border(0.75.dp, pillBorder, RoundedCornerShape(12.dp)),
+                .border(0.75.dp, pillBorder, RoundedCornerShape(10.dp)),
         )
 
         Row(modifier = Modifier.fillMaxSize()) {
@@ -614,7 +621,7 @@ fun CodeInput(
                         }
                         val targetFill = when {
                             isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.38f)
-                            active -> if (isDark) Color(0xFF232F48) else Color.White
+                            active -> if (isDark) Color(0xFF192632) else Color.White
                             filled -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f)
                             else -> MaterialTheme.colorScheme.surfaceContainerHigh
                         }
@@ -628,14 +635,14 @@ fun CodeInput(
                             animationSpec = tween(180, easing = FastOutSlowInEasing),
                             label = "codeSlotFill",
                         )
-                        val slotShape = RoundedCornerShape(16.dp)
+                        val slotShape = RoundedCornerShape(13.dp)
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(60.dp)
+                                .height(56.dp)
                                 .then(
                                     if (active && !isDark) {
-                                        Modifier.shadow(3.dp, slotShape, ambientColor = Color(0x28476EF4), spotColor = Color(0x33476EF4))
+                                        Modifier.shadow(3.dp, slotShape, ambientColor = Color(0x2800A693), spotColor = Color(0x3300A693))
                                     } else {
                                         Modifier
                                     },

@@ -131,7 +131,10 @@ export function DesktopWorkspace() {
         >
           <Logo size={28} />
           <div className="ws-brand-meta" data-tauri-drag-region>
-            <div className="ws-brand-name" data-tauri-drag-region>云枢</div>
+            <div className="ws-brand-name" data-tauri-drag-region>
+              <span>云枢</span>
+              <span className="ws-brand-badge">P2P</span>
+            </div>
             <div className="ws-brand-ver" data-tauri-drag-region>{t(versionKey, { version: app?.version ?? "—" })}</div>
           </div>
         </div>
@@ -168,7 +171,9 @@ export function DesktopWorkspace() {
               onClick={() => store.openSettings("sync")}
               title={t("settings.tab.account")}
             >
-              <IconShield size={14} />
+              <span className="ws-account-avatar">
+                <IconShield size={14} />
+              </span>
               <div className="ws-status-text">
                 <div className="ws-status-line">{t("settings.tab.account")}</div>
                 <div className="ws-status-sub mono ellipsis">

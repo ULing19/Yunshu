@@ -2721,12 +2721,22 @@ function DevicePreviewCard(props: DeviceItemProps) {
         }}
       >
         {showImage ? (
-          <img
-            className="device-card-img"
-            src={preview.imageUrl!}
-            alt={title}
-            draggable={false}
-          />
+          <>
+            <img
+              className="device-card-img"
+              src={preview.imageUrl!}
+              alt={title}
+              draggable={false}
+            />
+            {!off && (
+              <div className="device-card-stage-launch" aria-hidden="true">
+                <span className="device-card-stage-launch-pill">
+                  <IconBolt size={13} />
+                  <span>{session ? t("devices.open") : t("connect.go")}</span>
+                </span>
+              </div>
+            )}
+          </>
         ) : (
           <div className="device-card-placeholder">
             <DeviceArtwork

@@ -52,9 +52,9 @@ export function DeviceArtwork({
   const shell = "var(--art-shell, color-mix(in srgb, var(--surface-card) 86%, var(--line) 14%))";
   const shell2 = "var(--art-shell-2, var(--well))";
   const stroke = "var(--art-stroke, var(--line-2))";
-  const shadow = "var(--art-shadow, rgba(79, 124, 255, 0.08))";
-  const bezel = "var(--art-bezel, #1b2434)";
-  const scr = live ? "var(--art-scr-live, #25334a)" : "var(--art-scr-off, #1f2530)";
+  const shadow = "var(--art-shadow, rgba(0, 212, 186, 0.1))";
+  const bezel = "var(--art-bezel, #11161e)";
+  const scr = live ? "var(--art-scr-live, #172430)" : "var(--art-scr-off, #181e27)";
   const led = !live ? "var(--text-3)" : (ledColor ?? "var(--good)");
   const accent = "var(--accent)";
 

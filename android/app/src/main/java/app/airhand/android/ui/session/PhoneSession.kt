@@ -1567,7 +1567,7 @@ private fun QuickPillIcon(
         else -> Brand.hudIconBg(isDark)
     }
     val tint = when {
-        active && isDark -> Color(0xFFDDE4FF)
+        active && isDark -> Color(0xFFA8FFF2)
         active -> MaterialTheme.colorScheme.primary
         else -> Brand.hudIconTint(isDark)
     }

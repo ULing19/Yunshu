@@ -60,11 +60,11 @@ export function useIsDarkTheme(): boolean {
 }
 
 const XTERM_DARK: ITheme = {
-  background: "#0d1117",
-  foreground: "#e6edf3",
-  cursor: "#60a5fa",
-  cursorAccent: "#0d1117",
-  selectionBackground: "rgba(96, 165, 250, 0.35)",
+  background: "#0d1015",
+  foreground: "#e8f0f6",
+  cursor: "#00dfc4",
+  cursorAccent: "#0d1015",
+  selectionBackground: "rgba(0, 223, 196, 0.28)",
   black: "#484f58",
   red: "#f87171",
   green: "#4ade80",
@@ -85,10 +85,10 @@ const XTERM_DARK: ITheme = {
 
 const XTERM_LIGHT: ITheme = {
   background: "#ffffff",
-  foreground: "#1f2328",
-  cursor: "#2563eb",
+  foreground: "#141e2c",
+  cursor: "#009e8c",
   cursorAccent: "#ffffff",
-  selectionBackground: "rgba(37, 99, 235, 0.22)",
+  selectionBackground: "rgba(0, 158, 140, 0.2)",
   black: "#24292f",
   red: "#cf222e",
   green: "#116329",

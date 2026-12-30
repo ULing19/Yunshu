@@ -301,7 +301,7 @@ fun SettingsTab(
             .padding(bottom = 28.dp),
     ) {
         if (current == null) {
-            PageHeader(title = stringResource(R.string.tab_settings))
+            PageHeader(title = stringResource(R.string.tab_settings), maxWidth = settingsMaxWidth)
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
             val keyboardLabel = when {
@@ -346,14 +346,14 @@ fun SettingsTab(
                         icon = Icons.Outlined.Dns,
                         title = stringResource(R.string.cat_connection),
                         summary = connSummary,
-                        accent = Color(0xFF4A78E8),
+                        accent = Brand.c2,
                         modifier = Modifier.weight(1f),
                     ) { category = SettingsCategory.CONNECTION }
                     SettingsBentoTile(
                         icon = Icons.Outlined.HighQuality,
                         title = stringResource(R.string.cat_display_audio),
                         summary = displaySummary,
-                        accent = Color(0xFF8B6CEC),
+                        accent = Brand.c3,
                         modifier = Modifier.weight(1f),
                     ) { category = SettingsCategory.DISPLAY_AUDIO }
                 }
@@ -365,14 +365,14 @@ fun SettingsTab(
                         icon = Icons.Outlined.Mouse,
                         title = stringResource(R.string.cat_input_keys),
                         summary = inputSummary,
-                        accent = Color(0xFF129B73),
+                        accent = Color(0xFF00B88C),
                         modifier = Modifier.weight(1f),
                     ) { category = SettingsCategory.INPUT }
                     SettingsBentoTile(
                         icon = Icons.Outlined.CloudSync,
                         title = stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
                         summary = syncSummary,
-                        accent = Color(0xFF2B91A8),
+                        accent = Color(0xFF7C5CFF),
                         modifier = Modifier.weight(1f),
                     ) { category = SettingsCategory.TRANSFER_SYNC }
                 }
@@ -2269,12 +2269,12 @@ private fun CategoryRow(
     accent: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit,
 ) {
-    val badgeShape = RoundedCornerShape(14.dp)
+    val badgeShape = RoundedCornerShape(12.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 5.dp),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = if (MaterialTheme.colorScheme.background.red < 0.5f) 0.dp else 1.dp,
         border = cardBorder(alpha = 0.32f),

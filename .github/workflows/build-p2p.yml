@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.8"
+        default: "0.11.9"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.8' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.9' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,17 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.11.9 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 全端 UU 远程风格 UI 重构
+
+          - **全新 UU 远程视觉体系（Windows / macOS / iOS / Android）**：全面重构深色纯净碳黑基底、浅色清爽纯白基底与标志性青绿电光高亮色系，统一卡片锐利圆角、弹性流光开关、弹簧滑动分段器、6 位控制码格与画质液态滑条色谱。
+          - **桌面端与 iOS 工作台升级**：左侧导航栏新增青绿激活指示条与品牌标识，优化账号与网络状态底栏；本机设备码升级为青绿竖条铭牌；设备预览卡片新增悬停「开始控制」浮层与高亮边框；全屏会话工具栏升级为顶部居中悬浮胶囊控制栏，iOS 悬浮球与贴边条同步升级为青绿光环。
+          - **Android 手机与平板端全面适配**：平板及宽屏（≥760dp）自动切换为 UU 远程风格左侧常驻导航栏（NavigationRail），全面放宽顶栏与页面宽度，同步重构登录页、远程控制、设备列表、本机共享、文件快传、设置与会话悬浮控制层。
+          - **原生 iOS SwiftUI 主题同步**：同步更新伴随界面配色与卡片圆角，实现全端一致的视觉体验。
           CHANGES
           fi
           if [ "$v" = 0.11.8 ]; then

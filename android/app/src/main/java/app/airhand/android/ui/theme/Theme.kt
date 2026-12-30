@@ -25,111 +25,111 @@ import app.airhand.android.data.ThemeMode
 
 val LocalAirhandDark = staticCompositionLocalOf { true }
 
-/** 品牌色与柔和磨砂浮层令牌：深色暮蓝灰与浅色云雾白双主题自适应 */
+/** UU 远程风格品牌色与磨砂浮层令牌：深色纯净碳黑灰与浅色纯白 + 标志性青绿电光高亮 */
 object Brand {
-    val c1 = Color(0xFF5B89F4)
-    val c2 = Color(0xFF4B77E5)
-    val c3 = Color(0xFF4EB6D8)
-    val accent = Color(0xFF86B1FF)
-    val good = Color(0xFF4CD3A5)
-    val goodLight = Color(0xFF129B73)
-    val warn = Color(0xFFF5C16C)
-    val warnLight = Color(0xFFC47714)
-    val bad = Color(0xFFF27C8D)
-    val badLight = Color(0xFFD44D63)
+    val c1 = Color(0xFF00DFC4)
+    val c2 = Color(0xFF00B8B0)
+    val c3 = Color(0xFF009CE6)
+    val accent = Color(0xFF00E5C8)
+    val good = Color(0xFF00E096)
+    val goodLight = Color(0xFF00A870)
+    val warn = Color(0xFFFFB84D)
+    val warnLight = Color(0xFFD4820A)
+    val bad = Color(0xFFFF5C6E)
+    val badLight = Color(0xFFDC3E52)
     fun goodText(dark: Boolean): Color = if (dark) good else goodLight
     fun warnText(dark: Boolean): Color = if (dark) warn else warnLight
     fun badText(dark: Boolean): Color = if (dark) bad else badLight
     val gradient = Brush.linearGradient(listOf(c1, c2, c3))
-    val pillGradient = Brush.linearGradient(listOf(Color(0xE8171C2B), Color(0xE80E121D)))
-    val hudSurface = Color(0xCC0D111C)
-    val hudBorder = Color(0x36FFFFFF)
-    val sheetGlass = Color(0xF5121623)
-    val keyBarBg = Color(0xEB111521)
-    val keyCapBg = Color(0xFF23293D)
+    val pillGradient = Brush.linearGradient(listOf(Color(0xE8131922), Color(0xE80C1017)))
+    val hudSurface = Color(0xCC0C1017)
+    val hudBorder = Color(0x4000DFC4)
+    val sheetGlass = Color(0xF511161F)
+    val keyBarBg = Color(0xEB0E131B)
+    val keyCapBg = Color(0xFF1D2531)
     val keyCapBorder = Color(0x28FFFFFF)
 
     fun pillBrush(dark: Boolean): Brush = if (dark) {
-        Brush.linearGradient(listOf(Color(0xC8171C2B), Color(0xC80E121D)))
+        Brush.linearGradient(listOf(Color(0xD8141B24), Color(0xD80C1017)))
     } else {
-        Brush.linearGradient(listOf(Color(0xCCFFFFFF), Color(0xC4EEF2FA)))
+        Brush.linearGradient(listOf(Color(0xD8FFFFFF), Color(0xD0EDF4F6)))
     }
-    fun pillBorder(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.24f) else Color(0x99CBD5E1)
-    fun hudBg(dark: Boolean): Color = if (dark) Color(0xBF0D111C) else Color(0xC4FFFFFF)
-    fun hudBorderColor(dark: Boolean): Color = if (dark) Color(0x3DFFFFFF) else Color(0x99CBD5E1)
-    fun hudTextPrimary(dark: Boolean): Color = if (dark) Color.White else Color(0xFF0F172A)
-    fun hudTextSecondary(dark: Boolean): Color = if (dark) Color(0xFFC8D1E6) else Color(0xFF334155)
-    fun hudIconTint(dark: Boolean): Color = if (dark) Color(0xFFE6ECFA) else Color(0xFF0F172A)
-    fun hudIconBg(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.10f) else Color(0xFF0F172A).copy(alpha = 0.08f)
-    fun sheetGlassColor(dark: Boolean): Color = if (dark) Color(0xD8131724) else Color(0xD6FFFFFF)
-    fun sheetBorderColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.20f) else Color(0xB3CBD5E1)
-    fun keyBarBgColor(dark: Boolean): Color = if (dark) Color(0xD2111521) else Color(0xD2EEF2F9)
-    fun keyBarDividerColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.14f) else Color(0xFFD5DCEB)
-    fun keyCapBgColor(dark: Boolean): Color = if (dark) Color(0xD8242B40) else Color(0xDCFFFFFF)
-    fun keyCapBorderColor(dark: Boolean): Color = if (dark) Color(0x30FFFFFF) else Color(0xB3CBD5E1)
-    fun keyCapTextColor(dark: Boolean): Color = if (dark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
-    fun noticeBgColor(dark: Boolean): Color = if (dark) Color(0xD61C1810) else Color(0xD8FFFBEB)
+    fun pillBorder(dark: Boolean): Color = if (dark) Color(0x5200DFC4) else Color(0x4700A693)
+    fun hudBg(dark: Boolean): Color = if (dark) Color(0xCC0D1118) else Color(0xD0FFFFFF)
+    fun hudBorderColor(dark: Boolean): Color = if (dark) Color(0x3D00DFC4) else Color(0x88CBD5E1)
+    fun hudTextPrimary(dark: Boolean): Color = if (dark) Color.White else Color(0xFF141E2C)
+    fun hudTextSecondary(dark: Boolean): Color = if (dark) Color(0xFFB4C4D4) else Color(0xFF4E5E73)
+    fun hudIconTint(dark: Boolean): Color = if (dark) Color(0xFFE8F4F2) else Color(0xFF141E2C)
+    fun hudIconBg(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.09f) else Color(0xFF141E2C).copy(alpha = 0.07f)
+    fun sheetGlassColor(dark: Boolean): Color = if (dark) Color(0xE011161F) else Color(0xDEFFFFFF)
+    fun sheetBorderColor(dark: Boolean): Color = if (dark) Color(0x3000DFC4) else Color(0xB3CBD5E1)
+    fun keyBarBgColor(dark: Boolean): Color = if (dark) Color(0xD80E131B) else Color(0xD8EDF2F7)
+    fun keyBarDividerColor(dark: Boolean): Color = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFFD5DFEB)
+    fun keyCapBgColor(dark: Boolean): Color = if (dark) Color(0xDE1D2532) else Color(0xE4FFFFFF)
+    fun keyCapBorderColor(dark: Boolean): Color = if (dark) Color(0x2EFFFFFF) else Color(0xB3CBD5E1)
+    fun keyCapTextColor(dark: Boolean): Color = if (dark) Color(0xFFF0F4F8) else Color(0xFF141E2C)
+    fun noticeBgColor(dark: Boolean): Color = if (dark) Color(0xD81C1810) else Color(0xDCFFFBEB)
     fun noticeTextColor(dark: Boolean): Color = if (dark) Color.White else Color(0xFF78350F)
 }
 
 private val Dark = darkColorScheme(
-    primary = Brand.accent,
-    onPrimary = Color(0xFF0B254A),
-    primaryContainer = Color(0xFF213658),
-    onPrimaryContainer = Color(0xFFE1ECFF),
+    primary = Color(0xFF00DFC4),
+    onPrimary = Color(0xFF03211D),
+    primaryContainer = Color(0xFF0D3332),
+    onPrimaryContainer = Color(0xFFA8FFF2),
     secondary = Brand.c3,
-    onSecondary = Color(0xFF06343C),
-    secondaryContainer = Color(0xFF1D3844),
-    onSecondaryContainer = Color(0xFFC6EFF7),
-    background = Color(0xFF121722),
-    onBackground = Color(0xFFEEF2FA),
-    surface = Color(0xFF121722),
-    onSurface = Color(0xFFEEF2FA),
-    surfaceVariant = Color(0xFF1D2433),
-    onSurfaceVariant = Color(0xFFAEB8CC),
-    surfaceContainerLowest = Color(0xFF0D111A),
-    surfaceContainerLow = Color(0xFF151B28),
-    surfaceContainer = Color(0xFF1A2130),
-    surfaceContainerHigh = Color(0xFF222B3E),
-    surfaceContainerHighest = Color(0xFF2A354C),
-    outline = Color(0xFF424D66),
-    outlineVariant = Color(0xFF283145),
+    onSecondary = Color(0xFF032333),
+    secondaryContainer = Color(0xFF103042),
+    onSecondaryContainer = Color(0xFFC2ECFF),
+    background = Color(0xFF0D1015),
+    onBackground = Color(0xFFF0F4F8),
+    surface = Color(0xFF0D1015),
+    onSurface = Color(0xFFF0F4F8),
+    surfaceVariant = Color(0xFF1A222D),
+    onSurfaceVariant = Color(0xFFA4B2C4),
+    surfaceContainerLowest = Color(0xFF090C10),
+    surfaceContainerLow = Color(0xFF11151C),
+    surfaceContainer = Color(0xFF151B23),
+    surfaceContainerHigh = Color(0xFF1D242E),
+    surfaceContainerHighest = Color(0xFF252F3D),
+    outline = Color(0xFF3E4B5E),
+    outlineVariant = Color(0xFF252E3B),
     error = Brand.bad,
     onError = Color.White,
-    errorContainer = Color(0xFF47202A),
+    errorContainer = Color(0xFF471C26),
     onErrorContainer = Color(0xFFFFDDE2),
 )
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF4774E6),
+    primary = Color(0xFF00A693),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE6EEFF),
-    onPrimaryContainer = Color(0xFF1B3A7A),
-    secondary = Color(0xFF2B91A8),
-    secondaryContainer = Color(0xFFDEF4F8),
-    onSecondaryContainer = Color(0xFF0D3C47),
-    background = Color(0xFFF5F7FB),
-    onBackground = Color(0xFF1E293B),
-    surface = Color(0xFFF5F7FB),
-    onSurface = Color(0xFF1E293B),
-    surfaceVariant = Color(0xFFEAEFF7),
-    onSurfaceVariant = Color(0xFF526077),
+    primaryContainer = Color(0xFFD6F7F2),
+    onPrimaryContainer = Color(0xFF003830),
+    secondary = Color(0xFF0088C2),
+    secondaryContainer = Color(0xFFDBF1FA),
+    onSecondaryContainer = Color(0xFF06344A),
+    background = Color(0xFFF2F5F8),
+    onBackground = Color(0xFF141E2C),
+    surface = Color(0xFFF2F5F8),
+    onSurface = Color(0xFF141E2C),
+    surfaceVariant = Color(0xFFE7EEF4),
+    onSurfaceVariant = Color(0xFF4E5E73),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF9FAFD),
+    surfaceContainerLow = Color(0xFFF8FAFC),
     surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFEEF2F9),
-    surfaceContainerHighest = Color(0xFFE6ECF7),
-    outline = Color(0xFF7B879E),
-    outlineVariant = Color(0xFFDCE3F0),
-    error = Color(0xFFD44D63),
+    surfaceContainerHigh = Color(0xFFEDF2F7),
+    surfaceContainerHighest = Color(0xFFE3EAF2),
+    outline = Color(0xFF7A8A9F),
+    outlineVariant = Color(0xFFD8E1EB),
+    error = Color(0xFFDC3E52),
 )
 
 private val SoftShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(24.dp),
 )
 
 val Mono = FontFamily.Monospace

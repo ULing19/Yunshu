@@ -129,7 +129,7 @@ private fun SendBentoTile(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = cardBorder(alpha = if (enabled) 0.44f else 0.24f),
         modifier = modifier.alpha(if (enabled) 1f else 0.48f),
@@ -474,7 +474,7 @@ fun TransferTab(
         Column(blockModifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 卡片 1：通道切换与在线连接状态
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 border = cardBorder(alpha = 0.42f),
                 modifier = Modifier.fillMaxWidth(),
@@ -670,7 +670,7 @@ fun TransferTab(
                     icon = Icons.Outlined.PhotoLibrary,
                     labelRes = R.string.transfer_photos,
                     contentDescRes = R.string.transfer_notif_action_image,
-                    accent = Color(0xFF8B5CF6),
+                    accent = Brand.c3,
                     enabled = canSend,
                     onClick = {
                         if (activeRemote != null || activeBgTarget != null) {
@@ -686,7 +686,7 @@ fun TransferTab(
                     icon = Icons.Outlined.ContentPaste,
                     labelRes = R.string.transfer_hist_clipboard,
                     contentDescRes = R.string.transfer_notif_action_clip,
-                    accent = Color(0xFF129B73),
+                    accent = Color(0xFF00B88C),
                     enabled = canSend,
                     onClick = sendClipboardNow,
                     modifier = Modifier.weight(1f),
@@ -696,7 +696,7 @@ fun TransferTab(
             // 卡片 3：文字 / 链接快发条
             if (settings.enableTextLinkSend) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = cardBorder(alpha = 0.42f),
                     modifier = Modifier.fillMaxWidth(),
@@ -899,7 +899,7 @@ fun TransferTab(
 
     val historyContent: @Composable (Modifier) -> Unit = { blockModifier ->
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
             border = cardBorder(alpha = 0.42f),
             modifier = blockModifier,
@@ -1028,6 +1028,7 @@ fun TransferTab(
         item {
             PageHeader(
                 title = stringResource(R.string.tab_transfer),
+                maxWidth = if (isWide) 1100.dp else ContentMaxWidth,
                 actions = {
                     FilledTonalButton(
                         onClick = { showPairModal = true },

@@ -25,11 +25,11 @@ const PRESET_SHORT_EN: Record<PresetId, string> = {
 };
 
 const PRESET_ACCENT: Record<PresetId, string> = {
-  saver: "#10b981",
-  balanced: "#3b82f6",
-  smooth: "#4f7cff",
-  hd: "#6366f1",
-  native: "#8b5cf6",
+  saver: "#00c888",
+  balanced: "#00c8b4",
+  smooth: "#00a8d8",
+  hd: "#3b82f6",
+  native: "#7c5cff",
   ultra: "#c026d3",
   extreme: "#f43f5e",
 };
