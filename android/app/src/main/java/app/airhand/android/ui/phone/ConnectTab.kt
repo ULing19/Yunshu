@@ -572,6 +572,14 @@ fun ConnectTab(
         if (mobileCount > 0 || osFilter == "mobile") add("mobile" to "$mobileLabel ($mobileCount)")
     }
     val showSshSection = osFilter == "all" || osFilter == "linux"
+    // 平板专属 UU 远程「无线副屏」一键扩展目标（有电脑设备时自动挑选在线/最近主机）
+    val primaryDesktopForExtend = remember(devices, previewEntries) {
+        val desktops = devices.filter { OsKind.of(it.hostOs).let { k -> k != OsKind.ANDROID && k != OsKind.IOS } }
+        desktops.firstOrNull { d ->
+            val st = previewEntries[app.devicePreviews.keyOf(d)]?.status
+            st == DevicePreviewManager.Status.ONLINE || st == DevicePreviewManager.Status.LOCKED
+        } ?: desktops.firstOrNull()
+    }
 
     LazyColumn(
         modifier.fillMaxSize(),
@@ -691,13 +699,6 @@ fun ConnectTab(
         }
 
         // 平板专属 UU 远程「无线副屏」一键扩展横幅（有电脑设备时自动展示）
-        val primaryDesktopForExtend = remember(devices, previewEntries) {
-            val desktops = devices.filter { OsKind.of(it.hostOs).let { k -> k != OsKind.ANDROID && k != OsKind.IOS } }
-            desktops.firstOrNull { d ->
-                val st = previewEntries[app.devicePreviews.keyOf(d)]?.status
-                st == DevicePreviewManager.Status.ONLINE || st == DevicePreviewManager.Status.LOCKED
-            } ?: desktops.firstOrNull()
-        }
         if (devicesOnly && isTablet && primaryDesktopForExtend != null) {
             item {
                 val hostLabel = primaryDesktopForExtend.title().ifBlank { Code.format(primaryDesktopForExtend.code) }
