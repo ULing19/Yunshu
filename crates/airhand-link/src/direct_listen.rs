@@ -34,6 +34,7 @@ use crate::wire::{read_frame, write_frame};
 
 /// 默认局域网 / Tailscale 零中转直连 QUIC 监听端口
 pub const DEFAULT_DIRECT_PORT: u16 = 4434;
+pub(crate) const WRONG_HOST_KEY_ERROR: &str = "host key mismatch";
 const PREHANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(6);
 const SYSTEM_ROUTE_DELAY: Duration = Duration::from_millis(180);
@@ -44,6 +45,7 @@ const FIRST_DIRECT_SESSION_ID: u64 = 1u64 << 62;
 struct DirectConnectReq {
     version: u16,
     init: Vec<u8>,
+    expected_host_key: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +109,7 @@ impl DirectListener {
             crate::direct::spawn_upnp_prefetch(actual_port);
         }
 
+        let host_public_key = crate::secure::unhex32(&identity_pub_hex);
         let responder = if enable_discovery && actual_port != 0 {
             LanResponder::start(
                 host_name.clone(),
@@ -145,6 +148,7 @@ impl DirectListener {
                             if let Err(e) = accept_one(
                                 connecting,
                                 host_cert_fp,
+                                host_public_key,
                                 next_sid,
                                 kick,
                                 host_name,
@@ -192,6 +196,7 @@ impl DirectListener {
 async fn accept_one<S, F>(
     connecting: quinn::Incoming,
     host_cert_fp: [u8; 32],
+    host_public_key: Option<[u8; 32]>,
     next_sid: Arc<AtomicU64>,
     kick: watch::Receiver<ByeReason>,
     host_name: String,
@@ -234,6 +239,19 @@ where
         let _ = write_frame(&mut send, &resp).await;
         let _ = send.finish();
         bail!("session version mismatch on direct listener");
+    }
+    if let (Some(expected), Some(actual)) = (req.expected_host_key, host_public_key)
+        && expected != actual
+    {
+        let resp = encode_resp(&DirectConnectResp {
+            session_id: 0,
+            host_name,
+            host_os,
+            error: Some(WRONG_HOST_KEY_ERROR.to_string()),
+        });
+        let _ = write_frame(&mut send, &resp).await;
+        let _ = send.finish();
+        bail!("direct connection expected a different host identity");
     }
 
     let session_id = next_sid.fetch_add(1, Ordering::Relaxed);
@@ -294,7 +312,13 @@ async fn connect_transport(target: SocketAddr, endpoint: &Endpoint, cfg: quinn::
     Ok(tokio::time::timeout(timeout, connecting).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "direct QUIC handshake timed out"))??)
 }
 
-async fn complete_direct_dial(endpoint: Endpoint, conn: Connection, local_cert_fp: [u8;32], init: Vec<u8>) -> DialAttempt {
+async fn complete_direct_dial(
+    endpoint: Endpoint,
+    conn: Connection,
+    local_cert_fp: [u8; 32],
+    init: Vec<u8>,
+    expected_host_key: Option<[u8; 32]>,
+) -> DialAttempt {
     let Some(remote_cert_fp) = peer_fingerprint(&conn) else {
         conn.close(0u32.into(), b"no cert");
         return DialAttempt::Retryable(anyhow!("missing TLS certificate on direct connection"));
@@ -314,6 +338,7 @@ async fn complete_direct_dial(endpoint: Endpoint, conn: Connection, local_cert_f
     let req_bytes = encode_req(&DirectConnectReq {
         version: SESSION_VERSION,
         init,
+        expected_host_key,
     });
     if let Err(e) = write_frame(&mut send, &req_bytes).await {
         conn.close(0u32.into(), b"req");
@@ -350,6 +375,9 @@ async fn complete_direct_dial(endpoint: Endpoint, conn: Connection, local_cert_f
     };
     if let Some(err) = resp.error {
         conn.close(0u32.into(), b"rejected");
+        if err == WRONG_HOST_KEY_ERROR {
+            return DialAttempt::Retryable(anyhow!("{err}"));
+        }
         return DialAttempt::Rejected(anyhow!("{err}"));
     }
     let path_kind = classify_peer(canonical(conn.remote_address()));
@@ -512,7 +540,7 @@ pub async fn dial_direct(addr: &str, init: Vec<u8>) -> Result<DirectDialed> {
     if addrs.is_empty() {
         bail!("invalid or unresolvable direct address");
     }
-    dial_candidates(addrs, init, None, DIAL_TIMEOUT).await
+    dial_candidates(addrs, init, None, None, DIAL_TIMEOUT).await
 }
 
 /// Keep the responding address first, then give each other path a slot before
@@ -545,6 +573,7 @@ pub(crate) async fn dial_candidates(
     addrs: Vec<SocketAddr>,
     init: Vec<u8>,
     connector: Option<&DirectConnector>,
+    expected_host_key: Option<[u8; 32]>,
     timeout: Duration,
 ) -> Result<DirectDialed> {
     let targets = ordered_candidates(addrs);
@@ -573,6 +602,7 @@ pub(crate) async fn dial_candidates(
             transport.conn,
             transport.local_cert_fp,
             init.clone(),
+            expected_host_key,
         )
         .await
         {
@@ -830,11 +860,17 @@ async fn resolve_target_addrs(raw: &str) -> Result<Vec<SocketAddr>> {
 }
 
 fn encode_req(req: &DirectConnectReq) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16 + req.init.len());
+    let mut out = Vec::with_capacity(48 + req.init.len());
     let mut enc = minicbor::Encoder::new(&mut out);
-    let _ = enc
-        .array(2)
-        .and_then(|e| e.u16(req.version)?.bytes(&req.init));
+    if let Some(key) = &req.expected_host_key {
+        let _ = enc
+            .array(3)
+            .and_then(|e| e.u16(req.version)?.bytes(&req.init)?.bytes(key));
+    } else {
+        let _ = enc
+            .array(2)
+            .and_then(|e| e.u16(req.version)?.bytes(&req.init));
+    }
     out
 }
 
@@ -846,7 +882,23 @@ fn decode_req(buf: &[u8]) -> Option<DirectConnectReq> {
     }
     let version = dec.u16().ok()?;
     let init = dec.bytes().ok()?.to_vec();
-    Some(DirectConnectReq { version, init })
+    let expected_host_key = if len >= 3 {
+        match dec.datatype().ok()? {
+            minicbor::data::Type::Null => {
+                let _ = dec.null().ok()?;
+                None
+            }
+            minicbor::data::Type::Bytes => dec.bytes().ok()?.try_into().ok(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Some(DirectConnectReq {
+        version,
+        init,
+        expected_host_key,
+    })
 }
 
 fn encode_resp(resp: &DirectConnectResp) -> Vec<u8> {
@@ -977,6 +1029,7 @@ mod tests {
             conn,
             connector.cert.fingerprint,
             init,
+            Some(*host_id.public()),
         )
         .await
         {
@@ -1136,5 +1189,77 @@ mod tests {
         assert_eq!(v6_bare[0].port(), DEFAULT_DIRECT_PORT);
         let v6_with_port = resolve_target_addrs("[fe80::1]:4434").await.unwrap();
         assert_eq!(v6_with_port[0].port(), 4434);
+    }
+
+    #[tokio::test]
+    async fn wrong_expected_host_key_skips_colliding_peer_without_touching_session() {
+        use std::sync::atomic::AtomicUsize;
+
+        let wrong_id = Identity::generate();
+        let right_id = Identity::generate();
+        let ctl_id = Identity::generate();
+        let wrong_hits = Arc::new(AtomicUsize::new(0));
+        let wrong_hits_cb = wrong_hits.clone();
+
+        let wrong_listener = DirectListener::start(
+            0,
+            secure::hex(wrong_id.public()),
+            "CollidingPeer".into(),
+            "windows".into(),
+            false,
+            move |_inc| {
+                let hits = wrong_hits_cb.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+        )
+        .expect("wrong listener starts");
+
+        let right_gate = Arc::new(AllowAny(right_id.clone()));
+        let right_listener = DirectListener::start(
+            0,
+            secure::hex(right_id.public()),
+            "TargetHost".into(),
+            "windows".into(),
+            false,
+            move |inc| {
+                let gate = right_gate.clone();
+                async move {
+                    if let Ok((streams, _)) = HostStreams::open(&inc, 4, 4, &*gate).await {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        let _ = streams.close(inc.session_id, Ok(())).await;
+                    }
+                }
+            },
+        )
+        .expect("right listener starts");
+
+        let intro = secure::controller_intro("Ctrl", "windows", Default::default(), false, vec![], false);
+        let (initiator, init) = secure::initiate(InitiatorParams {
+            code: DIRECT_PAIRING_CODE,
+            me: &ctl_id,
+            host_key: Some(*right_id.public()),
+            pairing: None,
+            intro: &intro,
+        })
+        .unwrap();
+
+        let addrs = vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), wrong_listener.port()),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), right_listener.port()),
+        ];
+        let dialed = dial_candidates(addrs, init, None, Some(*right_id.public()), Duration::from_secs(4))
+            .await
+            .expect("dial_candidates skips wrong host and reaches target host");
+        assert_eq!(dialed.host_name, "TargetHost");
+        let _est = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator)
+            .await
+            .expect("Noise handshake succeeds with target host");
+        assert_eq!(
+            wrong_hits.load(Ordering::Relaxed),
+            0,
+            "colliding LAN host must reject at pre-handshake without spawning a session or consuming pairing budget"
+        );
     }
 }

@@ -222,6 +222,7 @@ impl Pairing {
             code: st.saved.code.clone(),
             generation: st.generation,
             completed: false,
+            verified: false,
         }))
     }
 
@@ -317,11 +318,16 @@ struct Attempt<'a> {
     code: String,
     generation: u64,
     completed: bool,
+    verified: bool,
 }
 
 impl PairingAttempt for Attempt<'_> {
     fn code(&self) -> &str {
         &self.code
+    }
+
+    fn mark_verified(&mut self) {
+        self.verified = true;
     }
 
     fn complete(self: Box<Self>, key: PublicKey, name: &str) -> bool {
@@ -369,7 +375,10 @@ impl Drop for Attempt<'_> {
         if st.generation != self.generation {
             return;
         }
-        st.pending -= 1;
+        st.pending = st.pending.saturating_sub(1);
+        if self.verified {
+            return;
+        }
         st.failures += 1;
         warn!(failures = st.failures, "a pairing attempt did not complete");
         if st.failures >= MAX_FAILURES && !st.saved.locked {
@@ -593,5 +602,26 @@ mod tests {
         let expired = begin(4);
         assert!(!expired.await.unwrap());
         assert!(store.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn verified_attempt_dropped_does_not_burn_wrong_pin_budget() {
+        let store = Saved::default();
+        let p = Pairing::new(None, store.clone());
+        // Valid PIN followed by local rejection / timeout must release the pending slot
+        // without locking pairing as "too many wrong pairing codes".
+        for _ in 0..(MAX_FAILURES + 2) {
+            let mut attempt = p.begin().expect("pairing must stay unlocked");
+            attempt.mark_verified();
+            drop(attempt);
+        }
+        assert!(!p.state().locked);
+        assert_eq!(p.pending(), 0);
+        // Unverified failures (wrong PIN / pre-msg3 abort) still lock at MAX_FAILURES.
+        for _ in 0..MAX_FAILURES {
+            drop(p.begin().unwrap());
+        }
+        assert!(p.state().locked);
+        assert!(p.begin().is_none());
     }
 }

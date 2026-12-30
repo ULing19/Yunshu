@@ -152,6 +152,9 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
   useEffect(() => {
     if (!busy && error && !PAIRING_PROBLEMS.has(error.kind)) inputs.current[5]?.focus();
   }, [busy, error]);
+  useEffect(() => {
+    if (error) setImportNotice(null);
+  }, [error]);
 
   useEffect(() => {
     if (scanRequest === 0 || busy) return;
@@ -176,6 +179,30 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
     && (!serverRequired || online) && (!showPairing || pairingReady);
 
   const setFrom = (start: number, text: string) => {
+    const trimmed = text.trim();
+    if (start === 0 && /[^\d\s-]/.test(trimmed)) {
+      const quick = parseQuickTarget(trimmed);
+      if (quick.kind === "direct") {
+        store.patchDraft({
+          mode: "direct",
+          directAddr: formatDirectEndpoint(quick.addr),
+          directHostKey: undefined,
+          pairing: quick.pairing ?? "",
+          error: null,
+        });
+        return;
+      }
+      if (quick.kind === "relay") {
+        store.patchDraft({
+          mode: "relay",
+          digits: quick.code.split(""),
+          pairing: quick.pairing ?? "",
+          error: null,
+        });
+        inputs.current[5]?.focus();
+        return;
+      }
+    }
     const only = text.replace(/\D/g, "");
     if (!only) return;
     const next = [...digits];
@@ -564,7 +591,13 @@ export function ConnectView({ scanRequest }: { scanRequest: number }) {
                 <span>{t("connect.pairing")}</span>
               </div>
               <PairingInput
-                className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
+                className={`pairing-input ${
+                  error?.kind === "pairingFailed" ||
+                  error?.kind === "pairingUnavailable" ||
+                  (pairingProblem && !pairingReady)
+                    ? "invalid"
+                    : ""
+                }`}
                 value={pairing}
                 maxLength={7}
                 placeholder="000 000"

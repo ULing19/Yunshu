@@ -106,7 +106,7 @@ pub(crate) async fn lookup(
     mut from: mpsc::Receiver<ServerMsg>,
     initiator: Initiator,
     candidates: impl std::future::Future<Output = Vec<SocketAddr>>,
-) -> Result<([u8; 32], Vec<SocketAddr>)> {
+) -> Result<([u8; 32], Vec<SocketAddr>, bool)> {
     let (noise_in, mut feed) = tokio::io::duplex(MAX_MSG * 2);
     let (mut noise_out, mut drain) = tokio::io::duplex(MAX_MSG * 2);
     let (mut noise_in, _) = tokio::io::split(noise_in);
@@ -138,7 +138,7 @@ pub(crate) async fn lookup(
         );
         result.opener.open(&mut frame)?;
         ensure!(minicbor::decode::<bool>(&frame)?, "punch declined");
-        Ok((result.secured.peer, addrs))
+        Ok((result.secured.peer, addrs, result.same_account))
     };
     let send = async {
         let mut data = Vec::new();

@@ -10,6 +10,7 @@ import { IOS } from "./ios";
 import { problemText } from "./messages";
 import { presetSettings } from "./presets";
 import { parseAnyInvite } from "./qrInvite";
+import { parseQuickTarget } from "./quickParse";
 import { store } from "./store";
 
 export interface InviteDispatchResult {
@@ -54,15 +55,38 @@ export async function applyInvitePayload(rawInput: string): Promise<InviteDispat
 
     const parsed = parseAnyInvite(trimmed);
     if (!parsed) {
-      // 兼容纯 6 位控制码（允许中间带空格/连字符）
-      const digits = trimmed.replace(/[\s-]/g, "");
-      if (/^[1-9]\d{5}$/.test(digits)) {
+      // 兼容复制邀请文本（控制码+配对码 / 直连地址+配对码）与纯 6 位控制码
+      const quick = parseQuickTarget(trimmed);
+      if (quick.kind === "relay") {
         store.setNavPage("remote");
-        store.patchDraft({ mode: "relay", digits: digits.split(""), pairing: "", error: null });
+        store.patchDraft({
+          mode: "relay",
+          digits: quick.code.split(""),
+          pairing: quick.pairing ?? "",
+          error: null,
+        });
         if (online) {
-          void openSession(digits, presetSettings(preset, codec), { viewOnly });
+          void openSession(quick.code, presetSettings(preset, codec), {
+            pairing: quick.pairing ?? null,
+            viewOnly,
+          });
         }
-        return { ok: true, text: t("connect.go") };
+        return { ok: true, text: t("qr.importDeviceOk") };
+      }
+      if (quick.kind === "direct") {
+        store.setNavPage("remote");
+        store.patchDraft({
+          mode: "direct",
+          directAddr: quick.addr,
+          directHostKey: undefined,
+          pairing: quick.pairing ?? "",
+          error: null,
+        });
+        void openSession(quick.addr, presetSettings(preset, codec), {
+          pairing: quick.pairing ?? null,
+          viewOnly,
+        });
+        return { ok: true, text: t("qr.importDeviceOk") };
       }
       return { ok: false, text: t("qr.importInvalid") };
     }

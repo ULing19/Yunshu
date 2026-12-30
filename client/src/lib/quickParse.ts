@@ -1,5 +1,5 @@
 // 快捷连接智能解析：支持 6 位控制码、控制码+配对码、局域网/Tailscale IP(:端口)、airhand:// 邀请链接
-import { parseAnyInvite } from "./qrInvite";
+import { parseAnyInvite } from "./qrInvite.ts";
 
 export type QuickTarget =
   | { kind: "direct"; addr: string; pairing?: string }

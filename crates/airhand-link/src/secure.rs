@@ -584,6 +584,8 @@ pub struct Initiated {
     pub opener: Opener,
     /// 控制通道上控制端 → 被控端的发送端（已经发出了确认，计数接着往下数）
     pub sealer: Sealer,
+    /// 本次握手已验证双方处于同一账号（含同账号首次配对与免输码复用）
+    pub same_account: bool,
 }
 
 /// 控制端怎么证明自己、怎么认被控端
@@ -798,20 +800,21 @@ impl Initiator {
             Some(Refusal::Rejected) => return Err(Problem::ConnectionRejected.into()),
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
-        if pattern != Pattern::Pairing && account_pairing::required() {
-            let mut authenticated = verdict.account_proof.as_deref().is_some_and(|proof| {
+        let mut same_account = false;
+        if account_pairing::required() {
+            same_account = verdict.account_proof.as_deref().is_some_and(|proof| {
                 account_pairing::active()
                     .is_some_and(|lease| lease.accepts(hs.get_handshake_hash(), proof))
             });
-            if !authenticated
+            if !same_account
                 && !lan
                 && let Some(proof) = verdict.account_proof.as_deref()
                 && account_pairing::refresh_now(true).await
                 && let Some(lease) = account_pairing::active()
             {
-                authenticated = lease.accepts(hs.get_handshake_hash(), proof);
+                same_account = lease.accepts(hs.get_handshake_hash(), proof);
             }
-            if !authenticated {
+            if pattern != Pattern::Pairing && !same_account {
                 return Err(Problem::PairingRequired.into());
             }
         }
@@ -826,6 +829,7 @@ impl Initiator {
             secured,
             opener,
             sealer,
+            same_account,
         })
     }
 }
@@ -850,6 +854,9 @@ pub struct PairingApproval {
 /// 一个已占名额的配对尝试，丢弃与失败均计入预算，换码后旧尝试失效。
 pub trait PairingAttempt: Send {
     fn code(&self) -> &str;
+    /// SPAKE2 + Noise_XXpsk3 第三条消息验签通过后调用：此后若因非配对码错误（如本机拒绝/超时/版本不兼容）结束，
+    /// 仅释放占位，不计入“输错配对码”失败次数，避免误锁配对。
+    fn mark_verified(&mut self) {}
     /// 在本机同一把锁下检查代际并记住控制端，成功才返回 true。
     fn complete(self: Box<Self>, key: PublicKey, name: &str) -> bool;
     /// Account-aware completion. A host can deliberately avoid persisting a
@@ -1047,7 +1054,12 @@ where
         read_step(&mut r, &mut buf).await?;
         let finish: HandshakeFinish = framing::decode_known(&buf)?;
         match hs.read_message(&finish.noise, &mut payload) {
-            Ok(n) => (n, Some(r)),
+            Ok(n) => {
+                if let Some(attempt) = pairing.as_mut() {
+                    attempt.mark_verified();
+                }
+                (n, Some(r))
+            }
             Err(_) if pattern == Pattern::Pairing => {
                 drop(pairing.take());
                 fail(send, HandshakeError::PairingFailed).await;

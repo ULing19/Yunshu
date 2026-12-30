@@ -242,6 +242,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "pairingFailed" ||
       s.closedReason?.kind === "pairingUnavailable" ||
       s.closedReason?.kind === "hostKeyChanged");
+  useEffect(() => {
+    if (
+      s.state === "closed" &&
+      (s.closedReason?.kind === "pairingFailed" || s.closedReason?.kind === "pairingUnavailable")
+    ) {
+      setPairing("");
+    }
+  }, [s.state, s.closedReason]);
   const toolbarRef = useRef<HTMLElement>(null);
   const revealed = useToolbarReveal(!IOS && immersive, toolbarRef);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）

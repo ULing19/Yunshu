@@ -485,10 +485,16 @@ async fn account_isolation_scenarios() {
     assert_eq!(host.approvals.load(Ordering::Relaxed), 2);
     assert!(!host.pairing.is_known(guest.public()));
     host.allow.store(false, Ordering::Relaxed);
-    assert!(matches!(
-        connect(&guest, &host, Some("cd"), Some("ab"), Some(&pin)).await,
-        Err(Problem::ConnectionRejected)
-    ));
+    for _ in 0..(airhand_link::host::pairing::MAX_FAILURES + 1) {
+        assert!(matches!(
+            connect(&guest, &host, Some("cd"), Some("ab"), Some(&pin)).await,
+            Err(Problem::ConnectionRejected)
+        ));
+    }
+    assert!(
+        !host.pairing.state().locked,
+        "local rejections with a valid PIN must not lock pairing as wrong-PIN brute force"
+    );
     assert!(!host.pairing.is_known(guest.public()));
     let previous_guest_code = host.pairing.state().code;
     host.pairing.rotate_shared_code();

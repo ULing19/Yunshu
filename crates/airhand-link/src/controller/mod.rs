@@ -518,6 +518,7 @@ fn is_direct_transport_failure(error: &anyhow::Error) -> bool {
         return true;
     }
     error.root_cause().to_string() == "direct handshake closed by peer"
+        || error.root_cause().to_string() == direct_listen::WRONG_HOST_KEY_ERROR
 }
 
 fn direct_problem(error: anyhow::Error) -> Problem {
@@ -671,6 +672,16 @@ impl ControllerService {
         frontend: &mut Option<Frontend>,
     ) -> Result<Option<SessionInfo>, Problem> {
         let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
+        // Carrying a pairing code (first-time pairing or re-pairing after a host
+        // reinstall / HostKeyChanged) must resolve the target by control code
+        // rather than dialing a cached LAN hint and pinning a stale host key.
+        if opts
+            .pairing
+            .as_deref()
+            .is_some_and(|pin| !pin.trim().is_empty())
+        {
+            return Ok(None);
+        }
         let Some(key) = opts
             .host_key
             .as_deref()
@@ -697,6 +708,10 @@ impl ControllerService {
         )
         .await
         .unwrap_or_default();
+        let expected_key = secure::hex(&key);
+        let discovered_match = hosts
+            .iter()
+            .any(|host| host.host_key.eq_ignore_ascii_case(&expected_key));
         let Some((dialed, mut initiator)) = self
             .dial_discovered_known_host(hosts, key, hint, opts)
             .await?
@@ -707,9 +722,20 @@ impl ControllerService {
         match self.finish_address_dial(dialed, initiator, opts, ui, frontend, Some(code))
             .await
         {
+            Err(Problem::HostKeyChanged | Problem::HostUnresponsive | Problem::ServerTimeout)
+                if !discovered_match && self.inner.live.lock().unwrap().is_some() =>
+            {
+                // A DHCP-reassigned LAN IP or reinstalled peer at a stale hint
+                // must not mask the real host reachable via the broker.
+                self.inner
+                    .recent_direct
+                    .lock()
+                    .unwrap()
+                    .retain(|(peer, _)| *peer != key);
+                Ok(None)
+            }
             // Never replay a PIN after a request may have reached the approval UI.
-            Err(Problem::HostUnresponsive | Problem::ServerTimeout)
-                if opts.pairing.as_deref().is_none_or(|pin| pin.trim().is_empty()) => Ok(None),
+            Err(Problem::HostUnresponsive | Problem::ServerTimeout) => Ok(None),
             result => result.map(Some),
         }
     }
@@ -839,24 +865,34 @@ impl ControllerService {
             let lookup_deadline =
                 (TokioInstant::now() + Duration::from_secs(6)).min(direct_deadline);
             match tokio::time::timeout_at(lookup_deadline, lookup).await {
-                Ok(Ok((key, addrs))) => {
+                Ok(Ok((key, addrs, same_account))) => {
                     // A separate session handshake follows address negotiation.
-                    // Reuse the entered PIN only inside this call and pin the
-                    // authenticated host even if we fall back to the relay.
+                    // Pin the authenticated host even if we fall back to the relay.
+                    // If same-account proof already verified both peers during
+                    // rendezvous, clear the PIN so subsequent direct/relay dials
+                    // use Pattern::Known instead of consuming another pairing slot.
                     rendezvous_host = Some((key, req_id));
                     opts.host_key = Some(secure::hex(&key));
+                    if same_account {
+                        opts.pairing = None;
+                    }
                     let until = (TokioInstant::now() + P2P_DIAL_BUDGET).min(direct_deadline);
+                    let local_ips = direct::local_interface_ips();
                     let addrs = addrs
                         .into_iter()
                         .map(direct::canonical)
-                        .filter(|addr| crate::rendezvous::valid_candidate(*addr))
+                        .filter(|addr| {
+                            crate::rendezvous::valid_candidate(*addr)
+                                && !local_ips.contains(&addr.ip())
+                        })
                         .collect();
                     if let Some((dialed, mut noise)) = self
-                        .try_direct_candidates(addrs, &opts, connector.as_ref(), until)
+                        .try_direct_candidates(addrs, &opts, connector.as_ref(), Some(key), until)
                         .await?
                     {
                         noise.pin_rendezvous_host(key);
-                        let link = tokio::time::timeout_at(
+                        let direct_peer = dialed.conn.remote_address();
+                        match tokio::time::timeout_at(
                             handshake_deadline,
                             establish_direct(
                                 &dialed.router,
@@ -866,16 +902,43 @@ impl ControllerService {
                             ),
                         )
                         .await
-                        .map_err(|_| Problem::ServerTimeout)?
-                        .map_err(|e| Problem::from_error(e, Problem::failed))?;
-                        return Ok(self.finish_direct_session(
-                            dialed,
-                            link,
-                            airhand_proto::format_code(parsed_code),
-                            opts.resume.unwrap_or([0; 16]),
-                            ui,
-                            frontend.take().expect("frontend available"),
-                        ));
+                        {
+                            Ok(Ok(link)) => {
+                                return Ok(self.finish_direct_session(
+                                    dialed,
+                                    link,
+                                    airhand_proto::format_code(parsed_code),
+                                    opts.resume.unwrap_or([0; 16]),
+                                    ui,
+                                    frontend.take().expect("frontend available"),
+                                ));
+                            }
+                            Ok(Err(e)) => {
+                                let problem = Problem::from_error(e, Problem::failed);
+                                if matches!(
+                                    problem,
+                                    Problem::ConnectionRejected | Problem::PeerIncompatible { .. }
+                                ) {
+                                    return Err(problem);
+                                }
+                                // A colliding LAN IP (e.g. another host on 192.168.x.x running an
+                                // older build without expected_host_key filtering) can answer with
+                                // HostKeyChanged/PairingFailed/PairingUnavailable even though the
+                                // real target host just authenticated over rendezvous. Fall back to
+                                // the relay pinned to `key`.
+                                warn!(
+                                    ?problem,
+                                    peer = %direct_peer,
+                                    "direct dial after rendezvous failed; falling back to pinned relay"
+                                );
+                            }
+                            Err(_) => {
+                                warn!(
+                                    peer = %direct_peer,
+                                    "direct handshake after rendezvous timed out; falling back to pinned relay"
+                                );
+                            }
+                        }
                     }
                 }
                 Ok(Err(e)) if e.downcast_ref::<Problem>().is_some() => {
@@ -952,7 +1015,8 @@ impl ControllerService {
             addrs.push(addr);
         }
         let until = TokioInstant::now() + LAN_DIAL_BUDGET;
-        self.try_direct_candidates(addrs, opts, None, until).await
+        self.try_direct_candidates(addrs, opts, None, Some(saved_host_key), until)
+            .await
     }
 
     async fn try_direct_candidates(
@@ -960,6 +1024,7 @@ impl ControllerService {
         addrs: Vec<std::net::SocketAddr>,
         opts: &ConnectOptions,
         connector: Option<&direct_listen::DirectConnector>,
+        expected_host_key: Option<[u8; 32]>,
         deadline: TokioInstant,
     ) -> Result<Option<(direct_listen::DirectDialed, secure::Initiator)>, Problem> {
         if addrs.is_empty() || TokioInstant::now() >= deadline {
@@ -969,7 +1034,8 @@ impl ControllerService {
         // Use the full rendezvous budget on slow Wi-Fi, while preserving
         // the outer deadline reserved for assisted negotiation.
         let remaining = deadline.saturating_duration_since(TokioInstant::now());
-        let dial = direct_listen::dial_candidates(addrs, init, connector, remaining);
+        let dial =
+            direct_listen::dial_candidates(addrs, init, connector, expected_host_key, remaining);
         match tokio::time::timeout_at(deadline, dial).await {
             Err(_) => Ok(None),
             Ok(Err(error)) if is_direct_transport_failure(&error) => Ok(None),
@@ -2120,6 +2186,10 @@ mod tests {
         assert!(is_direct_transport_failure(&anyhow!(
             "direct handshake closed by peer"
         )));
+        assert!(is_direct_transport_failure(&anyhow!(
+            "{}",
+            direct_listen::WRONG_HOST_KEY_ERROR
+        )));
         assert!(is_direct_transport_failure(&anyhow::Error::new(
             quinn::ConnectError::InvalidRemoteAddress("[2001:db8::1]:4434".parse().unwrap())
         )));
@@ -2257,9 +2327,21 @@ mod tests {
         assert_eq!(service.session_host_key(info.sid), Some(info.host_key));
         service.disconnect(info.sid);
         // Discovery is disabled here. Reconnect using the authenticated listener port.
-        let again = service.connect("123456", opts, Arc::new(TestSessionUi), Frontend::Browser)
+        let again = service.connect("123456", opts.clone(), Arc::new(TestSessionUi), Frontend::Browser)
             .await.expect("saved LAN endpoint works without a broker");
         assert_eq!(again.host_key, secure::hex(&saved_host_key));
         service.disconnect(again.sid);
+
+        // Carrying a pairing code (e.g. re-pairing after HostKeyChanged) must skip
+        // try_local_session instead of dialing the cached hint and pinning the old host_key.
+        let mut repair_opts = opts;
+        repair_opts.pairing = Some("482913".into());
+        let mut frontend = Some(Frontend::Browser);
+        let local = service
+            .try_local_session("123456", &repair_opts, Arc::new(TestSessionUi), &mut frontend)
+            .await
+            .expect("try_local_session returns Ok(None) when pairing code is supplied");
+        assert!(local.is_none());
+        assert!(frontend.is_some());
     }
 }

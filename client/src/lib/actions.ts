@@ -262,7 +262,15 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     session.onInputSettingsChange = rememberInputSettings;
   } catch (error) {
     session?.dispose();
-    if (pending === session) store.patchDraft({ busy: false, error: toProblem(error) });
+    if (pending === session) {
+      const problem = toProblem(error);
+      const clearStalePairing = problem.kind === "pairingFailed" || problem.kind === "pairingUnavailable";
+      store.patchDraft({
+        busy: false,
+        error: problem,
+        ...(clearStalePairing ? { pairing: "" } : {}),
+      });
+    }
   } finally {
     if (pending === session) pending = null;
   }

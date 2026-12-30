@@ -7,6 +7,7 @@ import {
   formatWebDavInvite,
   parseAnyInvite,
 } from "../src/lib/qrInvite.ts";
+import { formatHostShareText, parseQuickTarget } from "../src/lib/quickParse.ts";
 
 const FP = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -116,5 +117,60 @@ test("round-trips unified device + ScanDrop room invite and parses auth QR", () 
   assert.deepEqual(parseAnyInvite("airhand://auth?id=wtluW3hW3F9ffRX84SIfpyZu"), {
     kind: "authQr",
     qrId: "wtluW3hW3F9ffRX84SIfpyZu",
+  });
+});
+
+test("parseQuickTarget preserves exact pairing code on device URIs with numeric names and share text", () => {
+  const key = "0123456789abcdef0123456789abcdef0123456789a";
+  const withoutPairing = formatDeviceInvite({
+    code: "315589",
+    pairing: null,
+    name: "PC202501",
+    sdRoom: "ab12cd34",
+    sdKey: key,
+  });
+  assert.deepEqual(parseQuickTarget(withoutPairing), {
+    kind: "relay",
+    code: "315589",
+    pairing: undefined,
+  });
+
+  const withPairing = formatDeviceInvite({
+    code: "315589",
+    pairing: "654321",
+    name: "PC202501",
+    sdRoom: "ab12cd34",
+    sdKey: key,
+  });
+  assert.deepEqual(parseQuickTarget(withPairing), {
+    kind: "relay",
+    code: "315589",
+    pairing: "654321",
+  });
+
+  const zhShare = formatHostShareText({
+    hostCode: 315589,
+    pairing: "654321",
+    online: true,
+    lang: "zh",
+  });
+  assert.ok(zhShare);
+  assert.deepEqual(parseQuickTarget(zhShare), {
+    kind: "relay",
+    code: "315589",
+    pairing: "654321",
+  });
+
+  const directShare = formatHostShareText({
+    directAddr: "192.168.1.50:4434",
+    pairing: "654321",
+    online: false,
+    lang: "zh",
+  });
+  assert.ok(directShare);
+  assert.deepEqual(parseQuickTarget(directShare), {
+    kind: "direct",
+    addr: "192.168.1.50:4434",
+    pairing: "654321",
   });
 });
