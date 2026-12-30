@@ -378,7 +378,7 @@ let state: State = {
   accountSync: null,
   tray: null,
   iosHost: IOS ? undefined : null,
-  navPage: "remote",
+  navPage: "devices",
   settingsSection: "general",
   settingsTab: null,
   qrModal: null,

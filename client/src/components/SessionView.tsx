@@ -1051,155 +1051,160 @@ export function SessionView({ s }: { s: RemoteSession }) {
         <div className={`tb-right${railOpen ? " rail-open" : ""}`} onKeyDown={event => {
           if (event.key === "Escape" && railOpen && menu === null) setRailOpen(false);
         }}>
-          {(s.displays.length > 1 || s.extendState != null) && (
+          <div className="tb-group">
+            {(s.displays.length > 1 || s.extendState != null) && (
+              <div className="menu-anchor">
+                <button
+                  className={`tb-btn ${s.extendState === "on" || s.extendState === "starting" ? "on" : ""}`}
+                  onClick={() => toggleMenu("display")}
+                  title={t("session.switchDisplay")}
+                >
+                  <IconMonitor size={17} />
+                  <span>
+                    {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
+                  </span>
+                  {s.extendState === "failed" && <span className="tb-dot warn" />}
+                  <IconChevron size={14} />
+                </button>
+                {menu === "display" && renderPanel()}
+              </div>
+            )}
+
             <div className="menu-anchor">
-              <button
-                className={`tb-btn ${s.extendState === "on" || s.extendState === "starting" ? "on" : ""}`}
-                onClick={() => toggleMenu("display")}
-                title={t("session.switchDisplay")}
-              >
-                <IconMonitor size={17} />
-                <span>
-                  {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
-                </span>
-                {s.extendState === "failed" && <span className="tb-dot warn" />}
-                <IconChevron size={14} />
+              <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} title={t("session.quality")}
+                aria-label={t("session.quality")} onClick={() => toggleMenu("quality")}>
+                <IconSliders size={17} />
+                <span>{t("session.quality")}</span>
               </button>
-              {menu === "display" && renderPanel()}
+              {menu === "quality" && renderPanel()}
             </div>
-          )}
 
-          <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} title={t("session.quality")}
-              aria-label={t("session.quality")} onClick={() => toggleMenu("quality")}>
-              <IconSliders size={17} />
-              <span>{t("session.quality")}</span>
-            </button>
-            {menu === "quality" && renderPanel()}
-          </div>
-
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
-              title={t("scale.title")}
-              onClick={() => toggleMenu("scale")}
-            >
-              <IconFit size={17} />
-            </button>
-            {menu === "scale" && renderPanel()}
-          </div>
-          <span className="tb-sep" />
-          <div className="menu-anchor">
-            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} disabled={!allowInput} onClick={() => toggleMenu("keys")}>
-              <IconBolt size={17} />
-            </button>
-            {menu === "keys" && renderPanel()}
-          </div>
-
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
-              title={t("session.clipboard")}
-              disabled={!live || s.viewOnly}
-              onClick={() => toggleMenu("clipboard")}
-            >
-              <IconClipboard size={17} />
-              {s.clipboardSync && <span className="tb-dot" />}
-            </button>
-            {menu === "clipboard" && renderPanel()}
-          </div>
-          <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
-              title={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
-              onClick={() => toggleMenu("audio")}
-            >
-              {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
-              {(s.audioEnabled && s.audioError !== null) || (s.micState !== null && s.micState !== "unsupported" && micProblem(s)) ? (
-                <span className="tb-dot warn" />
-              ) : (
-                ((s.audioEnabled && (s.avSync || s.muteHostAudio)) || s.micLive) && <span className="tb-dot" />
-              )}
-            </button>
-            {menu === "audio" && renderPanel()}
-          </div>
-          {s.privacyState !== null && (
-            // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
-                title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
-                onClick={() => toggleMenu("privacy")}
+                className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
+                title={t("scale.title")}
+                onClick={() => toggleMenu("scale")}
               >
-                {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
-                {s.privacyState === "failed" ? (
+                <IconFit size={17} />
+              </button>
+              {menu === "scale" && renderPanel()}
+            </div>
+          </div>
+
+          <div className="tb-group">
+            {live && !s.viewOnly && isDesktopHost && (
+              <>
+                <button
+                  className="tb-btn icon"
+                  title={t("explorer.title")}
+                  onClick={openExplorer}
+                >
+                  <IconFolder size={17} />
+                </button>
+                <button
+                  className="tb-btn icon"
+                  title={t("terminal.title")}
+                  onClick={openTerminal}
+                >
+                  <IconTerminal size={17} />
+                </button>
+              </>
+            )}
+            <div className="menu-anchor">
+              <button
+                className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
+                title={t("session.clipboard")}
+                disabled={!live || s.viewOnly}
+                onClick={() => toggleMenu("clipboard")}
+              >
+                <IconClipboard size={17} />
+                {s.clipboardSync && <span className="tb-dot" />}
+              </button>
+              {menu === "clipboard" && renderPanel()}
+            </div>
+            <div className="menu-anchor">
+              <button
+                className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
+                title={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
+                onClick={() => toggleMenu("audio")}
+              >
+                {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
+                {(s.audioEnabled && s.audioError !== null) || (s.micState !== null && s.micState !== "unsupported" && micProblem(s)) ? (
                   <span className="tb-dot warn" />
                 ) : (
-                  s.privacyState === "on" && <span className="tb-dot" />
+                  ((s.audioEnabled && (s.avSync || s.muteHostAudio)) || s.micLive) && <span className="tb-dot" />
                 )}
               </button>
-              {menu === "privacy" && renderPanel()}
+              {menu === "audio" && renderPanel()}
             </div>
-          )}
-          {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
-            // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
+            {s.privacyState !== null && (
+              <div className="menu-anchor">
+                <button
+                  className={`tb-btn icon ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
+                  title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
+                  onClick={() => toggleMenu("privacy")}
+                >
+                  {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
+                  {s.privacyState === "failed" ? (
+                    <span className="tb-dot warn" />
+                  ) : (
+                    s.privacyState === "on" && <span className="tb-dot" />
+                  )}
+                </button>
+                {menu === "privacy" && renderPanel()}
+              </div>
+            )}
+          </div>
+
+          <div className="tb-group">
             <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
-                title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
-                onClick={() => toggleMenu("mouse")}
-              >
-                <MouseIcon size={17} />
+              <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} disabled={!allowInput} onClick={() => toggleMenu("keys")}>
+                <IconBolt size={17} />
               </button>
-              {menu === "mouse" && renderPanel()}
+              {menu === "keys" && renderPanel()}
             </div>
-          )}
-          {live && !s.viewOnly && isDesktopHost && (
-            <>
-              <button
-                className="tb-btn icon"
-                title={t("explorer.title")}
-                onClick={openExplorer}
-              >
-                <IconFolder size={17} />
-              </button>
-              <button
-                className="tb-btn icon"
-                title={t("terminal.title")}
-                onClick={openTerminal}
-              >
-                <IconTerminal size={17} />
-              </button>
-            </>
-          )}
-          <button
-            className={`tb-btn icon ${s.viewOnly ? "on" : ""}`}
-            title={s.viewOnly ? t("viewOnly.on") : t("viewOnly.toggle")}
-            onClick={toggleViewOnly}
-          >
-            <IconEye size={17} />
-            {s.viewOnly && <span className="tb-dot" />}
-          </button>
-          {s.canConfigureUnlock && (
-            <button className="tb-btn icon" title={t("unlock.title")} aria-label={t("unlock.title")}
-              onClick={unlock}><IconKey size={17} /></button>
-          )}
-          {live && s.supportsPower && !s.viewOnly && (
-            <button className="tb-btn icon" title={t("power.menu")} aria-label={t("power.menu")} disabled={powerBusy}
-              onClick={power}><IconPower size={17} /></button>
-          )}
-          <span className="tb-sep" />
-          <button
-            className={`tb-btn icon ${immersive ? "on" : ""}`}
-            title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-            onClick={fullscreen}
-          >
-            {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
-          <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} aria-label={t("session.disconnect")} onClick={() => closeTab(s.id)}>
-            <IconClose size={17} />
-          </button>
+            {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
+              <div className="menu-anchor">
+                <button
+                  className={`tb-btn icon ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
+                  title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
+                  onClick={() => toggleMenu("mouse")}
+                >
+                  <MouseIcon size={17} />
+                </button>
+                {menu === "mouse" && renderPanel()}
+              </div>
+            )}
+            <button
+              className={`tb-btn icon ${s.viewOnly ? "on" : ""}`}
+              title={s.viewOnly ? t("viewOnly.on") : t("viewOnly.toggle")}
+              onClick={toggleViewOnly}
+            >
+              <IconEye size={17} />
+              {s.viewOnly && <span className="tb-dot" />}
+            </button>
+            {s.canConfigureUnlock && (
+              <button className="tb-btn icon" title={t("unlock.title")} aria-label={t("unlock.title")}
+                onClick={unlock}><IconKey size={17} /></button>
+            )}
+            {live && s.supportsPower && !s.viewOnly && (
+              <button className="tb-btn icon" title={t("power.menu")} aria-label={t("power.menu")} disabled={powerBusy}
+                onClick={power}><IconPower size={17} /></button>
+            )}
+          </div>
+
+          <div className="tb-group">
+            <button
+              className={`tb-btn icon ${immersive ? "on" : ""}`}
+              title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
+              onClick={fullscreen}
+            >
+              {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
+            </button>
+            <button className="tb-btn icon danger" title={t("session.disconnect")} aria-label={t("session.disconnect")} onClick={() => closeTab(s.id)}>
+              <IconClose size={17} />
+            </button>
+          </div>
         </div>
       </header>}
 

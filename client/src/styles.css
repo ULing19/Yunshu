@@ -8717,3 +8717,469 @@ html[data-os="win"] .settings-modal {
   .fx-action span { display: none; }
   .fx-path { flex-basis: 140px; }
 }
+
+/* ==========================================================================
+   网易 UU 远程全版本结构布局重构（PC 桌面 / iPad 侧轨 / iPhone 移动 / 控制中心）
+   ========================================================================== */
+
+/* 1. 左侧导航栏：设置项自然沉底、账号头像内置在线状态绿点 */
+.ws-nav-group {
+  flex: 1;
+}
+.ws-nav-item.ws-nav-bottom {
+  margin-top: auto;
+}
+.ws-account-avatar {
+  position: relative;
+}
+.ws-avatar-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--surface-sidebar);
+  background: var(--text-3);
+}
+.ws-avatar-dot.live {
+  background: var(--good);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--good) 75%, transparent);
+}
+.ws-avatar-dot.connecting {
+  background: var(--ok);
+}
+.ws-avatar-dot.closed {
+  background: var(--bad);
+}
+
+/* 2. PC「我的设备」顶部本机状态横条（UU 远程招牌「此设备」速览条） */
+.uu-this-pc-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background:
+    linear-gradient(120deg, color-mix(in srgb, var(--accent) 9%, var(--surface-card)) 0%, var(--surface-card) 58%);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  box-shadow: var(--shadow-soft);
+}
+.uu-this-pc-id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.uu-this-pc-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.uu-this-pc-icon.offline {
+  color: var(--text-3);
+  background: var(--well);
+}
+.uu-this-pc-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.uu-this-pc-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13.5px;
+}
+.uu-this-pc-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 6px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  flex-shrink: 0;
+}
+.uu-this-pc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--text-2);
+}
+.uu-this-pc-pill.connected {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 12%, transparent);
+}
+.uu-this-pc-live {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.uu-this-pc-codes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+}
+.uu-this-pc-kv {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.uu-this-pc-code {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text);
+}
+.uu-this-pc-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+/* 3. 设置页顶部 UU 风格个人账号卡 */
+.uu-profile-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background:
+    linear-gradient(125deg, color-mix(in srgb, var(--accent) 11%, var(--surface-card)) 0%, var(--surface-card) 65%);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  box-shadow: var(--shadow-soft);
+}
+.uu-profile-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.uu-profile-hero-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: #fff;
+  background: var(--brand);
+  box-shadow: 0 4px 12px rgba(0, 194, 174, 0.28);
+}
+.uu-profile-hero-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.uu-profile-hero-meta strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.uu-profile-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 4. 空设备列表 UU 引导卡片 */
+.uu-empty-devices {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 40px 24px;
+  text-align: center;
+}
+.uu-empty-art {
+  width: 118px;
+  height: 80px;
+  opacity: 0.78;
+}
+
+/* 5. UU 远程统一规整 16:10 设备卡片网格 + 底部快捷操作栏（进入桌面 / 副屏 / 文件 / 终端 / 更多） */
+@media (min-width: 521px) {
+  .device-group-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .device-group-body .device-preview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+    gap: 14px;
+    align-items: stretch;
+  }
+  .desk-devices-split .device-group-body .device-preview-grid {
+    grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  }
+  .device-group-body .ssh-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+    gap: 12px;
+  }
+  .device-card:has(.has-preview) {
+    grid-row: auto;
+  }
+  .device-card {
+    padding: 10px;
+    gap: 9px;
+    border-radius: 15px;
+  }
+  .device-card .device-card-stage,
+  .device-card .device-card-stage.has-preview,
+  .device-card .device-card-stage:not(.has-preview) {
+    flex: none;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    padding: 0;
+    justify-content: center;
+    border-radius: 11px;
+    border: 1px solid var(--line);
+  }
+  .device-card-stage:not(.has-preview) .device-card-placeholder {
+    padding: 12px;
+  }
+  .device-card-stage:not(.has-preview) .device-card-artwork {
+    width: 96px;
+    height: 64px;
+  }
+  .device-card-stage:not(.has-preview) .device-card-pill {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #f8fafc;
+    background: rgba(15, 23, 42, 0.58);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .device-card-stage:not(.has-preview) .device-card-stage-actions {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    margin-left: 0;
+  }
+  .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
+    opacity: 0;
+    color: #f8fafc;
+    background: rgba(15, 23, 42, 0.52);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .device-card-stage:not(.has-preview) .device-card-pin.pinned {
+    opacity: 1;
+    color: #fbbf24;
+  }
+  .device-card:hover .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh),
+  .device-card:focus-within .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
+    opacity: 1;
+  }
+  .device-card-stage:not(.has-preview) + .device-card-foot .device-card-avatar {
+    display: inline-flex;
+  }
+  .device-card-stage.has-preview .device-card-img {
+    object-fit: cover;
+  }
+}
+
+.device-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.device-card-enter {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.device-card-quick-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.device-card-tool-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  background: var(--well);
+  border: 1px solid transparent;
+  transition: background 0.16s var(--ease-out), color 0.16s var(--ease-out), border-color 0.16s var(--ease-out);
+}
+.device-card-tool-btn:hover:not(:disabled),
+.device-card-tool-btn.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.device-card-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+@media (max-width: 720px) {
+  .device-card-actions {
+    padding-top: 6px;
+    gap: 4px;
+  }
+  .device-card-enter {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    border-radius: 9px;
+  }
+  .device-card-enter svg {
+    display: none;
+  }
+  .device-card-tool-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+  /* 窄手机双列卡片上保留核心「副屏 + 更多」，文件/终端折叠在更多菜单里防拥挤 */
+  .device-preview-grid:not(:has(> .device-card:only-child)) .device-card-quick-tools > button:nth-child(2),
+  .device-preview-grid:not(:has(> .device-card:only-child)) .device-card-quick-tools > button:nth-child(3) {
+    display: none;
+  }
+}
+
+/* 6. 桌面端远程会话顶部控制中心分组胶囊（UU 远程控制条质感） */
+.toolbar .tb-right {
+  gap: 6px;
+}
+.tb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 11px;
+  background: var(--well);
+  border: 1px solid var(--line);
+}
+.tb-group .tb-btn {
+  height: 28px;
+  border-radius: 8px;
+}
+.tb-group .tb-btn.icon {
+  width: 28px;
+}
+.tb-group .tb-btn.danger {
+  color: var(--bad);
+}
+.tb-group .tb-btn.danger:hover {
+  color: #fff;
+  background: var(--danger);
+}
+@media (max-width: 880px) {
+  .tb-right.rail-open .tb-group {
+    display: contents;
+  }
+}
+
+/* 7. iPadOS 宽屏专属 UU 远程左侧 NavigationRail（>= 768px 告别拉伸底栏） */
+@media (min-width: 768px) {
+  .os-ios .ws-shell {
+    flex-direction: row;
+  }
+  .os-ios .ws-sidebar {
+    order: 0;
+    width: 86px;
+    padding: 14px 8px calc(14px + env(safe-area-inset-bottom, 0px));
+    border-top: 0;
+    border-right: 1px solid var(--line);
+    box-shadow: none;
+    background: var(--surface-sidebar);
+    align-items: center;
+    gap: 10px;
+  }
+  .os-ios .ws-sidebar .ws-brand {
+    display: flex;
+    justify-content: center;
+    padding: 4px 0 12px;
+    width: 100%;
+    margin-bottom: 2px;
+  }
+  .os-ios .ws-sidebar .ws-brand-meta {
+    display: none;
+  }
+  .os-ios .ws-nav-group {
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 6px;
+    flex: 1;
+    width: 100%;
+  }
+  .os-ios .ws-nav-item {
+    flex: 0 0 auto;
+    width: 100%;
+    min-height: 54px;
+    padding: 6px 4px;
+    border-radius: 13px;
+    gap: 4px;
+  }
+  .os-ios .ws-nav-item.ws-nav-bottom {
+    margin-top: auto;
+  }
+  .os-ios .ws-nav-item::before {
+    display: block;
+    left: -8px;
+  }
+  .os-ios .ws-nav-icon {
+    width: 48px;
+    height: 30px;
+  }
+  .os-ios .ws-nav-count {
+    top: 4px;
+    right: 6px;
+  }
+  .os-ios .ws-page {
+    padding: 18px 24px 24px;
+  }
+  .os-ios .device-group-body .device-preview-grid {
+    grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  }
+}

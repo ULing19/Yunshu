@@ -1745,17 +1745,27 @@ private fun MainMenu(
     val app = AirhandApp.instance
 
     val isDark = LocalAirhandDark.current
+    // UU 远程控制中心顶栏：主机状态遥测 + 一键挂起小窗 + 红色断开胶囊
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.78f else 0.94f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.65f else 0.9f)),
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.84f else 0.96f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
     ) {
-        Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            OsAvatar(hostOs, 42.dp)
-            Spacer(Modifier.width(12.dp))
+        Row(
+            Modifier.padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OsAvatar(hostOs, 38.dp)
             Column(Modifier.weight(1f)) {
-                Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    name.ifBlank { Code.format(session.code) },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 val parts = listOfNotNull(
                     stats?.takeIf { it.width > 0 }?.let { stringResource(pathLabelRes(it)) },
                     stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
@@ -1765,35 +1775,68 @@ private fun MainMenu(
                 )
                 Text(
                     parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
+            Surface(
+                onClick = onSuspend,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.12f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Outlined.PictureInPictureAlt,
+                        contentDescription = stringResource(R.string.vi_suspend),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            Surface(
+                onClick = onDisconnect,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.error.copy(alpha = if (isDark) 0.22f else 0.14f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Outlined.LinkOff,
+                        contentDescription = stringResource(R.string.disconnect),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.Close, stringResource(R.string.close), modifier = Modifier.size(18.dp))
+            }
         }
     }
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(8.dp))
 
-    if (!viewOnlyOn && os != OsKind.IOS) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            Action(Icons.Outlined.Keyboard, stringResource(R.string.vi_keyboard), Modifier.weight(1f), onClick = onVirtualKeyboard)
+    // UU 远程 4 列紧凑高密度控制中心瓷砖网格（高频输入与音画开关一屏直达）
+    val muteHostOn by session.muteHostAudioOn.collectAsState()
+    val settings by app.settings.flow.collectAsState()
+    FlowRow(
+        Modifier.padding(horizontal = 10.dp),
+        maxItemsInEachRow = 4,
+    ) {
+        val cell = Modifier.weight(1f)
+        if (!viewOnlyOn && os != OsKind.IOS) {
+            Action(Icons.Outlined.Keyboard, stringResource(R.string.vi_keyboard), cell, onClick = onVirtualKeyboard)
             Action(
                 Icons.Outlined.Mouse,
                 stringResource(if (mouseEnabled) R.string.vi_mouse_exit else R.string.vi_mouse),
-                Modifier.weight(1f),
+                cell,
                 active = mouseEnabled,
                 onClick = onMouse,
             )
-            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.vi_ime), Modifier.weight(1f), onClick = onKeyboard)
+            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.vi_ime), cell, onClick = onKeyboard)
         }
-    }
-    FlowRow(
-        Modifier.padding(horizontal = 12.dp),
-        maxItemsInEachRow = 3,
-    ) {
-        val cell = Modifier.weight(1f)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -1801,33 +1844,12 @@ private fun MainMenu(
             active = audioOn,
         ) { session.setAudio(!audioOn) }
         Action(
-            if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-            stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
-            cell,
-            onClick = onRotate,
-        )
-        Action(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), cell, danger = true, onClick = onDisconnect)
-    }
-
-    HorizontalDivider(
-        Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-    )
-
-    // 规整 2×3 分类卡片网格
-    FlowRow(
-        Modifier.padding(horizontal = 12.dp),
-        maxItemsInEachRow = 3,
-    ) {
-        val cell = Modifier.weight(1f)
-        val muteHostOn by session.muteHostAudioOn.collectAsState()
-        val settings by app.settings.flow.collectAsState()
-        Action(
             Icons.Outlined.HighQuality,
             stringResource(R.string.cat_display_audio),
             cell,
             active = privacy?.active == true || extend?.active == true || ((avSyncOn || muteHostOn) && audioOn),
         ) { onPage(Page.DISPLAY_AUDIO) }
+        Action(Icons.Outlined.TouchApp, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         if (settings.transferFloatMenu) {
             Action(
                 Icons.Outlined.Description,
@@ -1836,11 +1858,15 @@ private fun MainMenu(
                 active = settings.transferNotificationPinned,
             ) { onPage(Page.DROP) }
         }
-        Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
+        Action(
+            if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+            stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
+            cell,
+            onClick = onRotate,
+        )
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.Outlined.Visibility, stringResource(R.string.view_only_toggle), cell, active = viewOnlyOn, onClick = onToggleViewOnly)
-        Action(Icons.Outlined.PictureInPictureAlt, stringResource(R.string.vi_suspend), cell, onClick = onSuspend)
         if (powerEnabled) {
             Action(Icons.Outlined.PowerSettingsNew, stringResource(R.string.power_menu), cell) { onPage(Page.POWER) }
         }
@@ -1943,7 +1969,7 @@ private fun Action(
 ) {
     val c = MaterialTheme.colorScheme
     val isDark = LocalAirhandDark.current
-    val tileShape = RoundedCornerShape(18.dp)
+    val tileShape = RoundedCornerShape(15.dp)
     val tileBg = when {
         danger -> c.errorContainer.copy(alpha = if (isDark) 0.32f else 0.85f)
         active -> c.primary.copy(alpha = if (isDark) 0.16f else 0.12f)
@@ -1961,17 +1987,17 @@ private fun Action(
         color = tileBg,
         border = BorderStroke(1.dp, tileBorder),
         modifier = modifier
-            .padding(4.dp)
+            .padding(3.dp)
             .alpha(if (enabled) 1f else 0.38f),
     ) {
         Column(
-            Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+            Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(13.dp))
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
                     .background(
                         when {
                             danger -> c.errorContainer.copy(alpha = 0.72f)
@@ -1985,16 +2011,17 @@ private fun Action(
                     icon,
                     null,
                     tint = if (danger) c.error else if (active) c.primary else c.onSurface,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 label,
                 style = MaterialTheme.typography.labelMedium,
+                fontSize = 11.sp,
                 color = if (danger) c.error else c.onSurface,
                 textAlign = TextAlign.Center,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }

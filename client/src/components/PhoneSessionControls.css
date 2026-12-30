@@ -430,6 +430,16 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+@media (min-width: 560px) {
+  .phone-sheet {
+    max-width: 560px;
+    border-radius: 26px 26px 0 0;
+  }
+  .phone-actions {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px;
+  }
+}
 .phone-primary {
   padding-bottom: 14px;
   margin-bottom: 14px;
@@ -440,19 +450,20 @@
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  gap: 7px;
-  min-height: 84px;
+  gap: 6px;
+  min-height: 78px;
   padding: 10px 6px;
-  border-radius: 20px;
-  border: 1px solid transparent;
-  font-size: 12.5px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  font-size: 12px;
   line-height: 1.25;
-  font-weight: 500;
+  font-weight: 550;
   background: var(--surface-card);
-  box-shadow: var(--shadow-soft);
+  box-shadow: none;
   transition:
     transform 0.16s var(--ease-out),
     background 0.18s var(--ease-out),
+    border-color 0.18s var(--ease-out),
     color 0.18s var(--ease-out);
 }
 .phone-actions button:active {

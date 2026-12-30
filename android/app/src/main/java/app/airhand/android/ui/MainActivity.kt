@@ -101,7 +101,7 @@ import kotlinx.coroutines.withContext
  * * **设置**：5 大规整分类设置。
  */
 class MainActivity : ComponentActivity() {
-    private val tab = mutableIntStateOf(TAB_CONNECT)
+    private val tab = mutableIntStateOf(TAB_DEVICES)
     private val pendingAuthQr = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (savedInstanceState != null) {
-            tab.intValue = savedInstanceState.getInt(EXTRA_TAB, TAB_CONNECT)
+            tab.intValue = savedInstanceState.getInt(EXTRA_TAB, TAB_DEVICES)
         } else intent?.let {
             tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue)
             handleInviteIntent(it)
@@ -400,18 +400,18 @@ private fun PhoneHome(
                     )
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
                         NavigationBarItem(
-                            selected = tab == MainActivity.TAB_CONNECT,
-                            onClick = { onTab(MainActivity.TAB_CONNECT) },
-                            colors = navColors,
-                            icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt, null) },
-                            label = { TabLabel(R.string.tab_connect, R.string.tab_home_short, tab == MainActivity.TAB_CONNECT) },
-                        )
-                        NavigationBarItem(
                             selected = tab == MainActivity.TAB_DEVICES,
                             onClick = { onTab(MainActivity.TAB_DEVICES) },
                             colors = navColors,
                             icon = { Icon(if (tab == MainActivity.TAB_DEVICES) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
                             label = { TabLabel(R.string.tab_devices, R.string.tab_devices_short, tab == MainActivity.TAB_DEVICES) },
+                        )
+                        NavigationBarItem(
+                            selected = tab == MainActivity.TAB_CONNECT,
+                            onClick = { onTab(MainActivity.TAB_CONNECT) },
+                            colors = navColors,
+                            icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt, null) },
+                            label = { TabLabel(R.string.tab_connect, R.string.tab_home_short, tab == MainActivity.TAB_CONNECT) },
                         )
                         NavigationBarItem(
                             selected = tab == MainActivity.TAB_TRANSFER,
@@ -452,11 +452,18 @@ private fun PhoneHome(
             }
         },
     ) { padding ->
+        fun visualOrder(t: Int): Int = when (t) {
+            MainActivity.TAB_DEVICES -> 0
+            MainActivity.TAB_CONNECT -> 1
+            MainActivity.TAB_TRANSFER -> 2
+            MainActivity.TAB_SHARE -> 3
+            else -> 4
+        }
         val contentHost: @Composable (Modifier) -> Unit = { contentMod ->
             AnimatedContent(
                 targetState = tab,
                 transitionSpec = {
-                    val forward = targetState > initialState
+                    val forward = visualOrder(targetState) > visualOrder(initialState)
                     val enterSlide = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) {
                         if (forward) it / 10 else -it / 10
                     }
@@ -477,6 +484,7 @@ private fun PhoneHome(
                         onScannedInvite = handleInvite,
                         devicesOnly = true,
                         onOpenDevices = { onTab(MainActivity.TAB_DEVICES) },
+                        onOpenConnect = { onTab(MainActivity.TAB_CONNECT) },
                     )
                     MainActivity.TAB_TRANSFER -> TransferTab(
                         modifier = Modifier.fillMaxSize(),
@@ -493,12 +501,13 @@ private fun PhoneHome(
                         onScannedInvite = handleInvite,
                         devicesOnly = false,
                         onOpenDevices = { onTab(MainActivity.TAB_DEVICES) },
+                        onOpenConnect = { onTab(MainActivity.TAB_CONNECT) },
                     )
                 }
             }
         }
         if (useRail) {
-            // 平板 / 宽屏采用 UU 远程左侧常驻导航栏，释放宝贵纵向空间
+            // 平板 / 宽屏采用 UU 远程 Pad 版左侧常驻导航轨：设备首位，我的/设置沉底
             Row(Modifier.fillMaxSize().padding(padding)) {
                 val railColors = NavigationRailItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -520,18 +529,18 @@ private fun PhoneHome(
                 ) {
                     Spacer(Modifier.height(4.dp))
                     NavigationRailItem(
-                        selected = tab == MainActivity.TAB_CONNECT,
-                        onClick = { onTab(MainActivity.TAB_CONNECT) },
-                        colors = railColors,
-                        icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt, null) },
-                        label = { TabLabel(R.string.tab_connect, R.string.tab_home_short, tab == MainActivity.TAB_CONNECT) },
-                    )
-                    NavigationRailItem(
                         selected = tab == MainActivity.TAB_DEVICES,
                         onClick = { onTab(MainActivity.TAB_DEVICES) },
                         colors = railColors,
                         icon = { Icon(if (tab == MainActivity.TAB_DEVICES) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
                         label = { TabLabel(R.string.tab_devices, R.string.tab_devices_short, tab == MainActivity.TAB_DEVICES) },
+                    )
+                    NavigationRailItem(
+                        selected = tab == MainActivity.TAB_CONNECT,
+                        onClick = { onTab(MainActivity.TAB_CONNECT) },
+                        colors = railColors,
+                        icon = { Icon(if (tab == MainActivity.TAB_CONNECT) Icons.Filled.Bolt else Icons.Outlined.Bolt, null) },
+                        label = { TabLabel(R.string.tab_connect, R.string.tab_home_short, tab == MainActivity.TAB_CONNECT) },
                     )
                     NavigationRailItem(
                         selected = tab == MainActivity.TAB_TRANSFER,
@@ -560,6 +569,7 @@ private fun PhoneHome(
                         },
                         label = { TabLabel(R.string.tab_share, selected = tab == MainActivity.TAB_SHARE) },
                     )
+                    Spacer(Modifier.weight(1f))
                     NavigationRailItem(
                         selected = tab == MainActivity.TAB_SETTINGS,
                         onClick = { onTab(MainActivity.TAB_SETTINGS) },
@@ -567,6 +577,7 @@ private fun PhoneHome(
                         icon = { Icon(if (tab == MainActivity.TAB_SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
                         label = { TabLabel(R.string.tab_settings, R.string.tab_settings_short, tab == MainActivity.TAB_SETTINGS) },
                     )
+                    Spacer(Modifier.height(10.dp))
                 }
                 Box(
                     Modifier

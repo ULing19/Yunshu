@@ -176,10 +176,12 @@ import app.airhand.android.ui.KeyRemapSection
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.LocalAirhandDark
 import app.airhand.android.ui.theme.Mono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -301,7 +303,93 @@ fun SettingsTab(
             .padding(bottom = 28.dp),
     ) {
         if (current == null) {
-            PageHeader(title = stringResource(R.string.tab_settings), maxWidth = settingsMaxWidth)
+            PageHeader(
+                title = stringResource(R.string.tab_settings),
+                maxWidth = settingsMaxWidth,
+                actions = { ServerPill(server) },
+            )
+            // UU 远程「我的」顶部个人账号与设备概览卡片
+            val isDark = LocalAirhandDark.current
+            Surface(
+                onClick = { category = if (accountMode) SettingsCategory.TRANSFER_SYNC else SettingsCategory.CONNECTION },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.24f),
+                ),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Brand.gradient),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (accountMode && account.loggedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.Smartphone,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(23.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            if (accountMode && account.phone.isNotBlank()) {
+                                AccountManager.maskPhone(account.phone)
+                            } else {
+                                app.settings.deviceName()
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${app.settings.deviceName()} · ${stringResource(R.string.clear_devices_desc, devices.size)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (accountMode && account.loggedIn) {
+                        FilledTonalButton(
+                            onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                stringResource(R.string.qr_scan),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
             val keyboardLabel = when {

@@ -32,12 +32,12 @@
     <string name="software">软件</string>
 
     <!-- 页签 -->
-    <string name="tab_connect">远程</string>
+    <string name="tab_connect">协助</string>
     <string name="tab_share">共享</string>
-    <string name="tab_settings">设置</string>
-    <string name="tab_home_short">远程</string>
+    <string name="tab_settings">我的</string>
+    <string name="tab_home_short">协助</string>
     <string name="tab_devices_short">设备</string>
-    <string name="tab_settings_short">设置</string>
+    <string name="tab_settings_short">我的</string>
 
     <!-- 服务器 -->
     <string name="server">服务器</string>
@@ -71,6 +71,12 @@
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
     <string name="my_devices_empty">连接成功的设备会保存在这里，下次点一下就能连</string>
+    <string name="device_enter_desktop">进入桌面</string>
+    <string name="device_extend_short">副屏</string>
+    <string name="device_quick_connect">连接设备</string>
+    <string name="tablet_extend_banner_title">无线副屏 · 电脑扩展显示</string>
+    <string name="tablet_extend_banner_sub">将当前平板设为 {host} 的无线第二屏幕</string>
+    <string name="tablet_extend_banner_btn">立即扩展</string>
     <string name="device_waiting">对方不在线 · 上线后自动连接</string>
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>
     <string name="device_rename">重命名</string>

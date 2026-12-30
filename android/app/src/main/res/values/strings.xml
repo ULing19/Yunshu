@@ -32,12 +32,12 @@
     <string name="software">software</string>
 
     <!-- Tabs -->
-    <string name="tab_connect">Remote</string>
+    <string name="tab_connect">Assist</string>
     <string name="tab_share">Share</string>
-    <string name="tab_settings">Settings</string>
-    <string name="tab_home_short">Home</string>
-    <string name="tab_devices_short">Hosts</string>
-    <string name="tab_settings_short">Setup</string>
+    <string name="tab_settings">Me</string>
+    <string name="tab_home_short">Assist</string>
+    <string name="tab_devices_short">Devices</string>
+    <string name="tab_settings_short">Me</string>
 
     <!-- Server -->
     <string name="server">Server</string>
@@ -71,6 +71,12 @@
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
     <string name="my_devices_empty">Devices you connect to are saved here, so next time it\'s a single tap</string>
+    <string name="device_enter_desktop">Enter</string>
+    <string name="device_extend_short">Extend</string>
+    <string name="device_quick_connect">Connect</string>
+    <string name="tablet_extend_banner_title">Wireless Second Monitor</string>
+    <string name="tablet_extend_banner_sub">Extend {host} onto this tablet screen wirelessly</string>
+    <string name="tablet_extend_banner_btn">Extend now</string>
     <string name="device_waiting">Offline · connects automatically when it\'s back</string>
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
     <string name="device_rename">Rename</string>

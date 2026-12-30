@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.9"
+        default: "0.11.10"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.9' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.10' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,24 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.11.10 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 参照网易 UU 远程各端版本深度重构布局（PC / 手机 / 平板 / iPad / 控制中心）
+
+          - **全端「设备优先」导航架构重排**：Windows、macOS、Android 手机/平板与 iPhone/iPad 统一将「我的设备」提升为默认首页与首位导航入口，「远程协助」调整为第二入口，「我的/设置」沉底或居末，日常一键直达名下主机。
+          - **PC 桌面端（Windows / macOS）**：
+            - 「我的设备」页顶部新增 UU 远程招牌「此设备」本机速览横条（本机状态、6 位控制码一键复制、二维码、配对码与一键切换远程协助）；左侧栏账号与在线状态合并为单张紧凑个人状态卡，设置项自然沉底。
+            - 重做设备卡片网格：统一规整 16:10 视觉比例，每张卡片底部直接配备「进入桌面」主按钮及「无线副屏 / 远程文件 / 远程终端 / 更多」快捷工具栏，无需再层层翻找菜单。
+            - 远程会话顶部工具栏重构为分组胶囊控制中心（画面屏幕 / 工具防护 / 输入电源 / 窗口断开四组清晰分区）。
+          - **iPadOS 与 Android 平板版**：
+            - iPadOS（≥768px）告别拉伸式手机底栏，新增独立左侧常驻导航轨（NavigationRail），顶部品牌图标、中部主导航、底部锚定设置入口。
+            - Android 平板左侧导航轨同步优化为「设备首位、设置沉底」，并在首页新增「无线副屏」一键扩展横幅，宽屏卡片同步直出文件与终端快捷入口。
+          - **Android 手机与 iPhone 移动端**：
+            - 首页「我的设备」顶栏集成扫码、快速协助与视图切换，空设备态提供一键扫码/输入控制码引导；移动端设备卡片底栏直出「进入桌面」与「副屏」快捷按钮。
+            - 「我的/设置」页顶部新增个人账号与设备概览卡（含一键扫码登录电脑）；Android 远程控制中心重构为高密度 4 列快捷瓷砖网格，顶栏集成主机遥测、一键挂起小窗与红色断开按钮；iOS 控制面板在宽屏/横屏下自动切换为 4 列布局。
           CHANGES
           fi
           if [ "$v" = 0.11.9 ]; then

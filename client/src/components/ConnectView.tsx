@@ -2046,8 +2046,19 @@ export function MyDevices({
         </div>
       )}
       {unifiedEntries.length === 0 ? waiting.length ? null : (
-        <div className="st-card st-empty-box">
-          <p className="nt-empty muted small">{t("devices.noMatch")}</p>
+        <div className="st-card st-empty-box uu-empty-devices">
+          <DeviceArtwork kind="workstation" live={false} className="uu-empty-art" />
+          <p className="nt-empty muted small">{qLower ? t("devices.noMatch") : t("devices.empty")}</p>
+          {!qLower && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => store.setNavPage("remote")}
+            >
+              <IconBolt size={14} />
+              <span>{t("devices.emptyAction")}</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className={showInspector ? "desk-devices-split" : "desk-devices-single"}>
@@ -2850,13 +2861,76 @@ function DevicePreviewCard(props: DeviceItemProps) {
             </span>
           </div>
         </div>
-        {!editing && (
-          <div className="device-row-right" onClick={(e) => e.stopPropagation()}>
+      </div>
+
+      {!editing && (
+        <div className="device-card-actions" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary device-card-enter"
+            disabled={off}
+            onClick={onOpen}
+            aria-label={session ? t("devices.open") : t("devices.enterDesktop")}
+          >
+            <IconBolt size={13} />
+            <span>{session ? t("devices.open") : t("devices.enterDesktop")}</span>
+          </button>
+          <div className="device-card-quick-tools">
+            {isDesktop ? (
+              <>
+                <button
+                  type="button"
+                  className="device-card-tool-btn"
+                  disabled={off}
+                  title={t("connect.asMonitor")}
+                  aria-label={t("connect.asMonitor")}
+                  onClick={() => {
+                    const st = store.get();
+                    const settings = d.quality ?? presetSettings(st.draft?.preset ?? "balanced", bestCodec(st.decoders));
+                    void openSession(d.code, settings, { extend: nativeMonitorSpec() });
+                  }}
+                >
+                  <IconMonitor size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="device-card-tool-btn"
+                  disabled={off}
+                  title={t("explorer.title")}
+                  aria-label={t("explorer.title")}
+                  onClick={onExplorer}
+                >
+                  <IconFolder size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="device-card-tool-btn"
+                  disabled={off}
+                  title={t("terminal.title")}
+                  aria-label={t("terminal.title")}
+                  onClick={onTerminal}
+                >
+                  <IconTerminal size={14} />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="device-card-tool-btn"
+                disabled={off}
+                title={t("viewOnly.enter")}
+                aria-label={t("viewOnly.enter")}
+                onClick={onViewOnly}
+              >
+                <IconEye size={14} />
+              </button>
+            )}
             <div className="menu-anchor">
               <button
                 type="button"
-                className={`icon-btn ${menuOpen ? "on" : ""}`}
+                className={`device-card-tool-btn ${menuOpen ? "on" : ""}`}
                 title={t("devices.more")}
+                aria-label={t("devices.more")}
                 aria-expanded={menuOpen}
                 onClick={onToggleMenu}
               >
@@ -2887,14 +2961,9 @@ function DevicePreviewCard(props: DeviceItemProps) {
                 />
               )}
             </div>
-            <button type="button" className="btn btn-sm btn-primary device-card-go" disabled={off} onClick={onOpen}
-              aria-label={session ? t("devices.open") : t("connect.go")}>
-              <span>{session ? t("devices.open") : t("connect.go")}</span>
-              <IconArrowRight size={15} />
-            </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </article>
   );
 }

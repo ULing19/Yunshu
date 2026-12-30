@@ -1,16 +1,17 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { openSession, setOfficePrivacy, toggleHostPreference } from "../lib/actions";
+import { openHostQrModal, openSession, setOfficePrivacy, toggleHostPreference } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { clearDevicePreviews } from "../lib/devicePreview";
 import { deviceTitle } from "../lib/devices";
-import { useT } from "../lib/i18n";
+import { getLang, useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
-import { triggerIosHaptic } from "../lib/download";
+import { triggerIosHaptic, writeIosClipboard } from "../lib/download";
 import { scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { PhoneSessionList } from "./PhoneSessionControls";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
+import { formatHostShareText } from "../lib/quickParse";
 import {
   detectActiveScenario,
   searchSettings,
@@ -20,6 +21,7 @@ import {
 } from "../lib/settingsSearch";
 import { serverStatus, store, useRemoteDevices, useStore, type NavPage, type SettingsSection } from "../lib/store";
 import {
+  CopyButton,
   DropSettingsTab,
   GeneralSettingsTab,
   HostSettingsTab,
@@ -29,10 +31,12 @@ import {
 } from "./AppMenu";
 import { ConnectView, MyDevices } from "./ConnectView";
 import { IosScreenShare } from "./IosScreenShare";
+import { formatCode6, PairingCode } from "./PairingCode";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
 import { useSshStore } from "../lib/sshClient";
 import {
   IconBolt,
+  IconClipboard,
   IconCloud,
   IconDrop,
   IconGrid,
@@ -76,18 +80,18 @@ export function DesktopWorkspace() {
 
   const rawItems: NavItem[] = [
     {
-      id: "remote",
-      label: t("nav.remote"),
-      icon: <IconBolt size={17} />,
-      badge: tray && tray.controllerCount > 0 ? tray.controllerCount : null,
-      show: true,
-    },
-    {
       id: "devices",
       label: t("nav.devices"),
       icon: <IconGrid size={17} />,
       badge: totalDevicesCount > 0 ? totalDevicesCount : null,
       dot: !web && sshUnread,
+      show: true,
+    },
+    {
+      id: "remote",
+      label: t("nav.remote"),
+      icon: <IconBolt size={17} />,
+      badge: tray && tray.controllerCount > 0 ? tray.controllerCount : null,
       show: true,
     },
     {
@@ -113,7 +117,10 @@ export function DesktopWorkspace() {
     },
   ];
   const navItems = rawItems.filter((x) => x.show);
-  const activePage: NavPage = navItems.some((x) => x.id === navPage) ? navPage : "remote";
+  const activePage: NavPage = navItems.some((x) => x.id === navPage) ? navPage : "devices";
+  const maskedPhone = account?.phone
+    ? account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")
+    : "";
 
   const versionKey = web ? "menu.versionWeb" : api.frame ? "menu.versionBoth" : "menu.version";
 
@@ -144,7 +151,7 @@ export function DesktopWorkspace() {
             <button
               key={item.id}
               type="button"
-              className={`ws-nav-item ${activePage === item.id ? "active" : ""}`}
+              className={`ws-nav-item ${item.id === "settings" ? "ws-nav-bottom" : ""} ${activePage === item.id ? "active" : ""}`}
               aria-label={item.label}
               title={item.label}
               aria-current={activePage === item.id ? "page" : undefined}
@@ -163,26 +170,26 @@ export function DesktopWorkspace() {
         </nav>
 
         <div className="ws-sidebar-foot">
-          {account?.enabled && account.loggedIn && (
+          {account?.enabled && account.loggedIn ? (
             <button
               type="button"
-              className="ws-status-card connected"
-              style={{ marginBottom: 8 }}
+              className={`ws-status-card ws-profile-card ${status}`}
               onClick={() => store.openSettings("sync")}
-              title={t("settings.tab.account")}
+              title={`${maskedPhone} · ${t(`server.short.${status}`)}`}
             >
               <span className="ws-account-avatar">
                 <IconShield size={14} />
+                <span className={`ws-avatar-dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
               </span>
               <div className="ws-status-text">
-                <div className="ws-status-line">{t("settings.tab.account")}</div>
-                <div className="ws-status-sub mono ellipsis">
-                  {account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")}
+                <div className="ws-status-line mono ellipsis">{maskedPhone || t("settings.tab.account")}</div>
+                <div className="ws-status-sub ellipsis">
+                  {t(`server.short.${status}`)}
+                  {!app?.addressesLocked && app?.server ? ` · ${app.server}` : ""}
                 </div>
               </div>
             </button>
-          )}
-          {app?.addressesLocked ? (
+          ) : app?.addressesLocked ? (
             <div className={`ws-status-card ${status}`} style={{ cursor: "default" }} title={t(`server.short.${status}`)}>
               <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
               <div className="ws-status-text">
@@ -306,11 +313,127 @@ function RemotePage() {
   );
 }
 
+function ThisPcHeroStrip() {
+  const t = useT();
+  const app = useStore((s) => s.app);
+  const tray = useStore((s) => s.tray);
+  if (IOS || api.kind !== "desktop" || !tray || (!tray.showsHost && !tray.serviceMode)) return null;
+
+  const hostState =
+    tray.serviceMode && !tray.serviceRunning
+      ? "offline"
+      : tray.hostServer.state === "connected"
+        ? "connected"
+        : tray.hostServer.state === "connecting"
+          ? "connecting"
+          : "offline";
+
+  const statusText =
+    tray.serviceMode && !tray.serviceRunning
+      ? t("hostCard.serviceStopped")
+      : hostState === "connected"
+        ? t("hostCard.online")
+        : tray.directPort
+          ? t("hostCard.lanReady")
+          : hostState === "connecting"
+            ? t("hostCard.connecting")
+            : t("hostCard.offline");
+
+  return (
+    <section className="uu-this-pc-strip" aria-label={t("devices.thisPcStrip")}>
+      <div className="uu-this-pc-id">
+        <span className={`uu-this-pc-icon ${hostState}`}>
+          <IconMonitor size={17} />
+        </span>
+        <div className="uu-this-pc-meta">
+          <div className="uu-this-pc-name-row">
+            <span className="uu-this-pc-tag">{t("devices.thisPcStrip")}</span>
+            <strong className="ellipsis">{app?.hostname || t("common.thisComputer")}</strong>
+            <span className={`uu-this-pc-pill ${hostState}`}>
+              <span className={`dot ${hostState === "connected" ? "live" : hostState === "connecting" ? "connecting" : "closed"}`} />
+              <span>{statusText}</span>
+            </span>
+            {tray.controllerCount > 0 && (
+              <span className="uu-this-pc-live">
+                {t("hostCard.controlledBy", {
+                  name: tray.controllerNames?.[0]?.trim() || String(tray.controllerCount),
+                })}
+              </span>
+            )}
+          </div>
+          {tray.hostCode !== null && (
+            <div className="uu-this-pc-codes">
+              <span className="uu-this-pc-kv">
+                <span className="muted">{t("hostCard.code")}</span>
+                <code className="mono uu-this-pc-code">{formatCode6(tray.hostCode)}</code>
+                <CopyButton text={String(tray.hostCode).padStart(6, "0")} compact />
+              </span>
+              {tray.showsHost && tray.pairing && !tray.pairingLocked && (
+                <span className="uu-this-pc-kv">
+                  <span className="muted">{t("hostCard.pairing")}</span>
+                  <PairingCode code={tray.pairing} />
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="uu-this-pc-actions">
+        {tray.serviceMode && !tray.serviceRunning ? (
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => void api.tray?.action("start_service")}>
+            {t("tray.startService")}
+          </button>
+        ) : (
+          tray.hostCode !== null && (
+            <>
+              <button
+                type="button"
+                className="chip-btn"
+                title={t("quick.copyInvite")}
+                onClick={() => {
+                  const shareText = formatHostShareText({
+                    hostCode: tray.hostCode,
+                    directAddr: tray.directAddrs?.[0] ?? app?.directAddrs?.[0] ?? null,
+                    pairing: tray.pairingLocked ? null : tray.pairing,
+                    online: hostState === "connected",
+                    lang: getLang(),
+                  });
+                  if (shareText) {
+                    void writeIosClipboard(shareText).then(() => store.showToast(t("quick.inviteCopied"), true));
+                  }
+                }}
+              >
+                <IconClipboard size={13} />
+                <span>{t("quick.copyInvite")}</span>
+              </button>
+              <button
+                type="button"
+                className="chip-btn accent"
+                title={t("qr.hostTitle")}
+                onClick={() => void openHostQrModal()}
+              >
+                <IconQr size={13} />
+                <span>{t("qr.shareHostBtn")}</span>
+              </button>
+            </>
+          )
+        )}
+        <button type="button" className="btn btn-sm btn-tonal" onClick={() => store.setNavPage("remote")}>
+          <IconBolt size={14} />
+          <span>{t("nav.remote")}</span>
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function DevicesPage() {
   const t = useT();
   const app = useStore((s) => s.app);
   const draft = useStore((s) => s.draft);
   const decoders = useStore((s) => s.decoders);
+  const status = useStore(serverStatus);
 
   const busy = draft?.busy ?? false;
   const preset = draft?.preset ?? "balanced";
@@ -339,23 +462,64 @@ function DevicesPage() {
     }
   };
 
+  if (IOS) {
+    return (
+      <PageShell
+        title={t("nav.devices")}
+        titleNode={
+          <div className="ios-brand-header">
+            <Logo size={26} />
+            <h1>{t("nav.devices")}</h1>
+          </div>
+        }
+        actions={
+          <div className="ios-header-actions">
+            <button
+              type="button"
+              className="icon-btn ios-qr-scan-btn"
+              title={t("qr.scanBtn")}
+              aria-label={t("qr.scanBtn")}
+              onClick={() => void scanAndApplyIosQr()}
+            >
+              <IconQr size={19} />
+            </button>
+            <button
+              type="button"
+              className={`nt-status-pill ${status}`}
+              onClick={() => {
+                if (!app?.addressesLocked) store.openSettings("server");
+              }}
+            >
+              <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+              <span>{t(`server.short.${status}`)}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => store.setNavPage("remote")}
+            >
+              <IconBolt size={14} />
+              <span>{t("nav.short.remote")}</span>
+            </button>
+          </div>
+        }
+      >
+        <MyDevices onOpen={openDevice} onViewOnly={openDeviceViewOnly} onShare={shareDevice} disabled={busy} />
+      </PageShell>
+    );
+  }
+
   return (
     <PageShell
       title={t("nav.devices")}
       actions={
-        IOS ? (
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => void scanAndApplyIosQr()}>
-            <IconQr size={14} />
-            <span>{t("qr.scanBtn")}</span>
-          </button>
-        ) : (
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
-            <IconBolt size={14} />
-            <span>{t("nav.remote")}</span>
-          </button>
-        )
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
+          <IconBolt size={14} />
+          <span>{t("nav.remote")}</span>
+        </button>
       }
     >
+      <ThisPcHeroStrip />
       <MyDevices onOpen={openDevice} onViewOnly={openDeviceViewOnly} onShare={shareDevice} disabled={busy} />
     </PageShell>
   );
@@ -636,6 +800,45 @@ function SettingsPage() {
         </div>
       ) : (
         <div className="st-settings-wrap">
+          {accountMode && account?.loggedIn && (
+            <section className="uu-profile-hero" aria-label={t("settings.tab.account")}>
+              <div className="uu-profile-hero-left">
+                <span className="uu-profile-hero-avatar">
+                  <IconShield size={20} />
+                </span>
+                <div className="uu-profile-hero-meta">
+                  <strong className="mono ellipsis">
+                    {account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")}
+                  </strong>
+                  <span className="muted small">
+                    {t("settings.tab.account")}
+                    {app?.hostname ? ` · ${app.hostname}` : ""}
+                  </span>
+                </div>
+              </div>
+              <div className="uu-profile-hero-actions">
+                {IOS && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-tonal"
+                    onClick={() => void scanAndApplyIosQr()}
+                  >
+                    <IconQr size={14} />
+                    <span>{t("qr.scanLoginPc")}</span>
+                  </button>
+                )}
+                {activeSection !== "sync" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => store.setSettingsSection("sync")}
+                  >
+                    <span>{t("settings.tab.account")}</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
           {activeSection === "general" && (
             <div className="st-stack">
               {!IOS && (
