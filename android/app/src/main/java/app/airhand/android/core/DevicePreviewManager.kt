@@ -294,8 +294,8 @@ class DevicePreviewManager(private val app: AirhandApp) {
         return try {
             val req = JSONObject()
                 .put("op", "snapshot")
-                .put("maxWidth", 480)
-                .put("quality", 68)
+                .put("maxWidth", 640)
+                .put("quality", 78)
             if (!session.sendFs(id, req)) {
                 null
             } else {

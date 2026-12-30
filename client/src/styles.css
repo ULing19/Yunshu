@@ -8931,11 +8931,11 @@ html[data-os="win"] .settings-modal {
   opacity: 0.78;
 }
 
-/* 5. UU 远程统一规整 16:10 设备卡片网格 + 底部快捷操作栏（桌面端规整网格，手机端防截断横向紧凑卡） */
+/* 5. UU 远程招牌全幅无边框 16:9 桌面预览大卡片（PC / iPad / iPhone 竖横屏统一大视野） */
 .device-card-main {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 0;
   min-width: 0;
 }
 .uu-panel {
@@ -8977,112 +8977,168 @@ html[data-os="win"] .settings-modal {
   max-width: 300px;
 }
 
-@media (min-width: 561px) {
-  .device-group-body {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .device-group-body .device-preview-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(284px, 1fr));
-    gap: 14px;
-    align-items: stretch;
-  }
-  .desk-devices-split .device-group-body .device-preview-grid {
-    grid-template-columns: repeat(auto-fill, minmax(264px, 1fr));
-  }
-  .device-group-body .ssh-card-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(276px, 1fr));
-    gap: 12px;
-  }
-  .device-card:has(.has-preview) {
-    grid-row: auto;
-  }
-  .device-card {
-    padding: 10px;
-    gap: 9px;
-    border-radius: 15px;
-    container-type: inline-size;
-  }
-  .device-card .device-card-stage,
-  .device-card .device-card-stage.has-preview,
-  .device-card .device-card-stage:not(.has-preview) {
-    flex: none;
-    width: 100%;
-    aspect-ratio: 16 / 10;
-    padding: 0;
-    justify-content: center;
-    border-radius: 11px;
-    border: 1px solid var(--line);
-  }
-  .device-card-stage:not(.has-preview) .device-card-placeholder {
-    padding: 12px;
-  }
-  .device-card-stage:not(.has-preview) .device-card-artwork {
-    width: 96px;
-    height: 64px;
-  }
-  .device-card-stage:not(.has-preview) .device-card-pill {
-    position: absolute;
-    top: 8px;
-    left: 8px;
-    padding: 3px 9px;
-    font-size: 11px;
-    font-weight: 600;
-    color: #f8fafc;
-    background: rgba(15, 23, 42, 0.58);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-  }
-  .device-card-stage:not(.has-preview) .device-card-stage-actions {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    margin-left: 0;
-  }
-  .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
-    opacity: 0;
-    color: #f8fafc;
-    background: rgba(15, 23, 42, 0.52);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-  }
-  .device-card-stage:not(.has-preview) .device-card-pin.pinned {
-    opacity: 1;
-    color: #fbbf24;
-  }
-  .device-card:hover .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh),
-  .device-card:focus-within .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
-    opacity: 1;
-  }
-  .device-card-stage:not(.has-preview) + .device-card-foot .device-card-avatar {
-    display: inline-flex;
-  }
-  .device-card-stage.has-preview .device-card-img {
-    object-fit: cover;
-  }
+/* 全端统一全幅 16:9 大预览窗卡片：无内边距双层套框，画面铺满卡片上半幅 */
+.device-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.device-group-body .device-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+.desk-devices-split .device-group-body .device-preview-grid {
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}
+.device-group-body .ssh-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.device-card:has(.has-preview) {
+  grid-row: auto;
+}
+.device-card {
+  padding: 0 !important;
+  gap: 0 !important;
+  border-radius: 16px;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.device-preview-grid .device-card .device-card-stage,
+.device-preview-grid .device-card .device-card-stage.has-preview,
+.device-preview-grid .device-card .device-card-stage:not(.has-preview),
+.device-card .device-card-stage,
+.device-card .device-card-stage.has-preview,
+.device-card .device-card-stage:not(.has-preview) {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  justify-content: center;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.device-card .device-card-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(8, 12, 18, 0.24) 0%, transparent 32%, transparent 56%, rgba(8, 12, 18, 0.56) 100%);
+  z-index: 1;
+}
+.device-card .device-card-stage-launch {
+  z-index: 2;
+}
+.device-card-stage:not(.has-preview) .device-card-placeholder {
+  padding: 18px;
+  position: relative;
+  z-index: 1;
+}
+.device-card-stage:not(.has-preview) .device-card-artwork {
+  width: 136px;
+  height: 92px;
+  margin-top: 0;
+}
+.device-card-stage .device-card-pill,
+.device-card-stage:not(.has-preview) .device-card-pill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #f8fafc;
+  background: rgba(10, 15, 24, 0.64);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.device-card-stage .device-card-stage-actions,
+.device-card-stage:not(.has-preview) .device-card-stage-actions {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  margin-left: 0;
+  z-index: 2;
+}
+.device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
+  opacity: 0;
+  color: #f8fafc;
+  background: rgba(10, 15, 24, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh):hover {
+  background: rgba(15, 23, 42, 0.84);
+}
+.device-card-stage:not(.has-preview) .device-card-pin.pinned {
+  opacity: 1;
+  color: #fbbf24;
+}
+.device-card:hover .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh),
+.device-card:focus-within .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
+  opacity: 1;
+}
+.device-card-stage.has-preview .device-card-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* 最近连接缩略图与右侧检查器同步放大至 16:9 高清视野 */
+.recent-thumb,
+.recent-art-thumb {
+  width: 76px;
+  height: 46px;
+  border-radius: 10px;
+}
+.inspector-stage {
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+}
+.inspector-stage .device-card-img {
+  object-fit: cover;
+}
+.device-card-foot {
+  padding: 11px 13px 8px;
+  min-width: 0;
+}
+.device-card-stage:not(.has-preview) + .device-card-foot .device-card-avatar {
+  display: inline-flex;
+}
+.device-card-foot .device-name {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+.device-card-foot .device-sub {
+  font-size: 11.5px;
 }
 
 .device-card-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+  gap: 7px;
+  padding: 0 13px 12px;
+  border-top: 0;
   min-width: 0;
 }
 .device-card-enter {
   flex: 1 1 0;
   min-width: 0;
-  height: 32px;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 12px;
   border-radius: 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   overflow: hidden;
 }
@@ -9097,13 +9153,13 @@ html[data-os="win"] .settings-modal {
 .device-card-quick-tools {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 .device-card-tool-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -9122,7 +9178,7 @@ html[data-os="win"] .settings-modal {
   opacity: 0.4;
   cursor: not-allowed;
 }
-@container (max-width: 274px) {
+@container (max-width: 286px) {
   .device-card-enter svg {
     display: none;
   }
@@ -9130,13 +9186,13 @@ html[data-os="win"] .settings-modal {
     padding: 0 8px;
   }
   .device-card-tool-btn {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
   }
 }
 
-/* 手机竖屏（<= 560px）：UU 远程单列全宽横向卡片，彻底消除窄双列按钮与文字显示不全 */
-@media (max-width: 560px) {
+/* 手机竖屏（<= 640px）：全宽单列 16:9 大预览英雄卡，画面大、文字齐、按钮宽裕 */
+@media (max-width: 640px) {
   .uu-dir-toolbar .directory-tools {
     width: 100%;
     flex-basis: 100%;
@@ -9146,84 +9202,33 @@ html[data-os="win"] .settings-modal {
     max-width: none;
     flex: 1 1 140px;
   }
+  .device-group-body .device-preview-grid,
   .device-preview-grid {
     grid-template-columns: minmax(0, 1fr) !important;
-    gap: 10px;
-  }
-  .device-card {
-    padding: 10px;
-    gap: 9px;
-    border-radius: 16px;
-  }
-  .device-card-main {
-    flex-direction: row;
-    align-items: center;
-    gap: 11px;
-  }
-  .device-card .device-card-stage,
-  .device-card .device-card-stage.has-preview,
-  .device-card .device-card-stage:not(.has-preview) {
-    width: 110px;
-    height: 68px;
-    flex: 0 0 110px;
-    aspect-ratio: auto;
-    border-radius: 10px;
-    padding: 0;
-  }
-  .device-card-stage:not(.has-preview) .device-card-artwork {
-    width: 58px;
-    height: 38px;
-    margin-top: 10px;
-  }
-  .device-card-stage .device-card-pill {
-    top: 4px;
-    left: 4px;
-    padding: 1px 6px;
-    font-size: 9.5px;
-  }
-  .device-card-stage .device-card-stage-actions {
-    top: 4px;
-    right: 4px;
-    gap: 3px;
+    gap: 14px;
   }
   .device-card-stage :is(.device-card-pin, .device-card-refresh) {
-    width: 22px;
-    height: 22px;
+    width: 28px;
+    height: 28px;
     opacity: 0.92;
   }
   .device-card-foot {
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 0;
+    padding: 11px 12px 9px;
   }
   .device-card-foot .device-card-avatar {
-    display: none;
-  }
-  .device-card-foot .device-name {
-    font-size: 14px;
-    font-weight: 650;
-  }
-  .device-card-foot .device-sub {
-    font-size: 11.5px;
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    display: inline-flex;
   }
   .device-card-actions {
-    padding-top: 8px;
+    padding: 0 12px 12px;
     gap: 6px;
   }
   .device-card-enter {
-    height: 34px;
-    padding: 0 12px;
-    font-size: 12.5px;
+    height: 36px;
+    font-size: 13px;
   }
   .device-card-tool-btn {
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
+    width: 36px;
+    height: 36px;
   }
   .uu-profile-hero {
     padding: 12px 13px;
@@ -9349,11 +9354,11 @@ html[data-os="win"] .settings-modal {
     padding: 18px 24px 24px;
   }
   .os-ios .device-group-body .device-preview-grid {
-    grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   }
 }
 
-/* 8. iPhone 横屏专属紧凑可滚动左侧导航轨（>=560px 且 高度 <=599px：不裁切底项、释放纵向高度） */
+/* 8. iPhone 横屏专属紧凑可滚动左侧导航轨 + 双列全幅 16:9 大预览卡 */
 @media (min-width: 560px) and (max-height: 599px) {
   .os-ios .ws-shell {
     flex-direction: row;
@@ -9414,40 +9419,15 @@ html[data-os="win"] .settings-modal {
   .os-ios .ios-brand-header h1 {
     font-size: 17px;
   }
-  /* iPhone 横屏双列紧凑横向卡片，兼顾高利用率与零截断 */
+  /* iPhone 横屏双列全幅 16:9 大预览卡片 */
   .os-ios .device-group-body .device-preview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .os-ios .device-card {
-    padding: 9px;
-    gap: 8px;
-  }
-  .os-ios .device-card-main {
-    flex-direction: row;
-    align-items: center;
-    gap: 10px;
-  }
-  .os-ios .device-card .device-card-stage,
-  .os-ios .device-card .device-card-stage.has-preview,
-  .os-ios .device-card .device-card-stage:not(.has-preview) {
-    width: 96px;
-    height: 60px;
-    flex: 0 0 96px;
-    aspect-ratio: auto;
-    border-radius: 9px;
-    padding: 0;
-  }
-  .os-ios .device-card-stage:not(.has-preview) .device-card-artwork {
-    width: 48px;
-    height: 32px;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 12px;
   }
   .os-ios .device-card-foot {
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 0;
+    padding: 9px 11px 7px;
   }
-  .os-ios .device-card-foot .device-card-avatar {
-    display: none;
+  .os-ios .device-card-actions {
+    padding: 0 11px 10px;
   }
 }

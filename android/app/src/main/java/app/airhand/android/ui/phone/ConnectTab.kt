@@ -317,14 +317,14 @@ fun ConnectTab(
     val effectiveContentWidthDp = (screenWidthDp - if (isTablet || phoneLandscape) 72 else 0)
         .coerceAtMost(devicesMaxWidth.value.toInt()) - 32
     val contentDp = effectiveContentWidthDp.coerceAtLeast(280)
-    val minCardDp = (232 * config.fontScale.coerceIn(1f, 1.35f)).toInt()
+    val minCardDp = (300 * config.fontScale.coerceIn(1f, 1.35f)).toInt()
     val gridCols = when {
-        isTablet -> ((contentDp + 10) / (minCardDp + 10)).coerceIn(2, 5)
+        isTablet -> ((contentDp + 14) / (minCardDp + 14)).coerceIn(2, 4)
         phoneLandscape -> 2
         else -> 1
     }
-    val recentCols = ((contentDp + 10) / 178).coerceIn(3, 6)
-    val recentWidth = if (isTablet) ((contentDp + 10) / recentCols - 10).dp else 156.dp
+    val recentCols = ((contentDp + 12) / 236).coerceIn(2, 5)
+    val recentWidth = if (isTablet) ((contentDp + 12) / recentCols - 12).dp else 214.dp
 
     val previewTargets = remember(devicesOnly, devices) { if (devicesOnly) devices else devices.take(6) }
     val devicesKey = remember(previewTargets) { previewTargets.joinToString("|") { "${it.code}:${it.hostKey.orEmpty()}" } }
@@ -1346,27 +1346,23 @@ fun ConnectTab(
                                     }
                                 },
                                 modifier = Modifier.width(recentWidth),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainer,
                                 border = if (isOnline) {
-                                    androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.36f))
+                                    androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.42f))
                                 } else {
                                     cardBorder(alpha = 0.45f)
                                 },
                             ) {
-                                Column(
-                                    Modifier.padding(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
+                                Column {
                                     Box(
                                         Modifier
                                             .fillMaxWidth()
-                                            .height(74.dp)
-                                            .clip(RoundedCornerShape(13.dp))
+                                            .aspectRatio(16f / 9f)
                                             .background(
                                                 Brush.linearGradient(
                                                     listOf(
-                                                        accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                                                        accent.copy(alpha = if (isDark) 0.22f else 0.14f),
                                                         MaterialTheme.colorScheme.surfaceContainerHigh,
                                                     ),
                                                 ),
@@ -1381,28 +1377,41 @@ fun ConnectTab(
                                             )
                                         } else {
                                             Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),
-                                                modifier = Modifier.align(Alignment.Center).size(34.dp),
+                                                shape = RoundedCornerShape(13.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
+                                                modifier = Modifier.align(Alignment.Center).size(42.dp),
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
                                                         osIcon(device.hostOs),
                                                         contentDescription = null,
                                                         tint = accent,
-                                                        modifier = Modifier.size(18.dp),
+                                                        modifier = Modifier.size(22.dp),
                                                     )
                                                 }
                                             }
                                         }
+                                        Box(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            Color(0x36080C12),
+                                                            Color.Transparent,
+                                                            Color(0x72080C12),
+                                                        ),
+                                                    ),
+                                                ),
+                                        )
                                         if (isOnline) {
                                             Surface(
                                                 shape = CircleShape,
-                                                color = Color(0x990F172A),
-                                                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                                                color = Color(0xA80A0F18),
+                                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                                             ) {
                                                 Row(
-                                                    Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 ) {
@@ -1410,14 +1419,14 @@ fun ConnectTab(
                                                     Text(
                                                         stringResource(if (live) R.string.session_active else R.string.device_status_online),
                                                         color = Color(0xFFF8FAFC),
-                                                        fontSize = 9.5.sp,
+                                                        fontSize = 10.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                     )
                                                 }
                                             }
                                         }
                                     }
-                                    Column(Modifier.padding(horizontal = 3.dp, vertical = 1.dp)) {
+                                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                         Text(
                                             device.title().ifBlank { Code.format(device.code) },
                                             style = MaterialTheme.typography.titleSmall,
@@ -1799,10 +1808,9 @@ fun ConnectTab(
                     }
                     if (!collapsed) {
                         if (useGridMode && dList.isNotEmpty()) {
-                            val useHorizontalCard = !isTablet
                             val effectiveCols = when {
-                                isTablet -> dList.size.coerceAtMost(gridCols).coerceAtLeast(if (gridCols >= 4) 3 else 2)
-                                phoneLandscape -> if (dList.size == 1) 1 else 2
+                                isTablet -> gridCols
+                                phoneLandscape -> 2
                                 else -> 1
                             }
                             val gridRows = dList.chunked(effectiveCols)
@@ -1812,8 +1820,8 @@ fun ConnectTab(
                                         modifier = Modifier
                                             .widthIn(max = devicesMaxWidth)
                                             .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
                                         rowItems.forEach { d ->
                                             val liveSess = sessions.firstOrNull {
@@ -1825,8 +1833,7 @@ fun ConnectTab(
                                             DevicePreviewCard(
                                                 d = d,
                                                 modifier = Modifier.weight(1f),
-                                                horizontalCard = useHorizontalCard,
-                                                compactHorizontal = phoneLandscape && effectiveCols >= 2,
+                                                compactCard = phoneLandscape && effectiveCols >= 2,
                                                 showQuickTools = true,
                                                 preview = preview,
                                                 liveSession = liveSess,
@@ -2587,8 +2594,7 @@ private fun EmptyDevices(
 private fun DevicePreviewCard(
     d: SavedDevice,
     modifier: Modifier = Modifier,
-    horizontalCard: Boolean = false,
-    compactHorizontal: Boolean = false,
+    compactCard: Boolean = false,
     showQuickTools: Boolean = false,
     preview: DevicePreviewManager.Entry?,
     liveSession: RemoteSession?,
@@ -2637,15 +2643,15 @@ private fun DevicePreviewCard(
     }
     var menu by remember { mutableStateOf(false) }
 
+    // UU 远程招牌全幅无边框 16:9 桌面预览主舞台：画面顶天立地铺满卡片上半幅
     @Composable
-    fun PreviewThumbnail(thumbModifier: Modifier) {
+    fun PreviewStage(stageModifier: Modifier) {
         Box(
-            thumbModifier
-                .clip(RoundedCornerShape(11.dp))
+            stageModifier
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            accent.copy(alpha = if (isDark) 0.19f else 0.12f),
+                            accent.copy(alpha = if (isDark) 0.22f else 0.14f),
                             MaterialTheme.colorScheme.surfaceContainerHigh,
                         ),
                     ),
@@ -2656,36 +2662,40 @@ private fun DevicePreviewCard(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = d.title(),
                     contentScale = ContentScale.Crop,
-                    alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.45f else 1f,
+                    alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.48f else 1f,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
                 Column(
                     Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(11.dp),
+                        shape = RoundedCornerShape(15.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer.copy(
-                            alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.55f else 0.85f,
+                            alpha = if (status == DevicePreviewManager.Status.OFFLINE) 0.62f else 0.9f,
                         ),
-                        modifier = Modifier.size(if (horizontalCard) 30.dp else 36.dp),
+                        modifier = Modifier.size(if (compactCard) 42.dp else 50.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 if (status == DevicePreviewManager.Status.LOCKED) Icons.Outlined.Lock else osIcon(d.hostOs),
                                 contentDescription = null,
-                                tint = if (status == DevicePreviewManager.Status.OFFLINE) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else accent,
-                                modifier = Modifier.size(if (horizontalCard) 16.dp else 19.dp),
+                                tint = if (status == DevicePreviewManager.Status.OFFLINE) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                                } else {
+                                    accent
+                                },
+                                modifier = Modifier.size(if (compactCard) 22.dp else 26.dp),
                             )
                         }
                     }
-                    if (!horizontalCard && d.hostOs.isNotBlank()) {
+                    if (d.hostOs.isNotBlank()) {
                         Text(
                             d.hostOs,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -2693,22 +2703,37 @@ private fun DevicePreviewCard(
                     }
                 }
             }
+            // 顶部与底部柔光暗角遮罩，让状态胶囊与桌面预览更具大屏质感
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0x3D080C12),
+                                Color.Transparent,
+                                Color.Transparent,
+                                Color(0x8A080C12),
+                            ),
+                        ),
+                    ),
+            )
             if (pillText != null) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0x990F172A),
+                    color = Color(0xA80A0F18),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(if (horizontalCard) 4.dp else 6.dp),
+                        .padding(10.dp),
                 ) {
                     Row(
-                        Modifier.padding(horizontal = if (horizontalCard) 5.dp else 7.dp, vertical = 2.dp),
+                        Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             Modifier
-                                .size(5.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(pillColor),
                         )
@@ -2716,7 +2741,7 @@ private fun DevicePreviewCard(
                             pillText,
                             color = Color(0xFFF8FAFC),
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = if (horizontalCard) 9.sp else 10.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
@@ -2728,28 +2753,47 @@ private fun DevicePreviewCard(
                 Surface(
                     onClick = onRefreshPreview,
                     shape = CircleShape,
-                    color = Color(0x880F172A),
+                    color = Color(0x990A0F18),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(if (horizontalCard) 4.dp else 6.dp)
-                        .size(if (horizontalCard) 22.dp else 24.dp),
+                        .padding(10.dp)
+                        .size(28.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (status == DevicePreviewManager.Status.PROBING) {
                             CircularProgressIndicator(
                                 color = Color.White,
-                                strokeWidth = 1.6.dp,
-                                modifier = Modifier.size(10.dp),
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(12.dp),
                             )
                         } else {
                             Icon(
                                 Icons.Outlined.Refresh,
                                 contentDescription = stringResource(R.string.device_refresh_previews),
                                 tint = Color(0xFFF8FAFC),
-                                modifier = Modifier.size(12.dp),
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }
+                }
+            }
+            if (bmp != null && d.hostOs.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0x8C0A0F18),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        d.hostOs,
+                        color = Color(0xFFE2E8F0),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
                 }
             }
         }
@@ -2766,7 +2810,7 @@ private fun DevicePreviewCard(
                 Text(
                     d.title().ifBlank { Code.format(d.code) },
                     style = MaterialTheme.typography.titleSmall,
-                    fontSize = if (horizontalCard) 14.sp else 13.5.sp,
+                    fontSize = if (compactCard) 13.5.sp else 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2913,125 +2957,116 @@ private fun DevicePreviewCard(
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = when {
             liveSession != null -> androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.52f))
-            status == DevicePreviewManager.Status.ONLINE -> androidx.compose.foundation.BorderStroke(1.dp, Brand.c1.copy(alpha = 0.32f))
+            status == DevicePreviewManager.Status.ONLINE -> androidx.compose.foundation.BorderStroke(1.dp, Brand.c1.copy(alpha = 0.36f))
             else -> cardBorder(alpha = 0.5f)
         },
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(if (horizontalCard) 10.dp else 9.dp),
-            verticalArrangement = Arrangement.spacedBy(if (horizontalCard) 9.dp else 8.dp),
+                .clickable(onClick = onClick),
         ) {
-            if (horizontalCard) {
-                // 手机竖屏单列 / 横屏双列：左侧 16:10 缩略图 + 右侧完整名称/系统/菜单，告别窄卡片截断
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    PreviewThumbnail(
-                        Modifier
-                            .width(if (compactHorizontal) 92.dp else 108.dp)
-                            .height(if (compactHorizontal) 58.dp else 68.dp),
-                    )
-                    DeviceInfoAndMenu(Modifier.weight(1f))
-                }
-            } else {
-                PreviewThumbnail(
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 10f),
-                )
-                DeviceInfoAndMenu(Modifier.fillMaxWidth().padding(start = 2.dp))
-            }
-            // UU 远程招牌卡片底栏：宽裕的「进入桌面」主按钮 + 副屏 / 文件 / 终端快捷入口，绝不截断文字
-            if (!connecting && !waiting) {
-                val btnHeight = if (horizontalCard && !compactHorizontal) 34.dp else 31.dp
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Surface(
-                        onClick = onClick,
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (liveSession != null) Brand.good else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f).height(btnHeight),
+            // 全幅 16:9 桌面预览窗，无外边距双层套框
+            PreviewStage(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (compactCard) 10.dp else 12.dp, vertical = if (compactCard) 9.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactCard) 8.dp else 9.dp),
+            ) {
+                DeviceInfoAndMenu(Modifier.fillMaxWidth())
+                // UU 远程招牌卡片底栏：宽裕的「进入桌面」主按钮 + 副屏 / 文件 / 终端快捷入口
+                if (!connecting && !waiting) {
+                    val btnHeight = if (compactCard) 32.dp else 36.dp
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                Icons.Outlined.Bolt,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                stringResource(if (liveSession != null) R.string.session_active else R.string.device_enter_desktop),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (onMonitor != null) {
                         Surface(
-                            onClick = onMonitor,
+                            onClick = onClick,
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(btnHeight),
+                            color = if (liveSession != null) Brand.good else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f).height(btnHeight),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
                                 Icon(
-                                    Icons.Outlined.Monitor,
-                                    contentDescription = stringResource(R.string.connect_second_monitor),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
+                                    Icons.Outlined.Bolt,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    stringResource(if (liveSession != null) R.string.session_active else R.string.device_enter_desktop),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                    }
-                    if (showQuickTools && !compactHorizontal && onExplorer != null) {
-                        Surface(
-                            onClick = onExplorer,
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(btnHeight),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Outlined.FolderOpen,
-                                    contentDescription = stringResource(R.string.explorer_title),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                        if (onMonitor != null) {
+                            Surface(
+                                onClick = onMonitor,
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(btnHeight),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.Monitor,
+                                        contentDescription = stringResource(R.string.connect_second_monitor),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (showQuickTools && !compactHorizontal && onTerminal != null) {
-                        Surface(
-                            onClick = onTerminal,
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(btnHeight),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Outlined.Terminal,
-                                    contentDescription = stringResource(R.string.terminal_title),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                        if (showQuickTools && onExplorer != null) {
+                            Surface(
+                                onClick = onExplorer,
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(btnHeight),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.FolderOpen,
+                                        contentDescription = stringResource(R.string.explorer_title),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (showQuickTools && onTerminal != null) {
+                            Surface(
+                                onClick = onTerminal,
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(btnHeight),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.Terminal,
+                                        contentDescription = stringResource(R.string.terminal_title),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }

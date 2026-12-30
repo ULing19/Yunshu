@@ -233,7 +233,7 @@ function requestSnapshotOverSid(
         cmd: "fs",
         sid,
         reqId,
-        req: { op: "snapshot", maxWidth: 480, quality: 70 },
+        req: { op: "snapshot", maxWidth: 640, quality: 78 },
       })
       .catch(() => done(null));
   });

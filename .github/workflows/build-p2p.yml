@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.11"
+        default: "0.11.12"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.11' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.12' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,20 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.11.12 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 全端升级网易 UU 远程同款无边框 16:9 大屏预览卡（Windows / macOS / Android / iOS）
+
+          - **彻底告别小缩略图与内边距双层套框，全面改用全幅 16:9 桌面预览主卡**：
+            - **Android 手机与 iPhone（竖屏 & 横屏）**：告别左侧小方块缩略图，竖屏改为全宽单列无边框 `16:9` 大屏预览主卡（画面可视面积提升近 10 倍），横屏为双列 `16:9` 大预览卡，底部配备完整「进入桌面 + 副屏 / 文件 / 终端 / 更多」快捷操作栏。
+            - **Windows / macOS 桌面端 & iPadOS / Android 平板**：去除卡片内边距与双层边框，画面边缘无缝铺满卡片上半幅并叠加柔光暗角、毛玻璃状态胶囊与悬停「进入桌面」浮层；同时放宽桌面网格列宽至 `360px`（平板 `300dp`），常规窗口 2 列、宽屏 3 列呈现更接近网易 UU 远程的大视野桌面预览。
+            - **修复小屏（≤520px）无图占位被压扁的 CSS 优先级冲突**，离线与锁屏卡片同样维持工整 `16:9` 大画幅。
+          - **预览清晰度与细节同步提升**：
+            - 桌面端、iOS 与 Android 预览快照统一从 `480px` 升级至主机最高清晰度 **`640px`（JPEG 78 质量）**，大预览窗下画面更锐利清晰（完全兼容现有服务端与各端主机）。
+            - 同步放大全端「最近连接」缩略图与桌面右侧检查器预览窗至 `16:9` 大画幅，Android 最近连接卡片同步采用顶部无边框铺满预览。
           CHANGES
           fi
           if [ "$v" = 0.11.11 ]; then
