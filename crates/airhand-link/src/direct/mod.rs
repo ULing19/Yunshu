@@ -141,36 +141,6 @@ pub(super) fn is_private_lan_v4(ip: IpAddr) -> bool {
     }
 }
 
-/// 收集本机所有活动网卡的规范化非回环 IP（用于过滤公网地址协商返回的同名私网/虚拟网卡 IP，防止自连本机被控端）。
-pub(crate) fn local_interface_ips() -> std::collections::HashSet<IpAddr> {
-    let mut ips = std::collections::HashSet::new();
-    if let Some(ifaces) = interfaces::enumerate_sync() {
-        for iface in ifaces {
-            let ip = iface.ip().to_canonical();
-            if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() {
-                ips.insert(ip);
-            }
-        }
-    }
-    for probe in [PUBLIC_V4, PUBLIC_V6, TAILSCALE_V4, TAILSCALE_V6] {
-        if let Some(ip) = route_ip(probe) {
-            let ip = ip.to_canonical();
-            if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() {
-                ips.insert(ip);
-            }
-        }
-    }
-    for addr in local_direct_addrs(crate::direct_listen::DEFAULT_DIRECT_PORT) {
-        if let Ok(sock) = addr.parse::<SocketAddr>() {
-            let ip = sock.ip().to_canonical();
-            if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() {
-                ips.insert(ip);
-            }
-        }
-    }
-    ips
-}
-
 /// 枚举本机可用于直接连接的局域网与 Tailscale 地址（`ip:port` 字符串，按局域网 IPv4 → Tailscale 排序并去重）。
 pub fn local_direct_addrs(port: u16) -> Vec<String> {
     if port == 0 {

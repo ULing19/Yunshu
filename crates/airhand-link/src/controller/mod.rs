@@ -877,14 +877,10 @@ impl ControllerService {
                         opts.pairing = None;
                     }
                     let until = (TokioInstant::now() + P2P_DIAL_BUDGET).min(direct_deadline);
-                    let local_ips = direct::local_interface_ips();
                     let addrs = addrs
                         .into_iter()
                         .map(direct::canonical)
-                        .filter(|addr| {
-                            crate::rendezvous::valid_candidate(*addr)
-                                && !local_ips.contains(&addr.ip())
-                        })
+                        .filter(|addr| crate::rendezvous::valid_candidate(*addr))
                         .collect();
                     if let Some((dialed, mut noise)) = self
                         .try_direct_candidates(addrs, &opts, connector.as_ref(), Some(key), until)
