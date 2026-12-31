@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -773,13 +774,25 @@ object OtgUsbBridge {
             runCatching { serverSocket?.close() }
         }
 
+        private fun resolveLiveDevice(): UsbDevice {
+            val list = usbManager.deviceList.values
+            list.firstOrNull { it.deviceName == device.deviceName }?.let { return it }
+            val serial = runCatching { device.serialNumber }.getOrNull()
+            return list.firstOrNull {
+                it.vendorId == device.vendorId &&
+                    it.productId == device.productId &&
+                    (serial.isNullOrEmpty() || runCatching { it.serialNumber }.getOrNull() == serial)
+            } ?: device
+        }
+
         private fun handleClient(socket: Socket) {
             socket.tcpNoDelay = true
             var conn: UsbDeviceConnection? = null
             val claimed = mutableListOf<UsbInterface>()
+            val liveDev = resolveLiveDevice()
             try {
-                val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-                val output = DataOutputStream(socket.getOutputStream())
+                val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 16384))
+                val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 16384))
                 val version = input.readUnsignedShort()
                 val cmd = input.readUnsignedShort()
                 input.readInt() // status
@@ -789,7 +802,7 @@ object OtgUsbBridge {
                         output.writeShort(OP_REP_DEVLIST)
                         output.writeInt(0) // status OK
                         output.writeInt(1) // 1 device
-                        writeUsbIpDevice(output, includeInterfaces = true, existingConn = null)
+                        writeUsbIpDevice(output, liveDev, includeInterfaces = true, existingConn = null)
                         output.flush()
                     }
                     OP_REQ_IMPORT -> {
@@ -804,8 +817,9 @@ object OtgUsbBridge {
                             output.flush()
                             return
                         }
-                        conn = usbManager.openDevice(device)
+                        conn = usbManager.openDevice(liveDev)
                         if (conn == null) {
+                            Log.w(TAG, "USB/IP IMPORT openDevice failed for $busid (${liveDev.deviceName})")
                             output.writeShort(version)
                             output.writeShort(OP_REP_IMPORT)
                             output.writeInt(1)
@@ -815,8 +829,8 @@ object OtgUsbBridge {
                         val epMap = ConcurrentHashMap<Int, UsbEndpoint>()
                         val claimedLock = Any()
                         synchronized(claimedLock) {
-                            for (i in 0 until device.interfaceCount) {
-                                val intf = device.getInterface(i)
+                            for (i in 0 until liveDev.interfaceCount) {
+                                val intf = liveDev.getInterface(i)
                                 if (conn.claimInterface(intf, true)) claimed.add(intf)
                                 for (e in 0 until intf.endpointCount) {
                                     val ep = intf.getEndpoint(e)
@@ -827,9 +841,10 @@ object OtgUsbBridge {
                         output.writeShort(version)
                         output.writeShort(OP_REP_IMPORT)
                         output.writeInt(0)
-                        writeUsbIpDevice(output, includeInterfaces = false, existingConn = conn)
+                        writeUsbIpDevice(output, liveDev, includeInterfaces = false, existingConn = conn)
                         output.flush()
-                        serveUrbs(socket, input, output, conn, epMap, claimed, claimedLock)
+                        Log.i(TAG, "USB/IP IMPORT ok busid=$busid dev=${liveDev.deviceName} eps=${epMap.keys.map { "0x${it.toString(16)}" }}")
+                        serveUrbs(socket, liveDev, input, output, conn, epMap, claimed, claimedLock)
                     }
                 }
             } catch (_: EOFException) {
@@ -871,6 +886,7 @@ object OtgUsbBridge {
 
         private fun writeUsbIpDevice(
             out: DataOutputStream,
+            dev: UsbDevice,
             includeInterfaces: Boolean,
             existingConn: UsbDeviceConnection?,
         ) {
@@ -885,30 +901,30 @@ object OtgUsbBridge {
             out.write(bus)
 
             val rawDesc = runCatching {
-                existingConn?.rawDescriptors ?: usbManager.openDevice(device)?.useRawDesc()
+                existingConn?.rawDescriptors ?: usbManager.openDevice(dev)?.useRawDesc()
             }.getOrNull()
             val bcdDev = if (rawDesc != null && rawDesc.size >= 14) {
                 (rawDesc[12].toInt() and 0xFF) or ((rawDesc[13].toInt() and 0xFF) shl 8)
             } else 0x0100
-            val cfgVal = if (device.configurationCount > 0) device.getConfiguration(0).id else 1
+            val cfgVal = if (dev.configurationCount > 0) dev.getConfiguration(0).id else 1
             val speed = detectUsbSpeed(rawDesc)
 
-            val devnum = (device.deviceId and 0x7FFF).coerceAtLeast(2)
+            val devnum = (dev.deviceId and 0x7FFF).coerceAtLeast(2)
             out.writeInt(1) // busnum
             out.writeInt(devnum) // devnum
             out.writeInt(speed)
-            out.writeShort(device.vendorId)
-            out.writeShort(device.productId)
+            out.writeShort(dev.vendorId)
+            out.writeShort(dev.productId)
             out.writeShort(bcdDev)
-            out.writeByte(device.deviceClass)
-            out.writeByte(device.deviceSubclass)
-            out.writeByte(device.deviceProtocol)
+            out.writeByte(dev.deviceClass)
+            out.writeByte(dev.deviceSubclass)
+            out.writeByte(dev.deviceProtocol)
             out.writeByte(cfgVal)
-            out.writeByte(device.configurationCount.coerceAtLeast(1))
-            out.writeByte(device.interfaceCount)
+            out.writeByte(dev.configurationCount.coerceAtLeast(1))
+            out.writeByte(dev.interfaceCount)
             if (includeInterfaces) {
-                for (i in 0 until device.interfaceCount) {
-                    val intf = device.getInterface(i)
+                for (i in 0 until dev.interfaceCount) {
+                    val intf = dev.getInterface(i)
                     out.writeByte(intf.interfaceClass)
                     out.writeByte(intf.interfaceSubclass)
                     out.writeByte(intf.interfaceProtocol)
@@ -962,6 +978,7 @@ object OtgUsbBridge {
 
         private fun serveUrbs(
             socket: Socket,
+            liveDev: UsbDevice,
             input: DataInputStream,
             output: DataOutputStream,
             conn: UsbDeviceConnection,
@@ -969,6 +986,7 @@ object OtgUsbBridge {
             claimed: MutableList<UsbInterface>,
             claimedLock: Any,
         ) {
+            var activeConfigId = if (liveDev.configurationCount > 0) liveDev.getConfiguration(0).id else 1
             val writeLock = Any()
             val activeUrbs = ConcurrentHashMap<Int, AtomicBoolean>()
             // Interrupt 端点专用异步 UsbRequest（Android 17 / Linux 6.x 内核拒绝用 USBDEVFS_BULK 操作 Interrupt 端点，
@@ -1152,15 +1170,13 @@ object OtgUsbBridge {
                                         val length = (setup[6].toInt() and 0xFF) or ((setup[7].toInt() and 0xFF) shl 8)
 
                                         when {
-                                            // SET_CONFIGURATION：由 Android UsbDeviceConnection 原生切换并重申接口，避免内核 USBFS 拒绝
+                                            // SET_CONFIGURATION：Android 内核枚举时已处于配置 1；重复下发 USBDEVFS_SETCONFIGURATION
+                                            // 会让 Synaptics FS7605 指纹仪等敏感外设掉线重枚举！仅在配置号真正变化时才切换
                                             reqType == 0x00 && req == 0x09 -> {
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                                                    var cfg = (0 until device.configurationCount)
-                                                        .map { device.getConfiguration(it) }
+                                                if (value != activeConfigId && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                                    val cfg = (0 until liveDev.configurationCount)
+                                                        .map { liveDev.getConfiguration(it) }
                                                         .firstOrNull { it.id == value }
-                                                    if (cfg == null && value > 0 && device.configurationCount > 0) {
-                                                        cfg = device.getConfiguration(0)
-                                                    }
                                                     if (cfg != null) {
                                                         synchronized(claimedLock) {
                                                             claimed.forEach { runCatching { conn.releaseInterface(it) } }
@@ -1175,18 +1191,19 @@ object OtgUsbBridge {
                                                                     epMap[ep.address] = ep
                                                                 }
                                                             }
+                                                            activeConfigId = value
                                                         }
                                                     }
                                                 }
                                                 status = 0
                                                 actualLen = 0
                                             }
-                                            // SET_INTERFACE：切换备用接口配置并刷新端点映射
+                                            // SET_INTERFACE：切换备用接口配置并刷新端点映射（alternate=0 且已占用的接口直接成功）
                                             reqType == 0x01 && req == 0x0B -> {
-                                                val target = (0 until device.interfaceCount)
-                                                    .map { device.getInterface(it) }
+                                                val target = (0 until liveDev.interfaceCount)
+                                                    .map { liveDev.getInterface(it) }
                                                     .firstOrNull { it.id == index && it.alternateSetting == value }
-                                                if (target != null) {
+                                                if (target != null && !(value == 0 && claimed.any { it.id == index && it.alternateSetting == 0 })) {
                                                     synchronized(claimedLock) {
                                                         runCatching { conn.claimInterface(target, true) }
                                                         runCatching { conn.setInterface(target) }
@@ -1209,7 +1226,7 @@ object OtgUsbBridge {
                                                     index,
                                                     transferBuf,
                                                     transferLen,
-                                                    2000,
+                                                    3000,
                                                 )
                                                 if (n >= 0) {
                                                     actualLen = minOf(n, bufLen)

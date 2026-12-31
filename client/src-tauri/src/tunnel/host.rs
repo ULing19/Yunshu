@@ -1,7 +1,7 @@
 //! 被控端隧道、串口与 USB/IP 共享处理器（每个桌面 `HostSession` 持有一份，会话断开时自动全量释放）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,10 +22,11 @@ use super::usbip::{
 
 const MAX_CONNS: usize = 128;
 const MAX_LISTENERS: usize = 32;
-const WRITE_QUEUE: usize = 64;
+const WRITE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 struct HostConn {
-    write_tx: mpsc::Sender<Vec<u8>>,
+    write_tx: mpsc::UnboundedSender<Vec<u8>>,
+    pending_bytes: Arc<AtomicUsize>,
     opened_tx: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     task: AbortHandle,
 }
@@ -83,17 +84,29 @@ impl HostTunnels {
                 }
             }
             TunnelMsg::Data { conn_id, data } => {
-                let tx = self
-                    .inner
-                    .conns
-                    .lock()
-                    .unwrap()
-                    .get(&conn_id)
-                    .map(|h| h.write_tx.clone());
-                if let Some(tx) = tx {
-                    tokio::spawn(async move {
-                        let _ = tx.send(data).await;
-                    });
+                if data.is_empty() {
+                    return;
+                }
+                let len = data.len();
+                let mut overflow = false;
+                if let Some(h) = self.inner.conns.lock().unwrap().get(&conn_id) {
+                    let prev = h.pending_bytes.fetch_add(len, Ordering::Relaxed);
+                    if prev + len > WRITE_MAX_BYTES {
+                        h.pending_bytes.fetch_sub(len, Ordering::Relaxed);
+                        overflow = true;
+                    } else if h.write_tx.send(data).is_err() {
+                        h.pending_bytes.fetch_sub(len, Ordering::Relaxed);
+                    }
+                }
+                if overflow
+                    && let Some(h) = self.inner.conns.lock().unwrap().remove(&conn_id)
+                {
+                    warn!(conn_id, "host tunnel write buffer overflow; closing connection");
+                    h.task.abort();
+                    let _ = out.send(&HostMsg::Tunnel(TunnelMsg::Close {
+                        conn_id,
+                        error: Some("write buffer overflow".into()),
+                    }));
                 }
             }
             TunnelMsg::Close { conn_id, error } => {
@@ -101,10 +114,7 @@ impl HostTunnels {
                     if let Some(tx) = h.opened_tx.take() {
                         let _ = tx.send(Err(error.unwrap_or_else(|| "closed".into())));
                     }
-                    let tx = h.write_tx.clone();
-                    tokio::spawn(async move {
-                        let _ = tx.send(Vec::new()).await;
-                    });
+                    let _ = h.write_tx.send(Vec::new());
                 }
             }
             TunnelMsg::Listen {
@@ -162,7 +172,9 @@ impl HostTunnels {
         } else {
             host.trim().to_string()
         };
-        let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
+        let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let pending_wr = pending_bytes.clone();
         let inner = self.inner.clone();
         let task = tokio::spawn(async move {
             let stream = match tokio::time::timeout(
@@ -226,7 +238,11 @@ impl HostTunnels {
             };
             let writer = async move {
                 while let Some(chunk) = write_rx.recv().await {
-                    if chunk.is_empty() || wr.write_all(&chunk).await.is_err() {
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    pending_wr.fetch_sub(chunk.len(), Ordering::Relaxed);
+                    if wr.write_all(&chunk).await.is_err() {
                         break;
                     }
                 }
@@ -249,6 +265,7 @@ impl HostTunnels {
             conn_id,
             HostConn {
                 write_tx,
+                pending_bytes,
                 opened_tx: None,
                 task: task.abort_handle(),
             },
@@ -477,7 +494,9 @@ fn spawn_reverse_host_conn(inner: Arc<Inner>, rule_id: u32, stream: TcpStream, o
         return;
     }
     let conn_id = inner.next_conn_id.fetch_add(2, Ordering::Relaxed);
-    let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
+    let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let pending_bytes = Arc::new(AtomicUsize::new(0));
+    let pending_wr = pending_bytes.clone();
     let (opened_tx, opened_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     let inner_task = inner.clone();
 
@@ -531,7 +550,11 @@ fn spawn_reverse_host_conn(inner: Arc<Inner>, rule_id: u32, stream: TcpStream, o
         };
         let writer = async move {
             while let Some(chunk) = write_rx.recv().await {
-                if chunk.is_empty() || wr.write_all(&chunk).await.is_err() {
+                if chunk.is_empty() {
+                    break;
+                }
+                pending_wr.fetch_sub(chunk.len(), Ordering::Relaxed);
+                if wr.write_all(&chunk).await.is_err() {
                     break;
                 }
             }
@@ -554,6 +577,7 @@ fn spawn_reverse_host_conn(inner: Arc<Inner>, rule_id: u32, stream: TcpStream, o
         conn_id,
         HostConn {
             write_tx,
+            pending_bytes,
             opened_tx: Some(opened_tx),
             task: task.abort_handle(),
         },

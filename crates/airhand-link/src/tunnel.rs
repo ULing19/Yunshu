@@ -8,7 +8,7 @@
 //! - 被控端发起的连接（反向转发 Local/OTG→Remote）：偶数 `2, 4, 6, ...`。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use airhand_proto::framing;
@@ -26,8 +26,8 @@ use tracing::{debug, info, warn};
 
 use crate::controller::{SessionEvent, SessionUi};
 
-/// 单条 TCP 连接发往本地 socket 的待写队列上限（异步背压防内存膨胀）
-const STREAM_WRITE_QUEUE: usize = 64;
+/// 单条 TCP 连接发往本地 socket 的待写内存上限（严格 FIFO 无界通道 + 字节计数背压，杜绝 tokio::spawn 乱序）
+const STREAM_WRITE_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// 单个会话最多同时开启的转发规则数
 const MAX_RULES: usize = 32;
 /// 单个会话最多同时并发的隧道 TCP 连接数
@@ -106,7 +106,8 @@ impl RuleMeta {
 
 struct ConnHandle {
     rule_id: u32,
-    write_tx: mpsc::Sender<Vec<u8>>,
+    write_tx: mpsc::UnboundedSender<Vec<u8>>,
+    pending_bytes: Arc<AtomicUsize>,
     opened_tx: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     task: AbortHandle,
 }
@@ -327,7 +328,9 @@ impl ControllerTunnels {
             return;
         }
         let conn_id = self.alloc_conn_id();
-        let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(STREAM_WRITE_QUEUE);
+        let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let pending_wr = pending_bytes.clone();
         let (opened_tx, opened_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         let this = self.clone();
         let bulk_tx = self.bulk_tx.clone();
@@ -394,6 +397,8 @@ impl ControllerTunnels {
                     if chunk.is_empty() {
                         break;
                     }
+                    let len = chunk.len();
+                    pending_wr.fetch_sub(len, Ordering::Relaxed);
                     if wr.write_all(&chunk).await.is_err() {
                         break;
                     }
@@ -401,7 +406,7 @@ impl ControllerTunnels {
                         .lock()
                         .unwrap()
                         .rx_bytes
-                        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                        .fetch_add(len as u64, Ordering::Relaxed);
                 }
                 let _ = wr.shutdown().await;
             };
@@ -420,6 +425,7 @@ impl ControllerTunnels {
             ConnHandle {
                 rule_id,
                 write_tx,
+                pending_bytes,
                 opened_tx: Some(opened_tx),
                 task: task.abort_handle(),
             },
@@ -559,15 +565,28 @@ impl ControllerTunnels {
                 }
             }
             TunnelMsg::Data { conn_id, data } => {
-                let tx = self
-                    .conns
-                    .lock()
-                    .unwrap()
-                    .get(&conn_id)
-                    .map(|h| h.write_tx.clone());
-                if let Some(tx) = tx {
-                    self.rt.spawn(async move {
-                        let _ = tx.send(data).await;
+                if data.is_empty() {
+                    return;
+                }
+                let len = data.len();
+                let mut overflow = false;
+                if let Some(h) = self.conns.lock().unwrap().get(&conn_id) {
+                    let prev = h.pending_bytes.fetch_add(len, Ordering::Relaxed);
+                    if prev + len > STREAM_WRITE_MAX_BYTES {
+                        h.pending_bytes.fetch_sub(len, Ordering::Relaxed);
+                        overflow = true;
+                    } else if h.write_tx.send(data).is_err() {
+                        h.pending_bytes.fetch_sub(len, Ordering::Relaxed);
+                    }
+                }
+                if overflow
+                    && let Some(h) = self.conns.lock().unwrap().remove(&conn_id)
+                {
+                    warn!(conn_id, "tunnel write buffer overflow; closing connection");
+                    h.task.abort();
+                    self.send_msg_bg(TunnelMsg::Close {
+                        conn_id,
+                        error: Some("write buffer overflow".into()),
                     });
                 }
             }
@@ -576,10 +595,8 @@ impl ControllerTunnels {
                     if let Some(tx) = h.opened_tx.take() {
                         let _ = tx.send(Err(error.unwrap_or_else(|| "closed".into())));
                     }
-                    let tx = h.write_tx.clone();
-                    self.rt.spawn(async move {
-                        let _ = tx.send(Vec::new()).await;
-                    });
+                    // 同步投递空帧作为有序 EOF 标记，保证不会抢在先前 Data 之前关闭 socket
+                    let _ = h.write_tx.send(Vec::new());
                 }
             }
             // 被控端反向连入（对应某条 `reverse` 规则，`host` 形如 `"rule:<rule_id>"`）
@@ -663,7 +680,9 @@ impl ControllerTunnels {
             });
             return;
         }
-        let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(STREAM_WRITE_QUEUE);
+        let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let pending_wr = pending_bytes.clone();
         let this = self.clone();
         let bulk_tx = self.bulk_tx.clone();
         let meta_task = meta.clone();
@@ -746,6 +765,8 @@ impl ControllerTunnels {
                     if chunk.is_empty() {
                         break;
                     }
+                    let len = chunk.len();
+                    pending_wr.fetch_sub(len, Ordering::Relaxed);
                     if wr.write_all(&chunk).await.is_err() {
                         break;
                     }
@@ -753,7 +774,7 @@ impl ControllerTunnels {
                         .lock()
                         .unwrap()
                         .rx_bytes
-                        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                        .fetch_add(len as u64, Ordering::Relaxed);
                 }
                 let _ = wr.shutdown().await;
             };
@@ -772,6 +793,7 @@ impl ControllerTunnels {
             ConnHandle {
                 rule_id,
                 write_tx,
+                pending_bytes,
                 opened_tx: None,
                 task: task.abort_handle(),
             },
@@ -939,5 +961,53 @@ mod tests {
         tunnels.shutdown();
         host_sim.abort();
         echo_task.abort();
+    }
+
+    #[tokio::test]
+    async fn tunnel_preserves_strict_fifo_order_for_tiny_chunks_and_close() {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let srv_port = srv.local_addr().unwrap().port();
+        let accept_task = tokio::spawn(async move {
+            let (mut sock, _) = srv.accept().await.unwrap();
+            let mut got = Vec::new();
+            sock.read_to_end(&mut got).await.unwrap();
+            got
+        });
+
+        let (bulk_tx, mut bulk_rx) = mpsc::channel::<Bytes>(64);
+        let ui = Arc::new(CaptureUi(Mutex::new(Vec::new())));
+        let tunnels = ControllerTunnels::new(Handle::current(), bulk_tx, ui);
+        tunnels.add_reverse(7, 0, "127.0.0.1".into(), srv_port, "usbip".into(), "order".into(), None);
+
+        // 模拟被控端发起反向连接
+        tunnels.handle_host_msg(TunnelMsg::Open {
+            conn_id: 2,
+            host: "rule:7".into(),
+            port: 0,
+        });
+        loop {
+            let raw = bulk_rx.recv().await.unwrap();
+            if let framing::Decoded::Msg(ControllerMsg::Tunnel(TunnelMsg::Opened { conn_id: 2 })) =
+                framing::decode::<ControllerMsg>(&raw[framing::PREFIX..]).unwrap()
+            {
+                break;
+            }
+        }
+
+        // 连续同步投递 64 个 1 字节 Data 包后立刻投递 Close：必须严格按 0..64 顺序到达且无截断
+        for b in 0u8..64u8 {
+            tunnels.handle_host_msg(TunnelMsg::Data {
+                conn_id: 2,
+                data: vec![b],
+            });
+        }
+        tunnels.handle_host_msg(TunnelMsg::Close {
+            conn_id: 2,
+            error: None,
+        });
+
+        let received = accept_task.await.unwrap();
+        assert_eq!(received, (0u8..64u8).collect::<Vec<u8>>());
+        tunnels.shutdown();
     }
 }

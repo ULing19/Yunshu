@@ -691,7 +691,7 @@ jobs:
             - Android 被控端新增 API 33+ `RemoteInputMethod` 精准追踪输入框焦点（兼容 Compose / WebView / Flutter / 微信等），远控期间自动通过 `SHOW_MODE_HIDDEN` 隐藏本地软键盘（断开立即恢复），彻底解决系统安全键盘白屏顶起画面与输入法组字冲突。
           - **双向 USB / OTG 外设共享升级：11 类设备识别、独占切换与一键安装驱动**：
             - 完整补齐 Android 被控端 `CAP_TUNNEL` 双向隧道与 `OtgUsbBridge` 桥接（电脑控制手机/平板时也可直接扫描并共享手机/平板上的 OTG 外设），修复前后端 `reqId` 匹配与 `tunnelRule` 事件结构，支持在「控制端使用 / 被控端使用」之间独占切换，切回立即释放归还原生驱动。
-            - 升级 `OtgUsbIpServer` 为按端点独立单线程 FIFO 队列 + `16KB` USBFS 分片传输 + 原生 `UsbRequest` Interrupt 异步中断端点引擎（兼顾并发响应、U 盘 CBW→Data→CSW 保序与指纹识别仪等 Interrupt 端点兼容），补齐 `SET_CONFIGURATION` / `SET_INTERFACE` / `GET_DESCRIPTOR` 与精确 USB 速率检测，扩展 12 类 USB 设备识别（含指纹/生物识别、调试/烧录器、串口/开发板、U盘/存储、键鼠/手柄/HID、声卡/音频、摄像头/视频、手机/ADB、打印机、USB网卡、加密狗/读卡器、USB外设）。
+            - 升级 `OtgUsbIpServer` 为按端点独立单线程 FIFO 队列 + `16KB` USBFS 分片传输 + 原生 `UsbRequest` Interrupt 异步中断端点引擎 + `BufferedOutputStream` 原子帧输出与 `SET_CONFIGURATION` 防掉线重枚举保护（已实测 U 盘高速挂载与指纹识别仪中断端点），补齐 `SET_INTERFACE` / `GET_DESCRIPTOR` 与精确 USB 速率检测，扩展 12 类 USB 设备识别；同步修复三端 Rust 隧道发动机（控制端 / 桌面被控端 / 移动被控端）高并发小包严格 FIFO 保序，彻底杜绝 USB/IP 协议字节乱序。
             - 修复 Windows `usbip-win2` 挂载参数（改用 `127.0.0.1:3240` 自动顺延绑定，不再传不支持的 `-P` 参数），并新增桌面端「一键安装 `usbip-win2` / `usbipd-win`」提权安装按钮与 Android 端缺驱动提醒。
           CHANGES
           fi
