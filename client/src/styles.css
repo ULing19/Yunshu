@@ -9100,46 +9100,46 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   max-width: 300px;
 }
 
-/* 全端统一全幅 16:9 大预览窗卡片：无内边距双层套框，画面铺满卡片上半幅 */
+/* 全端统一密集 Bento 网格：有实时预览的在线电脑跨 2 行展示全幅 16:9 大屏预览；无预览/离线设备自动收拢与 SSH 主机等高并排，零留白 */
 .device-group-body {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.device-group-body .device-preview-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-auto-flow: dense;
+  gap: 14px;
   align-items: stretch;
 }
-.desk-devices-split .device-group-body .device-preview-grid {
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-}
-.device-group-body .ssh-card-grid {
-  display: grid;
+.desk-devices-split .device-group-body {
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
 }
-.device-card:has(.has-preview) {
-  grid-row: auto;
+.device-group-body .device-preview-grid,
+.device-group-body .ssh-card-grid {
+  display: contents;
+}
+.device-group-body .ssh-bento-card {
+  height: 100%;
+  justify-content: space-between;
 }
 .device-card {
   padding: 0 !important;
   gap: 0 !important;
-  border-radius: 16px;
+  border-radius: 14px;
   overflow: hidden;
   container-type: inline-size;
+  justify-content: space-between;
 }
-.device-preview-grid .device-card .device-card-stage,
+.device-card-main {
+  flex: 1 1 auto;
+}
+.device-card:has(.has-preview) {
+  grid-row: span 2;
+}
 .device-preview-grid .device-card .device-card-stage.has-preview,
-.device-preview-grid .device-card .device-card-stage:not(.has-preview),
-.device-card .device-card-stage,
-.device-card .device-card-stage.has-preview,
-.device-card .device-card-stage:not(.has-preview) {
+.device-card .device-card-stage.has-preview {
   position: relative;
-  flex: none;
+  flex: 1 1 auto;
   width: 100%;
   height: auto;
+  min-height: 176px;
   aspect-ratio: 16 / 9;
   padding: 0;
   justify-content: center;
@@ -9147,7 +9147,7 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   border: 0;
   border-bottom: 1px solid var(--line);
 }
-.device-card .device-card-stage::before {
+.device-card .device-card-stage.has-preview::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -9158,18 +9158,7 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
 .device-card .device-card-stage-launch {
   z-index: 2;
 }
-.device-card-stage:not(.has-preview) .device-card-placeholder {
-  padding: 18px;
-  position: relative;
-  z-index: 1;
-}
-.device-card-stage:not(.has-preview) .device-card-artwork {
-  width: 136px;
-  height: 92px;
-  margin-top: 0;
-}
-.device-card-stage .device-card-pill,
-.device-card-stage:not(.has-preview) .device-card-pill {
+.device-card-stage.has-preview .device-card-pill {
   position: absolute;
   top: 10px;
   left: 10px;
@@ -9183,32 +9172,12 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
-.device-card-stage .device-card-stage-actions,
-.device-card-stage:not(.has-preview) .device-card-stage-actions {
+.device-card-stage.has-preview .device-card-stage-actions {
   position: absolute;
   top: 10px;
   right: 10px;
   margin-left: 0;
   z-index: 2;
-}
-.device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
-  opacity: 0;
-  color: #f8fafc;
-  background: rgba(10, 15, 24, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
-.device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh):hover {
-  background: rgba(15, 23, 42, 0.84);
-}
-.device-card-stage:not(.has-preview) .device-card-pin.pinned {
-  opacity: 1;
-  color: #fbbf24;
-}
-.device-card:hover .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh),
-.device-card:focus-within .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
-  opacity: 1;
 }
 .device-card-stage.has-preview .device-card-img {
   position: absolute;
@@ -9216,6 +9185,72 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+/* 无预览/离线设备：收拢为顶部精简状态条，与 SSH 卡片自然等高对齐，告别巨大空框与右侧留白 */
+.device-preview-grid .device-card .device-card-stage:not(.has-preview),
+.device-card .device-card-stage:not(.has-preview) {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 36px;
+  aspect-ratio: auto;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--well);
+}
+.device-card .device-card-stage:not(.has-preview)::before {
+  display: none;
+}
+.device-card-stage:not(.has-preview) .device-card-placeholder {
+  display: none;
+}
+.device-card-stage:not(.has-preview) .device-card-pill {
+  position: static;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.device-card-stage:not(.has-preview) .device-card-stage-actions {
+  position: static;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
+  opacity: 0.78;
+  width: 24px;
+  height: 24px;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh):hover {
+  opacity: 1;
+  background: var(--hover-2);
+}
+.device-card-stage:not(.has-preview) .device-card-pin.pinned {
+  opacity: 1;
+  color: #df9417;
+}
+html[data-os="win"] .device-card-stage:not(.has-preview) .device-card-pill {
+  background: var(--surface-card);
+  color: var(--text-2);
+}
+html[data-os="win"] .device-card-stage:not(.has-preview) :is(.device-card-pin, .device-card-refresh) {
+  background: transparent;
 }
 /* 最近连接缩略图与右侧检查器同步放大至 16:9 高清视野 */
 .recent-thumb,
@@ -9316,7 +9351,7 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   }
 }
 
-/* 手机竖屏（<= 640px）：全宽单列 16:9 大预览英雄卡，画面大、文字齐、按钮宽裕 */
+/* 手机竖屏（<= 640px）：全宽单列，有预览为 16:9 大屏卡、无预览紧凑不占位 */
 @media (max-width: 640px) {
   .uu-dir-toolbar .directory-tools {
     width: 100%;
@@ -9327,12 +9362,14 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
     max-width: none;
     flex: 1 1 140px;
   }
-  .device-group-body .device-preview-grid,
-  .device-preview-grid {
+  .device-group-body {
     grid-template-columns: minmax(0, 1fr) !important;
-    gap: 14px;
+    gap: 12px;
   }
-  .device-card-stage :is(.device-card-pin, .device-card-refresh) {
+  .device-card:has(.has-preview) {
+    grid-row: auto;
+  }
+  .device-card-stage.has-preview :is(.device-card-pin, .device-card-refresh) {
     width: 28px;
     height: 28px;
     opacity: 0.92;
@@ -9480,8 +9517,8 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   .os-ios .ws-page {
     padding: 18px 24px 24px;
   }
-  .os-ios .device-group-body .device-preview-grid {
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  .os-ios .device-group-body {
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   }
 }
 
@@ -9546,8 +9583,8 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   .os-ios .ios-brand-header h1 {
     font-size: 17px;
   }
-  /* iPhone 横屏双列全幅 16:9 大预览卡片 */
-  .os-ios .device-group-body .device-preview-grid {
+  /* iPhone 横屏双列统一密集网格 */
+  .os-ios .device-group-body {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 12px;
   }

@@ -1834,6 +1834,7 @@ fun ConnectTab(
                                                 d = d,
                                                 modifier = Modifier.weight(1f),
                                                 compactCard = phoneLandscape && effectiveCols >= 2,
+                                                collapseEmptyStage = !isTablet && !phoneLandscape,
                                                 showQuickTools = true,
                                                 preview = preview,
                                                 liveSession = liveSess,
@@ -2595,6 +2596,7 @@ private fun DevicePreviewCard(
     d: SavedDevice,
     modifier: Modifier = Modifier,
     compactCard: Boolean = false,
+    collapseEmptyStage: Boolean = false,
     showQuickTools: Boolean = false,
     preview: DevicePreviewManager.Entry?,
     liveSession: RemoteSession?,
@@ -2966,12 +2968,69 @@ private fun DevicePreviewCard(
                 .fillMaxWidth()
                 .clickable(onClick = onClick),
         ) {
-            // 全幅 16:9 桌面预览窗，无外边距双层套框
-            PreviewStage(
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f),
-            )
+            if (collapseEmptyStage && bmp == null) {
+                // 手机竖屏无预览/离线设备：收拢为精简顶部状态条，告别整块灰白占位空框
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (pillText != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(pillColor),
+                            )
+                            Text(
+                                pillText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    if (showScreenshot && canRefreshPreview) {
+                        IconButton(
+                            onClick = onRefreshPreview,
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            if (status == DevicePreviewManager.Status.PROBING) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.6.dp,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = stringResource(R.string.device_refresh_previews),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // 有实时截图或宽屏网格：全幅 16:9 桌面预览窗，无外边距双层套框
+                PreviewStage(
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f),
+                )
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             Column(
                 Modifier
