@@ -34,15 +34,29 @@ type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () =>
 let seq = 0;
 /** 开着的弹出窗口：主窗口关掉、刷新时一起关（网页版；桌面版控制台关掉时 Rust 那边也会关） */
 const opened = new Set<Popout>();
+const byLabel = new Map<string, Popout>();
+let nativeClosedBound = false;
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     for (const p of [...opened]) p.close();
   });
 }
 
+function ensureNativeClosedListener() {
+  if (nativeClosedBound || !api.popouts?.onClosed) return;
+  nativeClosedBound = true;
+  api.popouts.onClosed((label) => {
+    const p = byLabel.get(label);
+    if (p) p.close();
+  });
+}
+
+export type PopoutMode = "display" | "session";
+
 export class Popout {
   /** 窗口的名字（window.open 的 target）；桌面版也是 Tauri 窗口的 label */
   readonly label: string;
+  readonly mode: PopoutMode;
   readonly win: Window;
   /** 下面这些在准备好（onReady）之后才有 */
   doc!: Document;
@@ -52,14 +66,19 @@ export class Popout {
   host!: HTMLDivElement;
   /** 包着画面的 canvas：键盘焦点、鼠标事件、锁定指针都在它上面 */
   screen!: HTMLDivElement;
-  /** 工具栏、提示：React 用 portal 渲染到这里 */
+  /** 工具栏、提示（display 模式）或完整 SessionView 挂载点（session 模式）：React 用 portal 渲染到这里 */
   ui!: HTMLDivElement;
 
   ready = false;
   closed = false;
   fullscreen = false;
+  /** 窗口当前是否未最小化 / 未被遮挡隐藏（用于独立会话窗口的帧率与音频调度） */
+  pageVisible = true;
+  /** 窗口当前是否处于系统焦点 */
+  focused = false;
+  private shown = false;
 
-  /** 准备好了：可以往里面放 canvas 了 */
+  /** 准备好了：可以往里面放 canvas / 渲染界面了 */
   onReady: (() => void) | null = null;
   /** 窗口关掉了（用户关的，或者 close） */
   onClosed: (() => void) | null = null;
@@ -67,6 +86,10 @@ export class Popout {
   onResize: (() => void) | null = null;
   /** 全屏变了（界面刷新） */
   onChange: (() => void) | null = null;
+  /** 窗口可见性变化（最小化 / 还原） */
+  onVisibilityChange: ((visible: boolean) => void) | null = null;
+  /** 窗口系统焦点变化 */
+  onFocusChange: ((focused: boolean) => void) | null = null;
 
   private readonly abort = new AbortController();
   private closedTimer: ReturnType<typeof setInterval> | undefined;
@@ -76,10 +99,14 @@ export class Popout {
   /** 最近一次量到的显示区域（窗口最小化时量不到） */
   private lastViewport: { w: number; h: number } | null = null;
 
-  private constructor(label: string, win: Window, title: string) {
+  private constructor(label: string, mode: PopoutMode, win: Window, title: string) {
     this.label = label;
+    this.mode = mode;
     this.win = win;
+    this.shown = mode !== "session";
     opened.add(this);
+    byLabel.set(label, this);
+    ensureNativeClosedListener();
     this.closedTimer = setInterval(() => this.checkClosed(), CLOSED_CHECK_MS);
     this.waitReady(title);
   }
@@ -88,9 +115,10 @@ export class Popout {
    * 打开一个弹出窗口（要在用户操作里调用：浏览器只在点击这类操作里让开新窗口）。打不开（被拦住了）时为 null。
    * 返回时还没准备好，准备好了调用 onReady
    */
-  static open(title: string): Popout | null {
-    const label = `popout-${Date.now().toString(36)}-${(seq++).toString(36)}`;
-    // 桌面版：位置大小由 Rust 定（放到控制台不在的那个显示器上）；网页版：和主窗口差不多大
+  static open(title: string, mode: PopoutMode = "display"): Popout | null {
+    const prefix = mode === "session" ? "popout-sess" : "popout";
+    const label = `${prefix}-${Date.now().toString(36)}-${(seq++).toString(36)}`;
+    // 桌面版：位置大小由 Rust 定；网页版：和主窗口差不多大
     const features =
       api.kind === "desktop"
         ? "popup"
@@ -101,7 +129,7 @@ export class Popout {
     } catch (e) {
       console.warn("can't open a popout window", e);
     }
-    return win ? new Popout(label, win, title) : null;
+    return win ? new Popout(label, mode, win, title) : null;
   }
 
   /** 等新窗口的空白页加载完（WebView 新建的窗口可能还要再导航一次到 about:blank#label，在那之前放进去的东西会被冲掉） */
@@ -133,7 +161,16 @@ export class Popout {
     this.doc = doc;
     doc.title = title;
     const html = doc.documentElement;
-    html.lang = document.documentElement.lang;
+    const syncRootAttrs = () => {
+      html.lang = document.documentElement.lang;
+      const theme = document.documentElement.dataset.theme;
+      const themeMode = document.documentElement.dataset.themeMode;
+      if (theme) html.dataset.theme = theme;
+      else delete html.dataset.theme;
+      if (themeMode) html.dataset.themeMode = themeMode;
+      else delete html.dataset.themeMode;
+    };
+    syncRootAttrs();
     // 系统的 class（样式里有区分）；主窗口别的状态（最大化等）和这里无关
     for (const c of document.documentElement.classList) if (c.startsWith("os-")) html.classList.add(c);
     // 样式表：开发时是 <style>，打包后是 <link>（相对地址：换成绝对的，空白页的基准地址不一定是主窗口的）
@@ -147,25 +184,78 @@ export class Popout {
       d.className = cls;
       return d;
     };
-    this.root = div("popout");
-    const stage = div("stage popout-stage");
-    this.host = div("canvas-host");
-    this.screen = div("remote-screen");
-    this.screen.tabIndex = 0;
-    this.ui = div("popout-ui");
-    this.host.appendChild(this.screen);
-    stage.appendChild(this.host);
-    this.root.append(stage, this.ui);
-    doc.body.appendChild(this.root);
+    if (this.mode === "session") {
+      this.root = div("popout popout-session");
+      this.ui = div("popout-session-ui");
+      this.host = this.ui;
+      this.screen = this.ui;
+      this.root.appendChild(this.ui);
+      doc.body.appendChild(this.root);
+    } else {
+      this.root = div("popout");
+      const stage = div("stage popout-stage");
+      this.host = div("canvas-host");
+      this.screen = div("remote-screen");
+      this.screen.tabIndex = 0;
+      this.ui = div("popout-ui");
+      this.host.appendChild(this.screen);
+      stage.appendChild(this.host);
+      this.root.append(stage, this.ui);
+      doc.body.appendChild(this.root);
+    }
 
     const signal = this.abort.signal;
+    // 实时同步主窗口的深浅色主题与语言属性到独立窗口
+    const themeObserver = new MutationObserver(syncRootAttrs);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-theme-mode", "lang"],
+    });
+    signal.addEventListener("abort", () => themeObserver.disconnect());
+
     // 显示区域变了：用这个窗口自己的 ResizeObserver（观察的是它的网页）
     const Observer = (win as unknown as typeof globalThis).ResizeObserver;
     const observer = new Observer(() => this.onResize?.());
-    observer.observe(this.host);
+    observer.observe(this.mode === "session" ? this.root : this.host);
     signal.addEventListener("abort", () => observer.disconnect());
     this.watchDpr();
     win.addEventListener("resize", () => this.scheduleFullscreenCheck(), { signal });
+    this.pageVisible = !doc.hidden;
+    this.focused = doc.hasFocus();
+    doc.addEventListener(
+      "visibilitychange",
+      () => {
+        const next = !doc.hidden;
+        if (next === this.pageVisible) return;
+        this.pageVisible = next;
+        this.onVisibilityChange?.(next);
+      },
+      { signal },
+    );
+    win.addEventListener(
+      "focus",
+      () => {
+        if (!this.pageVisible && !doc.hidden) {
+          this.pageVisible = true;
+          this.onVisibilityChange?.(true);
+        }
+        if (!this.focused) {
+          this.focused = true;
+          this.onFocusChange?.(true);
+        }
+      },
+      { signal },
+    );
+    win.addEventListener(
+      "blur",
+      () => {
+        if (this.focused) {
+          this.focused = false;
+          this.onFocusChange?.(false);
+        }
+      },
+      { signal },
+    );
     // 网页全屏被浏览器退出了（例如长按 Esc）：窗口也退出
     doc.addEventListener(
       "fullscreenchange",
@@ -184,7 +274,16 @@ export class Popout {
       },
       { signal },
     );
-    win.addEventListener("contextmenu", (e) => e.preventDefault(), { signal });
+    win.addEventListener(
+      "contextmenu",
+      (e) => {
+        const target = e.target as HTMLElement | null;
+        if (!target || (target.tagName !== "INPUT" && target.tagName !== "TEXTAREA")) {
+          e.preventDefault();
+        }
+      },
+      { signal },
+    );
     // 拖进来的文件不让浏览器打开（会把这一页换掉）
     win.addEventListener("dragover", (e) => e.preventDefault(), { signal });
     win.addEventListener("drop", (e) => e.preventDefault(), { signal });
@@ -267,12 +366,28 @@ export class Popout {
     if (this.ready && !this.closed && this.doc.title !== title) this.doc.title = title;
   }
 
+  /** 显示独立会话窗口（隐藏创建的窗口在界面挂载后调用） */
+  show() {
+    if (this.closed) return;
+    if (!this.pageVisible) {
+      this.pageVisible = true;
+      this.onVisibilityChange?.(true);
+    }
+    if (!this.shown) {
+      this.shown = true;
+      if (api.popouts?.show) void api.popouts.show(this.label).catch(() => this.focus());
+      else this.focus();
+    } else {
+      this.focus();
+    }
+  }
+
   /** 切到这个窗口（桌面版由 Rust 把窗口拿到前面：网页里的 window.focus() 不一定管用） */
   focus() {
     if (this.closed) return;
     if (api.popouts) void api.popouts.focus(this.label).catch(() => this.win.focus());
     else this.win.focus();
-    if (this.ready) this.screen.focus({ preventScroll: true });
+    if (this.ready && this.mode === "display") this.screen.focus({ preventScroll: true });
   }
 
   /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。要进入时在这个窗口里的点击里调用 */
@@ -293,7 +408,7 @@ export class Popout {
     if (this.closed) return;
     await api.popouts?.setFullscreen(this.label, on).catch(() => {});
     this.fsAt = performance.now();
-    this.screen.focus({ preventScroll: true });
+    if (this.mode === "display") this.screen.focus({ preventScroll: true });
   }
 
   private applyFullscreenFlag(on: boolean) {
@@ -326,6 +441,7 @@ export class Popout {
     if (this.closed) return;
     this.closed = true;
     opened.delete(this);
+    byLabel.delete(this.label);
     clearInterval(this.closedTimer);
     clearTimeout(this.fsTimer);
     this.abort.abort();

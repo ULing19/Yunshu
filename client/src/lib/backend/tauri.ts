@@ -85,6 +85,7 @@ function windowFrame(): WindowFrame {
     isMaximized: () => w.isMaximized(),
     startDragging: () => w.startDragging(),
     onResized: (cb) => unlistenLater(w.onResized(() => cb())),
+    focusMain: () => invoke<void>("focus_console"),
     close: () => w.close(),
     destroy: () => w.destroy(),
     onCloseRequested: (cb) =>
@@ -103,8 +104,12 @@ function windowFrame(): WindowFrame {
 const popoutFrames: PopoutFrames = {
   setFullscreen: (label, on) => invoke<void>("popout_set_fullscreen", { label, on }),
   isFullscreen: (label) => invoke<boolean>("popout_fullscreen", { label }),
+  show: (label) => invoke<void>("popout_show", { label }),
   focus: (label) => invoke<void>("popout_focus", { label }),
   close: (label) => invoke<void>("popout_close", { label }),
+  warpPointer: (label, x, y, dpr = devicePixelRatio || 1) =>
+    invoke<void>("popout_warp_pointer", { label, x: Math.round(x * dpr), y: Math.round(y * dpr) }),
+  onClosed: (cb) => unlistenLater(listen<string>("popout-closed", (e) => cb(e.payload))),
 };
 
 /** 自动更新（见 src-tauri/src/update/）：状态由 Rust 维护，托盘菜单里的操作也会发 update-changed */

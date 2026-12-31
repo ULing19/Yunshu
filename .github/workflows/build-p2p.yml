@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.13"
+        default: "0.11.14"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.13' }}
+          INPUT_VERSION: ${{ inputs.version || '0.11.14' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,20 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.11.14 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 电脑端独立控制窗口 & Android「传文件」分段栏精修（Windows / macOS / Android / iOS）
+
+          - **桌面端全面升级多独立控制窗口，控制期间主控制台始终可自由打开（Windows / macOS）**：
+            - 发起远程控制时自动弹出**独立的操作系统控制窗口**（自带独立任务栏/窗口图标、深浅色同步标题栏、多窗口智能层叠排布与独立全屏），不再覆盖或吞掉主控制台窗口。
+            - 同时控制多台电脑时，每个远控会话彼此完全独立：支持各窗口独立调节画质/多屏/声音/防窥/命令面板/远端文件与终端、独立原生文件拖放、独立关闭（仅断开当前这一台，绝不影响主控制台与其它控制窗口）。
+            - 主控制台（我的设备 / 远程协助 / 文件快传 / 设置中心）全程保持独立可用：既可从系统托盘「打开云枢」随时唤起，也可在任意控制窗口工具栏或 `Ctrl+K` 中一键点击「控制台」切回，主控制台顶栏同步展示紧凑的活跃控制窗口胶囊（单击前置对应窗口，`×` 一键断开）。
+            - 完整包含 `v0.11.13` 全部优化（移除独立快传浮窗重做内嵌双栏快传页、彻底修复限流卡顿与本机排除、办公防窥联动被控静音、统一密集 Bento 网格与设置搜索扩充）。
+          - **Android「传文件」分段选择器视觉修复**：
+            - 将「传文件」通道切换（`免远控直传` / `房间内所有设备`）与传输记录筛选（`全部` / `接收` / `发送`）统一升级为云枢弹簧滑动分段栏 `YunshuSegmentedBar`，彻底消除 Material 3 默认触控外边距导致的外槽偏厚与比例失衡问题，并同步修正电脑端快传文案。
           CHANGES
           fi
           if [ "$v" = 0.11.13 ]; then

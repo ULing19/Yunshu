@@ -9,6 +9,7 @@ import { OS } from "./platform";
 import { presetSettings } from "./presets";
 import { monitorSize } from "./fit";
 import { formatDeviceInvite } from "./qrInvite";
+import { Popout } from "./popout";
 import { RemoteSession } from "./session";
 import { sshStore } from "./sshClient";
 import { acknowledgePreferences, applyFrontendPrefs, emptyDraft, exportFrontendPrefs, notePreferenceChange, preferenceSnapshot, store } from "./store";
@@ -128,6 +129,11 @@ export function hydrateAuthorized() {
 
 /** 新建连接标签里正在连的会话（关掉这个标签就放弃） */
 let pending: RemoteSession | null = null;
+/** 桌面端独立控制窗口预创建句柄：连接失败或取消时立即静默销毁 */
+let pendingWindow: Popout | null = null;
+
+/** 桌面端（Windows / macOS / Linux）每个远控会话自动打开独立的操作系统窗口，主控制台始终保持自由可用 */
+const useIndependentSessionWindows = () => api.kind === "desktop" && !IOS && !!api.popouts;
 
 export interface AccountDataScope {
   revision: number;
@@ -224,6 +230,13 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   const dup = st.sessions.find((s) => devices.isSameDevice(s, { code: target, hostKey: saved?.hostKey }));
   if (dup) {
     if (opts.viewOnly !== undefined) dup.setViewOnly(opts.viewOnly);
+    if (dup.focusWindow()) {
+      if (dup.state === "closed") {
+        if (opts.pairing) dup.pairWith(opts.pairing);
+        else dup.reconnect();
+      }
+      return;
+    }
     if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
     if (dup.state === "closed") {
@@ -232,7 +245,11 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     }
     return;
   }
-  store.setNavPage("remote");
+  const independent = useIndependentSessionWindows();
+  // 在首个 await 之前同步调用 window.open（保证位于用户点击手势内，Windows WebView2 与 macOS WKWebView 均不会拦截）
+  const winTitle = `${saved ? devices.deviceTitle(saved) : target} · 云枢`;
+  const preWindow = independent ? Popout.open(winTitle, "session") : null;
+  if (!independent) store.setNavPage("remote");
   store.patchDraft({
     mode: direct ? "direct" : "relay",
     ...(direct ? { directAddr: target, directHostKey: opts.hostKey ?? undefined } : { digits: target.split("") }),
@@ -253,20 +270,34 @@ export async function openSession(code: string, settings: QualitySettings, opts:
       opts.extend ?? null,
     );
     pending = session;
+    pendingWindow = preWindow;
     await privacyLoad;
-    if (pending !== session) return;
+    if (pending !== session) {
+      preWindow?.close();
+      return;
+    }
     await session.open();
-    if (pending !== session) return;
+    if (pending !== session) {
+      preWindow?.close();
+      return;
+    }
+    if (preWindow && !preWindow.closed) {
+      const sid = session.id;
+      session.attachSessionWindow(preWindow, () => store.remove(sid));
+    }
     store.add(session);
     if (session.sid !== null) rememberSession(session);
     session.onConnected = rememberSession;
     session.onSettingsChange = rememberQuality;
     session.onInputSettingsChange = rememberInputSettings;
   } catch (error) {
+    preWindow?.close();
     session?.dispose();
     if (pending === session) {
       const problem = toProblem(error);
       const clearStalePairing = problem.kind === "pairingFailed" || problem.kind === "pairingUnavailable";
+      // 独立窗口模式下仅在需要输入配对码或排查连接错误时切到「远程协助」展示错误提示
+      if (independent) store.setNavPage("remote");
       store.patchDraft({
         busy: false,
         error: problem,
@@ -274,13 +305,19 @@ export async function openSession(code: string, settings: QualitySettings, opts:
       });
     }
   } finally {
-    if (pending === session) pending = null;
+    if (pending === session) {
+      pending = null;
+      pendingWindow = null;
+    }
   }
 }
 
 export function cancelConnection() {
   const session = pending;
+  const win = pendingWindow;
   pending = null;
+  pendingWindow = null;
+  win?.close();
   session?.dispose();
   store.patchDraft({ busy: false, error: null, pairing: "" });
 }
@@ -752,7 +789,8 @@ export async function openHostQrModal(): Promise<boolean> {
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
 export function focusActive() {
   const st = store.get();
-  st.sessions.find((s) => s.id === st.view)?.focus();
+  const s = st.sessions.find((x) => x.id === st.view);
+  if (s && !(s.sessionWindow && !s.sessionWindow.closed)) s.focus();
 }
 
 /** 新建连接标签：清空输入 */

@@ -1045,7 +1045,7 @@
     <string name="drop_sending_files">正在发送 %1$d 个文件…</string>
     <string name="drop_sending_failed">发送失败，请确认连接状态</string>
     <string name="drop_scandrop_not_connected">尚未连接设备</string>
-    <string name="drop_scandrop_open_pc">唤起电脑快传浮窗</string>
+    <string name="drop_scandrop_open_pc">打开电脑文件快传</string>
     <string name="floating_handle_opacity">悬浮球与菜单透明度</string>
     <string name="floating_handle_opacity_desc">统一调节远控悬浮球、展开胶囊与设置菜单面板的透明度</string>
     <string name="session_menu_style">远控菜单展开风格</string>

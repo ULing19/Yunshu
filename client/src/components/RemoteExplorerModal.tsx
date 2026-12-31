@@ -52,6 +52,7 @@ export function RemoteExplorerModal({
 }) {
   const t = useT();
   const linkRef = useRef<RemoteToolLink | null>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [connecting, setConnecting] = useState(true);
@@ -129,6 +130,7 @@ export function RemoteExplorerModal({
       }
     })();
 
+    const ownerWin = backdropRef.current?.ownerDocument?.defaultView ?? window;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setPreview((cur) => {
@@ -141,10 +143,10 @@ export function RemoteExplorerModal({
         });
       }
     };
-    window.addEventListener("keydown", onKey);
+    ownerWin.addEventListener("keydown", onKey);
     return () => {
       alive = false;
-      window.removeEventListener("keydown", onKey);
+      ownerWin.removeEventListener("keydown", onKey);
       link.dispose();
       linkRef.current = null;
     };
@@ -304,6 +306,7 @@ export function RemoteExplorerModal({
 
   return (
     <div
+      ref={backdropRef}
       className="modal-backdrop"
       data-tauri-drag-region="false"
       onPointerDown={(e) => e.target === e.currentTarget && onClose()}

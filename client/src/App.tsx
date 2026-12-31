@@ -266,7 +266,8 @@ function Console() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const active = sessions.find((s) => s.id === view);
+  const embeddedSessions = sessions.filter((s) => !(s.sessionWindow && !s.sessionWindow.closed));
+  const active = embeddedSessions.find((s) => s.id === view);
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
@@ -311,7 +312,7 @@ function Console() {
           />
         ) : api.kind === "desktop" && app && app.configured === false && !app.addressesLocked && !skipRelay ? (
           <ServerOnboarding />
-        ) : view === "grid" && sessions.length > 0 ? (
+        ) : view === "grid" && embeddedSessions.length > 0 ? (
           <GridView />
         ) : active ? (
           <SessionView key={active.id} s={active} />

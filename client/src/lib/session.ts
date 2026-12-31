@@ -59,7 +59,7 @@ import { bestCodec, codecUsable } from "./codec";
 import type { MediaView } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
-import { store } from "./store";
+import { store, syncVisibility } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
@@ -155,7 +155,9 @@ export class RemoteSession {
   readonly id = `s${nextId++}`;
   code: string;
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
-  readonly screen: HTMLDivElement;
+  screen: HTMLDivElement;
+  /** 桌面端独立控制窗口：存在时整个 SessionView 与画面都在此独立操作系统窗口中运行，主控制台始终保持自由可用 */
+  sessionWindow: Popout | null = null;
 
   state: SessionState = "connecting";
   /** 上次断开的原因（显示时才变成文字，见 messages.ts） */
@@ -426,12 +428,19 @@ export class RemoteSession {
   private interactive = false;
   private virtualCursorSid: number | null = null;
   private visible = true;
-  private readonly input: RemoteInput;
-  /** 原始大小显示时画面跟着指针移动（只在主窗口：弹出窗口总是按窗口大小显示） */
+  private input: RemoteInput;
+  /** 原始大小显示时画面跟着指针移动（只在主窗口或独立会话窗口：副屏弹出窗口总是按窗口大小显示） */
   private readonly scroller = new ViewScroll(
     () => (this.nativeScale && this.zoom === 1 && !this.input.relative && !this.input.gamePaused ? store.get().scrollStyle : "bar"),
     (at) => this.input.repoint(at),
-    api.warpPointer,
+    (x, y) => {
+      if (this.sessionWindow && !this.sessionWindow.closed) {
+        return api.popouts?.warpPointer
+          ? api.popouts.warpPointer(this.sessionWindow.label, x, y, this.sessionWindow.dpr)
+          : Promise.reject(new Error("warp unavailable"));
+      }
+      return api.warpPointer ? api.warpPointer(x, y) : Promise.reject(new Error("warp unavailable"));
+    },
   );
 
   // 光标
@@ -868,6 +877,17 @@ export class RemoteSession {
     this.audio.disable();
     this.syncMic();
     this.detach();
+    if (this.sessionWindow) {
+      const win = this.sessionWindow;
+      this.sessionWindow = null;
+      win.onReady = null;
+      win.onClosed = null;
+      win.onResize = null;
+      win.onChange = null;
+      win.onVisibilityChange = null;
+      win.onFocusChange = null;
+      win.close();
+    }
     for (const name of [...this.popouts.keys()]) this.dropPopout(name);
     for (const p of this.opening.values()) p.close();
     this.opening.clear();
@@ -1191,7 +1211,7 @@ export class RemoteSession {
     src.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(c.rgba), c.w, c.h), 0, 0);
     const w = Math.max(1, Math.round(c.w * scale));
     const h = Math.max(1, Math.round(c.h * scale));
-    const out = document.createElement("canvas");
+    const out = (this.screen.ownerDocument ?? document).createElement("canvas");
     out.width = w;
     out.height = h;
     const octx = out.getContext("2d")!;
@@ -1224,14 +1244,86 @@ export class RemoteSession {
 
   // ───────────────────────── 布局 ─────────────────────────
 
+  /** 绑定桌面端独立远控会话窗口（关闭该窗口仅断开当前会话，不影响主控制台与其它控制窗口） */
+  attachSessionWindow(win: Popout, onClosed: () => void) {
+    if (this.disposed || win.closed) {
+      win.close();
+      return;
+    }
+    this.sessionWindow = win;
+    win.onReady = () => {
+      if (this.disposed) {
+        win.close();
+        return;
+      }
+      this.emit();
+    };
+    win.onClosed = () => {
+      if (this.sessionWindow !== win) return;
+      this.sessionWindow = null;
+      onClosed();
+    };
+    win.onResize = () => this.layout();
+    win.onChange = () => this.emit();
+    win.onVisibilityChange = () => syncVisibility();
+    win.onFocusChange = (focused) => {
+      if (focused && !this.disposed) store.setActiveSession(this.id);
+    };
+    this.emit();
+  }
+
+  /** 将独立远控窗口还原并前置到屏幕最前方；若当前会话不是独立窗口模式返回 false */
+  focusWindow(): boolean {
+    const win = this.sessionWindow;
+    if (!win || win.closed) return false;
+    store.setActiveSession(this.id);
+    win.show();
+    if (win.ready) this.focus();
+    return true;
+  }
+
+  /** 画面挂入独立窗口文档时，在目标文档重建 screen、canvas 与 RemoteInput（OffscreenCanvas 与指针锁定不能跨文档复用） */
+  private adoptScreenDocument(doc: Document) {
+    const prevMode = this.input.mode;
+    const prevInteractive = this.input.interactive;
+    this.input.dispose();
+    const nextScreen = doc.createElement("div");
+    nextScreen.className = "remote-screen";
+    nextScreen.tabIndex = 0;
+    this.screen = nextScreen;
+    this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
+    this.input.setMode(prevMode, false);
+    this.input.setRemoteCursorHidden(!this.cursorVisible);
+    this.input.interactive = prevInteractive;
+    for (let i = 0; i < this.canvases.length; i++) {
+      if (this.canvasHome[i] !== null) continue;
+      this.canvases[i]?.remove();
+      const c = doc.createElement("canvas");
+      c.className = "remote-canvas";
+      c.width = 16;
+      c.height = 9;
+      this.screen.appendChild(c);
+      this.canvases[i] = c;
+      this.sentLayouts[i] = "";
+      this.view.addCanvas(i, c);
+    }
+    this.view.requestKeyframe();
+  }
+
   attach(host: HTMLElement, phoneViewport = false) {
     this.detach();
     this.phoneViewport = phoneViewport;
     this.hostEl = host;
+    const doc = host.ownerDocument;
+    const win = doc?.defaultView ?? window;
+    if (doc && this.screen.ownerDocument !== doc) {
+      this.adoptScreenDocument(doc);
+    }
     host.appendChild(this.screen);
     this.scroller.attach(host);
     let firstObserve = true;
-    this.resizeObs = new ResizeObserver(() => {
+    const Obs = (win as unknown as typeof globalThis).ResizeObserver ?? ResizeObserver;
+    this.resizeObs = new Obs(() => {
       if (firstObserve) {
         firstObserve = false;
         this.layout();
@@ -1328,7 +1420,7 @@ export class RemoteSession {
   private layoutMain(): boolean {
     const host = this.hostEl;
     if (!host) return false;
-    const dpr = devicePixelRatio || 1;
+    const dpr = host.ownerDocument?.defaultView?.devicePixelRatio || devicePixelRatio || 1;
     const r = host.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) this.viewport = { w: Math.floor(r.width * dpr), h: Math.floor(r.height * dpr) };
     // 画面的显示区域（设备像素；原始大小和本地放大时不按窗口缩小）
@@ -1343,7 +1435,7 @@ export class RemoteSession {
     if (main.length === 1) {
       const m = main[0];
       const { w: fw, h: fh } = this.frameSize(m);
-      if (this.followAndroidAspect && this.hostPlatform === "android" && this.interactive && this.decodedFirstFrame && this.scaleMode === "fit" && api.frame?.fitAndroidScreen) {
+      if (!this.sessionWindow && this.followAndroidAspect && this.hostPlatform === "android" && this.interactive && this.decodedFirstFrame && this.scaleMode === "fit" && api.frame?.fitAndroidScreen) {
         const ratio = fw / fh;
         if (!this.lastAndroidRatio || Math.abs(ratio / this.lastAndroidRatio - 1) > 0.01) {
           this.lastAndroidRatio = ratio;
@@ -1449,7 +1541,7 @@ export class RemoteSession {
       const scale = Math.min(1, maxWidth / f.w);
       const w = Math.max(2, Math.round(f.w * scale));
       const h = Math.max(2, Math.round(f.h * scale));
-      const tmp = document.createElement("canvas");
+      const tmp = (src.ownerDocument ?? document).createElement("canvas");
       tmp.width = w;
       tmp.height = h;
       const ctx = tmp.getContext("2d", { willReadFrequently: true });
@@ -1528,9 +1620,9 @@ export class RemoteSession {
     this.placeCanvases(this.shown);
   }
 
-  /** 一路画面的新 canvas，放进 `home`（null = 主窗口）的画面里，还没交给 Worker */
+  /** 一路画面的新 canvas，放进 `home`（null = 主画面所在窗口）的画面里，还没交给 Worker */
   private newCanvas(home: Popout | null): HTMLCanvasElement {
-    const c = (home?.doc ?? document).createElement("canvas");
+    const c = (home?.doc ?? this.screen.ownerDocument ?? document).createElement("canvas");
     c.className = "remote-canvas";
     c.width = 16;
     c.height = 9;

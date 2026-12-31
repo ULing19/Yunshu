@@ -1,6 +1,6 @@
-// 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
-// 事件、状态都和主窗口共用。平时是窗口顶上的一条工具栏；全屏时和主窗口一样悬浮在顶端，鼠标碰到屏幕顶端时出现
-// （useToolbarReveal）。这里只有这个窗口自己的操作：全屏、放回主窗口；画质、声音、键盘这些还在主窗口的工具栏里。
+// 弹出窗口里的界面：
+// 1. 桌面端独立远控会话窗口（session.sessionWindow）：将完整 SessionView 通过 portal 渲染到该独立 OS 窗口；
+// 2. 多屏副屏弹出窗口（session.popoutWindows）：把对方的一个显示器放到单独的窗口里，支持独立全屏和放回。
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { createPortal } from "react-dom";
@@ -10,9 +10,9 @@ import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
-import { useToolbarReveal } from "./SessionView";
+import { SessionView, useToolbarReveal } from "./SessionView";
 
-/** 所有会话的弹出窗口里的界面 */
+/** 所有会话的独立控制窗口与副屏弹出窗口 */
 export function Popouts() {
   const sessions = useStore((st) => st.sessions);
   return (
@@ -26,8 +26,11 @@ export function Popouts() {
 
 function SessionPopouts({ s }: { s: RemoteSession }) {
   useSession(s);
+  const win = s.sessionWindow;
   return (
     <>
+      {win && win.ready && !win.closed &&
+        createPortal(<SessionWindowHost s={s} popout={win} />, win.ui, win.label)}
       {s.popoutWindows.map(({ display, popout, gamePaused }) =>
         createPortal(
           <PopoutView s={s} p={popout} display={display} gamePaused={gamePaused} />,
@@ -37,6 +40,14 @@ function SessionPopouts({ s }: { s: RemoteSession }) {
       )}
     </>
   );
+}
+
+/** 独立远控会话窗口宿主：React 挂载完 SessionView 后再显示并前置系统窗口，避免空窗闪烁 */
+function SessionWindowHost({ s, popout }: { s: RemoteSession; popout: Popout }) {
+  useEffect(() => {
+    popout.show();
+  }, [popout]);
+  return <SessionView s={s} hostWindow={popout} />;
 }
 
 function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout; display: number; gamePaused: boolean }) {
@@ -116,7 +127,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           title={t("session.popIn")}
           onClick={() => {
             s.dockDisplay(display);
-            window.focus();
+            if (!s.focusWindow()) window.focus();
             s.focus();
           }}
         >

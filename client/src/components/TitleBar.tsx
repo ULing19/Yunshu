@@ -26,14 +26,17 @@ import {
 import { Logo } from "./Logo";
 
 export function TitleBar() {
-  const sessionsCount = useStore((s) => s.sessions.length);
+  const sessions = useStore((s) => s.sessions);
   const view = useStore((s) => s.view);
   const app = useStore((s) => s.app);
   const account = useStore((s) => s.account);
   const authLocked = api.kind === "desktop" && !!api.account && (!account || (account.enabled && !account.loggedIn));
   const inOnboarding = api.kind === "desktop" && !!app && app.configured === false && !app.addressesLocked;
-  // 没有任何活跃远控会话且停留在工作台或登录门禁时，收起冗余的浏览器式标签栏与重复顶栏按钮，保持纯净可拖拽标题栏
-  const minimalChrome = authLocked || (!inOnboarding && sessionsCount === 0 && view === "new");
+  const embeddedSessions = sessions.filter((s) => !(s.sessionWindow && !s.sessionWindow.closed));
+  const windowedSessions = sessions.filter((s) => s.sessionWindow && !s.sessionWindow.closed);
+  // 没有任何嵌入主窗口的远控会话且停留在工作台或登录门禁时，保持纯净可拖拽顶栏；
+  // 独立远控窗口开启时在顶栏显示紧凑的控制窗口胶囊，点击即可前置对应独立窗口，主控制台始终保持自由可用。
+  const minimalChrome = authLocked || (!inOnboarding && embeddedSessions.length === 0 && view === "new");
 
   useEffect(() => {
     const openServerSettings = () => {
@@ -49,7 +52,7 @@ export function TitleBar() {
   const onHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0 || !api.frame) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest("button, a, input, textarea, select, [role='tab'], .win-buttons, .title-actions")) {
+    if (target?.closest("button, a, input, textarea, select, [role='tab'], .win-buttons, .title-actions, .title-window-pills")) {
       return;
     }
     if (e.detail === 2) {
@@ -72,7 +75,20 @@ export function TitleBar() {
           <Logo size={18} />
         </div>
       )}
-      {minimalChrome ? <div className="title-drag-spacer" data-tauri-drag-region /> : <TabStrip />}
+      {minimalChrome ? (
+        <>
+          {!authLocked && windowedSessions.length > 0 && (
+            <div className="title-window-pills" role="list">
+              {windowedSessions.map((s) => (
+                <WindowSessionPill key={s.id} s={s} />
+              ))}
+            </div>
+          )}
+          <div className="title-drag-spacer" data-tauri-drag-region />
+        </>
+      ) : (
+        <TabStrip />
+      )}
       <div className="title-actions">
         {!authLocked && <HostConnectedIndicator />}
         {!minimalChrome && (
@@ -85,6 +101,44 @@ export function TitleBar() {
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
     </header>
+  );
+}
+
+function WindowSessionPill({ s }: { s: RemoteSession }) {
+  const t = useT();
+  useSession(s);
+  const name = useSessionTitle(s);
+  const activeId = useStore((st) => st.activeSessionId);
+  const active = activeId === s.id;
+  return (
+    <div
+      role="listitem"
+      className={`title-window-pill ${active ? "active" : ""} ${s.state}`}
+      title={`${name} · ${fmtCode(s.code)}\n${t("session.focusWindow")} · ${sessionStateText(s)}`}
+    >
+      <button
+        type="button"
+        className="title-window-pill-main"
+        onMouseDown={keepFocus}
+        onClick={() => s.focusWindow()}
+      >
+        <span className={`dot ${s.state}`} />
+        <span className="ellipsis">{name}</span>
+      </button>
+      <button
+        type="button"
+        className="title-window-pill-close"
+        title={t("session.disconnect")}
+        aria-label={t("session.disconnect")}
+        onMouseDown={keepFocus}
+        onClick={(e) => {
+          e.stopPropagation();
+          closeTab(s.id);
+        }}
+      >
+        <IconClose size={11} />
+      </button>
+    </div>
   );
 }
 

@@ -21,8 +21,15 @@ use tracing::warn;
 
 /// 弹出窗口的 label 都以它开头（界面在网址的 # 后面给出完整的 label）
 const PREFIX: &str = "popout-";
-/// 新窗口占它所在显示器可用区域的多少
+/// 独立远控会话窗口的 label 前缀（创建后先隐藏，待连接成功且界面渲染就绪再显窗，避免失败时闪现空窗）
+const SESSION_PREFIX: &str = "popout-sess-";
+/// 副屏弹出窗口占它所在显示器可用区域的多少
 const SHARE: f64 = 0.8;
+/// 独立远控会话窗口占当前显示器可用区域的多少
+const SESSION_SHARE_W: f64 = 0.84;
+const SESSION_SHARE_H: f64 = 0.86;
+/// 多窗口并开时的层叠偏移（像素）
+const CASCADE_STEP: i32 = 34;
 
 /// 控制台窗口里的网页要开新窗口：只认界面开的弹出窗口（`about:blank#popout-…`），别的一律不开
 pub fn on_new_window(
@@ -38,29 +45,50 @@ pub fn on_new_window(
         warn!(label, "popout window already exists");
         return NewWindowResponse::Deny;
     }
-    // 先不显示：摆好位置再显示，免得先在控制台上面闪一下
+    let is_session = label.starts_with(SESSION_PREFIX);
+    let theme_mode = crate::current_theme_mode();
+    let wt = crate::tauri_window_theme(&theme_mode);
+    let bg = if matches!(wt, Some(tauri::Theme::Light)) {
+        Color(246, 248, 252, 255)
+    } else {
+        Color(5, 6, 10, 255)
+    };
+    // 先不显示：摆好位置再显示，免得先在控制台上面闪一下；独立会话窗口由前端在连接并挂载就绪后主动显窗
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank()))
         // 和控制台共用 WebView 的环境（Windows）、配置（macOS）、关联的 webview（Linux），界面才能访问它
         .window_features(features)
         .title("云枢")
-        .min_inner_size(480.0, 300.0)
+        .min_inner_size(if is_session { 640.0 } else { 480.0 }, if is_session { 400.0 } else { 300.0 })
         .visible(false)
-        .background_color(Color(5, 6, 10, 255))
-        .theme(Some(tauri::Theme::Dark))
-        // 标题由界面写在网页的 <title> 里（哪台电脑的第几个显示器，跟着界面语言）
+        .background_color(bg)
+        .theme(wt)
+        // 标题由界面写在网页的 <title> 里（哪台电脑 / 第几个显示器，跟着界面语言）
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(&title);
         });
     // 控制台是隐私模式（InPrivate）：弹出窗口要和它在同一个配置里，WebView2 才肯把它当作 window.open 的结果
     #[cfg(windows)]
-    let builder = builder
-        .incognito(true)
-        .additional_browser_args("--no-proxy-server");
+    let builder = {
+        let builder = builder
+            .incognito(true)
+            .additional_browser_args("--no-proxy-server");
+        if let Some(icon) = app.default_window_icon() {
+            builder
+                .icon(icon.clone())
+                .expect("valid bundled Windows application icon")
+        } else {
+            builder
+        }
+    };
     match builder.build() {
         Ok(window) => {
-            place(app, &window);
-            let _ = window.show();
-            let _ = window.set_focus();
+            if is_session {
+                place_session(app, &window);
+            } else {
+                place(app, &window);
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             NewWindowResponse::Create { window }
         }
         Err(e) => {
@@ -104,6 +132,50 @@ pub fn close_all(app: &AppHandle) {
             let _ = window.destroy();
         }
     }
+}
+
+/// 同步系统标题栏深浅色主题到所有已打开的独立控制 / 副屏弹出窗口
+pub fn set_theme_all(app: &AppHandle, theme: Option<tauri::Theme>) {
+    for (label, window) in app.webview_windows() {
+        if label.starts_with(PREFIX) {
+            let _ = window.set_theme(theme);
+        }
+    }
+}
+
+/// 是否为本模块管理的弹出 / 独立远控窗口
+pub fn is_popout(label: &str) -> bool {
+    label.starts_with(PREFIX)
+}
+
+/// 独立远控会话窗口位置：默认开在主控制台所在显示器，多个控制窗口时优雅层叠偏移，确保彼此独立清晰可见
+fn place_session(app: &AppHandle, window: &WebviewWindow) {
+    let target = app
+        .get_webview_window(crate::CONSOLE)
+        .and_then(|c| c.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .or_else(|| window.available_monitors().ok().and_then(|m| m.into_iter().next()));
+    let Some(target) = target else {
+        return;
+    };
+    let existing = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with(SESSION_PREFIX) && label != window.label())
+        .count();
+    let area = target.work_area();
+    let w = (f64::from(area.size.width) * SESSION_SHARE_W).round() as u32;
+    let h = (f64::from(area.size.height) * SESSION_SHARE_H).round() as u32;
+    let base_x = area.position.x + ((area.size.width.saturating_sub(w)) / 2) as i32;
+    let base_y = area.position.y + ((area.size.height.saturating_sub(h)) / 2) as i32;
+    let step = (existing % 6) as i32;
+    let offset = (step - 1) * CASCADE_STEP;
+    let max_x = area.position.x + area.size.width.saturating_sub(w) as i32;
+    let max_y = area.position.y + area.size.height.saturating_sub(h) as i32;
+    let x = (base_x + offset).clamp(area.position.x, max_x.max(area.position.x));
+    let y = (base_y + offset).clamp(area.position.y, max_y.max(area.position.y));
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let _ = window.set_size(PhysicalSize::new(w, h));
 }
 
 /// 新窗口放在哪：本机有好几个显示器时放到控制台不在、也还没有弹出窗口的那个显示器上（都有了就是控制台不在的那个），

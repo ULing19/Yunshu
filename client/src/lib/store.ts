@@ -77,6 +77,8 @@ interface State {
   /** 顺序就是标签的顺序 */
   sessions: RemoteSession[];
   view: View;
+  /** 最近聚焦的独立远控会话 id（用于多控制窗口并开时的音频 / 麦克风前景归属） */
+  activeSessionId: string | null;
   /** 新建连接标签（总在会话标签后面）；没有会话时一定有 */
   draft: Draft | null;
   recent: Recent[];
@@ -365,6 +367,7 @@ export const emptyDraft = (): Draft => ({
 let state: State = {
   sessions: [],
   view: "new",
+  activeSessionId: null,
   draft: emptyDraft(),
   recent: [],
   devices: [],
@@ -401,17 +404,33 @@ function set(patch: Partial<State>) {
   for (const l of listeners) l();
 }
 
-/** 窗口隐藏时也降低主画面的帧率。独立弹窗由会话自身处理。 */
+/** 窗口隐藏时也降低主画面的帧率。独立控制窗口按各自操作系统窗口的可见性与焦点独立调度帧率与声音。 */
 export function syncVisibility() {
-  const visible = !document.hidden;
+  const visible = typeof document === "undefined" ? true : !document.hidden;
+  const windowed = state.sessions.filter((s) => s.sessionWindow && !s.sessionWindow.closed);
   for (const s of state.sessions) {
-    s.setVisible(visible && (state.view === "grid" || state.view === s.id));
-    s.setForeground(state.view === s.id && (!IOS || visible));
+    const win = s.sessionWindow;
+    if (win && !win.closed) {
+      s.setVisible(win.pageVisible);
+      const isFore =
+        state.activeSessionId === s.id ||
+        (state.activeSessionId === null && windowed.length === 1);
+      s.setForeground(isFore && win.pageVisible);
+    } else {
+      s.setVisible(visible && (state.view === "grid" || state.view === s.id));
+      s.setForeground(state.view === s.id && (!IOS || visible));
+    }
   }
 }
 
-/** 多屏总览标签：两台以上才有意义；正在看的时候不消失 */
-export const showGrid = (st: State) => st.sessions.length >= 2 || (st.view === "grid" && st.sessions.length > 0);
+/** 嵌入主窗口的远控会话（不含独立控制窗口） */
+const embeddedSessions = (st: State) => st.sessions.filter((s) => !(s.sessionWindow && !s.sessionWindow.closed));
+
+/** 多屏总览标签：两台以上嵌入会话才有意义；正在看的时候不消失 */
+export const showGrid = (st: State) => {
+  const embedded = embeddedSessions(st);
+  return embedded.length >= 2 || (st.view === "grid" && embedded.length > 0);
+};
 
 /**
  * 给用户看的服务器状态：连不上之后在重试的，连上之前都算离线（不在「离线」和「连接中」之间来回跳）；
@@ -427,7 +446,7 @@ export const serverStatus = (st: State): ServerStatus =>
 
 /** 标签栏从左到右的顺序 */
 export function tabOrder(st: State = state): View[] {
-  return [...(showGrid(st) ? ["grid"] : []), ...st.sessions.map((s) => s.id), ...(st.draft ? ["new"] : [])];
+  return [...(showGrid(st) ? ["grid"] : []), ...embeddedSessions(st).map((s) => s.id), ...(st.draft ? ["new"] : [])];
 }
 
 export const store = {
@@ -502,8 +521,20 @@ export const store = {
   clearToast: () => set({ toast: null }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
+  setActiveSession: (activeSessionId: string | null) => {
+    if (state.activeSessionId === activeSessionId) {
+      syncVisibility();
+      return;
+    }
+    set({ activeSessionId });
+  },
   setView: (view: View) => {
     if (view === "new" && !state.draft) return store.newTab();
+    const target = state.sessions.find((s) => s.id === view);
+    if (target?.sessionWindow && !target.sessionWindow.closed) {
+      target.focusWindow();
+      return;
+    }
     set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
@@ -595,22 +626,38 @@ export const store = {
   patchDraft: (patch: Partial<Draft>) => {
     if (state.draft) set({ draft: { ...state.draft, ...patch } });
   },
-  /** 关闭新建连接标签。没有会话时它是唯一的标签，不能关 */
+  /** 关闭新建连接标签。没有嵌入主窗口的会话时，主控制台始终保留在工作台 */
   closeDraft: () => {
-    if (!state.draft || state.sessions.length === 0) return;
+    if (!state.draft) return;
+    const embedded = embeddedSessions(state);
+    if (embedded.length === 0) return;
     // 它在最右边：关掉后显示左边那个
-    const view = state.view === "new" ? state.sessions[state.sessions.length - 1].id : state.view;
+    const view = state.view === "new" ? embedded[embedded.length - 1].id : state.view;
     set({ draft: null, view });
   },
-  /** 连上了：新建连接标签变成这个会话的标签 */
-  add: (s: RemoteSession) =>
+  /** 连上了：桌面端独立控制窗口模式保持主控制台停留在工作台，网页/iOS 模式切换为会话标签 */
+  add: (s: RemoteSession) => {
+    const recent = state.recent.filter((r) => r.code !== s.code);
+    if (s.sessionWindow && !s.sessionWindow.closed) {
+      const nextDraft = state.draft
+        ? { ...emptyDraft(), mode: state.draft.mode, preset: state.draft.preset }
+        : emptyDraft();
+      set({
+        sessions: [...state.sessions, s],
+        activeSessionId: s.id,
+        draft: nextDraft,
+        recent,
+      });
+      return;
+    }
     set({
       sessions: [...state.sessions, s],
       view: s.id,
       draft: null,
-      recent: state.recent.filter((r) => r.code !== s.code),
-    }),
-  /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
+      recent,
+    });
+  },
+  /** 关闭会话标签 / 独立控制窗口（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
     const idx = state.sessions.findIndex((s) => s.id === id);
     if (idx < 0) return;
@@ -621,14 +668,23 @@ export const store = {
       { code: s.code, name: s.hostName, settings: s.settings },
       ...state.recent.filter((r) => r.code !== s.code),
     ].slice(0, MAX_RECENT);
+    const remainingWindowed = sessions.filter((x) => x.sessionWindow && !x.sessionWindow.closed);
+    const activeSessionId =
+      state.activeSessionId === id
+        ? (remainingWindowed[remainingWindowed.length - 1]?.id ?? null)
+        : state.activeSessionId;
+    const embedded = sessions.filter((x) => !(x.sessionWindow && !x.sessionWindow.closed));
     let { view, draft } = state;
-    if (sessions.length === 0) {
+    if (embedded.length === 0) {
       draft = draft ?? emptyDraft();
       view = "new";
     } else if (view === id) {
-      view = sessions[idx]?.id ?? (draft ? "new" : sessions[idx - 1].id);
+      const nextEmb = embedded[Math.min(idx, embedded.length - 1)];
+      view = nextEmb?.id ?? (draft ? "new" : embedded[0].id);
+    } else if (view === "grid" && embedded.length === 0) {
+      view = "new";
     }
-    set({ sessions, view, draft, recent, immersive: view === state.view ? state.immersive : false });
+    set({ sessions, activeSessionId, view, draft, recent, immersive: view === state.view ? state.immersive : false });
   },
   /** 拖动标签：把会话移到第 `to` 个（只在会话之间排序） */
   move: (id: string, to: number) => {

@@ -56,6 +56,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import app.airhand.android.ui.YunshuSegment
+import app.airhand.android.ui.YunshuSegmentedBar
 import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -517,44 +519,21 @@ fun TransferTab(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (liveSession != null || bgEnabledAndReady) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                val remoteLabel = stringResource(
-                                    if (liveSession != null) R.string.drop_channel_remote else R.string.drop_channel_bg_transfer,
-                                )
-                                val dropLabel = stringResource(R.string.drop_channel_scandrop)
-                                listOf(TransferChannel.REMOTE to remoteLabel, TransferChannel.SCANDROP to dropLabel).forEach { (ch, label) ->
-                                    val selected = activeChannel == ch
-                                    Surface(
-                                        onClick = { channel = ch },
-                                        shape = RoundedCornerShape(11.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
-                                        shadowElevation = if (selected) 1.dp else 0.dp,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Box(Modifier.padding(horizontal = 8.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
-                                            Text(
-                                                label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        val remoteLabel = stringResource(
+                            if (liveSession != null) R.string.drop_channel_remote else R.string.drop_channel_bg_transfer,
+                        )
+                        val dropLabel = stringResource(R.string.drop_channel_scandrop)
+                        YunshuSegmentedBar(
+                            items = listOf(
+                                YunshuSegment(remoteLabel, Icons.Outlined.Computer),
+                                YunshuSegment(dropLabel, Icons.Outlined.UploadFile),
+                            ),
+                            selectedIndex = if (activeChannel == TransferChannel.REMOTE) 0 else 1,
+                            onSelect = { idx ->
+                                channel = if (idx == 0) TransferChannel.REMOTE else TransferChannel.SCANDROP
+                            },
+                            height = 40.dp,
+                        )
                     }
 
                     Row(
@@ -978,49 +957,21 @@ fun TransferTab(
                         }
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                val filterItems = listOf(
+                    HistoryFilter.ALL to stringResource(R.string.transfer_filter_all),
+                    HistoryFilter.INCOMING to stringResource(R.string.transfer_filter_in),
+                    HistoryFilter.OUTGOING to stringResource(R.string.transfer_filter_out),
+                )
+                YunshuSegmentedBar(
+                    items = filterItems.map { YunshuSegment(it.second) },
+                    selectedIndex = filterItems.indexOfFirst { it.first == filter }.coerceAtLeast(0),
+                    onSelect = { idx -> filter = filterItems[idx].first },
+                    showIcons = false,
+                    height = 36.dp,
                     modifier = Modifier
-                        .fillMaxWidth()
                         .padding(horizontal = 14.dp)
                         .padding(bottom = 12.dp),
-                ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        listOf(
-                            HistoryFilter.ALL to R.string.transfer_filter_all,
-                            HistoryFilter.INCOMING to R.string.transfer_filter_in,
-                            HistoryFilter.OUTGOING to R.string.transfer_filter_out,
-                        ).forEach { (item, resId) ->
-                            val selected = filter == item
-                            Surface(
-                                onClick = { filter = item },
-                                shape = RoundedCornerShape(11.dp),
-                                color = if (selected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
-                                shadowElevation = if (selected) 1.dp else 0.dp,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Box(
-                                    Modifier.padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        stringResource(resId),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                )
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 if (filtered.isEmpty()) {
                     Column(

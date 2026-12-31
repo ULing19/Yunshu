@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 /** 弹出层底边离窗口底边至少留这么多 */
@@ -6,8 +6,9 @@ const BOTTOM_MARGIN = 12;
 
 /**
  * 弹出层（工具栏菜单、画质面板、主菜单、设备行菜单）：点击外面或按 Esc 时关闭。
+ * 支持在主窗口及独立远控会话窗口（Popout）内自动绑定到所在窗口的 document / window。
  *
- * 默认放在 `.menu-anchor` 里；当 `portal` 为 true 时挂载到 `document.body` 并基于锚点按钮的
+ * 默认放在 `.menu-anchor` 里；当 `portal` 为 true 时挂载到所在窗口的 `body` 并基于锚点按钮的
  * `getBoundingClientRect()` 使用 `position: fixed` 自动定位（支持底部空间不足时自动向上翻转），
  * 彻底避免被 `.st-card` 的 `overflow: hidden` / `contain: layout` 裁切。
  */
@@ -24,8 +25,17 @@ export function Popover({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const markerRef = useRef<HTMLSpanElement>(null);
+  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!portal) return;
+    const body = markerRef.current?.ownerDocument?.body ?? (typeof document !== "undefined" ? document.body : null);
+    setPortalTarget(body);
+  }, [portal]);
 
   useEffect(() => {
+    const ownerDoc = (portal ? markerRef.current : ref.current)?.ownerDocument ?? document;
+    const ownerWin = ownerDoc.defaultView ?? window;
     const close = (e: PointerEvent) => {
       const target = e.target as Node;
       if (ref.current?.contains(target)) return;
@@ -37,32 +47,33 @@ export function Popover({
       if (e.key === "Escape") onClose();
     };
     // 推迟到下一轮再开始监听：打开弹出层的那次点击不算"点击外面"
-    const timer = window.setTimeout(() => window.addEventListener("pointerdown", close), 0);
-    window.addEventListener("keydown", esc);
+    const timer = ownerWin.setTimeout(() => ownerWin.addEventListener("pointerdown", close), 0);
+    ownerWin.addEventListener("keydown", esc);
     return () => {
-      clearTimeout(timer);
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", esc);
+      ownerWin.clearTimeout(timer);
+      ownerWin.removeEventListener("pointerdown", close);
+      ownerWin.removeEventListener("keydown", esc);
     };
-  }, [onClose, portal]);
+  }, [onClose, portal, portalTarget]);
 
   useLayoutEffect(() => {
     const el = ref.current;
     const anchor = portal ? markerRef.current?.parentElement : el?.parentElement;
     if (!el || !anchor) return;
+    const ownerWin = el.ownerDocument?.defaultView ?? window;
     const fit = () => {
       const rect = anchor.getBoundingClientRect();
       if (portal) {
         const popW = el.offsetWidth || 210;
         const popH = el.offsetHeight || 180;
-        const spaceBelow = window.innerHeight - rect.bottom - BOTTOM_MARGIN;
+        const spaceBelow = ownerWin.innerHeight - rect.bottom - BOTTOM_MARGIN;
         const spaceAbove = rect.top - BOTTOM_MARGIN;
         const openUp = spaceBelow < popH && spaceAbove > spaceBelow;
-        const left = Math.max(8, Math.min(rect.right - popW, window.innerWidth - popW - 8));
+        const left = Math.max(8, Math.min(rect.right - popW, ownerWin.innerWidth - popW - 8));
         const top = openUp
           ? Math.max(8, rect.top - popH - 6)
-          : Math.min(rect.bottom + 6, window.innerHeight - BOTTOM_MARGIN - 80);
-        const maxH = openUp ? Math.max(140, rect.top - 14) : Math.max(140, window.innerHeight - top - BOTTOM_MARGIN);
+          : Math.min(rect.bottom + 6, ownerWin.innerHeight - BOTTOM_MARGIN - 80);
+        const maxH = openUp ? Math.max(140, rect.top - 14) : Math.max(140, ownerWin.innerHeight - top - BOTTOM_MARGIN);
         el.style.position = "fixed";
         el.style.top = `${top}px`;
         el.style.left = `${left}px`;
@@ -73,17 +84,17 @@ export function Popover({
         el.style.setProperty("--pop-max-h", `${maxH}px`);
       } else {
         const top = el.getBoundingClientRect().top;
-        el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - top - BOTTOM_MARGIN)}px`);
+        el.style.setProperty("--pop-max-h", `${Math.max(160, ownerWin.innerHeight - top - BOTTOM_MARGIN)}px`);
       }
     };
     fit();
-    window.addEventListener("resize", fit);
-    if (portal) window.addEventListener("scroll", fit, true);
+    ownerWin.addEventListener("resize", fit);
+    if (portal) ownerWin.addEventListener("scroll", fit, true);
     return () => {
-      window.removeEventListener("resize", fit);
-      if (portal) window.removeEventListener("scroll", fit, true);
+      ownerWin.removeEventListener("resize", fit);
+      if (portal) ownerWin.removeEventListener("scroll", fit, true);
     };
-  }, [portal]);
+  }, [portal, portalTarget]);
 
   const node = (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口
@@ -96,7 +107,7 @@ export function Popover({
     return (
       <>
         <span ref={markerRef} style={{ display: "none" }} />
-        {createPortal(node, document.body)}
+        {portalTarget ? createPortal(node, portalTarget) : null}
       </>
     );
   }

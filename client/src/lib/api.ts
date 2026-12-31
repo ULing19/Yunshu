@@ -875,9 +875,15 @@ export interface ShareConfigApi {
 export interface PopoutFrames {
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;
+  /** 显示并前置独立窗口（独立会话窗口渲染就绪后调用） */
+  show?(label: string): Promise<void>;
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
   close(label: string): Promise<void>;
+  /** 把系统指针移到指定弹出窗口网页里的 (x, y)（CSS 像素，用于 1:1 边缘滚动） */
+  warpPointer?(label: string, x: number, y: number, dpr?: number): Promise<void>;
+  /** 系统侧关闭弹出窗口时的即时事件通知 */
+  onClosed?(cb: (label: string) => void): () => void;
 }
 
 export type NativeFileDropEvent =
@@ -1048,6 +1054,8 @@ export interface WindowFrame {
   startDragging?(): Promise<void>;
   /** 窗口大小变化（包括最大化 / 还原）。返回取消订阅的函数 */
   onResized(cb: () => void): () => void;
+  /** 唤起并前置主控制台窗口（最小化时自动还原） */
+  focusMain?(): Promise<void>;
   /** 请求关闭：和点系统的关闭按钮、Alt+F4 一样，先经过 onCloseRequested */
   close(): Promise<void>;
   /** 直接关闭，不再询问（关闭控制台 = 回到被控端模式） */

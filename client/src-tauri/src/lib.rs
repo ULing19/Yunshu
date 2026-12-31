@@ -1701,6 +1701,7 @@ async fn set_theme_mode(app: AppHandle, window: tauri::WebviewWindow, mode: Stri
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.set_theme(wt);
     }
+    popout::set_theme_all(&app, wt);
     if sender != CONSOLE {
         let _ = app.emit_to(CONSOLE, "theme-changed", &normalized);
     }
@@ -1777,11 +1778,41 @@ fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
 }
 
 #[cfg(not(target_os = "ios"))]
+/// 唤起并前置主控制台窗口（独立远控窗口点击"主控制台"时调用）
+#[tauri::command]
+fn focus_console(app: AppHandle) {
+    open_console(&app);
+}
+
+#[cfg(not(target_os = "ios"))]
+/// 把系统指针移到指定弹出 / 独立远控窗口网页里的 (x, y)（物理像素）
+#[tauri::command]
+fn popout_warp_pointer(app: AppHandle, label: String, x: f64, y: f64) -> Result<(), Problem> {
+    match popout::window(&app, &label) {
+        Some(w) => pointer::warp(&w, x, y).map_err(|e| Problem::failed(format!("{e:#}"))),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+/// 显示并前置独立远控窗口（隐藏创建、待界面挂载就绪后显窗）
+#[tauri::command]
+fn popout_show(app: AppHandle, label: String) -> Result<(), Problem> {
+    if let Some(w) = popout::window(&app, &label) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        w.set_focus().map_err(Problem::failed)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "ios"))]
 /// 把弹出窗口拿到前面（最小化了的先还原）
 #[tauri::command]
 fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
     if let Some(w) = popout::window(&app, &label) {
         let _ = w.unminimize();
+        let _ = w.show();
         w.set_focus().map_err(Problem::failed)?;
     }
     Ok(())
@@ -2740,10 +2771,13 @@ pub fn run() {
             set_fullscreen,
             window_fullscreen,
             warp_pointer,
+            focus_console,
             popout_set_fullscreen,
             popout_fullscreen,
+            popout_show,
             popout_focus,
             popout_close,
+            popout_warp_pointer,
             switch_to_host,
             devices_load,
             #[cfg(any(windows, target_os = "macos"))]
@@ -2936,6 +2970,11 @@ pub fn run() {
                 }
                 WindowEvent::Destroyed => {
                     scandrop::release_p2p_window(window.app_handle(), window.label());
+                    if popout::is_popout(window.label()) {
+                        let _ = window
+                            .app_handle()
+                            .emit_to(CONSOLE, "popout-closed", window.label());
+                    }
                     if window.label() == CONSOLE {
                         on_console_destroyed(window.app_handle());
                     }

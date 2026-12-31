@@ -12,6 +12,7 @@ import { LocalFiles } from "../lib/files";
 import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL, REFRESH_RATES, withFrameRate } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
+import type { Popout } from "../lib/popout";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type AutoKeyboard } from "../lib/store";
 import {
@@ -24,6 +25,7 @@ import {
   IconFit,
   IconFolder,
   IconGamepad,
+  IconGrid,
   IconKeyboard,
   IconKey,
   IconMonitor,
@@ -181,11 +183,14 @@ export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement
   return revealed;
 }
 
-export function SessionView({ s }: { s: RemoteSession }) {
+export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWindow?: Popout | null }) {
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
-  const immersive = useStore((st) => st.immersive);
+  const storeImmersive = useStore((st) => st.immersive);
+  const immersive = hostWindow ? hostWindow.fullscreen : storeImmersive;
+  const ownerWin = hostWindow?.win ?? window;
+  const ownerDoc = hostWindow?.doc ?? document;
   useEffect(() => {
     if (!s.extendWanted || s.extendState !== "on" || s.extendSizing === "locked") return;
     let timer: number;
@@ -197,14 +202,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
       }, 350);
     };
     resize();
-    window.addEventListener("resize", resize);
+    ownerWin.addEventListener("resize", resize);
     return () => {
       clearTimeout(timer);
-      window.removeEventListener("resize", resize);
+      ownerWin.removeEventListener("resize", resize);
     };
-  }, [s, s.extendWanted, s.extendState, s.extendSizing]);
+  }, [s, s.extendWanted, s.extendState, s.extendSizing, ownerWin]);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
+  // 独立控制窗口同步系统标题栏标题
+  useEffect(() => {
+    if (hostWindow) hostWindow.setTitle(`${title} · 云枢`);
+  }, [hostWindow, title]);
   const [menu, setMenu] = useState<SessionMenu>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmPower, setConfirmPower] = useState<PowerAction | null>(null);
@@ -227,7 +236,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
-  const [nativeDropPaths, setNativeDropPaths] = useState<string[]>([]);
+  const nativeDropPathsRef = useRef<string[]>([]);
   const live = s.state === "live";
   useLayoutEffect(() => {
     if (!IOS) return;
@@ -251,7 +260,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
     }
   }, [s.state, s.closedReason]);
   const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(!IOS && immersive, toolbarRef);
+  const revealed = useToolbarReveal(!IOS && immersive, toolbarRef, ownerWin);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -319,17 +328,34 @@ export function SessionView({ s }: { s: RemoteSession }) {
         setPaletteOpen((v) => !v);
       }
     };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    ownerWin.addEventListener("keydown", onKeyDown, true);
+    return () => ownerWin.removeEventListener("keydown", onKeyDown, true);
+  }, [ownerWin]);
+
+  const openMainConsole = useCallback(() => {
+    setMenu(null);
+    if (api.frame?.focusMain) void api.frame.focusMain();
+    else window.focus();
   }, []);
 
   const paletteCommands: PaletteCommand[] = [
+    ...(hostWindow && api.frame?.focusMain
+      ? [
+          {
+            id: "open-console",
+            label: t("session.openConsole"),
+            keywords: "console main window devices 主控制台 设备列表",
+            icon: <IconGrid size={15} />,
+            run: openMainConsole,
+          },
+        ]
+      : []),
     {
       id: "fullscreen",
       label: t(immersive ? "session.exitFullscreen" : "session.fullscreen"),
       keywords: "fullscreen 全屏",
       icon: immersive ? <IconShrink size={15} /> : <IconExpand size={15} />,
-      run: () => void toggleFullscreen(),
+      run: () => void (hostWindow ? hostWindow.setFullscreen(!hostWindow.fullscreen) : toggleFullscreen()),
     },
     {
       id: "view-only",
@@ -406,39 +432,43 @@ export function SessionView({ s }: { s: RemoteSession }) {
       }
       const app = store.get();
       if (s.state !== "live" || s.viewOnly || s.pointerLocked || inputCovered || railOpen ||
-          app.settingsTab || app.confirm || app.qrModal || document.hidden || !document.hasFocus()) return;
+          app.settingsTab || app.confirm || app.qrModal || ownerDoc.hidden || !ownerDoc.hasFocus()) return;
       setKeyboard(current => current ?? { mode: autoMode, automatic: true });
       // 远端又聚焦到输入框时，把焦点还给隐藏的输入法输入框（用户可能刚点过画面）。
       setImeFocusTick(t => t + 1);
     });
-  }, [s, s.sid, allowInput, supportsTextFocus, autoKeyboard, inputCovered, railOpen]);
+  }, [s, s.sid, allowInput, supportsTextFocus, autoKeyboard, inputCovered, railOpen, ownerDoc]);
 
   useEffect(() => {
-    if (api.kind !== "desktop" || !api.onNativeFileDrop) return;
+    const subscribeDrop = hostWindow
+      ? (cb: Parameters<NonNullable<typeof api.onNativeFileDrop>>[0]) => hostWindow.onNativeFileDrop(cb)
+      : api.onNativeFileDrop;
+    if (api.kind !== "desktop" || !subscribeDrop) return;
     let active = true;
     let unlisten: (() => void) | undefined;
-    void api.onNativeFileDrop((event) => {
+    void subscribeDrop((event) => {
+      if (!active) return;
       if (s.sid === null || !live || s.viewOnly) {
-        setNativeDropPaths([]);
+        nativeDropPathsRef.current = [];
         setDropping(false);
         return;
       }
       if (event.type === "leave") {
-        setNativeDropPaths([]);
+        nativeDropPathsRef.current = [];
         setDropping(false);
         return;
       }
-      const stage = document.elementFromPoint(event.x, event.y)?.closest(".stage");
+      const stage = ownerDoc.elementFromPoint(event.x, event.y)?.closest(".stage");
       if (!stage) {
-        setNativeDropPaths([]);
+        nativeDropPathsRef.current = [];
         setDropping(false);
         return;
       }
       setDropping(true);
-      if (event.type === "enter") setNativeDropPaths(event.paths);
+      if (event.type === "enter") nativeDropPathsRef.current = event.paths;
       if (event.type === "drop") {
-        const paths = event.paths.length > 0 ? event.paths : nativeDropPaths;
-        setNativeDropPaths([]);
+        const paths = event.paths.length > 0 ? event.paths : nativeDropPathsRef.current;
+        nativeDropPathsRef.current = [];
         setDropping(false);
         void api.offerDropPaths?.(s.sid, paths)
           .then(() => setToast(t("session.filesTransferred")))
@@ -455,7 +485,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       active = false;
       unlisten?.();
     };
-  }, [s, live, nativeDropPaths]);
+  }, [s, live, hostWindow, ownerDoc]);
 
   useEffect(() => {
     if (!toast) return;
@@ -489,7 +519,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const fullscreen = async () => {
     setMenu(null);
-    await toggleFullscreen();
+    if (hostWindow) await hostWindow.setFullscreen(!hostWindow.fullscreen);
+    else await toggleFullscreen();
     s.focus();
   };
 
@@ -826,6 +857,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   onClick={() => {
                     closeMenu();
                     store.setNavPage("drop");
+                    if (hostWindow) void api.frame?.focusMain?.();
                   }}
                 >
                   <span>
@@ -949,8 +981,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
       {!IOS && <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
         <div className="addr">
-          {immersive && multi ? (
-            // 全屏时看不到标签栏：在这里切换到其它连接
+          {(immersive || !!hostWindow) && multi ? (
+            // 全屏或独立控制窗口多会话时：一键切到其它远控窗口
             <div className="menu-anchor addr-switch">
               <button
                 className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
@@ -1194,6 +1226,16 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
 
           <div className="tb-group">
+            {hostWindow && api.frame?.focusMain && (
+              <button
+                className="tb-btn"
+                title={t("session.openConsoleTip")}
+                onClick={openMainConsole}
+              >
+                <IconGrid size={15} />
+                <span>{t("session.openConsole")}</span>
+              </button>
+            )}
             <button
               className={`tb-btn icon ${immersive ? "on" : ""}`}
               title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
@@ -1603,7 +1645,7 @@ function SessionSwitcher({ current, onClose }: { current: RemoteSession; onClose
           active={x === current}
           onPick={() => {
             onClose();
-            store.setView(x.id);
+            if (!x.focusWindow()) store.setView(x.id);
           }}
         />
       ))}

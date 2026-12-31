@@ -250,7 +250,7 @@ export function RemoteTerminalModal({
     if (e.ctrlKey && !e.altKey && !e.metaKey) {
       const k = e.key.toLowerCase();
       if (k === "c") {
-        const sel = window.getSelection()?.toString();
+        const sel = (e.currentTarget.ownerDocument.defaultView ?? window).getSelection()?.toString();
         if (sel) return; // 有选中文本时允许复制
         e.preventDefault();
         sendRaw("\x03");
@@ -348,7 +348,7 @@ export function RemoteTerminalModal({
       }
       return;
     }
-    if (e.ctrlKey && e.key.toLowerCase() === "c" && !window.getSelection()?.toString()) {
+    if (e.ctrlKey && e.key.toLowerCase() === "c" && !(e.currentTarget.ownerDocument.defaultView ?? window).getSelection()?.toString()) {
       e.preventDefault();
       sendRaw("\x03");
     }

@@ -56,7 +56,8 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, isSixDigitCode,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
-    store: { get: () => storeState, setSafeAreaMargin() {} },
+    store: { get: () => storeState, setSafeAreaMargin() {}, setActiveSession() {} },
+    syncVisibility() {},
     toProblem: (e: any) => e,
     api: {
       connect: (c: any, o: any, _view: any, onEvent: any) => {
@@ -1083,4 +1084,74 @@ test("returning to the app wakes a transient retry once without restarting live 
   s.state = "waiting";
   s.resumeFromBackground();
   assert.equal(retries, 2);
+});
+
+test("独立远控窗口生命周期：跨文档重建 canvas 与输入、支持聚焦、关闭独立窗口仅通知断开当前会话", () => {
+  const { session: s } = sessionHarness();
+  let focused = 0;
+  let closedCallbacks = 0;
+  let keyframes = 0;
+  const addedCanvases: any[] = [];
+  const fakeDoc: any = {
+    defaultView: { devicePixelRatio: 2 },
+    addEventListener() {},
+    createElement(tag: string) {
+      return {
+        tagName: tag.toUpperCase(),
+        ownerDocument: fakeDoc,
+        className: "",
+        tabIndex: 0,
+        style: {},
+        children: [] as any[],
+        appendChild(child: any) { this.children.push(child); return child; },
+        addEventListener() {},
+        focus() { focused++; },
+        remove() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+      };
+    },
+  };
+  let showed = 0;
+  const win: any = {
+    label: "popout-sess-1",
+    doc: fakeDoc,
+    ready: true,
+    closed: false,
+    pageVisible: true,
+    onReady: null,
+    onClosed: null,
+    onResize: null,
+    onChange: null,
+    onVisibilityChange: null,
+    onFocusChange: null,
+    show() { showed++; },
+    focus() {},
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      this.onClosed?.();
+    },
+  };
+  s.view = { ...s.view, addCanvas: (i: number, c: any) => addedCanvases.push([i, c]), requestKeyframe: () => { keyframes++; } };
+  s.input = { mode: "auto", interactive: true, dispose() {}, focus() { focused++; }, reset() {}, setMode() {}, setRemoteCursorHidden() {} };
+  s.cursorVisible = true;
+  s.screen = { ownerDocument: {}, style: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+
+  s.attachSessionWindow(win, () => { closedCallbacks++; });
+  assert.equal(s.sessionWindow, win);
+  assert.equal(s.focusWindow(), true);
+  assert.equal(showed, 1);
+
+  s.adoptScreenDocument(fakeDoc);
+  assert.equal(s.screen.ownerDocument, fakeDoc);
+  assert.equal(addedCanvases.length, 1);
+  assert.equal(addedCanvases[0][0], 0);
+  assert.equal(addedCanvases[0][1].ownerDocument, fakeDoc);
+  assert.equal(keyframes, 1);
+
+  // 关闭独立窗口仅回调断开当前会话，且清掉引用
+  win.close();
+  assert.equal(closedCallbacks, 1);
+  assert.equal(s.sessionWindow, null);
+  assert.equal(s.focusWindow(), false);
 });
