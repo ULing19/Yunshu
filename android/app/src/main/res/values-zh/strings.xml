@@ -1277,6 +1277,7 @@
     <string name="tunnel_usb_kind_printer">打印机</string>
     <string name="tunnel_usb_kind_network">USB网卡</string>
     <string name="tunnel_usb_kind_smartcard">加密狗/读卡器</string>
+    <string name="tunnel_usb_kind_biometric">指纹/生物识别</string>
     <string name="tunnel_usb_kind_generic">USB外设</string>
     <string name="tunnel_shared_to_pc">已共享 %1$s 给远端电脑</string>
     <string name="tunnel_mapped_ok">已映射 %1$s 到本机</string>

@@ -11,6 +11,7 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -126,7 +127,22 @@ object OtgUsbBridge {
             val kind = classifyKind(dev, chip)
             val prod = runCatching { dev.productName }.getOrNull()?.trim().orEmpty()
             val mfg = runCatching { dev.manufacturerName }.getOrNull()?.trim().orEmpty()
-            val fallback = chip?.displayName ?: "USB %04x:%04x".format(dev.vendorId, dev.productId)
+            val fallback = when {
+                chip != null -> chip.displayName
+                kind == "biometric" -> {
+                    val vendor = when (dev.vendorId) {
+                        0x06CB -> "Synaptics"
+                        0x27C6 -> "Goodix"
+                        0x1C7A -> "Egis"
+                        0x138A -> "Validity"
+                        0x04F3 -> "ELAN"
+                        0x08FF, 0x147E -> "AuthenTec"
+                        else -> "USB"
+                    }
+                    "$vendor Fingerprint (%04X:%04X)".format(dev.vendorId, dev.productId)
+                }
+                else -> "USB %04x:%04x".format(dev.vendorId, dev.productId)
+            }
             val title = when {
                 prod.isNotEmpty() && mfg.isNotEmpty() && !prod.contains(mfg, ignoreCase = true) -> "$mfg $prod"
                 prod.isNotEmpty() -> prod
@@ -251,6 +267,11 @@ object OtgUsbBridge {
         if (vid in setOf(0x0B95, 0x0BDA) && (dev.deviceClass == 0 || hasNetwork)) {
             if (hasNetwork || dev.interfaceCount <= 2) return "network"
         }
+        val biometricVendor = vid in setOf(0x06CB, 0x27C6, 0x1C7A, 0x138A, 0x147E, 0x08FF)
+        val hasVendorSpec = (0 until dev.interfaceCount).any {
+            dev.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_VENDOR_SPEC
+        }
+        val isBiometricClass = dev.deviceClass == 0xFF && dev.deviceSubclass == 0x10
         return when {
             hasVideo -> "video"
             hasAudio -> "audio"
@@ -258,6 +279,7 @@ object OtgUsbBridge {
             hasPrinter -> "printer"
             hasSmartcard -> "smartcard"
             hasNetwork -> "network"
+            isBiometricClass || (biometricVendor && (dev.deviceClass == 0xFF || hasVendorSpec)) -> "biometric"
             hasHid -> "hid"
             else -> "usb"
         }
@@ -871,8 +893,9 @@ object OtgUsbBridge {
             val cfgVal = if (device.configurationCount > 0) device.getConfiguration(0).id else 1
             val speed = detectUsbSpeed(rawDesc)
 
+            val devnum = (device.deviceId and 0x7FFF).coerceAtLeast(2)
             out.writeInt(1) // busnum
-            out.writeInt(2) // devnum
+            out.writeInt(devnum) // devnum
             out.writeInt(speed)
             out.writeShort(device.vendorId)
             out.writeShort(device.productId)
@@ -930,6 +953,13 @@ object OtgUsbBridge {
             return null
         }
 
+        private class IntUrbMeta(
+            val seqnum: Int,
+            val direction: Int,
+            val buf: ByteBuffer,
+            val cancelled: AtomicBoolean,
+        )
+
         private fun serveUrbs(
             socket: Socket,
             input: DataInputStream,
@@ -941,7 +971,13 @@ object OtgUsbBridge {
         ) {
             val writeLock = Any()
             val activeUrbs = ConcurrentHashMap<Int, AtomicBoolean>()
-            // 按端点地址独立单线程串行执行：不同端点（EP0 / Bulk OUT / Bulk IN / Int IN）完全并发互不阻塞，
+            // Interrupt 端点专用异步 UsbRequest（Android 17 / Linux 6.x 内核拒绝用 USBDEVFS_BULK 操作 Interrupt 端点，
+            // 指纹识别仪 06CB:00F0 ep 3 IN 8B 等中断端点必须走 USBDEVFS_SUBMITURB + requestWait！）
+            val pendingIntUrbs = ConcurrentHashMap<Int, Pair<UsbRequest, AtomicBoolean>>()
+            val pendingIntData = ConcurrentHashMap<UsbRequest, IntUrbMeta>()
+            val hasIntEndpoint = epMap.values.any { it.type == UsbConstants.USB_ENDPOINT_XFER_INT }
+
+            // 按端点地址独立单线程串行执行：不同端点（EP0 / Bulk OUT / Bulk IN）完全并发互不阻塞，
             // 同时同一端点上的连续 URB（如 U 盘 CBW→Data→CSW、串口流、ADB 包）严格 FIFO 保序！
             val epExecutors = ConcurrentHashMap<Int, java.util.concurrent.ExecutorService>()
             fun executorFor(epKey: Int) = epExecutors.computeIfAbsent(epKey) { key ->
@@ -990,6 +1026,45 @@ object OtgUsbBridge {
                 }
             }
 
+            // Interrupt 端点完成回收线程（仅在设备含有中断端点时按需启动，也可被动态 SET_INTERFACE/SET_CONFIGURATION 懒启动）
+            val intReaperStarted = AtomicBoolean(false)
+            val intReaperThread = java.util.concurrent.atomic.AtomicReference<Thread?>(null)
+            fun ensureIntReaper() {
+                if (!intReaperStarted.compareAndSet(false, true)) return
+                intReaperThread.set(thread(name = "yunshu-usbip-int-$busid", isDaemon = true) {
+                    try {
+                        while (running.get() && !socket.isClosed) {
+                            val req = try {
+                                conn.requestWait()
+                            } catch (e: Exception) {
+                                Log.d(TAG, "USB/IP int reaper stopped: ${e.message}")
+                                break
+                            } ?: break
+                            val meta = pendingIntData.remove(req)
+                            runCatching { req.close() }
+                            if (meta == null) continue
+                            pendingIntUrbs.remove(meta.seqnum)
+                            val wasActive = activeUrbs.remove(meta.seqnum) != null
+                            if (!wasActive || meta.cancelled.get() || !running.get()) continue
+                            val actual = meta.buf.position().coerceIn(0, meta.buf.capacity())
+                            if (meta.direction == 1) {
+                                val out = ByteArray(actual)
+                                if (actual > 0) {
+                                    meta.buf.rewind()
+                                    meta.buf.get(out, 0, actual)
+                                }
+                                writeRetSubmit(meta.seqnum, 0, actual, out)
+                            } else {
+                                writeRetSubmit(meta.seqnum, 0, actual, null)
+                            }
+                        }
+                    } finally {
+                        Log.d(TAG, "USB/IP int reaper exited for $busid")
+                    }
+                })
+            }
+            if (hasIntEndpoint) ensureIntReaper()
+
             try {
                 while (running.get() && !socket.isClosed) {
                     val cmd = input.readInt()
@@ -1013,6 +1088,53 @@ object OtgUsbBridge {
 
                             val cancelled = AtomicBoolean(false)
                             activeUrbs[seqnum] = cancelled
+
+                            // 中断端点直走 Android UsbRequest（非阻塞提交 + requestWait 回收，支持即时 CMD_UNLINK 取消）
+                            if (epNum != 0) {
+                                val addr = epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
+                                val ep = epMap[addr]
+                                if (ep != null && ep.type == UsbConstants.USB_ENDPOINT_XFER_INT) {
+                                    ensureIntReaper()
+                                    val allocLen = bufLen.coerceAtLeast(ep.maxPacketSize.coerceAtLeast(1))
+                                    val byteBuf = ByteBuffer.allocate(allocLen)
+                                    byteBuf.limit(bufLen.coerceIn(0, allocLen))
+                                    if (direction == 0 && outPayload != null) {
+                                        byteBuf.put(outPayload, 0, minOf(outPayload.size, byteBuf.limit()))
+                                        byteBuf.flip()
+                                    }
+                                    val req = UsbRequest()
+                                    val initialized = runCatching { req.initialize(conn, ep) }.getOrDefault(false)
+                                    if (!initialized) {
+                                        runCatching { req.close() }
+                                        if (activeUrbs.remove(seqnum) != null) {
+                                            Log.d(TAG, "USB/IP int init failed ep=0x${addr.toString(16)} seq=$seqnum")
+                                            writeRetSubmit(seqnum, -32, 0, null)
+                                        }
+                                        continue
+                                    }
+                                    pendingIntData[req] = IntUrbMeta(seqnum, direction, byteBuf, cancelled)
+                                    pendingIntUrbs[seqnum] = req to cancelled
+                                    val queued = runCatching {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            req.queue(byteBuf)
+                                        } else {
+                                            @Suppress("DEPRECATION")
+                                            req.queue(byteBuf, byteBuf.remaining())
+                                        }
+                                    }.getOrDefault(false)
+                                    if (!queued) {
+                                        pendingIntData.remove(req)
+                                        pendingIntUrbs.remove(seqnum)
+                                        runCatching { req.close() }
+                                        if (activeUrbs.remove(seqnum) != null) {
+                                            Log.d(TAG, "USB/IP int queue failed ep=0x${addr.toString(16)} seq=$seqnum")
+                                            writeRetSubmit(seqnum, -32, 0, null)
+                                        }
+                                    }
+                                    continue
+                                }
+                            }
+
                             val epKey = if (epNum == 0) 0 else (epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT))
 
                             executorFor(epKey).execute {
@@ -1020,6 +1142,7 @@ object OtgUsbBridge {
                                     var status = 0
                                     var actualLen = 0
                                     var inPayload: ByteArray? = null
+                                    val isIn = if (epNum == 0) (setup[0].toInt() and 0x80) != 0 else direction == 1
 
                                     if (epNum == 0) {
                                         val reqType = setup[0].toInt() and 0xFF
@@ -1077,26 +1200,27 @@ object OtgUsbBridge {
                                                 actualLen = 0
                                             }
                                             else -> {
-                                                val transferBuf = if (direction == 1) ByteArray(length) else outPayload
+                                                val transferLen = if (isIn) minOf(length, bufLen) else (outPayload?.size ?: 0)
+                                                val transferBuf = if (isIn) ByteArray(transferLen) else outPayload
                                                 val n = conn.controlTransfer(
                                                     reqType,
                                                     req,
                                                     value,
                                                     index,
                                                     transferBuf,
-                                                    transferBuf?.size ?: 0,
+                                                    transferLen,
                                                     2000,
                                                 )
                                                 if (n >= 0) {
-                                                    actualLen = n
-                                                    if (direction == 1 && transferBuf != null) inPayload = transferBuf
-                                                } else if (reqType == 0x80 && req == 0x06 && direction == 1) {
+                                                    actualLen = minOf(n, bufLen)
+                                                    if (isIn && transferBuf != null) inPayload = transferBuf
+                                                } else if (reqType == 0x80 && req == 0x06 && isIn) {
                                                     // GET_DESCRIPTOR 兜底：直接从 Android 缓存的 rawDescriptors 提取设备/配置描述符
                                                     val descType = (value ushr 8) and 0xFF
                                                     val descIdx = value and 0xFF
-                                                    val fb = fallbackDescriptor(rawDesc, descType, descIdx, length)
+                                                    val fb = fallbackDescriptor(rawDesc, descType, descIdx, minOf(length, bufLen))
                                                     if (fb != null) {
-                                                        actualLen = fb.size
+                                                        actualLen = minOf(fb.size, bufLen)
                                                         inPayload = fb
                                                     } else {
                                                         status = -32 // -EPIPE
@@ -1109,20 +1233,26 @@ object OtgUsbBridge {
                                                 }
                                             }
                                         }
+                                        if (status != 0) {
+                                            Log.d(
+                                                TAG,
+                                                "USB/IP EP0 err=$status seq=$seqnum reqType=0x${reqType.toString(16)} req=0x${req.toString(16)} val=0x${value.toString(16)} idx=$index len=$length",
+                                            )
+                                        }
                                     } else {
-                                        val addr = epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
+                                        val addr = epNum or (if (isIn) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
                                         val ep = epMap[addr]
                                         val maxChunk = 16384 // Android USBFS 单次 ioctl 16KB 安全上限（保障 U 盘 64KB 块读写稳定）
                                         if (ep == null) {
                                             status = -2 // -ENOENT
-                                        } else if (direction == 1) {
+                                        } else if (isIn) {
                                             val buf = ByteArray(bufLen)
                                             var total = 0
                                             if (bufLen == 0) {
                                                 val n = conn.bulkTransfer(ep, buf, 0, 250)
                                                 if (n < 0) status = -32
                                             } else {
-                                                // 首片按 250ms 切片等待（兼容 HID/CDC/ADB 长时间挂起轮询），收到数据后继续读满本 URB 直到短包结束
+                                                // 首片按 250ms 切片等待（兼容 CDC/ADB/指纹 Bulk IN 等待响应），收到数据后继续读满本 URB 直到短包结束
                                                 while (total < bufLen && running.get() && !cancelled.get() && !socket.isClosed) {
                                                     val chunk = minOf(bufLen - total, maxChunk)
                                                     val timeout = if (total == 0) 250 else 3000
@@ -1165,11 +1295,17 @@ object OtgUsbBridge {
                                             }
                                             actualLen = total
                                         }
+                                        if (status != 0) {
+                                            Log.d(
+                                                TAG,
+                                                "USB/IP Bulk err=$status seq=$seqnum ep=0x${addr.toString(16)} len=$bufLen actual=$actualLen",
+                                            )
+                                        }
                                     }
 
                                     // 若在执行期间已被 CMD_UNLINK 取消，不再发送 RET_SUBMIT（由 RET_UNLINK 完成应答）
                                     if (activeUrbs.remove(seqnum) != null && !cancelled.get() && running.get()) {
-                                        writeRetSubmit(seqnum, status, actualLen, if (direction == 1) inPayload else null)
+                                        writeRetSubmit(seqnum, status, actualLen, if (isIn) inPayload else null)
                                     }
                                 } catch (e: Exception) {
                                     activeUrbs.remove(seqnum)
@@ -1181,8 +1317,13 @@ object OtgUsbBridge {
                             val unlinkSeq = input.readInt()
                             val skip = ByteArray(24)
                             input.readFully(skip)
+                            val intPair = pendingIntUrbs.remove(unlinkSeq)
                             val target = activeUrbs.remove(unlinkSeq)
-                            val unlinkStatus = if (target != null) {
+                            val unlinkStatus = if (intPair != null) {
+                                intPair.second.set(true)
+                                runCatching { intPair.first.cancel() }
+                                -104 // -ECONNRESET
+                            } else if (target != null) {
                                 target.set(true)
                                 -104 // -ECONNRESET: successfully unlinked in-flight URB
                             } else {
@@ -1196,6 +1337,14 @@ object OtgUsbBridge {
             } finally {
                 activeUrbs.values.forEach { it.set(true) }
                 activeUrbs.clear()
+                pendingIntUrbs.values.forEach { (req, flag) ->
+                    flag.set(true)
+                    runCatching { req.cancel() }
+                    runCatching { req.close() }
+                }
+                pendingIntUrbs.clear()
+                pendingIntData.clear()
+                intReaperThread.get()?.interrupt()
                 epExecutors.values.forEach { runCatching { it.shutdownNow() } }
                 epExecutors.clear()
             }

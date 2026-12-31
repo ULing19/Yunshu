@@ -457,6 +457,8 @@ export function RemoteTunnelModal({
         return t("tunnel.usbKindNetwork");
       case "smartcard":
         return t("tunnel.usbKindSmartcard");
+      case "biometric":
+        return t("tunnel.usbKindBiometric");
       default:
         return t("tunnel.usbKindGeneric");
     }

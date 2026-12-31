@@ -272,6 +272,16 @@ fn classify_usb_kind(vid: u16, pid: u16, name: &str) -> Option<String> {
     if lower.contains("ethernet") || lower.contains("rndis") || lower.contains("lan") || lower.contains("网卡") {
         return Some("network".into());
     }
+    if matches!(vid, 0x06cb | 0x27c6 | 0x1c7a | 0x138a | 0x147e | 0x08ff)
+        || lower.contains("biometric")
+        || lower.contains("fingerprint")
+        || lower.contains("synaptics")
+        || lower.contains("goodix")
+        || lower.contains("validity")
+        || lower.contains("指纹")
+    {
+        return Some("biometric".into());
+    }
     if lower.contains("smart card") || lower.contains("ccid") || lower.contains("ukey") || lower.contains("u盾") || lower.contains("加密") || lower.contains("yubikey") || lower.contains("fido") {
         return Some("smartcard".into());
     }
@@ -607,13 +617,23 @@ pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<
         let Some(bin) = usbip_client_bin() else {
             bail!("未检测到 usbip-win2 客户端驱动（请在电脑端云枢点击「一键安装 usbip-win2」或运行 `winget install -e --id vadimgrn.usbip-win2`）。");
         };
-        if tcp_port != USBIP_DEFAULT_PORT {
-            bail!("Windows usbip-win2 仅支持连接 3240 端口（当前 3240 端口被本机其他程序占用，实际绑定为 {host}:{tcp_port}）。请先释放 3240 端口后重试。");
-        }
-        let Some((ok, stdout, stderr)) = run_quiet(
-            &bin,
-            &["attach", "-r", host, "-b", busid],
-        ) else {
+        let port_s = tcp_port.to_string();
+        let args = if tcp_port == USBIP_DEFAULT_PORT {
+            vec!["attach", "-r", host, "-b", busid, "--terse", "--once"]
+        } else {
+            vec![
+                "--tcp-port",
+                &port_s,
+                "attach",
+                "-r",
+                host,
+                "-b",
+                busid,
+                "--terse",
+                "--once",
+            ]
+        };
+        let Some((ok, stdout, stderr)) = run_quiet(&bin, &args) else {
             bail!("无法启动 usbip 客户端");
         };
         if !ok {
@@ -624,7 +644,7 @@ pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<
             };
             let lower = detail.to_ascii_lowercase();
             if lower.contains("access") || lower.contains("privilege") || lower.contains("denied") || lower.contains("admin") {
-                if run_elevated_windows(&bin, &["attach", "-r", host, "-b", busid]) {
+                if run_elevated_windows(&bin, &args) {
                     let port_num = find_attached_port_by_busid(&bin, busid);
                     info!(host, tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows via elevation");
                     return Ok(port_num);
@@ -675,6 +695,10 @@ pub fn detach_usb_device(port_num: &str) {
 #[cfg(any(windows, target_os = "linux"))]
 fn extract_attached_port(text: &str) -> Option<String> {
     for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+            return Some(trimmed.to_string());
+        }
         let lower = line.to_ascii_lowercase();
         if let Some(idx) = lower.find("port ") {
             let digits: String = line[idx + 5..]
@@ -729,5 +753,8 @@ GUID                                  DEVICE
         assert_eq!(list[1].busid, "2-1");
         assert_eq!(list[1].kind.as_deref(), Some("debugger"));
         assert_eq!(list[1].state, "shared");
+        assert_eq!(extract_attached_port("2\r\n").as_deref(), Some("2"));
+        assert_eq!(extract_attached_port("Port 01: <Port in Use>").as_deref(), Some("01"));
+        assert_eq!(classify_usb_kind(0x06cb, 0x00f0, "USB 06cb:00f0").as_deref(), Some("biometric"));
     }
 }

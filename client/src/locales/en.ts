@@ -1270,6 +1270,7 @@ const en: Record<MsgKey, Msg> = {
   "tunnel.usbKindPrinter": "Printer",
   "tunnel.usbKindNetwork": "USB NIC",
   "tunnel.usbKindSmartcard": "Smartcard / Key",
+  "tunnel.usbKindBiometric": "Biometric / Fingerprint",
   "tunnel.usbKindGeneric": "USB Device",
   "tunnel.activeRules": "Active tunnels & shared devices",
   "tunnel.noRules": "No active port forwards or shared peripherals",

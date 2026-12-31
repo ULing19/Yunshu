@@ -1281,6 +1281,7 @@ export default {
   "tunnel.usbKindPrinter": "打印机",
   "tunnel.usbKindNetwork": "USB网卡",
   "tunnel.usbKindSmartcard": "加密狗/读卡器",
+  "tunnel.usbKindBiometric": "指纹/生物识别",
   "tunnel.usbKindGeneric": "USB外设",
   "tunnel.activeRules": "活跃隧道与已共享设备",
   "tunnel.noRules": "暂无活跃的端口映射或共享外设",

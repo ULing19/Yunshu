@@ -1283,6 +1283,7 @@
     <string name="tunnel_usb_kind_printer">Printer</string>
     <string name="tunnel_usb_kind_network">USB NIC</string>
     <string name="tunnel_usb_kind_smartcard">Smartcard / Key</string>
+    <string name="tunnel_usb_kind_biometric">Biometric / Fingerprint</string>
     <string name="tunnel_usb_kind_generic">USB Device</string>
     <string name="tunnel_shared_to_pc">Shared %1$s to remote PC</string>
     <string name="tunnel_mapped_ok">Mapped %1$s to phone</string>

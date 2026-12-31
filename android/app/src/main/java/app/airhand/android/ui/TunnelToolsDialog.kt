@@ -141,6 +141,7 @@ private fun usbKindLabelRes(kind: String?): Int = when (kind) {
     "printer" -> R.string.tunnel_usb_kind_printer
     "network" -> R.string.tunnel_usb_kind_network
     "smartcard" -> R.string.tunnel_usb_kind_smartcard
+    "biometric" -> R.string.tunnel_usb_kind_biometric
     else -> R.string.tunnel_usb_kind_generic
 }
 
