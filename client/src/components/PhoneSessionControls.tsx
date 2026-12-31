@@ -526,10 +526,12 @@ export function PhoneSessionControls({
               {allowInput && desktop && <>
                 <button onClick={openExplorer}><IconFolder />{t("explorer.title")}</button>
                 <button onClick={openTerminal}><IconTerminal />{t("terminal.title")}</button>
+              </>}
+              {(desktop || s.supportsTunnel) && s.hostPlatform !== "ios" && (
                 <button aria-pressed={s.tunnelRules.length > 0} onClick={openTunnel}>
                   <IconUsb />{t("tunnel.shortTitle")}
                 </button>
-              </>}
+              )}
               {(s.displays.length > 1 || s.extendState !== null) &&
                 <button onClick={() => setMenu("display")}><IconMonitor />{t("session.switchDisplay")}</button>}
               {s.hostPlatform !== "ios" && <button aria-pressed={s.viewOnly} onClick={toggleViewOnly}>

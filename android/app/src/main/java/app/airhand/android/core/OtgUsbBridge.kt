@@ -332,13 +332,19 @@ object OtgUsbBridge {
 
         private fun serveClient(socket: Socket) {
             socket.tcpNoDelay = true
-            socket.soTimeout = 25
+            runCatching {
+                socket.sendBufferSize = 65536
+                socket.receiveBufferSize = 65536
+            }
+            socket.soTimeout = 0
             val conn = usbManager.openDevice(device)
             if (conn == null) {
                 runCatching { socket.close() }
                 return
             }
             val claimed = mutableListOf<UsbInterface>()
+            val alive = AtomicBoolean(true)
+            var usbReader: Thread? = null
             try {
                 var epIn: UsbEndpoint? = null
                 var epOut: UsbEndpoint? = null
@@ -372,18 +378,46 @@ object OtgUsbBridge {
                 var rts = true
                 initChip(conn, ctrlIntfIndex, baud, dataBits, parity, stopBits, dtr, rts)
 
-                val inStream = socket.getInputStream()
-                val outStream = socket.getOutputStream()
+                val inStream = BufferedInputStream(socket.getInputStream(), 16384)
+                val outStream = BufferedOutputStream(socket.getOutputStream(), 16384)
+                val outLock = Any()
+                val usbCtrlLock = Any()
                 val parser = MiniRfc2217(initialBaud)
-                val tcpBuf = ByteArray(4096)
-                val usbBuf = ByteArray(maxOf(512, epIn.maxPacketSize * 4))
+                val tcpBuf = ByteArray(16384)
+                val usbBuf = ByteArray(maxOf(4096, epIn.maxPacketSize * 16))
 
-                while (running.get() && !socket.isClosed) {
-                    // 1) TCP -> USB
+                // 全双工并发：USB -> TCP 独立读线程，避免与 TCP -> USB 互相阻塞产生 15–40ms 轮询延迟
+                val inEp = epIn
+                usbReader = thread(name = "yunshu-otg-ser-rx-$localPort", isDaemon = true) {
+                    try {
+                        while (running.get() && alive.get() && !socket.isClosed) {
+                            val uLen = conn.bulkTransfer(inEp, usbBuf, usbBuf.size, 200)
+                            if (uLen > 0) {
+                                val payload = if (chip == SerialChip.FTDI) {
+                                    stripFtdiStatusHeaders(usbBuf, uLen, inEp.maxPacketSize.coerceAtLeast(64))
+                                } else {
+                                    usbBuf.copyOf(uLen)
+                                }
+                                if (payload.isNotEmpty()) {
+                                    val wire = parser.encodeOutgoing(payload)
+                                    synchronized(outLock) {
+                                        outStream.write(wire)
+                                        outStream.flush()
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // 会话关闭
+                    } finally {
+                        alive.set(false)
+                    }
+                }
+
+                // TCP -> USB 阻塞式低延迟读循环
+                while (running.get() && alive.get() && !socket.isClosed) {
                     val readLen = try {
                         inStream.read(tcpBuf)
-                    } catch (_: SocketTimeoutException) {
-                        0
                     } catch (_: Exception) {
                         -1
                     }
@@ -391,8 +425,10 @@ object OtgUsbBridge {
                     if (readLen > 0) {
                         val res = parser.feed(tcpBuf, readLen)
                         if (res.replies.isNotEmpty()) {
-                            outStream.write(res.replies)
-                            outStream.flush()
+                            synchronized(outLock) {
+                                outStream.write(res.replies)
+                                outStream.flush()
+                            }
                         }
                         var dirtyLine = false
                         var dirtyModem = false
@@ -400,8 +436,8 @@ object OtgUsbBridge {
                             when (ev) {
                                 is MiniRfc2217.Ev.Data -> {
                                     var off = 0
-                                    while (off < ev.bytes.size && running.get()) {
-                                        val chunk = minOf(ev.bytes.size - off, 1024)
+                                    while (off < ev.bytes.size && running.get() && alive.get()) {
+                                        val chunk = minOf(ev.bytes.size - off, 4096)
                                         val slice = if (off == 0 && chunk == ev.bytes.size) {
                                             ev.bytes
                                         } else {
@@ -420,31 +456,22 @@ object OtgUsbBridge {
                                 is MiniRfc2217.Ev.Rts -> { rts = ev.v; dirtyModem = true }
                             }
                         }
-                        if (dirtyLine) applyLineCoding(conn, ctrlIntfIndex, baud, dataBits, parity, stopBits)
-                        if (dirtyModem) applyModemLines(conn, ctrlIntfIndex, dtr, rts)
-                    }
-
-                    // 2) USB -> TCP
-                    val uLen = conn.bulkTransfer(epIn, usbBuf, usbBuf.size, 15)
-                    if (uLen > 0) {
-                        val payload = if (chip == SerialChip.FTDI) {
-                            stripFtdiStatusHeaders(usbBuf, uLen, epIn.maxPacketSize.coerceAtLeast(64))
-                        } else {
-                            usbBuf.copyOf(uLen)
-                        }
-                        if (payload.isNotEmpty()) {
-                            val wire = parser.encodeOutgoing(payload)
-                            outStream.write(wire)
-                            outStream.flush()
+                        if (dirtyLine || dirtyModem) {
+                            synchronized(usbCtrlLock) {
+                                if (dirtyLine) applyLineCoding(conn, ctrlIntfIndex, baud, dataBits, parity, stopBits)
+                                if (dirtyModem) applyModemLines(conn, ctrlIntfIndex, dtr, rts)
+                            }
                         }
                     }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "OTG serial session ended: ${e.message}")
             } finally {
+                alive.set(false)
+                runCatching { socket.close() }
+                usbReader?.join(350)
                 claimed.forEach { runCatching { conn.releaseInterface(it) } }
                 runCatching { conn.close() }
-                runCatching { socket.close() }
             }
         }
 
@@ -787,12 +814,16 @@ object OtgUsbBridge {
 
         private fun handleClient(socket: Socket) {
             socket.tcpNoDelay = true
+            runCatching {
+                socket.sendBufferSize = 256 * 1024
+                socket.receiveBufferSize = 256 * 1024
+            }
             var conn: UsbDeviceConnection? = null
             val claimed = mutableListOf<UsbInterface>()
             val liveDev = resolveLiveDevice()
             try {
-                val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 16384))
-                val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 16384))
+                val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 65536))
+                val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65536))
                 val version = input.readUnsignedShort()
                 val cmd = input.readUnsignedShort()
                 input.readInt() // status

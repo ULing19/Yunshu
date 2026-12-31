@@ -13,7 +13,7 @@ pub const FS_MAX_CHUNK: usize = 256 * 1024;
 /// 单次终端输入最大字节数（保证落在 `MAX_CONTROL_MSG` 内）
 pub const TERM_MAX_INPUT: usize = 16 * 1024;
 /// 单次端口转发 / USB / 串口隧道数据块的最大字节数（走 `SessionLane::Bulk`，避免阻塞输入与画面控制）
-pub const TUNNEL_MAX_CHUNK: usize = 32 * 1024;
+pub const TUNNEL_MAX_CHUNK: usize = 64 * 1024;
 
 /// 本机或远端的串口 / USB-TTL 设备摘要（COM / `/dev/cu.*` / `/dev/ttyUSB*` / Android OTG）
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

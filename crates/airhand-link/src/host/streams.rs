@@ -584,7 +584,7 @@ impl HostStreams {
         let bulk = Merge::new(SessionLane::Bulk, secured.bulk.opener, inbox.bulk);
         let capacity = 4 * 1024 * 1024 / SessionLane::Control.max_frame_size();
         let (control_tx, control_rx) = mpsc::channel(capacity);
-        let (bulk_tx, bulk_rx) = mpsc::channel(2);
+        let (bulk_tx, bulk_rx) = mpsc::channel(256);
         let (confirm_tx, confirm_rx) = oneshot::channel();
         let incoming = ControllerReceiver::new(control_rx, bulk_rx, confirm_rx, express.clone());
         let (answers_tx, answers) = mpsc::channel(4);

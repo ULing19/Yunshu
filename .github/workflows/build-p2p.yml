@@ -692,6 +692,8 @@ jobs:
           - **双向 USB / OTG 外设共享升级：11 类设备识别、独占切换与一键安装驱动**：
             - 完整补齐 Android 被控端 `CAP_TUNNEL` 双向隧道与 `OtgUsbBridge` 桥接（电脑控制手机/平板时也可直接扫描并共享手机/平板上的 OTG 外设），修复前后端 `reqId` 匹配与 `tunnelRule` 事件结构，支持在「控制端使用 / 被控端使用」之间独占切换，切回立即释放归还原生驱动。
             - 升级 `OtgUsbIpServer` 为按端点独立单线程 FIFO 队列 + `16KB` USBFS 分片传输 + 原生 `UsbRequest` Interrupt 异步中断端点引擎 + `BufferedOutputStream` 原子帧输出与 `SET_CONFIGURATION` 防掉线重枚举保护（已实测 U 盘高速挂载与指纹识别仪中断端点），补齐 `SET_INTERFACE` / `GET_DESCRIPTOR` 与精确 USB 速率检测，扩展 12 类 USB 设备识别；同步修复三端 Rust 隧道发动机（控制端 / 桌面被控端 / 移动被控端）高并发小包严格 FIFO 保序，彻底杜绝 USB/IP 协议字节乱序。
+            - **无线副屏支持 USB / OTG 外设与内网端口转发**：Android 副屏模式顶栏新增一键「USB / 端口转发」胶囊（含活跃规则计数）并同步解锁菜单入口，桌面端（Windows / macOS）与 iOS 同步放开副屏/仅观看模式下的 USB、串口与端口转发入口。
+            - **全链路（局域网直连 / P2P / 中继）外设与隧道低延迟提速**：将 `SessionLane::Bulk` QUIC 调度优先级提至视频流之上（同时保持画面高于大文件传输），在 P2P/直连建立后对 `≤ 72 KiB` 的 USB / OTG / 串口 / 端口转发帧自动开启直连低延迟镜像（中转保留无损兜底由 `Merge` 自动去重），隧道单块提升至 `64 KiB` 并扩容三端背压队列至 `256` 帧，Android OTG 串口升级为并发全双工读写且 USB/IP 缓冲扩容至 `256 KiB`。
             - 修复 Windows `usbip-win2` 挂载参数（改用 `127.0.0.1:3240` 自动顺延绑定，不再传不支持的 `-P` 参数），并新增桌面端「一键安装 `usbip-win2` / `usbipd-win`」提权安装按钮与 Android 端缺驱动提醒。
           CHANGES
           fi

@@ -76,6 +76,25 @@ pub async fn write_lane(
     Ok(())
 }
 
+/// 大块通道（USB/OTG/串口/隧道、剪贴板）写入任务：小帧交互包在直连通着时同步镜像至直连以降低延迟，
+/// 大帧只走中转以免争抢直连视频带宽，接收端 `Merge` 按计数自动去重保序。
+pub async fn write_bulk_lane(
+    mut send: SendStream,
+    mut rx: impl Frames,
+    mut sealer: Sealer,
+    mirror: Option<Paths>,
+) -> Result<()> {
+    while let Some(bytes) = rx.next().await {
+        let sealed = seal(bytes, &mut sealer)?;
+        if let Some(p) = &mirror {
+            p.mirror_bulk(&sealed);
+        }
+        write_sealed(&mut send, sealed).await?;
+    }
+    send.finish()?;
+    Ok(())
+}
+
 /// 解开一个数据报（整个数据报：会话 ID、种类、密封单元）里的消息。解不开（被改过、重放的、另一条路上后到的那一份）、
 /// 不认识（对方版本新增的）的都是 `None`：数据报本来就会丢
 pub(crate) fn open_datagram<T: for<'b> Decode<'b, ()>>(opener: &mut Opener, d: &[u8]) -> Option<T> {

@@ -25,8 +25,8 @@ use crate::transport::Frames;
 const CONTROL_MESSAGES: usize = 32;
 /// 大块通道最多排这么多条、这么多字节（一个剪贴板最多 1 MiB，一个光标形状几十 KB）。
 /// 单条帧仍需满足所属通道的协议上限。
-const BULK_MESSAGES: usize = 32;
-const BULK_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const BULK_MESSAGES: usize = 256;
+const BULK_BYTES: usize = 8 * 1024 * 1024;
 
 /// 队列里的两条通道和它们的上限
 const CONTROL: usize = 0;
@@ -488,7 +488,7 @@ mod tests {
             queued += 1;
             assert!(queued < BULK_MESSAGES, "the byte limit must kick in first");
         }
-        assert!((2..=4).contains(&queued), "{queued}");
+        assert!((2..=8).contains(&queued), "{queued}");
         assert_eq!(tx.send(&clipboard(1 << 20)), Err(SendError::Full));
         // 小的（光标图像）字节数还没到上限，照样放得进；控制消息在另一条通道
         tx.send(&image(1)).unwrap();

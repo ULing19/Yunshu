@@ -395,6 +395,10 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
             icon: <IconTerminal size={15} />,
             run: openTerminal,
           },
+        ]
+      : []),
+    ...(live && (isDesktopHost || s.supportsTunnel) && s.hostPlatform !== "ios"
+      ? [
           {
             id: "tunnel",
             label: t("tunnel.title"),
@@ -1171,7 +1175,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
                 </button>
               </>
             )}
-            {live && !s.viewOnly && (isDesktopHost || s.supportsTunnel) && (
+            {live && (isDesktopHost || s.supportsTunnel) && s.hostPlatform !== "ios" && (
               <button
                 className={`tb-btn icon ${tunnelOpen || s.tunnelRules.length > 0 ? "on" : ""}`}
                 title={t("tunnel.title")}
@@ -1453,7 +1457,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
             }}
           />
         )}
-        {tunnelOpen && live && !s.viewOnly && (
+        {tunnelOpen && live && s.hostPlatform !== "ios" && (
           <RemoteTunnelModal
             s={s}
             onClose={() => {

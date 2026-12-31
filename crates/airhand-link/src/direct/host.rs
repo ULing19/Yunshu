@@ -791,6 +791,14 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathK
     match open_lane(&conn, s.session_id, SessionLane::Control).await {
         Ok(send) => {
             tasks.spawn(s.paths.attach(conn.clone(), send, kind));
+            let conn_bulk = conn.clone();
+            let paths_bulk = s.paths.clone();
+            let sid = s.session_id;
+            tasks.spawn(async move {
+                if let Ok(bulk_send) = open_lane(&conn_bulk, sid, SessionLane::Bulk).await {
+                    paths_bulk.attach_bulk(&conn_bulk, bulk_send).await;
+                }
+            });
         }
         Err(e) => {
             warn!(

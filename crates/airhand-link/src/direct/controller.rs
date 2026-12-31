@@ -303,6 +303,15 @@ pub(crate) async fn run(s: Session) {
             cb(super::canonical(peer_addr), kind);
         }
         tasks.spawn(paths.attach(conn.clone(), send, kind));
+        {
+            let conn_bulk = conn.clone();
+            let paths_bulk = paths.clone();
+            tasks.spawn(async move {
+                if let Ok(bulk_send) = open_lane(&conn_bulk, session_id, SessionLane::Bulk).await {
+                    paths_bulk.attach_bulk(&conn_bulk, bulk_send).await;
+                }
+            });
+        }
         tokio::select! {
             e = conn.closed() => info!(session_id, "direct path closed: {e}"),
             o = offers.recv() => next = o,

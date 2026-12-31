@@ -16,7 +16,7 @@ use crate::input_fast::InputDatagramSender;
 use crate::merge::Video;
 use crate::paths::{DatagramSender, Paths};
 use crate::secure::Sealer;
-use crate::transport::write_lane;
+use crate::transport::{write_bulk_lane, write_lane};
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     ByeReason, CAP_INPUT_DATAGRAM, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
@@ -764,6 +764,7 @@ pub(super) async fn run(
         }
     };
     let mic_paths = paths.clone();
+    let paths_bulk = paths.clone();
     let paths_reader = paths.clone();
     let paths_ticker = paths.clone();
     // 画面最近是从直连来的：麦克风的声音也走直连（被控端按两条路的时延选的，见 crate::direct）
@@ -781,9 +782,9 @@ pub(super) async fn run(
         anyhow::ensure!(!overflow.failed(), "controller command queue overflow");
         anyhow::Ok(())
     };
-    // 大块通道（剪贴板）：和画面一样的优先级，慢了不挡控制消息
+    // 大块通道（剪贴板、文件目录、USB/OTG/串口/隧道）：小帧交互包在直连通着时同步镜像至直连以降低延迟
     let bulk_writer = async move {
-        write_lane(bulk_send, bulk_rx, bulk_sealer, None).await?;
+        write_bulk_lane(bulk_send, bulk_rx, bulk_sealer, Some(paths_bulk)).await?;
         // 只有会话结束时才会关闭（发送端在会话手里）
         std::future::pending::<()>().await;
         anyhow::Ok(())

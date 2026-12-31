@@ -114,7 +114,7 @@ pub use stats::{PipelineTimingStats, StageMetric};
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 
 /// 大块通道（剪贴板、文件目录浏览、端口转发与 USB/串口隧道）异步背压队列深度
-const BULK_QUEUE: usize = 64;
+const BULK_QUEUE: usize = 256;
 /// 麦克风的声音包最多排着这么多个没发出去（约 320 ms），再多就丢：本来就是数据报
 const MIC_QUEUE: usize = 16;
 /// 本机刚公告了文件时，输入最多扣住这么久等被控端放好（见 [`ControllerService::command`] 的输入）

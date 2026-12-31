@@ -27,6 +27,11 @@ use crate::secure::Sealer;
 
 /// 直连上的控制通道最多排着这么多帧没写出去，再多就不写了（中转上还有一份）
 const MIRROR_QUEUE: usize = 64;
+/// 直连上的大块通道（小帧交互式 USB/OTG/串口/隧道帧）最多排着这么多帧
+const BULK_MIRROR_QUEUE: usize = 64;
+/// 仅对 ≤ 72 KiB 的交互式大块帧走直连低延迟镜像（覆盖 64 KiB `TUNNEL_MAX_CHUNK` + 帧头，
+/// 同时排除 256 KiB 文件浏览块与 1 MiB 剪贴板）；中转上始终保留完整一份，由接收端 `Merge` 按计数去重。
+const BULK_MIRROR_MAX_BYTES: usize = 72 * 1024;
 
 /// 发一个数据报（见模块说明）：发送缓冲放得下就马上放进去；放不下就等空位，最多等 `wait`，等不到就算丢了（`Ok`）。
 /// 连接断了是错误
@@ -227,6 +232,8 @@ struct Direct {
     kind: PathKind,
     /// 本端在直连上开的控制通道（的写任务）；写任务不在了就是 `None`，直连上不再发控制帧
     control: Option<mpsc::Sender<Bytes>>,
+    /// 本端在直连上开的大块通道（仅镜像小帧交互式 USB/OTG/串口/隧道帧）；写任务不在了就是 `None`
+    bulk: Option<mpsc::Sender<Bytes>>,
 }
 
 impl Paths {
@@ -253,6 +260,7 @@ impl Paths {
                     kind: classify_peer(direct_conn.remote_address()),
                     conn: direct_conn,
                     control: None,
+                    bulk: None,
                 }),
                 plan: MediaPlan::Direct,
             }),
@@ -357,6 +365,7 @@ impl Paths {
                 conn,
                 kind,
                 control: Some(tx),
+                bulk: None,
             }),
             plan: MediaPlan::RelayOnly,
         };
@@ -367,6 +376,30 @@ impl Paths {
                 }
             }
             let _ = control.finish();
+        }
+    }
+
+    /// 为当前直连挂载大块通道镜像（仅用于小帧交互式 USB/OTG/串口/隧道低延迟传输，非必需）
+    pub(crate) fn attach_bulk(
+        &self,
+        conn: &Connection,
+        mut bulk: SendStream,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(BULK_MIRROR_QUEUE);
+        let mut st = self.0.state.lock().unwrap();
+        if let Some(d) = st.direct.as_mut()
+            && d.conn.stable_id() == conn.stable_id()
+        {
+            d.bulk = Some(tx);
+        }
+        drop(st);
+        async move {
+            while let Some(b) = rx.recv().await {
+                if bulk.write_chunk(b).await.is_err() {
+                    return;
+                }
+            }
+            let _ = bulk.finish();
         }
     }
 
@@ -439,6 +472,21 @@ impl Paths {
             && let Err(mpsc::error::TrySendError::Closed(_)) = c.try_send(sealed.clone())
         {
             d.control = None;
+        }
+    }
+
+    /// 大块通道写任务每加密一帧调用一次：直连通着且帧 ≤ [`BULK_MIRROR_MAX_BYTES`] 时也从直连发一份，
+    /// 让 USB/OTG/串口/隧道小包直接走低延迟 P2P/LAN；中转上始终保留完整一份，由 `Merge` 按计数去重。
+    pub(crate) fn mirror_bulk(&self, sealed: &Bytes) {
+        if self.0.direct_only || sealed.len() > BULK_MIRROR_MAX_BYTES {
+            return;
+        }
+        let mut st = self.0.state.lock().unwrap();
+        let Some(d) = &mut st.direct else { return };
+        if let Some(b) = &d.bulk
+            && let Err(mpsc::error::TrySendError::Closed(_)) = b.try_send(sealed.clone())
+        {
+            d.bulk = None;
         }
     }
 
@@ -630,5 +678,54 @@ mod tests {
         assert!(!fuse.is_tripped(t2));
         fuse.record_path_health(false, true, t2 + Duration::from_millis(100));
         assert!(fuse.is_tripped(t2 + Duration::from_millis(100)));
+    }
+
+    #[tokio::test]
+    async fn bulk_mirror_delivers_tunnel_frames_and_skips_oversized() {
+        let (relay, _) = quic_pair().await;
+        let (direct, peer) = quic_pair().await;
+        let ctl = direct.open_uni().await.unwrap();
+        let bulk = direct.open_uni().await.unwrap();
+        let bulk_id = bulk.id();
+        let paths = Paths::new(relay);
+        let ctl_task = tokio::spawn(paths.attach(direct.clone(), ctl, PathKind::Lan));
+        let bulk_task = tokio::spawn(paths.attach_bulk(&direct, bulk));
+
+        let small = Bytes::from(vec![0x5Au8; 64 * 1024]);
+        let oversized = Bytes::from(vec![0xA5u8; 80 * 1024]);
+        paths.mirror_bulk(&small);
+        paths.mirror_bulk(&oversized);
+
+        let mut recv = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let s = peer.accept_uni().await.unwrap();
+                if s.id() == bulk_id {
+                    break s;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let mut got = vec![0u8; small.len()];
+        tokio::time::timeout(Duration::from_secs(2), recv.read_exact(&mut got))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.as_slice(), small.as_ref());
+
+        // Oversized frame (> 72 KiB) must not be mirrored over direct bulk
+        let mut extra = [0u8; 1];
+        let more = tokio::time::timeout(Duration::from_millis(120), recv.read(&mut extra)).await;
+        assert!(more.is_err(), "oversized frame should not be mirrored on direct bulk");
+
+        ctl_task.abort();
+        bulk_task.abort();
+
+        // direct_only mode must treat mirror_bulk as a no-op
+        let (solo, solo_peer) = quic_pair().await;
+        let solo_paths = Paths::new_direct_only(solo);
+        solo_paths.mirror_bulk(&small);
+        let solo_accept = tokio::time::timeout(Duration::from_millis(100), solo_peer.accept_uni()).await;
+        assert!(solo_accept.is_err(), "direct_only must skip mirror_bulk");
     }
 }

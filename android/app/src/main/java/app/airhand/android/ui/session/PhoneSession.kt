@@ -344,6 +344,7 @@ private fun PhoneSessionControls(
     var confirmExit by remember { mutableStateOf(false) }
     var confirmPower by remember { mutableStateOf<String?>(null) }
     val viewOnlyOn by session.viewOnlyState.collectAsState()
+    val tunnelRules by session.tunnelRules.collectAsState()
     val powerAllowed = PowerEligibility.canSend(
         os = os,
         paired = savedDevice != null,
@@ -592,27 +593,67 @@ private fun PhoneSessionControls(
                 // 横屏开着键盘时不显示状态信息：本来就没剩多高了
                 if (settings.showStats && !covered && !(imeVisible && landscape)) StatsHud(session, displayHz)
                 if (viewOnlyOn && live && !covered) {
-                    Surface(
-                        onClick = {
-                            page = Page.MAIN
-                            menu = true
-                        },
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color(0xCC92400E),
-                        border = BorderStroke(1.dp, Color(0x99F59E0B)),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Surface(
+                            onClick = {
+                                page = Page.MAIN
+                                menu = true
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xCC92400E),
+                            border = BorderStroke(1.dp, Color(0x99F59E0B)),
                         ) {
-                            Icon(Icons.Outlined.Visibility, null, tint = Color(0xFFFEF3C7), modifier = Modifier.size(14.dp))
-                            Text(
-                                stringResource(R.string.view_only_badge),
-                                color = Color(0xFFFEF3C7),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Outlined.Visibility, null, tint = Color(0xFFFEF3C7), modifier = Modifier.size(14.dp))
+                                Text(
+                                    stringResource(R.string.view_only_badge),
+                                    color = Color(0xFFFEF3C7),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (session.monitorMode && os != OsKind.IOS) {
+                            val activeRules = tunnelRules.isNotEmpty()
+                            Surface(
+                                onClick = { showTunnel = true },
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (activeRules) Color(0xD90F766E) else Color(0xCC1E293B),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (activeRules) Color(0x995EEAD4) else Color(0x6694A3B8),
+                                ),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Usb,
+                                        null,
+                                        tint = if (activeRules) Color(0xFFCCFBF1) else Color(0xFFE2E8F0),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        if (activeRules) {
+                                            "${stringResource(R.string.tunnel_short_title)} · ${tunnelRules.size}"
+                                        } else {
+                                            stringResource(R.string.tunnel_short_title)
+                                        },
+                                        color = if (activeRules) Color(0xFFCCFBF1) else Color(0xFFE2E8F0),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1069,7 +1110,7 @@ private fun PhoneSessionControls(
         )
     }
 
-    if (showTunnel && live && !viewOnlyOn) {
+    if (showTunnel && live && (!viewOnlyOn || session.monitorMode)) {
         TunnelToolsDialog(
             session = session,
             onDismiss = { showTunnel = false },
@@ -1885,7 +1926,7 @@ private fun MainMenu(
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.Outlined.Visibility, stringResource(R.string.view_only_toggle), cell, active = viewOnlyOn, onClick = onToggleViewOnly)
-        if (!viewOnlyOn && os != OsKind.IOS) {
+        if ((!viewOnlyOn || session.monitorMode) && os != OsKind.IOS) {
             Action(
                 Icons.Outlined.Usb,
                 stringResource(R.string.tunnel_short_title),

@@ -147,7 +147,7 @@ mod tests {
                 shape: Some(_)
             }
         ));
-        for _ in 0..32 {
+        for _ in 0..crate::host::queue::BULK_MESSAGES {
             out.send(&HostMsg::Clipboard { text: "x".into() }).unwrap();
         }
         assert_eq!(
