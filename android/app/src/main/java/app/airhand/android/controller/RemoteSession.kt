@@ -21,6 +21,7 @@ import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.OtgUsbBridge
 import app.airhand.android.ui.session.PowerEligibility
 import app.airhand.android.core.PathKind
 import app.airhand.android.core.PipelineStages
@@ -2087,7 +2088,7 @@ class RemoteSession(
     fun close() {
         if (closed) return
         closed = true
-        app.airhand.android.core.OtgUsbBridge.stopAll()
+        OtgUsbBridge.stopAll()
         tunnelRules.value = emptyList()
         clipListener?.let { app.clipboard.removeObserver(it) }
         clipListener = null
