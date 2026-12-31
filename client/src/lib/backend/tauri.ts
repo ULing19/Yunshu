@@ -16,6 +16,9 @@ import type {
   CaptchaChallenge,
   CaptchaVerifyResult,
   HostShareInfo,
+  LocalAttachResult,
+  LocalDevicesReport,
+  LocalShareStarted,
   NativeFileDropEvent,
   ParsedInvite,
   PopoutFrames,
@@ -33,6 +36,7 @@ import type {
   SyncActionResult,
   TrayApi,
   TraySnapshot,
+  TunnelLocalApi,
   UpdateStatus,
   UnlockOptions,
   Updates,
@@ -183,6 +187,20 @@ const shareConfigApi: ShareConfigApi = {
   importText: (raw: string) => invoke<ShareImportResult>("import_share_config", { raw }),
 };
 
+/** 本机串口 / USB 枚举、共享与虚拟挂载（仅桌面版） */
+const tunnelLocalApi: TunnelLocalApi = {
+  probe: () => invoke<LocalDevicesReport>("tunnel_probe_local"),
+  shareSerial: (port: string, baud = 115200) =>
+    invoke<LocalShareStarted>("tunnel_local_share_serial", { port, baud }),
+  shareUsb: (busid: string) => invoke<LocalShareStarted>("tunnel_local_share_usb", { busid }),
+  stopShare: (shareId: string) => invoke<void>("tunnel_local_stop_share", { shareId }),
+  createPty: (tcpPort: number) => invoke<string | null>("tunnel_local_create_pty", { tcpPort }),
+  stopPty: (tcpPort: number) => invoke<void>("tunnel_local_stop_pty", { tcpPort }),
+  attachUsbIp: (tcpPort: number, busid: string) =>
+    invoke<LocalAttachResult>("tunnel_local_attach_usbip", { tcpPort, busid }),
+  detachUsbIp: (portNum: string) => invoke<void>("tunnel_local_detach_usbip", { portNum }),
+};
+
 const scandropApi: ScanDropControlApi = {
   getFloatEnabled: async () => {
     const s = await invoke<{ scandropFloatEnabled?: boolean }>("scandrop_state");
@@ -236,6 +254,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly webdav = webdavApi;
   readonly tray = IOS ? undefined : trayApi;
   readonly shareConfig = IOS ? undefined : shareConfigApi;
+  readonly tunnelLocal = IOS ? undefined : tunnelLocalApi;
   readonly scandrop = IOS ? { ...scandropApi, openWindow: async () => {
     const { store } = await import("../store");
     store.setNavPage("drop");

@@ -113,8 +113,8 @@ pub use stats::{PipelineTimingStats, StageMetric};
 /// 桌面版检查本机剪贴板变化的间隔
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 
-/// 大块通道（剪贴板）最多排着这么多条：网络慢的时候再复制，丢掉的是这一次（之前排着的发完了就轮到下一次）
-const BULK_QUEUE: usize = 4;
+/// 大块通道（剪贴板、文件目录浏览、端口转发与 USB/串口隧道）异步背压队列深度
+const BULK_QUEUE: usize = 64;
 /// 麦克风的声音包最多排着这么多个没发出去（约 320 ms），再多就丢：本来就是数据报
 const MIC_QUEUE: usize = 16;
 /// 本机刚公告了文件时，输入最多扣住这么久等被控端放好（见 [`ControllerService::command`] 的输入）
@@ -319,6 +319,42 @@ pub enum Command {
         sid: u32,
         ctrl: airhand_proto::remote::TermCtrl,
     },
+    /// 双向内网端口转发、串口/OTG 烧录与 USB/IP 控制消息（如 ProbeDevices / ShareDevice / UnshareDevice）
+    Tunnel {
+        sid: u32,
+        msg: airhand_proto::remote::TunnelMsg,
+    },
+    /// 新增一条正向端口转发规则（远端内网 `remote_host:remote_port` → 本机 `127.0.0.1:local_port`，0 = 自动分配）
+    TunnelForwardAdd {
+        sid: u32,
+        rule_id: u32,
+        local_port: u16,
+        remote_host: String,
+        remote_port: u16,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// 新增一条反向端口转发规则（本机 / Android OTG `local_host:local_port` → 远端 `127.0.0.1:remote_port`）
+    TunnelReverseAdd {
+        sid: u32,
+        rule_id: u32,
+        remote_port: u16,
+        local_host: String,
+        local_port: u16,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        busid: Option<String>,
+    },
+    /// 移除并关闭一条端口转发 / 外设共享隧道规则
+    TunnelRemove {
+        sid: u32,
+        rule_id: u32,
+    },
     /// 当前会话处于中转时，主动通知被控端跳过退避立即发起新一轮 P2P 直连探测与升级
     RetryDirect {
         sid: u32,
@@ -355,6 +391,10 @@ impl Command {
             | Command::Power { sid, .. }
             | Command::Fs { sid, .. }
             | Command::Term { sid, .. }
+            | Command::Tunnel { sid, .. }
+            | Command::TunnelForwardAdd { sid, .. }
+            | Command::TunnelReverseAdd { sid, .. }
+            | Command::TunnelRemove { sid, .. }
             | Command::NetworkChanged { sid }
             | Command::RetryDirect { sid } => *sid,
         }
@@ -451,6 +491,8 @@ struct SessionHandle {
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取，见 [`ControllerService::remote_files`]）
     remote: Arc<Mutex<Option<RemoteOffer>>>,
+    /// 本会话的双向内网端口转发与 USB/串口隧道多路复用器
+    tunnels: Arc<crate::tunnel::ControllerTunnels>,
 }
 
 /// 一个会话的麦克风
@@ -1208,6 +1250,11 @@ impl ControllerService {
         };
         let input_dgram = link.input_dgram.clone();
         let power_available = Arc::new(AtomicBool::new(false));
+        let tunnels = crate::tunnel::ControllerTunnels::new(
+            self.inner.rt.clone(),
+            bulk_tx.clone(),
+            ui.clone(),
+        );
         let io = session::SessionIo {
             assisted: grant.assisted == Some(true),
             power_available: power_available.clone(),
@@ -1228,6 +1275,7 @@ impl ControllerService {
             mic: (grant.session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
             remote: remote.clone(),
+            tunnels: tunnels.clone(),
             nic: live.nic.clone(),
             tun_proxy: live.tun_proxy.clone(),
         };
@@ -1260,6 +1308,7 @@ impl ControllerService {
                 files,
                 held: Arc::default(),
                 remote,
+                tunnels,
             },
         );
         info!(sid, code, host = %grant.host_name, %safety, "session established");
@@ -1492,6 +1541,11 @@ impl ControllerService {
         let input_dgram = link.input_dgram.clone();
         let nic = None;
         let power_available = Arc::new(AtomicBool::new(false));
+        let tunnels = crate::tunnel::ControllerTunnels::new(
+            self.inner.rt.clone(),
+            bulk_tx.clone(),
+            ui.clone(),
+        );
         let io = session::SessionIo {
             assisted: false,
             power_available: power_available.clone(),
@@ -1512,6 +1566,7 @@ impl ControllerService {
             mic: (dialed.session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
             remote: remote.clone(),
+            tunnels: tunnels.clone(),
             nic,
             tun_proxy: None,
         };
@@ -1541,6 +1596,7 @@ impl ControllerService {
                 files,
                 held: Arc::default(),
                 remote,
+                tunnels,
             },
         );
         let peer_addr = dialed.conn.remote_address().to_string();
@@ -1658,6 +1714,62 @@ impl ControllerService {
                     return Err(Problem::failed("terminal input chunk too large"));
                 }
                 (sid, ControllerMsg::Term(ctrl))
+            }
+            Command::Tunnel { sid, msg } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                s.tunnels.send_control(msg);
+                return Ok(());
+            }
+            Command::TunnelForwardAdd {
+                sid,
+                rule_id,
+                local_port,
+                remote_host,
+                remote_port,
+                kind,
+                label,
+            } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                s.tunnels.add_forward(
+                    rule_id,
+                    local_port,
+                    remote_host,
+                    remote_port,
+                    kind.unwrap_or_else(|| "tcp".into()),
+                    label.unwrap_or_default(),
+                );
+                return Ok(());
+            }
+            Command::TunnelReverseAdd {
+                sid,
+                rule_id,
+                remote_port,
+                local_host,
+                local_port,
+                kind,
+                label,
+                busid,
+            } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                s.tunnels.add_reverse(
+                    rule_id,
+                    remote_port,
+                    local_host,
+                    local_port,
+                    kind.unwrap_or_else(|| "tcp".into()),
+                    label.unwrap_or_default(),
+                    busid,
+                );
+                return Ok(());
+            }
+            Command::TunnelRemove { sid, rule_id } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                s.tunnels.remove_rule(rule_id);
+                return Ok(());
             }
             Command::NetworkChanged { sid } => {
                 let sessions = self.inner.sessions.lock().unwrap();

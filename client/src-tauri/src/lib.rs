@@ -51,6 +51,8 @@ pub mod status;
 mod sysinfo;
 #[cfg(not(target_os = "ios"))]
 mod tray;
+#[cfg(not(target_os = "ios"))]
+pub mod tunnel;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod account;
@@ -606,6 +608,7 @@ fn on_console_destroyed(app: &AppHandle) {
     }
     // 弹出窗口里的画面是控制台画的，控制台没了它们也就没用了
     popout::close_all(app);
+    tunnel::shutdown_all();
     #[cfg(target_os = "macos")]
     {
         // 全屏中被关掉时菜单栏和程序坞还藏着
@@ -1819,6 +1822,76 @@ fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
 }
 
 #[cfg(not(target_os = "ios"))]
+/// 探测本机（控制端）串口、USB 外设与 USB/IP 驱动就绪状态
+#[tauri::command]
+async fn tunnel_probe_local() -> Result<tunnel::LocalDevicesReport, Problem> {
+    tokio::task::spawn_blocking(tunnel::probe_local)
+        .await
+        .map_err(Problem::failed)
+}
+
+#[cfg(not(target_os = "ios"))]
+/// 将控制端本机串口开启内置 RFC 2217 + Raw TCP 桥接（返回本地回环端口供反向转发给被控端）
+#[tauri::command]
+async fn tunnel_local_share_serial(
+    port: String,
+    baud: u32,
+) -> Result<tunnel::LocalShareStarted, Problem> {
+    tokio::task::spawn_blocking(move || tunnel::start_local_serial_share(port, baud))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(Problem::failed)
+}
+
+#[cfg(not(target_os = "ios"))]
+/// 绑定控制端本机 USB 设备用于 USB/IP 共享给被控端
+#[tauri::command]
+async fn tunnel_local_share_usb(busid: String) -> Result<tunnel::LocalShareStarted, Problem> {
+    tokio::task::spawn_blocking(move || tunnel::start_local_usb_share(busid))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(Problem::failed)
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn tunnel_local_stop_share(share_id: String) {
+    tunnel::stop_local_share(&share_id);
+}
+
+#[cfg(not(target_os = "ios"))]
+/// 在 macOS / Linux 控制端为正向拉取的远端串口创建免驱虚拟串口 `/tmp/yunshu-tty-<port>`
+#[tauri::command]
+fn tunnel_local_create_pty(tcp_port: u16) -> Result<Option<String>, Problem> {
+    tunnel::create_local_pty(tcp_port).map_err(Problem::failed)
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn tunnel_local_stop_pty(tcp_port: u16) {
+    tunnel::stop_local_pty(tcp_port);
+}
+
+#[cfg(not(target_os = "ios"))]
+/// 将正向拉取到本机回环口的远端 USB/IP 外设原生挂载到本机系统
+#[tauri::command]
+async fn tunnel_local_attach_usbip(
+    tcp_port: u16,
+    busid: String,
+) -> Result<tunnel::LocalAttachResult, Problem> {
+    tokio::task::spawn_blocking(move || tunnel::attach_local_usbip(tcp_port, busid))
+        .await
+        .map_err(Problem::failed)
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+async fn tunnel_local_detach_usbip(port_num: String) -> Result<(), Problem> {
+    let _ = tokio::task::spawn_blocking(move || tunnel::detach_local_usbip(port_num)).await;
+    Ok(())
+}
+
+#[cfg(not(target_os = "ios"))]
 /// 关掉弹出窗口
 #[tauri::command]
 fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
@@ -2778,6 +2851,14 @@ pub fn run() {
             popout_focus,
             popout_close,
             popout_warp_pointer,
+            tunnel_probe_local,
+            tunnel_local_share_serial,
+            tunnel_local_share_usb,
+            tunnel_local_stop_share,
+            tunnel_local_create_pty,
+            tunnel_local_stop_pty,
+            tunnel_local_attach_usbip,
+            tunnel_local_detach_usbip,
             switch_to_host,
             devices_load,
             #[cfg(any(windows, target_os = "macos"))]
@@ -3034,6 +3115,7 @@ pub fn run() {
             host::ending::shutdown();
             host::virtual_display::shutdown();
             popout::close_all(app);
+            tunnel::shutdown_all();
             scandrop::shutdown(app);
             if let Some(w) = app.get_webview_window(CONSOLE) {
                 let _ = w.destroy();

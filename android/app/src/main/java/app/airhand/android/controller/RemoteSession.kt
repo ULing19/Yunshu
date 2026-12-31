@@ -279,6 +279,45 @@ class RemoteSession(
     private val _termEvents = MutableSharedFlow<JSONObject>(extraBufferCapacity = 128)
     val termEvents: SharedFlow<JSONObject> = _termEvents.asSharedFlow()
 
+    private val _tunnelEvents = MutableSharedFlow<JSONObject>(extraBufferCapacity = 64)
+    val tunnelEvents: SharedFlow<JSONObject> = _tunnelEvents.asSharedFlow()
+
+    /** 活跃的双向内网端口转发与 OTG/USB 共享规则列表 */
+    data class TunnelRule(
+        val ruleId: Int,
+        val direction: String,
+        val state: String,
+        val kind: String,
+        val label: String,
+        val localHost: String,
+        val localPort: Int,
+        val remoteHost: String,
+        val remotePort: Int,
+        val busid: String? = null,
+        val ptyPath: String? = null,
+        val usbipAttached: Boolean? = null,
+        val connections: Int = 0,
+        val txBytes: Long = 0L,
+        val rxBytes: Long = 0L,
+        val error: String? = null,
+    )
+
+    val tunnelRules = MutableStateFlow<List<TunnelRule>>(emptyList())
+    private val nextTunnelRuleSeq = java.util.concurrent.atomic.AtomicInteger(1)
+
+    fun nextTunnelRuleId(): Int = nextTunnelRuleSeq.getAndIncrement()
+
+    fun probeRemoteDevices(): Boolean = sendTunnel(JSONObject().put("op", "probeDevices"))
+
+    fun shareRemoteDevice(kind: String, id: String, baud: Int? = null): Boolean {
+        val o = JSONObject().put("op", "shareDevice").put("kind", kind).put("id", id)
+        if (baud != null) o.put("baud", baud)
+        return sendTunnel(o)
+    }
+
+    fun unshareRemoteDevice(kind: String, id: String): Boolean =
+        sendTunnel(JSONObject().put("op", "unshareDevice").put("kind", kind).put("id", id))
+
     /** 对方的平台：连上之后以对方报告的为准，之前按系统名称猜 */
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
 
@@ -1232,6 +1271,39 @@ class RemoteSession(
                     _termEvents.tryEmit(ev)
                 }
             }
+            "tunnel" -> {
+                val msg = e.optJSONObject("msg")
+                if (msg != null) {
+                    _tunnelEvents.tryEmit(msg)
+                }
+            }
+            "tunnelRule" -> {
+                val r = e.optJSONObject("rule")
+                if (r != null) {
+                    val rule = TunnelRule(
+                        ruleId = r.optInt("ruleId"),
+                        direction = r.optString("direction", "forward"),
+                        state = r.optString("state", "active"),
+                        kind = r.optString("kind", "tcp"),
+                        label = r.optString("label", ""),
+                        localHost = r.optString("localHost", "127.0.0.1"),
+                        localPort = r.optInt("localPort"),
+                        remoteHost = r.optString("remoteHost", "127.0.0.1"),
+                        remotePort = r.optInt("remotePort"),
+                        busid = r.optStringOrNull("busid"),
+                        ptyPath = r.optStringOrNull("ptyPath"),
+                        usbipAttached = if (r.isNull("usbipAttached")) null else r.optBoolean("usbipAttached"),
+                        connections = r.optInt("connections"),
+                        txBytes = r.optLong("txBytes"),
+                        rxBytes = r.optLong("rxBytes"),
+                        error = r.optStringOrNull("error"),
+                    )
+                    val cur = tunnelRules.value.toMutableList()
+                    cur.removeAll { it.ruleId == rule.ruleId }
+                    if (rule.state != "removed") cur.add(rule)
+                    tunnelRules.value = cur.sortedBy { it.ruleId }
+                }
+            }
             "directDiag" -> {
                 val diag = DirectDiag(
                     round = e.optInt("round"),
@@ -1384,6 +1456,59 @@ class RemoteSession(
         val s = sid
         if (h == 0L || s < 0 || closed) return false
         return !Native.ctlCall(h, Commands.term(s, ctrl).toString()).contains("\"err\"")
+    }
+
+    /** 发送双向端口转发 / USB 与串口共享控制消息（如 probeDevices / shareDevice / unshareDevice）。 */
+    fun sendTunnel(msg: JSONObject): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        return !Native.ctlCall(h, Commands.tunnel(s, msg).toString()).contains("\"err\"")
+    }
+
+    /** 新增正向端口转发（远端内网 -> 本机 127.0.0.1:localPort）。 */
+    fun addForwardTunnel(
+        ruleId: Int,
+        localPort: Int,
+        remoteHost: String,
+        remotePort: Int,
+        kind: String = "tcp",
+        label: String = "",
+    ): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        return !Native.ctlCall(
+            h,
+            Commands.tunnelForwardAdd(s, ruleId, localPort, remoteHost, remotePort, kind, label).toString(),
+        ).contains("\"err\"")
+    }
+
+    /** 新增反向端口转发（本机 / OTG -> 远端 127.0.0.1:remotePort）。 */
+    fun addReverseTunnel(
+        ruleId: Int,
+        remotePort: Int,
+        localHost: String,
+        localPort: Int,
+        kind: String = "tcp",
+        label: String = "",
+        busid: String? = null,
+    ): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        return !Native.ctlCall(
+            h,
+            Commands.tunnelReverseAdd(s, ruleId, remotePort, localHost, localPort, kind, label, busid).toString(),
+        ).contains("\"err\"")
+    }
+
+    /** 移除一条端口转发或外设共享隧道规则。 */
+    fun removeTunnel(ruleId: Int): Boolean {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed) return false
+        return !Native.ctlCall(h, Commands.tunnelRemove(s, ruleId).toString()).contains("\"err\"")
     }
 
     /** 网卡变化时先验证现有通道。失效的纯直连也能走正常重连流程。 */
@@ -1962,6 +2087,8 @@ class RemoteSession(
     fun close() {
         if (closed) return
         closed = true
+        app.airhand.android.core.OtgUsbBridge.stopAll()
+        tunnelRules.value = emptyList()
         clipListener?.let { app.clipboard.removeObserver(it) }
         clipListener = null
         signal()

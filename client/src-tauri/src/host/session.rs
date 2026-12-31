@@ -23,7 +23,8 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     CAP_CONTENT_ADAPTIVE, CAP_DIRECT_SINGLE_CRYPTO, CAP_HDR10, CAP_HIGH_RES_WHEEL,
-    CAP_INPUT_DATAGRAM, CAP_POWER_ACTIONS, CAP_SCREEN_PREVIEW, CAP_TRANSFER_ONLY, CAP_VIDEO_FEC,
+    CAP_INPUT_DATAGRAM, CAP_POWER_ACTIONS, CAP_SCREEN_PREVIEW, CAP_TRANSFER_ONLY, CAP_TUNNEL,
+    CAP_VIDEO_FEC,
     DisplayInfo, ExtendState, HostHello, HostMsg, MicState, Notice, PrivacyState, QualitySettings,
     StreamView, VirtualDisplaySpec, stricter_short,
 };
@@ -36,7 +37,8 @@ const HOST_CAPS: u32 = CAP_INPUT_DATAGRAM
     | CAP_DIRECT_SINGLE_CRYPTO
     | CAP_TRANSFER_ONLY
     | if cfg!(any(windows, target_os = "macos")) { CAP_POWER_ACTIONS } else { 0 }
-    | CAP_SCREEN_PREVIEW;
+    | CAP_SCREEN_PREVIEW
+    | CAP_TUNNEL;
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -284,6 +286,8 @@ struct Desktop {
     injector: InjectorThread,
     /// 远端交互式终端管理器（会话结束或 Drop 时自动终止子进程）
     terms: term::TermManager,
+    /// 双向内网端口转发、串口与 USB/IP 共享处理器（会话结束或 Drop 时自动释放）
+    tunnels: crate::tunnel::host::HostTunnels,
     sound: Option<AudioSubscription>,
     /// 当前订阅是转发声音还是仅保持被控端本机静音
     sound_forwarding: bool,
@@ -457,6 +461,7 @@ impl Desktop {
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector,
             terms: term::TermManager::default(),
+            tunnels: crate::tunnel::host::HostTunnels::default(),
             sound: None,
             sound_forwarding: false,
             want_audio: false,
@@ -1245,6 +1250,9 @@ impl Platform for Desktop {
                 Request::Term(ctrl) => {
                     self.terms.handle(ctrl, &self.out);
                 }
+                Request::Tunnel(msg) => {
+                    self.tunnels.handle(msg, &self.out);
+                }
                 _ => {}
             }
             return Ok(());
@@ -1442,6 +1450,9 @@ impl Platform for Desktop {
             }
             Request::Term(ctrl) => {
                 self.terms.handle(ctrl, &self.out);
+            }
+            Request::Tunnel(msg) => {
+                self.tunnels.handle(msg, &self.out);
             }
         }
         Ok(())

@@ -1254,5 +1254,43 @@
     <string name="file_invitation">Incoming file</string>
     <string name="file_accept_download">Download</string>
     <string name="file_decline_download">Decline</string>
+
+    <!-- Bidirectional port forwarding, Android OTG flashing & USB/IP sharing -->
+    <string name="tunnel_title">USB, OTG &amp; Port Forwarding</string>
+    <string name="tunnel_short_title">USB &amp; Ports</string>
+    <string name="tunnel_subtitle">Share OTG, serial &amp; LAN ports with %1$s (E2EE)</string>
+    <string name="tunnel_refresh">Refresh</string>
+    <string name="tunnel_tab_otg">OTG to PC</string>
+    <string name="tunnel_tab_ports">Ports</string>
+    <string name="tunnel_tab_remote">Remote USB</string>
+    <string name="tunnel_otg_intro">No root needed: plug an ESP32/STM32/Arduino/CH340/CP210x/FTDI or ST-LINK/J-Link via OTG to flash &amp; debug directly from your remote Windows/macOS/Linux PC.</string>
+    <string name="tunnel_otg_empty">No USB-OTG device detected — connect an OTG cable/adapter and tap Rescan</string>
+    <string name="tunnel_otg_rescan">Rescan OTG</string>
+    <string name="tunnel_otg_share_serial">Zero-driver Serial</string>
+    <string name="tunnel_otg_share_usbip">USB/IP Pass</string>
+    <string name="tunnel_otg_perm_denied">USB-OTG permission denied</string>
+    <string name="tunnel_shared_to_pc">Shared %1$s to remote PC</string>
+    <string name="tunnel_mapped_ok">Mapped %1$s to phone</string>
+    <string name="tunnel_share_failed">Failed to start sharing or tunnel</string>
+    <string name="tunnel_dir_forward">Remote → Phone</string>
+    <string name="tunnel_dir_reverse">Phone → Remote</string>
+    <string name="tunnel_target_host">Target host</string>
+    <string name="tunnel_target_port">Target port</string>
+    <string name="tunnel_listen_port">Listen port (0=auto)</string>
+    <string name="tunnel_label_opt">Label (optional)</string>
+    <string name="tunnel_add_rule">Add Port Forward</string>
+    <string name="tunnel_invalid_port">Enter a valid port (1–65535; listen port may be 0)</string>
+    <string name="tunnel_rule_added">Port forwarding started</string>
+    <string name="tunnel_scanning">Scanning remote devices…</string>
+    <string name="tunnel_remote_serials">Remote serial ports (%1$d)</string>
+    <string name="tunnel_no_serials">No serial ports on remote host</string>
+    <string name="tunnel_map_to_phone">Map</string>
+    <string name="tunnel_remote_usbs">Remote USB devices (%1$d)</string>
+    <string name="tunnel_no_usbs">No USB devices on remote host</string>
+    <string name="tunnel_map_serial_short">Serial</string>
+    <string name="tunnel_active_rules">Active tunnels &amp; shared devices (%1$d)</string>
+    <string name="tunnel_no_rules">No active tunnels yet</string>
+    <string name="tunnel_stop">Stop</string>
+    <string name="tunnel_copied">Copied to clipboard</string>
 </resources>
 

@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.11.14"
+        default: "0.12.0"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.11.14' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.0' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,25 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.0 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 全端双向 USB / OTG 共享、免驱远程烧录与内网端口转发（Windows / macOS / Android / iOS）
+
+          - **端到端加密双向内网 TCP 端口转发（零驱动，全端即开即用）**：
+            - 复用现有 P2P / 中继加密会话与 Rust 原生无损多路复用通道（`CAP_TUNNEL` + 无丢包背压队列），无需公网 IP 或额外穿透工具即可双向映射本机或对方局域网任意服务。
+            - **正向转发（远端本机/内网 → 控制端 `127.0.0.1`）** 与 **反向转发（控制端/内网 → 被控端 `127.0.0.1`）** 均支持一键启动、实时连接数与收发流量统计、自动端口分配（`0`），并内置 `OpenOCD / GDB :3333`、`J-Link :2331`、`ADB :5037`、`Web/Vite :8080`、`SSH :22`、`内网路由器 192.168.1.1:80` 调试预设。
+          - **PC ↔ PC 双向免驱串口与远程烧录透传**：
+            - Windows（Win32 原生串口 API）与 macOS / Linux（POSIX `termios` + `IOSSIOSPEED` 高速波特率）零外部驱动实现串口自动枚举（识别 CH340/CH341、CH9102、CP210x、FTDI、PL2303、ESP32 USB-JTAG、ST-LINK、J-Link、Pico、Arduino 等芯片）与 **RFC 2217 / Raw TCP 自动切换桥接**。
+            - 完整支持动态切换波特率（最高 1.5 Mbps）与 **DTR / RTS 硬件流控引脚**（自动触发 ESP32 / STM32 / Arduino 进入 Bootloader 烧录）；macOS 与 Linux 自动创建 `/tmp/yunshu-tty-<port>` 虚拟串口设备，Windows 直接提供一键复制 `rfc2217://` 与 `esptool` 烧录命令。
+          - **Android 免 Root USB-OTG 共享给电脑远程烧录与调试**：
+            - Android 手机/平板无需 Root，通过 OTG 接入 ESP32 / STM32 / Arduino / CH340 / CP210x / FTDI / PL2303 或 ST-LINK / J-Link / CMSIS-DAP / DFU / U 盘后，在远控控制中心打开「USB / 端口」即可一键共享给正在控制的 Windows / macOS / Linux 电脑。
+            - 内置双引擎：**免驱 OTG 串口烧录桥**（原生支持 5 大串口芯片与 DTR/RTS 复位 + RFC 2217）与 **纯 Kotlin USB/IP v1.1.1 服务端**（将任意 OTG 调试器/外设通过反向隧道挂载为电脑原生 USB 设备）。
+          - **桌面端双向原生 USB/IP 外设透传**：
+            - 集成标准开源 `usbipd-win`（Windows 共享）、`usbip-win2`（Windows 挂载）与 Linux 内核 `usbip`：自动检测驱动就绪状态并提供一键复制 `winget` 安装命令；支持远端与本机 USB 外设双向共享、自动挂载与会话断开自动卸载释放。
+          - **完整包含 `v0.11.14` 桌面多独立控制窗口与 Android「传文件」分段栏优化**。
           CHANGES
           fi
           if [ "$v" = 0.11.14 ]; then

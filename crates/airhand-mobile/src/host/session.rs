@@ -370,6 +370,48 @@ impl Platform for Phone {
                         message: "remote terminal is only supported on desktop hosts".into(),
                     }));
             }
+            Request::Tunnel(msg) => {
+                use airhand_proto::remote::TunnelMsg;
+                match msg {
+                    TunnelMsg::ProbeDevices { req_id } => {
+                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::DevicesReport {
+                            req_id,
+                            platform: if cfg!(target_os = "ios") {
+                                "ios".into()
+                            } else {
+                                "android".into()
+                            },
+                            usbip_server_ready: false,
+                            usbip_client_ready: false,
+                            serial_ports: Vec::new(),
+                            usb_devices: Vec::new(),
+                        }));
+                    }
+                    TunnelMsg::Open { conn_id, .. } => {
+                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::Close {
+                            conn_id,
+                            error: Some("port forwarding target is only supported on desktop hosts".into()),
+                        }));
+                    }
+                    TunnelMsg::Listen { rule_id, .. } => {
+                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::Listening {
+                            rule_id,
+                            port: 0,
+                            pty_path: None,
+                            usbip_attached: None,
+                            error: Some("reverse port forwarding is only supported on desktop hosts".into()),
+                        }));
+                    }
+                    TunnelMsg::ShareDevice { req_id, .. } => {
+                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::DeviceShared {
+                            req_id,
+                            port: 0,
+                            error: Some("host USB sharing is only supported on desktop hosts".into()),
+                        }));
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(())
     }

@@ -1155,3 +1155,108 @@ test("独立远控窗口生命周期：跨文档重建 canvas 与输入、支持
   assert.equal(s.sessionWindow, null);
   assert.equal(s.focusWindow(), false);
 });
+
+test("双向端口转发与 USB/串口共享规则状态维护、命令下发及断开自动清理", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  Object.assign(s, { sid: 11, state: "live", emit() {}, releaseAll() {} });
+  s.onEvent({
+    type: "hello",
+    hostname: "dev-pc",
+    os: "Windows 11",
+    version: "0.12.0",
+    supportsTunnel: true,
+    displays: [{ index: 0, name: "M", x: 0, y: 0, width: 1920, height: 1080, primary: true }],
+    current: 0,
+    shown: [0],
+    maxStreams: 1,
+    codecs: ["h264"],
+    platform: "windows",
+    touch: false,
+    actions: [],
+  });
+  assert.equal(s.supportsTunnel, true);
+
+  const fwdId = s.addForwardTunnel({ localPort: 3333, remoteHost: "127.0.0.1", remotePort: 3333, kind: "tcp", label: "GDB" });
+  const revId = s.addReverseTunnel({ remotePort: 0, localHost: "127.0.0.1", localPort: 45123, kind: "serial", label: "COM4" });
+  assert.equal(fwdId, 1);
+  assert.equal(revId, 2);
+  assert.ok(h.calls.some((c: any) => c[0] === "tunnelForwardAdd" && c[1] === 11));
+  assert.ok(h.calls.some((c: any) => c[0] === "tunnelReverseAdd" && c[1] === 11));
+
+  s.onEvent({
+    type: "tunnelRule",
+    ruleId: 1,
+    direction: "forward",
+    state: "active",
+    kind: "tcp",
+    label: "GDB",
+    localHost: "127.0.0.1",
+    localPort: 3333,
+    remoteHost: "127.0.0.1",
+    remotePort: 3333,
+    connections: 1,
+    txBytes: 1024,
+    rxBytes: 2048,
+  });
+  assert.equal(s.tunnelRules.length, 1);
+  assert.equal(s.tunnelRules[0].connections, 1);
+
+  // 更新同一规则流量计数
+  s.onEvent({
+    type: "tunnelRule",
+    ruleId: 1,
+    direction: "forward",
+    state: "active",
+    kind: "tcp",
+    label: "GDB",
+    localHost: "127.0.0.1",
+    localPort: 3333,
+    remoteHost: "127.0.0.1",
+    remotePort: 3333,
+    connections: 2,
+    txBytes: 4096,
+    rxBytes: 8192,
+  });
+  assert.equal(s.tunnelRules.length, 1);
+  assert.equal(s.tunnelRules[0].txBytes, 4096);
+
+  // 停止状态移出列表
+  s.onEvent({
+    type: "tunnelRule",
+    ruleId: 1,
+    direction: "forward",
+    state: "stopped",
+    kind: "tcp",
+    label: "GDB",
+    localHost: "127.0.0.1",
+    localPort: 3333,
+    remoteHost: "127.0.0.1",
+    remotePort: 3333,
+    connections: 0,
+    txBytes: 4096,
+    rxBytes: 8192,
+  });
+  assert.equal(s.tunnelRules.length, 0);
+
+  // 断开会话时自动清空活跃隧道列表
+  s.onEvent({
+    type: "tunnelRule",
+    ruleId: 2,
+    direction: "reverse",
+    state: "active",
+    kind: "serial",
+    label: "COM4",
+    localHost: "127.0.0.1",
+    localPort: 45123,
+    remoteHost: "127.0.0.1",
+    remotePort: 50001,
+    ptyPath: "/tmp/yunshu-tty-50001",
+    connections: 0,
+    txBytes: 0,
+    rxBytes: 0,
+  });
+  assert.equal(s.tunnelRules.length, 1);
+  s.onEvent({ type: "closed", reason: { kind: "hostEnded" }, retry: false });
+  assert.equal(s.tunnelRules.length, 0);
+});

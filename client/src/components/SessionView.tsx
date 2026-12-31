@@ -42,6 +42,7 @@ import {
   IconShrink,
   IconSliders,
   IconTerminal,
+  IconUsb,
   IconVolume,
   IconVolumeOff,
   IconWarn,
@@ -51,6 +52,7 @@ import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
+import { RemoteTunnelModal } from "./RemoteTunnelModal";
 import { SessionCommandPalette, type PaletteCommand } from "./SessionCommandPalette";
 import { targetFromSession } from "../lib/remoteTools";
 import { updatePreviewFromSession } from "../lib/devicePreview";
@@ -233,6 +235,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState<{ open: boolean; cwd?: string }>({ open: false });
+  const [tunnelOpen, setTunnelOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
@@ -290,6 +293,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
   };
   const openExplorer = () => { setMenu(null); setExplorerOpen(true); };
   const openTerminal = () => { setMenu(null); setTerminalOpen({ open: true }); };
+  const openTunnel = () => { setMenu(null); setTunnelOpen(true); };
   const unlock = () => { setMenu(null); setUnlockSid(s.sid); };
   const power = () => { setMenu(null); setPowerOpen(true); };
   useLayoutEffect(() => {
@@ -302,6 +306,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
     setUnlockSid(null);
     setExplorerOpen(false);
     setTerminalOpen({ open: false });
+    setTunnelOpen(false);
     setPaletteOpen(false);
     setMenu(null);
     setRailOpen(false);
@@ -388,6 +393,13 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
             icon: <IconTerminal size={15} />,
             run: openTerminal,
           },
+          {
+            id: "tunnel",
+            label: t("tunnel.title"),
+            keywords: "usb serial port forward tunnel otg flash 串口 烧录 端口转发 外设共享",
+            icon: <IconUsb size={15} />,
+            run: openTunnel,
+          },
         ]
       : []),
     ...(live && s.supportsPower && !s.viewOnly
@@ -412,7 +424,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
   ];
 
   const supportsTextFocus = s.hostPlatform === "windows" || s.hostPlatform === "mac" || s.hostPlatform === "android";
-  const dialogOpen = explorerOpen || terminalOpen.open || powerOpen || unlockSid !== null || paletteOpen;
+  const dialogOpen = explorerOpen || terminalOpen.open || tunnelOpen || powerOpen || unlockSid !== null || paletteOpen;
   const inputCovered = dialogOpen || menu !== null;
   useEffect(() => {
     const closeAutomatic = () => setKeyboard(current => current?.automatic ? null : current);
@@ -1140,6 +1152,14 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
                 >
                   <IconTerminal size={17} />
                 </button>
+                <button
+                  className={`tb-btn icon ${tunnelOpen || s.tunnelRules.length > 0 ? "on" : ""}`}
+                  title={t("tunnel.title")}
+                  onClick={openTunnel}
+                >
+                  <IconUsb size={17} />
+                  {s.tunnelRules.length > 0 && <span className="tb-badge">{s.tunnelRules.length}</span>}
+                </button>
               </>
             )}
             <div className="menu-anchor">
@@ -1397,6 +1417,15 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
             }}
           />
         )}
+        {tunnelOpen && live && !s.viewOnly && (
+          <RemoteTunnelModal
+            s={s}
+            onClose={() => {
+              setTunnelOpen(false);
+              s.focus();
+            }}
+          />
+        )}
         {unlockSid !== null && unlockSid === s.sid && s.canConfigureUnlock && (
           <DeviceUnlockDialog key={unlockSid} device={title} windows={s.hostPlatform === "windows"} load={() => api.unlockVault!.configured(unlockSid)}
             unlockNow={s.hostLocked ? () => s.requestUnlock(unlockSid) : undefined} unlockBusy={s.unlockBusy}
@@ -1428,6 +1457,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
           hidden={keyboardOpen || dialogOpen} showToast={setToast}
           allowInput={allowInput} mode={pointerMode} chooseMode={chooseMode} keyboard={toggleKeyboard}
           toggleViewOnly={toggleViewOnly} openExplorer={openExplorer} openTerminal={openTerminal}
+          openTunnel={openTunnel}
           unlock={unlock} power={power} powerBusy={powerBusy}>
           {renderPanel()}
         </PhoneSessionControls>}

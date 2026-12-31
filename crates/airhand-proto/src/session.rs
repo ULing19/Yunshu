@@ -265,6 +265,9 @@ pub enum HostMsg {
     /// 远端交互式终端事件（打开、输出、退出、错误）
     #[n(20)]
     Term(#[n(0)] crate::remote::TermHost),
+    /// 双向内网端口转发、串口/OTG 烧录与 USB/IP 透传消息
+    #[n(21)]
+    Tunnel(#[n(0)] crate::remote::TunnelMsg),
 }
 
 /// 扩展虚拟显示器的默认刷新率（Hz）
@@ -433,7 +436,8 @@ impl HostMsg {
             HostMsg::CursorImage { .. }
             | HostMsg::Clipboard { .. }
             | HostMsg::Fs { .. }
-            | HostMsg::Term(_) => SessionLane::Bulk,
+            | HostMsg::Term(_)
+            | HostMsg::Tunnel(_) => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
             | HostMsg::Displays { .. }
@@ -624,6 +628,8 @@ pub const CAP_TRANSFER_ONLY: u32 = 1 << 6;
 pub const CAP_POWER_ACTIONS: u32 = 1 << 7;
 /// Host can return an encrypted low-res JPEG desktop preview over `FsReq::Snapshot`.
 pub const CAP_SCREEN_PREVIEW: u32 = 1 << 8;
+/// Host supports bidirectional TCP port forwarding, serial/OTG bridge, and USB/IP tunneling (`TunnelMsg`).
+pub const CAP_TUNNEL: u32 = 1 << 9;
 
 pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
@@ -994,6 +1000,9 @@ pub enum ControllerMsg {
     /// 控制端请求打开/输入/缩放/关闭远端终端
     #[n(22)]
     Term(#[n(0)] crate::remote::TermCtrl),
+    /// 双向内网端口转发、串口/OTG 烧录与 USB/IP 透传消息
+    #[n(23)]
+    Tunnel(#[n(0)] crate::remote::TunnelMsg),
 }
 
 impl ControllerMsg {
@@ -1001,7 +1010,7 @@ impl ControllerMsg {
         match self {
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
-            Self::Clipboard { .. } | Self::Fs { .. } => SessionLane::Bulk,
+            Self::Clipboard { .. } | Self::Fs { .. } | Self::Tunnel(_) => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }

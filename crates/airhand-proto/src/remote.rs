@@ -12,6 +12,208 @@ use serde::{Deserialize, Serialize};
 pub const FS_MAX_CHUNK: usize = 256 * 1024;
 /// 单次终端输入最大字节数（保证落在 `MAX_CONTROL_MSG` 内）
 pub const TERM_MAX_INPUT: usize = 16 * 1024;
+/// 单次端口转发 / USB / 串口隧道数据块的最大字节数（走 `SessionLane::Bulk`，避免阻塞输入与画面控制）
+pub const TUNNEL_MAX_CHUNK: usize = 32 * 1024;
+
+/// 本机或远端的串口 / USB-TTL 设备摘要（COM / `/dev/cu.*` / `/dev/ttyUSB*` / Android OTG）
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialPortInfo {
+    /// 操作系统设备路径或端口名（如 `"COM4"`、`"/dev/cu.usbserial-1410"`、`"/dev/ttyUSB0"`、`"otg-1002"`）
+    #[n(0)]
+    pub port: String,
+    /// 可读名称（如 `"USB-SERIAL CH340 (COM4)"`）
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    #[serde(default)]
+    pub vid: Option<u16>,
+    #[n(3)]
+    #[serde(default)]
+    pub pid: Option<u16>,
+    /// 若同时对应某个 USB/IP 总线设备，记录其 busid（如 `"1-4"`）
+    #[n(4)]
+    #[serde(default)]
+    pub usb_busid: Option<String>,
+    /// 自动识别的桥接芯片/用途（如 `"CH340"`、`"CP210x"`、`"FTDI"`、`"CDC-ACM"`、`"PL2303"`）
+    #[n(5)]
+    #[serde(default)]
+    pub chip: Option<String>,
+}
+
+/// 本机或远端的 USB 外设摘要（供 USB/IP 共享与远程烧录调试浏览）
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbDeviceInfo {
+    /// USB/IP 总线标识（如 `"1-4"`、`"2-1"`）
+    #[n(0)]
+    pub busid: String,
+    #[n(1)]
+    pub vid: u16,
+    #[n(2)]
+    pub pid: u16,
+    /// 设备描述（如 `"STMicroelectronics ST-LINK/V2"`、`"Espressif USB JTAG/serial debug unit"`）
+    #[n(3)]
+    pub name: String,
+    /// 当前状态：`"available"` / `"shared"` / `"attached"` / `"busy"`
+    #[n(4)]
+    pub state: String,
+    /// 若同时枚举出串口，附带对应端口名（方便一键切换免驱串口模式）
+    #[n(5)]
+    #[serde(default)]
+    pub serial_port: Option<String>,
+    /// 类别或驱动建议（如 `"debugger"`、`"serial"`、`"storage"`、`"adb"`）
+    #[n(6)]
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// 双向内网端口转发、串口/OTG 烧录桥与 USB/IP 透传控制及流式隧道消息。
+///
+/// 复用已认证的端到端加密会话（`SessionLane::Bulk`），无需额外端口映射或公网 IP：
+/// - 正向转发（远端内网 → 本地）：控制端发 `Open`，被控端连向 `host:port`（含 `127.0.0.1` 及远端局域网 IP）；
+/// - 反向转发（本地 / Android OTG → 远端）：控制端发 `Listen`，被控端监听回环端口（可选自动创建 PTY 或挂载 USB/IP），有连入时反向发 `Open`；
+/// - 双向设备发现与按需共享：`ProbeDevices` / `DevicesReport` / `ShareDevice` / `DeviceShared` / `UnshareDevice`。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(
+    tag = "op",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TunnelMsg {
+    /// 打开一条 TCP 隧道流（控制端发起使用奇数 `conn_id`，被控端反向发起使用偶数 `conn_id`）
+    #[n(0)]
+    Open {
+        #[n(0)]
+        conn_id: u32,
+        #[n(1)]
+        host: String,
+        #[n(2)]
+        port: u16,
+    },
+    /// 对端已成功建立目标 TCP 连接
+    #[n(1)]
+    Opened {
+        #[n(0)]
+        conn_id: u32,
+    },
+    /// 原始字节流分块（≤ `TUNNEL_MAX_CHUNK`）
+    #[n(2)]
+    Data {
+        #[n(0)]
+        conn_id: u32,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        #[serde(with = "serde_b64")]
+        data: Vec<u8>,
+    },
+    /// 优雅关闭或错误终止该条流
+    #[n(3)]
+    Close {
+        #[n(0)]
+        conn_id: u32,
+        #[n(1)]
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// 请求对端在本机回环口开启反向监听（供反向端口映射、本地/OTG 串口 RFC2217/PTY 及本地/OTG USB/IP 共享）
+    #[n(4)]
+    Listen {
+        #[n(0)]
+        rule_id: u32,
+        #[n(1)]
+        bind_port: u16,
+        /// `"tcp"`（默认）、`"serial"`、`"usbip"`
+        #[n(2)]
+        #[serde(default)]
+        kind: Option<String>,
+        #[n(3)]
+        #[serde(default)]
+        label: Option<String>,
+        /// `kind == "usbip"` 时携带目标总线 ID（如 `"1-1"`），支持对端自动挂载
+        #[n(4)]
+        #[serde(default)]
+        busid: Option<String>,
+    },
+    /// 对端对 `Listen` 的应答（返回实际绑定端口，及可选的 macOS/Linux PTY 路径或 USB/IP 自动挂载结果）
+    #[n(5)]
+    Listening {
+        #[n(0)]
+        rule_id: u32,
+        #[n(1)]
+        port: u16,
+        #[n(2)]
+        #[serde(default)]
+        pty_path: Option<String>,
+        #[n(3)]
+        #[serde(default)]
+        usbip_attached: Option<bool>,
+        #[n(4)]
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// 停止指定反向监听（同时清理虚拟串口 PTY 或自动卸载 USB/IP 设备）
+    #[n(6)]
+    Unlisten {
+        #[n(0)]
+        rule_id: u32,
+    },
+    /// 探测对端串口、USB 外设与 USB/IP 驱动就绪状态
+    #[n(7)]
+    ProbeDevices {
+        #[n(0)]
+        req_id: u32,
+    },
+    /// 对端串口、USB 外设与 USB/IP 驱动能力清单
+    #[n(8)]
+    DevicesReport {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        platform: String,
+        #[n(2)]
+        usbip_server_ready: bool,
+        #[n(3)]
+        usbip_client_ready: bool,
+        #[n(4)]
+        serial_ports: Vec<SerialPortInfo>,
+        #[n(5)]
+        usb_devices: Vec<UsbDeviceInfo>,
+    },
+    /// 请求被控端共享其本机指定串口（自动开启内置 RFC2217+RawTCP 桥）或 USB 设备（USB/IP 绑定），供控制端拉取
+    #[n(9)]
+    ShareDevice {
+        #[n(0)]
+        req_id: u32,
+        /// `"serial"` 或 `"usbip"`
+        #[n(1)]
+        kind: String,
+        /// 串口路径（如 `"COM3"`）或 USB `busid`（如 `"1-4"`）
+        #[n(2)]
+        id: String,
+        #[n(3)]
+        #[serde(default)]
+        baud: Option<u32>,
+    },
+    /// 被控端返回已暴露的回环端口（随后控制端对该端口建立正向隧道）
+    #[n(10)]
+    DeviceShared {
+        #[n(0)]
+        req_id: u32,
+        #[n(1)]
+        port: u16,
+        #[n(2)]
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// 停止被控端对某个串口/USB 设备的共享
+    #[n(11)]
+    UnshareDevice {
+        #[n(0)]
+        kind: String,
+        #[n(1)]
+        id: String,
+    },
+}
 
 /// 远端文件系统的根入口（磁盘盘符、常用目录快捷方式等）
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -421,6 +623,61 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<FsResp>(&snap_resp_json).unwrap(),
             snap_resp
+        );
+
+        let tun_open = TunnelMsg::Open {
+            conn_id: 3,
+            host: "192.168.1.1".into(),
+            port: 3333,
+        };
+        assert_eq!(
+            minicbor::decode::<TunnelMsg>(&minicbor::to_vec(&tun_open).unwrap()).unwrap(),
+            tun_open
+        );
+        let tun_data = TunnelMsg::Data {
+            conn_id: 3,
+            data: vec![0xff, 0xfa, 0x2c, 0x01, 0x00, 0x01, 0xc2, 0x00, 0xff, 0xf0],
+        };
+        assert_eq!(
+            minicbor::decode::<TunnelMsg>(&minicbor::to_vec(&tun_data).unwrap()).unwrap(),
+            tun_data
+        );
+        let tun_data_json = serde_json::to_string(&tun_data).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TunnelMsg>(&tun_data_json).unwrap(),
+            tun_data
+        );
+        let report = TunnelMsg::DevicesReport {
+            req_id: 9,
+            platform: "windows".into(),
+            usbip_server_ready: true,
+            usbip_client_ready: false,
+            serial_ports: vec![SerialPortInfo {
+                port: "COM4".into(),
+                name: "USB-SERIAL CH340 (COM4)".into(),
+                vid: Some(0x1a86),
+                pid: Some(0x7523),
+                usb_busid: Some("1-4".into()),
+                chip: Some("CH340".into()),
+            }],
+            usb_devices: vec![UsbDeviceInfo {
+                busid: "1-4".into(),
+                vid: 0x1a86,
+                pid: 0x7523,
+                name: "USB-SERIAL CH340".into(),
+                state: "available".into(),
+                serial_port: Some("COM4".into()),
+                kind: Some("serial".into()),
+            }],
+        };
+        assert_eq!(
+            minicbor::decode::<TunnelMsg>(&minicbor::to_vec(&report).unwrap()).unwrap(),
+            report
+        );
+        let report_json = serde_json::to_string(&report).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TunnelMsg>(&report_json).unwrap(),
+            report
         );
     }
 }

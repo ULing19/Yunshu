@@ -378,6 +378,28 @@ export const IconTerminal = (p: P) =>
     </>,
   );
 
+/** USB / 外设与端口映射 */
+export const IconUsb = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="19.5" r="2" />
+      <path d="M12 17.5V5M9.5 7.5L12 5l2.5 2.5" />
+      <path d="M12 14l-5-3V8.5M12 12.5l5-2.5V8" />
+      <circle cx="7" cy="7.5" r="1.4" />
+      <rect x="15.8" y="6.2" width="2.4" height="2.4" rx="0.5" />
+    </>,
+  );
+
+/** 插头 / 内网端口转发 */
+export const IconPlug = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M9 3v4M15 3v4M7 7h10v3.5a5 5 0 0 1-10 0V7zM12 15.5V21" />
+    </>,
+  );
+
 /** 列表视图 */
 export const IconList = (p: P) =>
   base(

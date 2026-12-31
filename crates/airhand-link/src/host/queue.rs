@@ -83,7 +83,8 @@ impl Place {
             | HostMsg::Extend { .. }
             | HostMsg::Files(_)
             | HostMsg::Fs { .. }
-            | HostMsg::Term(_) => queued(None),
+            | HostMsg::Term(_)
+            | HostMsg::Tunnel(_) => queued(None),
         }
     }
 
@@ -189,6 +190,20 @@ impl Outbox {
 
     pub fn send(&self, msg: &HostMsg) -> Result<(), SendError> {
         self.send_encoded(Self::encode(msg))
+    }
+
+    /// 异步背压发送（用于 TCP / 串口 / USB/IP 隧道流式载荷，队列满时短暂等待而非丢包，确保字节流 100% 无损）
+    pub async fn send_wait(&self, msg: &HostMsg) -> Result<(), SendError> {
+        let encoded = Self::encode(msg);
+        loop {
+            match self.send_encoded(encoded.clone()) {
+                Ok(()) => return Ok(()),
+                Err(SendError::Full) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// 发送 [`Outbox::encode`] 编好的消息。只留最新值的状态（见模块说明）不会排满

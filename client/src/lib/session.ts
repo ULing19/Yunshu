@@ -45,6 +45,8 @@ import {
   type UnlockOptions,
   type FileEntry,
   type FileError,
+  type TunnelMsg,
+  type TunnelRuleStatus,
 } from "./api";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
@@ -168,6 +170,9 @@ export class RemoteSession {
   hostVersion = "";
   supportsPower = false;
   supportsPreview = false;
+  supportsTunnel = false;
+  tunnelRules: TunnelRuleStatus[] = [];
+  private nextTunnelRuleId = 0;
   hostLocked: boolean | null = null;
   private unlockAttempted = false;
   unlockBusy = false;
@@ -873,6 +878,7 @@ export class RemoteSession {
     clearTimeout(this.viewTimer);
     if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
     this.sid = null;
+    this.tunnelRules = [];
     this.state = "closed";
     this.audio.disable();
     this.syncMic();
@@ -916,6 +922,7 @@ export class RemoteSession {
         this.supportsPower = (ev.platform === "windows" || ev.platform === "mac") &&
           (ev.supportsPower ?? ev.platform === "windows");
         this.supportsPreview = ev.supportsPreview === true;
+        this.supportsTunnel = ev.supportsTunnel === true;
         // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
         if (ev.platform === "ios") this.notice = { kind: "iosViewOnly" };
         this.hostVersion = ev.version;
@@ -1069,10 +1076,48 @@ export class RemoteSession {
         }
         break;
       }
+      case "tunnelRule": {
+        const rule: TunnelRuleStatus = {
+          ruleId: ev.ruleId,
+          direction: ev.direction,
+          state: ev.state,
+          kind: ev.kind,
+          label: ev.label,
+          localHost: ev.localHost,
+          localPort: ev.localPort,
+          remoteHost: ev.remoteHost,
+          remotePort: ev.remotePort,
+          busid: ev.busid ?? null,
+          ptyPath: ev.ptyPath ?? null,
+          usbipAttached: ev.usbipAttached ?? null,
+          connections: ev.connections,
+          txBytes: ev.txBytes,
+          rxBytes: ev.rxBytes,
+          error: ev.error ?? null,
+        };
+        const current = this.tunnelRules ?? [];
+        if (ev.state === "stopped") {
+          this.tunnelRules = current.filter((r) => r.ruleId !== ev.ruleId);
+        } else {
+          const idx = current.findIndex((r) => r.ruleId === ev.ruleId);
+          if (idx >= 0) {
+            const next = [...current];
+            next[idx] = rule;
+            this.tunnelRules = next;
+          } else {
+            this.tunnelRules = [...current, rule];
+          }
+        }
+        break;
+      }
+      case "tunnel":
+        // 交由 RemoteTunnelModal 通过 addEventListener 实时消费
+        break;
       case "closed":
         if (this.disposed) return;
         this.attempt.invalidate();
         this.finishUnlock();
+        this.tunnelRules = [];
         clearTimeout(this.retryTimer);
         this.virtualCursorSid = null;
         for (const input of this.inputs) input.reset();
@@ -1100,6 +1145,87 @@ export class RemoteSession {
   /** 对会话的操作（失败了也没关系：会话断了会另外收到 closed） */
   private command(c: Command) {
     void api.command(c).catch(() => {});
+  }
+
+  /** 发送串口 / USB / 端口转发控制消息 */
+  sendTunnel(msg: TunnelMsg): boolean {
+    const sid = this.sid;
+    if (this.disposed || sid === null || this.state !== "live") return false;
+    this.command({ cmd: "tunnel", sid, msg });
+    return true;
+  }
+
+  /** 请求探测远端（被控端）可用串口、USB 设备与 USB/IP 驱动就绪状态 */
+  probeRemoteDevices(): boolean {
+    return this.sendTunnel({ op: "probeDevices" });
+  }
+
+  /** 新增正向端口转发（远端内网/本机服务 -> 本机 127.0.0.1:localPort），返回规则 ID */
+  addForwardTunnel(opts: {
+    localPort: number;
+    remoteHost: string;
+    remotePort: number;
+    kind?: string;
+    label?: string;
+  }): number | null {
+    const sid = this.sid;
+    if (this.disposed || sid === null || this.state !== "live") return null;
+    const ruleId = (this.nextTunnelRuleId = (this.nextTunnelRuleId || 0) + 1);
+    this.command({
+      cmd: "tunnelForwardAdd",
+      sid,
+      ruleId,
+      localPort: opts.localPort,
+      remoteHost: opts.remoteHost,
+      remotePort: opts.remotePort,
+      kind: opts.kind ?? "tcp",
+      label: opts.label ?? "",
+    });
+    return ruleId;
+  }
+
+  /** 新增反向端口转发（本机/外设服务 -> 远端 127.0.0.1:remotePort），返回规则 ID */
+  addReverseTunnel(opts: {
+    remotePort: number;
+    localHost: string;
+    localPort: number;
+    kind?: string;
+    label?: string;
+    busid?: string | null;
+  }): number | null {
+    const sid = this.sid;
+    if (this.disposed || sid === null || this.state !== "live") return null;
+    const ruleId = (this.nextTunnelRuleId = (this.nextTunnelRuleId || 0) + 1);
+    this.command({
+      cmd: "tunnelReverseAdd",
+      sid,
+      ruleId,
+      remotePort: opts.remotePort,
+      localHost: opts.localHost,
+      localPort: opts.localPort,
+      kind: opts.kind ?? "tcp",
+      label: opts.label ?? "",
+      busid: opts.busid ?? null,
+    });
+    return ruleId;
+  }
+
+  /** 停止并移除一条端口转发 / 外设共享规则 */
+  removeTunnel(ruleId: number): boolean {
+    const sid = this.sid;
+    if (this.disposed || sid === null) return false;
+    this.command({ cmd: "tunnelRemove", sid, ruleId });
+    return true;
+  }
+
+  /** 请求被控端共享其本机串口或 USB 外设（响应通过 `tunnel` 事件 `deviceShared` 回传） */
+  shareRemoteDevice(kind: "serial" | "usbip", id: string, baud?: number): boolean {
+    return this.sendTunnel({ op: "shareDevice", kind, id, baud: baud ?? null });
+  }
+
+  /** 通知被控端停止共享其本机串口或 USB 外设 */
+  unshareRemoteDevice(kind: "serial" | "usbip", id: string): boolean {
+    return this.sendTunnel({ op: "unshareDevice", kind, id });
   }
 
   /** 当前处于中转时主动通知被控端立即重探并切换为 P2P 直连（条件允许时无缝升级） */

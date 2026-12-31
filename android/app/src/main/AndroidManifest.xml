@@ -27,6 +27,8 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- 支持免 Root USB-OTG 串口烧录与 USB/IP 外设共享（不含 OTG 硬件的电视/设备仍可正常安装） -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <!-- 数据只放在应用自己的目录里：不备份、不迁移到别的设备，卸载时全部删除 -->
     <application

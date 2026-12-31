@@ -1,0 +1,566 @@
+//! 跨平台 USB 外设枚举与标准开源 USB/IP（`usbipd-win` / `usbip-win2` / Linux `usbip`）集成。
+//!
+//! - 服务端（共享本机 USB 外设给对端）：Windows 集成微软生态开源 `usbipd-win`，Linux 集成内核 `usbip`；
+//! - 客户端（把对端或 Android OTG 的 USB 外设原生挂载为本机 USB 设备）：Windows 集成 `usbip-win2`，Linux 集成内核 `vhci-hcd` (`usbip`)；
+//! - 未安装驱动时仍可完整枚举外设列表、给出明确的一键安装命令，且所有串口/烧录板无需任何驱动即可直接走内置 RFC 2217 / PTY 桥。
+
+use std::process::Command;
+
+use airhand_proto::remote::UsbDeviceInfo;
+use anyhow::{Result, bail};
+use tracing::info;
+
+use super::serial::{extract_vid_pid, identify_chip};
+
+pub const USBIP_DEFAULT_PORT: u16 = 3240;
+
+fn run_quiet(bin: &str, args: &[&str]) -> Option<(bool, String, String)> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    Some((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    ))
+}
+
+/// 查找 Windows `usbipd-win` 可执行文件
+#[cfg(windows)]
+fn usbipd_bin() -> Option<String> {
+    if run_quiet("usbipd", &["--version"]).is_some_and(|(ok, _, _)| ok) {
+        return Some("usbipd".into());
+    }
+    for cand in [
+        r"C:\Program Files\usbipd-win\usbipd.exe",
+        r"C:\Program Files (x86)\usbipd-win\usbipd.exe",
+    ] {
+        if std::path::Path::new(cand).exists() {
+            return Some(cand.into());
+        }
+    }
+    None
+}
+
+/// 查找 Windows `usbip-win2` 客户端可执行文件
+#[cfg(windows)]
+fn usbip_client_bin() -> Option<String> {
+    if run_quiet("usbip", &["version"]).is_some_and(|(ok, _, _)| ok) {
+        return Some("usbip".into());
+    }
+    for cand in [
+        r"C:\Program Files\USBip\usbip.exe",
+        r"C:\Program Files\usbip-win2\usbip.exe",
+    ] {
+        if std::path::Path::new(cand).exists() {
+            return Some(cand.into());
+        }
+    }
+    None
+}
+
+/// 本机是否具备将 USB 外设通过 USB/IP 共享给对端的能力
+pub fn usbip_server_ready() -> bool {
+    #[cfg(windows)]
+    {
+        usbipd_bin().is_some()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run_quiet("usbip", &["version"]).is_some_and(|(ok, _, _)| ok)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// 本机是否具备将远端 / Android OTG 的 USB/IP 外设原生挂载到本机的能力
+pub fn usbip_client_ready() -> bool {
+    #[cfg(windows)]
+    {
+        usbip_client_bin().is_some()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run_quiet("usbip", &["version"]).is_some_and(|(ok, _, _)| ok)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+pub fn platform_name() -> String {
+    if cfg!(windows) {
+        "windows".into()
+    } else if cfg!(target_os = "macos") {
+        "mac".into()
+    } else if cfg!(target_os = "linux") {
+        "linux".into()
+    } else {
+        "other".into()
+    }
+}
+
+fn classify_usb_kind(vid: u16, pid: u16, name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    if matches!(vid, 0x0483 | 0x1366 | 0x0d28 | 0xc251)
+        || lower.contains("st-link")
+        || lower.contains("stlink")
+        || lower.contains("j-link")
+        || lower.contains("jlink")
+        || lower.contains("cmsis-dap")
+        || lower.contains("daplink")
+        || lower.contains("jtag")
+        || lower.contains("swd")
+        || lower.contains("dfu")
+    {
+        return Some("debugger".into());
+    }
+    if identify_chip(Some(vid), Some(pid), name).is_some()
+        || lower.contains("serial")
+        || lower.contains("uart")
+        || lower.contains("com")
+    {
+        return Some("serial".into());
+    }
+    if lower.contains("adb") || lower.contains("android") || lower.contains("fastboot") {
+        return Some("adb".into());
+    }
+    if lower.contains("mass storage") || lower.contains("u盘") || lower.contains("disk") || lower.contains("flash") {
+        return Some("storage".into());
+    }
+    None
+}
+
+/// 枚举本机连接的 USB 外设
+pub fn list_usb_devices() -> Vec<UsbDeviceInfo> {
+    #[cfg(windows)]
+    {
+        list_usb_windows()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        list_usb_linux()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        list_usb_macos()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
+fn list_usb_windows() -> Vec<UsbDeviceInfo> {
+    // 1. 优先解析 `usbipd list`（带精确 BUSID 与共享状态）
+    if let Some(bin) = usbipd_bin()
+        && let Some((true, stdout, _)) = run_quiet(&bin, &["list"])
+    {
+        let parsed = parse_usbipd_list(&stdout);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    // 2. 未安装 usbipd-win 时通过 WMI 枚举当前在线 USB 外设（剔除 Root Hub / 复合控制器噪音）
+    let mut out = Vec::new();
+    let script = r#"Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB\\VID_%' AND Status='OK'" 2>$null | Select-Object -First 40 | ForEach-Object { "$($_.Name)`t$($_.PNPDeviceID)" }"#;
+    if let Some((true, stdout, _)) = run_quiet(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+    ) {
+        let mut idx = 1u32;
+        for line in stdout.lines() {
+            let mut parts = line.split('\t');
+            let name = parts.next().unwrap_or("").trim();
+            let pnp = parts.next().unwrap_or("").trim();
+            if name.is_empty()
+                || name.contains("Root Hub")
+                || name.contains("Composite Device")
+                || name.contains("USB Input Device")
+            {
+                continue;
+            }
+            let (Some(vid), Some(pid)) = extract_vid_pid(pnp) else {
+                continue;
+            };
+            let kind = classify_usb_kind(vid, pid, name);
+            out.push(UsbDeviceInfo {
+                busid: format!("usb-{idx}"),
+                vid,
+                pid,
+                name: name.to_string(),
+                state: "available".into(),
+                serial_port: None,
+                kind,
+            });
+            idx += 1;
+        }
+    }
+    out
+}
+
+/// 解析 `usbipd list` 输出表格
+pub fn parse_usbipd_list(stdout: &str) -> Vec<UsbDeviceInfo> {
+    let mut out = Vec::new();
+    let mut in_connected = false;
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.starts_with("Connected:") {
+            in_connected = true;
+            continue;
+        }
+        if line.starts_with("Persisted:") {
+            break;
+        }
+        if !in_connected || line.is_empty() || line.starts_with("BUSID") {
+            continue;
+        }
+        // 格式：`1-4    1a86:7523  USB-SERIAL CH340 (COM4)                        Not shared`
+        let mut tokens = line.split_whitespace();
+        let Some(busid) = tokens.next() else {
+            continue;
+        };
+        if !busid.contains('-') || !busid.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Some(vidpid) = tokens.next() else {
+            continue;
+        };
+        let Some((v_hex, p_hex)) = vidpid.split_once(':') else {
+            continue;
+        };
+        let (Ok(vid), Ok(pid)) = (
+            u16::from_str_radix(v_hex, 16),
+            u16::from_str_radix(p_hex, 16),
+        ) else {
+            continue;
+        };
+        let rest_start = line.find(vidpid).map(|i| i + vidpid.len()).unwrap_or(0);
+        let rest = line[rest_start..].trim();
+        let (name_part, state) = if let Some(p) = rest.strip_suffix("Not shared") {
+            (p.trim(), "available")
+        } else if let Some(p) = rest.strip_suffix("Shared (forced)") {
+            (p.trim(), "shared")
+        } else if let Some(p) = rest.strip_suffix("Shared") {
+            (p.trim(), "shared")
+        } else if let Some(p) = rest.strip_suffix("Attached") {
+            (p.trim(), "attached")
+        } else {
+            (rest, "available")
+        };
+        let serial_port = name_part.rfind("(COM").and_then(|s| {
+            let sub = &name_part[s + 1..];
+            sub.find(')').map(|e| sub[..e].to_string())
+        });
+        let kind = classify_usb_kind(vid, pid, name_part);
+        out.push(UsbDeviceInfo {
+            busid: busid.to_string(),
+            vid,
+            pid,
+            name: name_part.to_string(),
+            state: state.to_string(),
+            serial_port,
+            kind,
+        });
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn list_usb_linux() -> Vec<UsbDeviceInfo> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/bus/usb/devices") else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let busid = entry.file_name().to_string_lossy().to_string();
+        if busid.contains(':') || !busid.contains('-') {
+            continue;
+        }
+        let base = entry.path();
+        let Ok(v_str) = std::fs::read_to_string(base.join("idVendor")) else {
+            continue;
+        };
+        let Ok(p_str) = std::fs::read_to_string(base.join("idProduct")) else {
+            continue;
+        };
+        let (Ok(vid), Ok(pid)) = (
+            u16::from_str_radix(v_str.trim(), 16),
+            u16::from_str_radix(p_str.trim(), 16),
+        ) else {
+            continue;
+        };
+        let mfg = std::fs::read_to_string(base.join("manufacturer"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let prod = std::fs::read_to_string(base.join("product"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let name = format!("{mfg} {prod}").trim().to_string();
+        let display = if name.is_empty() {
+            format!("USB {vid:04x}:{pid:04x}")
+        } else {
+            name
+        };
+        let driver = std::fs::read_link(base.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        let state = if driver == "usbip-host" {
+            "shared"
+        } else {
+            "available"
+        };
+        let kind = classify_usb_kind(vid, pid, &display);
+        out.push(UsbDeviceInfo {
+            busid,
+            vid,
+            pid,
+            name: display,
+            state: state.into(),
+            serial_port: None,
+            kind,
+        });
+    }
+    out.sort_by(|a, b| a.busid.cmp(&b.busid));
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn list_usb_macos() -> Vec<UsbDeviceInfo> {
+    let mut out = Vec::new();
+    let Some((true, stdout, _)) = run_quiet("ioreg", &["-p", "IOUSB", "-l", "-w", "0"]) else {
+        return out;
+    };
+    let mut cur_name: Option<String> = None;
+    let mut cur_vid: Option<u16> = None;
+    let mut cur_pid: Option<u16> = None;
+    let mut idx = 1u32;
+    let flush = |out: &mut Vec<UsbDeviceInfo>,
+                 idx: &mut u32,
+                 name: &mut Option<String>,
+                 vid: &mut Option<u16>,
+                 pid: &mut Option<u16>| {
+        if let (Some(n), Some(v), Some(p)) = (name.take(), vid.take(), pid.take()) {
+            if !n.contains("Root Hub") && !n.contains("Apple Internal") {
+                let kind = classify_usb_kind(v, p, &n);
+                out.push(UsbDeviceInfo {
+                    busid: format!("mac-{idx}"),
+                    vid: v,
+                    pid: p,
+                    name: n,
+                    state: "available".into(),
+                    serial_port: None,
+                    kind,
+                });
+                *idx += 1;
+            }
+        }
+    };
+    for line in stdout.lines() {
+        let t = line.trim();
+        if t.starts_with("+-o ") {
+            flush(&mut out, &mut idx, &mut cur_name, &mut cur_vid, &mut cur_pid);
+            let raw = t.trim_start_matches("+-o ");
+            let title = raw.split('@').next().unwrap_or(raw).trim().to_string();
+            cur_name = Some(title);
+        } else if let Some(rest) = t.strip_prefix("\"idVendor\" = ") {
+            cur_vid = rest.trim().parse::<u16>().ok();
+        } else if let Some(rest) = t.strip_prefix("\"idProduct\" = ") {
+            cur_pid = rest.trim().parse::<u16>().ok();
+        } else if let Some(rest) = t.strip_prefix("\"USB Product Name\" = ") {
+            let clean = rest.trim().trim_matches('"').to_string();
+            if !clean.is_empty() {
+                cur_name = Some(clean);
+            }
+        }
+    }
+    flush(&mut out, &mut idx, &mut cur_name, &mut cur_vid, &mut cur_pid);
+    out
+}
+
+/// 绑定指定 USB 设备以供 USB/IP 共享（返回本机 USB/IP 服务端口 `3240`）
+pub fn bind_usb_device(busid: &str) -> Result<u16> {
+    #[cfg(windows)]
+    {
+        let Some(bin) = usbipd_bin() else {
+            bail!("未检测到 usbipd-win。请先运行 `winget install --exact dorssel.usbipd-win` 后重试，或直接使用免驱串口模式。");
+        };
+        let Some((ok, stdout, stderr)) = run_quiet(&bin, &["bind", "--busid", busid]) else {
+            bail!("无法启动 usbipd-win");
+        };
+        if !ok && !stderr.contains("already shared") && !stdout.contains("already shared") {
+            let detail = if stderr.trim().is_empty() {
+                stdout.trim()
+            } else {
+                stderr.trim()
+            };
+            bail!("usbipd bind 失败（可能需要管理员权限）: {detail}");
+        }
+        info!(busid, "usbipd bound local USB device");
+        Ok(USBIP_DEFAULT_PORT)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some((ok, stdout, stderr)) = run_quiet("usbip", &["bind", "-b", busid]) else {
+            bail!("未检测到 Linux usbip 工具，请先安装 linux-tools / usbip 包。");
+        };
+        if !ok && !stderr.contains("already bound") {
+            let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+            bail!("usbip bind 失败: {detail}");
+        }
+        Ok(USBIP_DEFAULT_PORT)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = busid;
+        bail!("当前系统暂不支持原生 USB/IP 设备级共享，请使用免驱串口/烧录透传或内网端口转发。")
+    }
+}
+
+/// 解除 USB/IP 共享绑定
+pub fn unbind_usb_device(busid: &str) {
+    #[cfg(windows)]
+    if let Some(bin) = usbipd_bin() {
+        let _ = run_quiet(&bin, &["unbind", "--busid", busid]);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = run_quiet("usbip", &["unbind", "-b", busid]);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = busid;
+}
+
+/// 将本机回环隧道上的远端 USB/IP 设备挂载为本机原生 USB 外设（返回已挂载的虚拟端口号以便卸载）
+pub fn attach_usb_device(tcp_port: u16, busid: &str) -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        let Some(bin) = usbip_client_bin() else {
+            bail!("未检测到 usbip-win2 客户端驱动（可运行 `winget install -e --id vadimgrn.usbip-win2` 安装）。隧道端口 127.0.0.1:{tcp_port} 已就绪。");
+        };
+        let port_s = tcp_port.to_string();
+        let Some((ok, stdout, stderr)) = run_quiet(
+            &bin,
+            &["attach", "-r", "127.0.0.1", "-P", &port_s, "-b", busid],
+        ) else {
+            bail!("无法启动 usbip 客户端");
+        };
+        if !ok {
+            let detail = if stderr.trim().is_empty() {
+                stdout.trim()
+            } else {
+                stderr.trim()
+            };
+            bail!("usbip attach 失败: {detail}");
+        }
+        let port_num = extract_attached_port(&stdout).or_else(|| find_attached_port_by_busid(&bin, busid));
+        info!(tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows");
+        Ok(port_num)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let port_s = tcp_port.to_string();
+        let Some((ok, stdout, stderr)) = run_quiet(
+            "usbip",
+            &["--tcp-port", &port_s, "attach", "-r", "127.0.0.1", "-b", busid],
+        ) else {
+            bail!("未检测到 Linux usbip 工具");
+        };
+        if !ok {
+            let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+            bail!("usbip attach 失败: {detail}");
+        }
+        let port_num = extract_attached_port(&stdout);
+        Ok(port_num)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (tcp_port, busid);
+        bail!("macOS 不支持第三方内核 USB/IP 挂载，请改用免驱串口（自动生成 /tmp/yunshu-tty-*）或端口转发。")
+    }
+}
+
+pub fn detach_usb_device(port_num: &str) {
+    #[cfg(windows)]
+    if let Some(bin) = usbip_client_bin() {
+        let _ = run_quiet(&bin, &["detach", "-p", port_num]);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = run_quiet("usbip", &["detach", "-p", port_num]);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = port_num;
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn extract_attached_port(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(idx) = lower.find("port ") {
+            let digits: String = line[idx + 5..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                return Some(digits);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn find_attached_port_by_busid(bin: &str, busid: &str) -> Option<String> {
+    let (_, stdout, _) = run_quiet(bin, &["port"])?;
+    let mut cur_port: Option<String> = None;
+    for line in stdout.lines() {
+        if let Some(p) = extract_attached_port(line) {
+            cur_port = Some(p);
+        } else if line.contains(busid) && cur_port.is_some() {
+            return cur_port;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_usbipd_list_output() {
+        let sample = "\
+Connected:
+BUSID  VID:PID    DEVICE                                                        STATE
+1-4    1a86:7523  USB-SERIAL CH340 (COM4)                                       Not shared
+2-1    0483:3748  STMicroelectronics ST-LINK/V2                                 Shared
+
+Persisted:
+GUID                                  DEVICE
+";
+        let list = parse_usbipd_list(sample);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].busid, "1-4");
+        assert_eq!(list[0].vid, 0x1a86);
+        assert_eq!(list[0].pid, 0x7523);
+        assert_eq!(list[0].serial_port.as_deref(), Some("COM4"));
+        assert_eq!(list[0].state, "available");
+        assert_eq!(list[1].busid, "2-1");
+        assert_eq!(list[1].kind.as_deref(), Some("debugger"));
+        assert_eq!(list[1].state, "shared");
+    }
+}

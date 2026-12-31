@@ -8,7 +8,7 @@ import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
   IconArrowRight, IconBolt, IconChevron, IconClipboard, IconClose, IconDisconnect, IconEye, IconFileText, IconFit, IconFolder,
   IconGrid, IconHeadphones, IconInfo, IconKey, IconKeyboard, IconMonitor, IconMouse, IconPencil,
-  IconPointer, IconPower, IconRotatePhone, IconShield, IconShrink, IconSliders, IconTerminal,
+  IconPointer, IconPower, IconRotatePhone, IconShield, IconShrink, IconSliders, IconTerminal, IconUsb,
   IconVolume, IconVolumeOff,
 } from "./Icons";
 import { Logo } from "./Logo";
@@ -359,6 +359,7 @@ type Props = {
   toggleViewOnly: () => void;
   openExplorer: () => void;
   openTerminal: () => void;
+  openTunnel: () => void;
   unlock: () => void;
   power: () => void;
   powerBusy: boolean;
@@ -367,7 +368,7 @@ type Props = {
 
 export function PhoneSessionControls({
   s, title, path, menu, hidden, setMenu, closeMenu, showToast, allowInput, mode, chooseMode, keyboard,
-  toggleViewOnly, openExplorer, openTerminal, unlock, power, powerBusy, children,
+  toggleViewOnly, openExplorer, openTerminal, openTunnel, unlock, power, powerBusy, children,
 }: Props) {
   const t = useT();
   const multi = useStore(st => st.sessions.length > 1);
@@ -525,6 +526,9 @@ export function PhoneSessionControls({
               {allowInput && desktop && <>
                 <button onClick={openExplorer}><IconFolder />{t("explorer.title")}</button>
                 <button onClick={openTerminal}><IconTerminal />{t("terminal.title")}</button>
+                <button aria-pressed={s.tunnelRules.length > 0} onClick={openTunnel}>
+                  <IconUsb />{t("tunnel.shortTitle")}
+                </button>
               </>}
               {(s.displays.length > 1 || s.extendState !== null) &&
                 <button onClick={() => setMenu("display")}><IconMonitor />{t("session.switchDisplay")}</button>}

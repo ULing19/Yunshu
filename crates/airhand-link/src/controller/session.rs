@@ -296,6 +296,9 @@ pub enum SessionEvent {
         /// Host supports encrypted low-res desktop preview snapshots (`FsReq::Snapshot`).
         #[serde(default)]
         supports_preview: bool,
+        /// Host supports bidirectional port forwarding, serial/OTG bridge, and USB/IP tunneling (`TunnelMsg`).
+        #[serde(default)]
+        supports_tunnel: bool,
     },
     /// 第 `stream` 路画面的编码器（重新）建好了
     Encoder {
@@ -429,6 +432,14 @@ pub enum SessionEvent {
     /// 远端交互式终端事件
     Term {
         event: airhand_proto::remote::TermHost,
+    },
+    /// 双向内网端口转发与 USB/串口设备共享控制响应（如 DevicesReport / DeviceShared / Listening）
+    Tunnel {
+        msg: airhand_proto::remote::TunnelMsg,
+    },
+    /// 端口转发 / 外设隧道规则实时状态更新
+    TunnelRule {
+        rule: crate::tunnel::TunnelRuleStatus,
     },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
@@ -665,6 +676,8 @@ pub(super) struct SessionIo {
     pub files: (Files, OwnedTask<()>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
+    /// 本会话的双向内网端口转发与 USB/串口隧道多路复用器
+    pub tunnels: Arc<crate::tunnel::ControllerTunnels>,
     /// 控制端当前连接所使用的网卡名（若可识别）
     pub nic: Option<String>,
     /// 检测到的全局代理 TUN 信息
@@ -714,6 +727,7 @@ pub(super) async fn run(
         mic: (session_id, mut mic_rx, mut mic_sealer),
         files: (files, _files_task),
         remote,
+        tunnels,
         nic,
         tun_proxy,
     } = io;
@@ -730,6 +744,7 @@ pub(super) async fn run(
     };
     let files_in = files.clone();
     let files_out = files.clone();
+    let tunnels_in = tunnels.clone();
     // Do not leave a frozen, apparently live UI when the media window ends.
     recv.assisted = assisted;
     let assist_paths = paths.clone();
@@ -939,6 +954,7 @@ pub(super) async fn run(
                     input_dgram.set_enabled(h.caps & CAP_INPUT_DATAGRAM != 0);
                     let supports_power = desktop_power_available(h.platform, h.caps);
                     let supports_preview = h.caps & airhand_proto::session::CAP_SCREEN_PREVIEW != 0;
+                    let supports_tunnel = h.caps & airhand_proto::session::CAP_TUNNEL != 0;
                     power_available.store(supports_power, Ordering::Release);
                     let max_streams = h.max_streams();
                     let shown = shown_or_current(h.shown, h.current_display);
@@ -957,6 +973,7 @@ pub(super) async fn run(
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
                         supports_power,
                         supports_preview,
+                        supports_tunnel,
                     });
                 }
                 HostMsg::Displays {
@@ -1108,6 +1125,9 @@ pub(super) async fn run(
                 }
                 HostMsg::Term(event) => {
                     let _ = out.event(SessionEvent::Term { event });
+                }
+                HostMsg::Tunnel(msg) => {
+                    tunnels_in.handle_host_msg(msg);
                 }
             }
         }
@@ -1298,6 +1318,7 @@ pub(super) async fn run(
     };
     // 停下给到一半的、取到一半的（本机剪贴板里留着的公告之后再读也只是失败）
     files.close();
+    tunnels.shutdown();
     let reason = match result {
         Ok(()) => Problem::SessionEnded,
         Err(e) => Problem::from_error(e, Problem::failed),
@@ -1556,6 +1577,7 @@ mod tests {
             actions: vec![SystemAction::Back, SystemAction::QuickSettings],
             supports_power: true,
             supports_preview: true,
+            supports_tunnel: true,
         };
         let v = serde_json::to_value(&h).unwrap();
         assert_eq!(v["platform"], json!("android"));

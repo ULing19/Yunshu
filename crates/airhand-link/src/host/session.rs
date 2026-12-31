@@ -247,6 +247,8 @@ pub enum Request {
     },
     /// 控制端请求操作远端交互式终端
     Term(airhand_proto::remote::TermCtrl),
+    /// 双向内网端口转发、串口/OTG 烧录与 USB/IP 透传消息
+    Tunnel(airhand_proto::remote::TunnelMsg),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：

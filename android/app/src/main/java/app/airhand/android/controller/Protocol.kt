@@ -352,6 +352,45 @@ object Commands {
         cmd("fs", sid).put("reqId", reqId).put("req", req)
     /** 远端交互式终端控制（open / input / resize / close） */
     fun term(sid: Int, ctrl: JSONObject): JSONObject = cmd("term", sid).put("ctrl", ctrl)
+    /** 双向内网端口转发与 USB/串口外设共享控制消息 */
+    fun tunnel(sid: Int, msg: JSONObject): JSONObject = cmd("tunnel", sid).put("msg", msg)
+    /** 新增正向端口转发（远端内网 -> 本机回环口） */
+    fun tunnelForwardAdd(
+        sid: Int,
+        ruleId: Int,
+        localPort: Int,
+        remoteHost: String,
+        remotePort: Int,
+        kind: String = "tcp",
+        label: String = "",
+    ): JSONObject = cmd("tunnelForwardAdd", sid)
+        .put("ruleId", ruleId)
+        .put("localPort", localPort)
+        .put("remoteHost", remoteHost)
+        .put("remotePort", remotePort)
+        .put("kind", kind)
+        .put("label", label)
+    /** 新增反向端口转发（本机 / OTG -> 远端回环口） */
+    fun tunnelReverseAdd(
+        sid: Int,
+        ruleId: Int,
+        remotePort: Int,
+        localHost: String,
+        localPort: Int,
+        kind: String = "tcp",
+        label: String = "",
+        busid: String? = null,
+    ): JSONObject = cmd("tunnelReverseAdd", sid)
+        .put("ruleId", ruleId)
+        .put("remotePort", remotePort)
+        .put("localHost", localHost)
+        .put("localPort", localPort)
+        .put("kind", kind)
+        .put("label", label)
+        .apply { if (!busid.isNullOrBlank()) put("busid", busid) }
+    /** 移除并关闭端口转发 / 外设共享隧道规则 */
+    fun tunnelRemove(sid: Int, ruleId: Int): JSONObject =
+        cmd("tunnelRemove", sid).put("ruleId", ruleId)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun filesBusy(sid: Int): JSONObject = cmd("filesBusy", sid)
     fun retryDirect(sid: Int): JSONObject = cmd("retryDirect", sid)

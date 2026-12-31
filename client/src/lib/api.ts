@@ -411,6 +411,111 @@ export type TermHost =
   | { kind: "exited"; termId: number; code?: number | null }
   | { kind: "error"; termId: number; message: string };
 
+export interface SerialPortInfo {
+  port: string;
+  name: string;
+  vid?: number | null;
+  pid?: number | null;
+  usbBusid?: string | null;
+  chip?: string | null;
+}
+
+export interface UsbDeviceInfo {
+  busid: string;
+  vid: number;
+  pid: number;
+  name: string;
+  state: string;
+  serialPort?: string | null;
+  kind?: string | null;
+}
+
+export type TunnelMsg =
+  | { op: "open"; connId: number; host: string; port: number }
+  | { op: "opened"; connId: number }
+  | { op: "close"; connId: number; reason?: string | null }
+  | { op: "listen"; ruleId: number; port: number; kind: string; label: string; busid?: string | null }
+  | {
+      op: "listening";
+      ruleId: number;
+      port: number;
+      ok: boolean;
+      error?: string | null;
+      ptyPath?: string | null;
+      usbipAttached?: boolean | null;
+    }
+  | { op: "unlisten"; ruleId: number }
+  | { op: "probeDevices" }
+  | {
+      op: "devicesReport";
+      platform: string;
+      usbipServerReady: boolean;
+      usbipClientReady: boolean;
+      serialPorts: SerialPortInfo[];
+      usbDevices: UsbDeviceInfo[];
+    }
+  | { op: "shareDevice"; kind: string; id: string; baud?: number | null }
+  | {
+      op: "deviceShared";
+      kind: string;
+      id: string;
+      ok: boolean;
+      port: number;
+      busid?: string | null;
+      error?: string | null;
+    }
+  | { op: "unshareDevice"; kind: string; id: string };
+
+export interface TunnelRuleStatus {
+  ruleId: number;
+  direction: "forward" | "reverse" | string;
+  state: "starting" | "active" | "error" | "stopped" | string;
+  kind: "tcp" | "serial" | "usbip" | string;
+  label: string;
+  localHost: string;
+  localPort: number;
+  remoteHost: string;
+  remotePort: number;
+  busid?: string | null;
+  ptyPath?: string | null;
+  usbipAttached?: boolean | null;
+  connections: number;
+  txBytes: number;
+  rxBytes: number;
+  error?: string | null;
+}
+
+export interface LocalDevicesReport {
+  platform: string;
+  usbipServerReady: boolean;
+  usbipClientReady: boolean;
+  serialPorts: SerialPortInfo[];
+  usbDevices: UsbDeviceInfo[];
+}
+
+export interface LocalShareStarted {
+  shareId: string;
+  port: number;
+  busid?: string | null;
+}
+
+export interface LocalAttachResult {
+  attached: boolean;
+  portNum?: string | null;
+  message?: string | null;
+}
+
+export interface TunnelLocalApi {
+  probe(): Promise<LocalDevicesReport>;
+  shareSerial(port: string, baud?: number): Promise<LocalShareStarted>;
+  shareUsb(busid: string): Promise<LocalShareStarted>;
+  stopShare(shareId: string): Promise<void>;
+  createPty(tcpPort: number): Promise<string | null>;
+  stopPty(tcpPort: number): Promise<void>;
+  attachUsbIp(tcpPort: number, busid: string): Promise<LocalAttachResult>;
+  detachUsbIp(portNum: string): Promise<void>;
+}
+
 /** 系统操作（手机的导航键等），与 airhand_proto::session::SystemAction 对应 */
 export type SystemAction =
   | "back"
@@ -430,6 +535,7 @@ export type SessionEvent =
       hostname: string;
       supportsPower?: boolean;
       supportsPreview?: boolean;
+      supportsTunnel?: boolean;
       os: string;
       version: string;
       displays: DisplayInfo[];
@@ -522,6 +628,10 @@ export type SessionEvent =
   | { type: "fs"; reqId: number; resp: FsResp }
   /** 远端交互式终端事件 */
   | { type: "term"; event: TermHost }
+  /** 远端串口 / USB / 端口转发控制事件 */
+  | { type: "tunnel"; msg: TunnelMsg }
+  /** 端口转发与外设共享规则实时状态 */
+  | ({ type: "tunnelRule" } & TunnelRuleStatus)
   | { type: "lockState"; locked: boolean }
   | { type: "closed"; reason: Problem; retry: boolean };
 
@@ -580,6 +690,33 @@ export type Command =
   | { cmd: "fs"; sid: number; reqId: number; req: FsReq }
   /** 远端交互式终端控制 */
   | { cmd: "term"; sid: number; ctrl: TermCtrl }
+  /** 发送串口 / USB / 端口转发控制消息 */
+  | { cmd: "tunnel"; sid: number; msg: TunnelMsg }
+  /** 添加正向端口转发（远端内网 -> 本机 127.0.0.1:localPort） */
+  | {
+      cmd: "tunnelForwardAdd";
+      sid: number;
+      ruleId: number;
+      localPort: number;
+      remoteHost: string;
+      remotePort: number;
+      kind?: string;
+      label?: string;
+    }
+  /** 添加反向端口转发（本机 / OTG -> 远端 127.0.0.1:remotePort） */
+  | {
+      cmd: "tunnelReverseAdd";
+      sid: number;
+      ruleId: number;
+      remotePort: number;
+      localHost: string;
+      localPort: number;
+      kind?: string;
+      label?: string;
+      busid?: string | null;
+    }
+  /** 移除一条端口转发或外设共享隧道规则 */
+  | { cmd: "tunnelRemove"; sid: number; ruleId: number }
   /** 当前处于中转时，主动通知被控端立即重探并升级为 P2P 直连 */
   | { cmd: "retryDirect"; sid: number }
   | { cmd: "networkChanged"; sid: number }
@@ -1042,6 +1179,8 @@ export interface Backend {
   readonly tray?: TrayApi;
   /** 安全白名单配置文本导出/导入（只有桌面版） */
   readonly shareConfig?: ShareConfigApi;
+  /** 本机串口 / USB 枚举、共享与虚拟挂载（仅桌面版） */
+  readonly tunnelLocal?: TunnelLocalApi;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

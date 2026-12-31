@@ -1248,5 +1248,43 @@
     <string name="file_invitation">收到文件邀请</string>
     <string name="file_accept_download">下载</string>
     <string name="file_decline_download">拒绝</string>
+
+    <!-- 双向内网端口转发、免 Root OTG 烧录与 USB 外设共享 -->
+    <string name="tunnel_title">USB / OTG 与端口转发</string>
+    <string name="tunnel_short_title">USB / 端口</string>
+    <string name="tunnel_subtitle">与 %1$s 双向共享 OTG 外设与内网 TCP 端口（端到端加密）</string>
+    <string name="tunnel_refresh">刷新设备</string>
+    <string name="tunnel_tab_otg">OTG 共享</string>
+    <string name="tunnel_tab_ports">端口转发</string>
+    <string name="tunnel_tab_remote">远端外设</string>
+    <string name="tunnel_otg_intro">免 Root 直通：手机/平板通过 OTG 连接 ESP32 / STM32 / Arduino / CH340 / CP210x / FTDI 或 ST-LINK / J-Link，直接交给远端 Windows / macOS / Linux 电脑烧录和调试。</string>
+    <string name="tunnel_otg_empty">未检测到 USB-OTG 外设，请接上 OTG 转接线/开发板后点击重新扫描</string>
+    <string name="tunnel_otg_rescan">重新扫描 OTG</string>
+    <string name="tunnel_otg_share_serial">免驱串口烧录</string>
+    <string name="tunnel_otg_share_usbip">USB/IP 透传</string>
+    <string name="tunnel_otg_perm_denied">未授予 USB-OTG 设备访问权限</string>
+    <string name="tunnel_shared_to_pc">已共享 %1$s 给远端电脑</string>
+    <string name="tunnel_mapped_ok">已映射 %1$s 到本机</string>
+    <string name="tunnel_share_failed">启动共享或端口映射失败</string>
+    <string name="tunnel_dir_forward">远端 → 手机（正向）</string>
+    <string name="tunnel_dir_reverse">手机 → 远端（反向）</string>
+    <string name="tunnel_target_host">目标地址</string>
+    <string name="tunnel_target_port">目标端口</string>
+    <string name="tunnel_listen_port">映射端口（0=自动）</string>
+    <string name="tunnel_label_opt">备注（可选）</string>
+    <string name="tunnel_add_rule">添加端口映射</string>
+    <string name="tunnel_invalid_port">请输入有效的端口号（1–65535，映射端口可填 0）</string>
+    <string name="tunnel_rule_added">端口映射已启动</string>
+    <string name="tunnel_scanning">正在扫描远端设备…</string>
+    <string name="tunnel_remote_serials">远端电脑串口（%1$d）</string>
+    <string name="tunnel_no_serials">远端电脑暂未检测到可用串口</string>
+    <string name="tunnel_map_to_phone">映射</string>
+    <string name="tunnel_remote_usbs">远端电脑 USB 外设（%1$d）</string>
+    <string name="tunnel_no_usbs">远端电脑暂未检测到可共享 USB</string>
+    <string name="tunnel_map_serial_short">免驱串口</string>
+    <string name="tunnel_active_rules">活跃隧道与已共享设备（%1$d）</string>
+    <string name="tunnel_no_rules">暂无活跃的端口映射或共享设备</string>
+    <string name="tunnel_stop">停止</string>
+    <string name="tunnel_copied">已复制到剪贴板</string>
 </resources>
 

@@ -93,6 +93,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
@@ -195,6 +196,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.ScanDropRoomDialog
+import app.airhand.android.ui.TunnelToolsDialog
 import app.airhand.android.ui.phone.TransferRecordCard
 import app.airhand.android.ui.phone.DesktopUnlockDialog
 import app.airhand.android.ui.phone.QualityDeck
@@ -329,6 +331,7 @@ private fun PhoneSessionControls(
         session.hasSavedUnlock()
     }
     var unlockDialog by remember { mutableStateOf(false) }
+    var showTunnel by remember { mutableStateOf(false) }
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
@@ -818,6 +821,10 @@ private fun PhoneSessionControls(
                         mouseEnabled = mouse != MouseOverlay.OFF,
                         onMouse = ::toggleMouse,
                         onPage = { page = it },
+                        onOpenTunnel = {
+                            menu = false
+                            showTunnel = true
+                        },
                         onClose = { menu = false },
                         onSuspend = {
                             menu = false
@@ -1059,6 +1066,13 @@ private fun PhoneSessionControls(
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
             },
+        )
+    }
+
+    if (showTunnel && live && !viewOnlyOn) {
+        TunnelToolsDialog(
+            session = session,
+            onDismiss = { showTunnel = false },
         )
     }
 
@@ -1729,6 +1743,7 @@ private fun MainMenu(
     mouseEnabled: Boolean,
     onMouse: () -> Unit,
     onPage: (Page) -> Unit,
+    onOpenTunnel: () -> Unit,
     onClose: () -> Unit,
     onSuspend: () -> Unit,
     onDisconnect: () -> Unit,
@@ -1742,6 +1757,7 @@ private fun MainMenu(
     val hostOs by session.hostOs.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val extend by session.extendState.collectAsState()
+    val tunnelRules by session.tunnelRules.collectAsState()
     val app = AirhandApp.instance
 
     val isDark = LocalAirhandDark.current
@@ -1869,6 +1885,15 @@ private fun MainMenu(
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.Outlined.Visibility, stringResource(R.string.view_only_toggle), cell, active = viewOnlyOn, onClick = onToggleViewOnly)
+        if (!viewOnlyOn && os != OsKind.IOS) {
+            Action(
+                Icons.Outlined.Usb,
+                stringResource(R.string.tunnel_short_title),
+                cell,
+                active = tunnelRules.isNotEmpty(),
+                onClick = onOpenTunnel,
+            )
+        }
         if (powerEnabled) {
             Action(Icons.Outlined.PowerSettingsNew, stringResource(R.string.power_menu), cell) { onPage(Page.POWER) }
         }
@@ -2350,6 +2375,7 @@ private fun VideoCategoryPage(
     val displays by session.displays.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val extend by session.extendState.collectAsState()
+    val tunnelRules by session.tunnelRules.collectAsState()
     val adaptiveRes by session.adaptiveResolution.collectAsState()
 
     ToggleRow(

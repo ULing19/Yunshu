@@ -9673,3 +9673,466 @@ html[data-os="win"] .device-card-stage:not(.has-preview) :is(.device-card-pin, .
     padding: 0 11px 10px;
   }
 }
+
+/* ───────── USB / 串口烧录与内网端口转发模态窗（RemoteTunnelModal） ───────── */
+.tb-btn {
+  position: relative;
+}
+.tb-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+.tunnel-backdrop {
+  z-index: 64;
+  padding: 18px;
+}
+.tunnel-modal {
+  width: min(860px, calc(100vw - 32px));
+  max-height: min(680px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 22px;
+  background: var(--surface-modal);
+  color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+}
+.tunnel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.tunnel-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.tunnel-title-row h2 {
+  font-size: 15.5px;
+  font-weight: 650;
+  margin: 0;
+}
+.tunnel-title-row p {
+  margin: 2px 0 0;
+}
+.tunnel-head-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.tunnel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tunnel-tabs {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-sidebar);
+}
+.tunnel-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-2);
+  transition: background 0.16s var(--ease-out), color 0.16s var(--ease-out);
+}
+.tunnel-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.tunnel-tab.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 650;
+}
+.tunnel-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.tunnel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tunnel-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  border: 1px solid var(--line);
+}
+.tunnel-banner.ok {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--text);
+}
+.tunnel-banner.warn {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--text);
+}
+.tunnel-banner.err {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #ef4444;
+}
+.tunnel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tunnel-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tunnel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.tunnel-chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+.tunnel-form-card {
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tunnel-dir-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--surface-sidebar);
+  border: 1px solid var(--line);
+}
+.tunnel-dir-toggle button {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+.tunnel-dir-toggle button.active {
+  background: var(--surface-modal);
+  color: var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+.tunnel-form-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.tunnel-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.tunnel-form-grid input,
+.tunnel-baud select {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface-modal);
+  color: var(--text);
+  font-size: 13px;
+}
+.tunnel-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tunnel-serial-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+}
+.tunnel-baud {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+.tunnel-driver-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+}
+.tunnel-driver-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.tunnel-driver-pill strong.ok {
+  color: #10b981;
+}
+.tunnel-driver-pill strong.warn {
+  color: #f59e0b;
+}
+.tunnel-driver-cmds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tunnel-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 10px;
+}
+.tunnel-dev-card {
+  border-radius: 14px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tunnel-dev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.tunnel-dev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.tunnel-dev-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-modal);
+  border: 1px solid var(--line);
+}
+.tunnel-dev-info {
+  min-width: 0;
+  flex: 1;
+}
+.tunnel-dev-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.tunnel-dev-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tunnel-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.tunnel-badge.ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+.tunnel-active-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.tunnel-active-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.tunnel-empty {
+  padding: 16px 10px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+.tunnel-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tunnel-rule-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+}
+.tunnel-rule-card.state-error {
+  border-color: rgba(239, 68, 68, 0.4);
+}
+.tunnel-rule-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tunnel-rule-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+.tunnel-state-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+.tunnel-state-dot.active {
+  background: #10b981;
+}
+.tunnel-state-dot.starting {
+  background: #f59e0b;
+}
+.tunnel-state-dot.error {
+  background: #ef4444;
+}
+.tunnel-rule-route {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.tunnel-rule-cmd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.tunnel-rule-cmd code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: var(--surface-modal);
+  border: 1px solid var(--line);
+  word-break: break-all;
+}
+.tunnel-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.tunnel-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@media (max-width: 680px) {
+  .tunnel-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tunnel-rule-card {
+    flex-direction: column;
+  }
+}
