@@ -2,6 +2,7 @@ package app.airhand.android.host
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.InputMethod
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Path
@@ -13,11 +14,14 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import androidx.annotation.RequiresApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,14 +36,40 @@ import org.json.JSONObject
  */
 class InputService : AccessibilityService() {
     private var injector: Injector? = null
-    private val main = Handler(Looper.getMainLooper())
+    internal val main = Handler(Looper.getMainLooper())
     private val textInputFocus = TextInputFocusState()
+    @Volatile
+    internal var activeEditorInfo: EditorInfo? = null
+    private val pendingFocusCheck = Runnable { refreshTextInputFocus() }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private inner class RemoteInputMethod : InputMethod(this) {
+        override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+            super.onStartInput(attribute, restarting)
+            activeEditorInfo = attribute
+            main.removeCallbacks(pendingFocusCheck)
+            val editable = isEditableEditor(attribute)
+            notifyTextInputFocus(editable, force = editable)
+        }
+
+        override fun onFinishInput() {
+            super.onFinishInput()
+            activeEditorInfo = null
+            // 短暂防抖：切换相邻输入框或系统弹窗瞬间不立刻通知失去焦点，避免打断控制端输入法
+            main.removeCallbacks(pendingFocusCheck)
+            main.postDelayed(pendingFocusCheck, 160L)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    override fun onCreateInputMethod(): InputMethod = RemoteInputMethod()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         injector = Injector(this)
         instance = this
         _connected.value = true
+        applySoftKeyboardPolicy(remoteControlActive)
         refreshTextInputFocus(force = true)
         Log.i(TAG, "accessibility service connected")
     }
@@ -56,10 +86,24 @@ class InputService : AccessibilityService() {
 
     private fun disconnect() {
         if (instance === this) instance = null
+        main.removeCallbacks(pendingFocusCheck)
+        activeEditorInfo = null
+        applySoftKeyboardPolicy(false)
         injector?.release()
         injector = null
         textInputFocus.update(false)?.let { textInputFocusListener?.invoke(it) }
         _connected.value = false
+    }
+
+    private fun applySoftKeyboardPolicy(hide: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        runCatching {
+            softKeyboardController.showMode = if (hide) {
+                SHOW_MODE_HIDDEN
+            } else {
+                SHOW_MODE_AUTO
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -72,10 +116,34 @@ class InputService : AccessibilityService() {
         }
     }
 
+    private fun notifyTextInputFocus(active: Boolean, force: Boolean = false) {
+        textInputFocus.update(active, force)?.let { textInputFocusListener?.invoke(it) }
+    }
+
     private fun refreshTextInputFocus(force: Boolean = false) {
+        val editor = activeEditorInfo
+        if (editor != null) {
+            notifyTextInputFocus(isEditableEditor(editor), force)
+            return
+        }
         val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
         val active = node?.isEditable == true && node.isPassword != true
-        textInputFocus.update(active, force)?.let { textInputFocusListener?.invoke(it) }
+        notifyTextInputFocus(active, force)
+    }
+
+    private fun isEditableEditor(info: EditorInfo): Boolean {
+        val type = info.inputType
+        if (type == InputType.TYPE_NULL) return false
+        val cls = type and InputType.TYPE_MASK_CLASS
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        val isPassword = when (cls) {
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+        return !isPassword
     }
     override fun onInterrupt() {}
 
@@ -86,10 +154,19 @@ class InputService : AccessibilityService() {
         private var instance: InputService? = null
         @Volatile
         private var textInputFocusListener: ((Boolean) -> Unit)? = null
+        @Volatile
+        private var remoteControlActive = false
         private val _connected = MutableStateFlow(false)
 
         /** 无障碍服务已经开着（可以远程操作） */
         val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+        /** 有人远程控制手机时自动隐藏本机软键盘避免与电脑输入法冲突，全部断开后立即恢复系统默认行为 */
+        fun setRemoteControlActive(active: Boolean) {
+            remoteControlActive = active
+            val service = instance ?: return
+            service.main.post { service.applySoftKeyboardPolicy(active) }
+        }
 
         fun setTextInputFocusListener(listener: ((Boolean) -> Unit)?) {
             textInputFocusListener = listener
@@ -462,11 +539,11 @@ class Injector(private val svc: AccessibilityService) {
         }?.let {
             return
         }
-        if (ctrl && !alt) {
+        if ((ctrl || meta) && !alt) {
             when (code) {
-                "KeyC" -> return nodeAction(AccessibilityNodeInfo.ACTION_COPY)
-                "KeyV" -> return nodeAction(AccessibilityNodeInfo.ACTION_PASTE)
-                "KeyX" -> return nodeAction(AccessibilityNodeInfo.ACTION_CUT)
+                "KeyC" -> return editContextAction(android.R.id.copy, AccessibilityNodeInfo.ACTION_COPY)
+                "KeyV" -> return editContextAction(android.R.id.paste, AccessibilityNodeInfo.ACTION_PASTE)
+                "KeyX" -> return editContextAction(android.R.id.cut, AccessibilityNodeInfo.ACTION_CUT)
                 "KeyA" -> return selectAll()
             }
         }
@@ -502,17 +579,34 @@ class Injector(private val svc: AccessibilityService) {
     private fun focused(): AccessibilityNodeInfo? =
         svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
 
+    private fun runOnMain(block: () -> Unit) {
+        val main = (svc as? InputService)?.main ?: Handler(Looper.getMainLooper())
+        main.post { runCatching(block) }
+    }
+
     private fun insertText(text: String) {
         if (text.isEmpty()) return
+        // 统一将控制端发来的 \r\n / \r 转为 \n 并逐段提交，换行转为真实回车/提交动作，避免原始 \r 进入输入框
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val lines = normalized.split('\n')
+        runOnMain {
+            lines.forEachIndexed { idx, segment ->
+                if (segment.isNotEmpty()) commitSegmentOnMain(segment)
+                if (idx < lines.lastIndex) sendEnterOnMain(withShift = false)
+            }
+        }
+    }
+
+    private fun commitSegmentOnMain(segment: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            svc.inputMethod?.currentInputConnection?.let {
-                it.commitText(text, 1, null)
+            svc.inputMethod?.currentInputConnection?.let { ic ->
+                ic.commitText(segment, 1, null)
                 return
             }
         }
         val node = focused() ?: return
         val (cur, s, e) = textState(node)
-        setText(node, cur.substring(0, s) + text + cur.substring(e), s + text.length)
+        setText(node, cur.substring(0, s) + segment + cur.substring(e), s + segment.length)
     }
 
     /** 输入框当前的文字和选区 */
@@ -546,51 +640,102 @@ class Injector(private val svc: AccessibilityService) {
         )
     }
 
-    private fun nodeAction(action: Int) {
-        focused()?.performAction(action)
+    private fun editContextAction(contextMenuId: Int, nodeActionId: Int) {
+        runOnMain {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                svc.inputMethod?.currentInputConnection?.let { ic ->
+                    ic.performContextMenuAction(contextMenuId)
+                    return@runOnMain
+                }
+            }
+            focused()?.performAction(nodeActionId)
+        }
     }
 
     private fun selectAll() {
+        runOnMain {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                svc.inputMethod?.currentInputConnection?.let { ic ->
+                    ic.performContextMenuAction(android.R.id.selectAll)
+                    return@runOnMain
+                }
+            }
+            val node = focused() ?: return@runOnMain
+            setSelection(node, 0, textState(node).first.length)
+        }
+    }
+
+    private fun sendEnterOnMain(withShift: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            svc.inputMethod?.currentInputConnection?.let { ic ->
+                val info = (svc as? InputService)?.activeEditorInfo
+                val isMultiLine = info != null &&
+                    (info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+                val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+                if (!withShift && !isMultiLine && action in intArrayOf(
+                        EditorInfo.IME_ACTION_SEND,
+                        EditorInfo.IME_ACTION_SEARCH,
+                        EditorInfo.IME_ACTION_GO,
+                        EditorInfo.IME_ACTION_DONE,
+                        EditorInfo.IME_ACTION_NEXT,
+                    )
+                ) {
+                    ic.performEditorAction(action)
+                    return
+                }
+                val now = SystemClock.uptimeMillis()
+                val meta = if (withShift) KeyEvent.META_SHIFT_ON else 0
+                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, meta))
+                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, meta))
+                return
+            }
+        }
         val node = focused() ?: return
-        setSelection(node, 0, textState(node).first.length)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
     }
 
     /** 编辑键（退格、删除、回车、方向键……） */
     private fun editKey(keyCode: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            svc.inputMethod?.currentInputConnection?.let { ic ->
-                val now = SystemClock.uptimeMillis()
-                val meta = if (shift) KeyEvent.META_SHIFT_ON else 0
-                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
-                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
-                return
+        val withShift = shift
+        runOnMain {
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                sendEnterOnMain(withShift)
+                return@runOnMain
             }
-        }
-        // 更早的系统：直接改输入框
-        val node = focused() ?: return
-        val (cur, s, e) = textState(node)
-        when (keyCode) {
-            KeyEvent.KEYCODE_DEL -> when {
-                s != e -> setText(node, cur.removeRange(s, e), s)
-                s > 0 -> {
-                    val from = if (s >= 2 && Character.isSurrogatePair(cur[s - 2], cur[s - 1])) s - 2 else s - 1
-                    setText(node, cur.removeRange(from, s), from)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                svc.inputMethod?.currentInputConnection?.let { ic ->
+                    val now = SystemClock.uptimeMillis()
+                    val meta = if (withShift) KeyEvent.META_SHIFT_ON else 0
+                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
+                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
+                    return@runOnMain
                 }
             }
-            KeyEvent.KEYCODE_FORWARD_DEL -> when {
-                s != e -> setText(node, cur.removeRange(s, e), s)
-                s < cur.length -> {
-                    val to = if (s + 1 < cur.length && Character.isSurrogatePair(cur[s], cur[s + 1])) s + 2 else s + 1
-                    setText(node, cur.removeRange(s, to), s)
+            // 更早的系统：直接改输入框
+            val node = focused() ?: return@runOnMain
+            val (cur, s, e) = textState(node)
+            when (keyCode) {
+                KeyEvent.KEYCODE_DEL -> when {
+                    s != e -> setText(node, cur.removeRange(s, e), s)
+                    s > 0 -> {
+                        val from = if (s >= 2 && Character.isSurrogatePair(cur[s - 2], cur[s - 1])) s - 2 else s - 1
+                        setText(node, cur.removeRange(from, s), from)
+                    }
                 }
+                KeyEvent.KEYCODE_FORWARD_DEL -> when {
+                    s != e -> setText(node, cur.removeRange(s, e), s)
+                    s < cur.length -> {
+                        val to = if (s + 1 < cur.length && Character.isSurrogatePair(cur[s], cur[s + 1])) s + 2 else s + 1
+                        setText(node, cur.removeRange(s, to), s)
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> (s - 1).coerceAtLeast(0).let { setSelection(node, it, it) }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> (e + 1).coerceAtMost(cur.length).let { setSelection(node, it, it) }
+                KeyEvent.KEYCODE_MOVE_HOME -> setSelection(node, 0, 0)
+                KeyEvent.KEYCODE_MOVE_END -> setSelection(node, cur.length, cur.length)
             }
-            KeyEvent.KEYCODE_ENTER -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> (s - 1).coerceAtLeast(0).let { setSelection(node, it, it) }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> (e + 1).coerceAtMost(cur.length).let { setSelection(node, it, it) }
-            KeyEvent.KEYCODE_MOVE_HOME -> setSelection(node, 0, 0)
-            KeyEvent.KEYCODE_MOVE_END -> setSelection(node, cur.length, cur.length)
         }
     }
 

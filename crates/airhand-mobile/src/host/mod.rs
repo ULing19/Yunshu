@@ -14,6 +14,7 @@
 
 pub mod audio;
 mod session;
+mod tunnel;
 pub mod video;
 
 use std::collections::HashMap;
@@ -130,6 +131,11 @@ pub enum Op {
         height: u16,
         #[serde(default)]
         locked: bool,
+    },
+    /// Kotlin OTG 桥接层回复给指定会话的隧道控制消息（DevicesReport / DeviceShared）
+    TunnelReply {
+        session: String,
+        msg: airhand_proto::remote::TunnelMsg,
     },
 }
 
@@ -564,6 +570,13 @@ impl Host {
                     locked,
                 });
                 sh.preview_notify.notify_waiters();
+            }
+            Op::TunnelReply { session, msg } => {
+                if let Ok(id) = session.parse::<u64>()
+                    && let Some(out) = sh.action_feedback.lock().unwrap().get(&id)
+                {
+                    let _ = out.send(&HostMsg::Tunnel(msg));
+                }
             }
         }
         Ok(())

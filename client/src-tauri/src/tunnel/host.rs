@@ -278,23 +278,56 @@ impl HostTunnels {
         let inner = self.inner.clone();
         let kind_s = kind.unwrap_or_else(|| "tcp".into());
         tokio::spawn(async move {
-            let listener = match TcpListener::bind(("127.0.0.1", bind_port)).await {
-                Ok(l) => l,
-                Err(e) => {
-                    let _ = out
-                        .send_wait(&HostMsg::Tunnel(TunnelMsg::Listening {
-                            rule_id,
-                            port: 0,
-                            pty_path: None,
-                            usbip_attached: None,
-                            error: Some(format!("host bind 127.0.0.1:{bind_port} failed: {e}")),
-                        }))
-                        .await;
-                    return;
+            // USB/IP 模式下优先绑定 3240 端口（Windows usbip-win2 仅连 3240；若 127.0.0.1:3240 已被 usbipd-win 占用则顺延 127.0.0.2..16:3240）
+            let (listener, bind_host) = if bind_port == 0 && kind_s == "usbip" {
+                let mut bound: Option<(TcpListener, String)> = None;
+                for last_octet in 1u8..=16u8 {
+                    let ip = format!("127.0.0.{last_octet}");
+                    if let Ok(l) = TcpListener::bind((ip.as_str(), 3240)).await {
+                        bound = Some((l, ip));
+                        break;
+                    }
+                    if !cfg!(windows) {
+                        break;
+                    }
+                }
+                match bound {
+                    Some(pair) => pair,
+                    None => match TcpListener::bind(("127.0.0.1", 0)).await {
+                        Ok(l) => (l, "127.0.0.1".to_string()),
+                        Err(e) => {
+                            let _ = out
+                                .send_wait(&HostMsg::Tunnel(TunnelMsg::Listening {
+                                    rule_id,
+                                    port: 0,
+                                    pty_path: None,
+                                    usbip_attached: None,
+                                    error: Some(format!("host bind 127.0.0.1:3240 failed: {e}")),
+                                }))
+                                .await;
+                            return;
+                        }
+                    },
+                }
+            } else {
+                match TcpListener::bind(("127.0.0.1", bind_port)).await {
+                    Ok(l) => (l, "127.0.0.1".to_string()),
+                    Err(e) => {
+                        let _ = out
+                            .send_wait(&HostMsg::Tunnel(TunnelMsg::Listening {
+                                rule_id,
+                                port: 0,
+                                pty_path: None,
+                                usbip_attached: None,
+                                error: Some(format!("host bind 127.0.0.1:{bind_port} failed: {e}")),
+                            }))
+                            .await;
+                        return;
+                    }
                 }
             };
             let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(bind_port);
-            info!(rule_id, actual_port, kind = %kind_s, "host reverse tunnel listening");
+            info!(rule_id, bind_host = %bind_host, actual_port, kind = %kind_s, "host reverse tunnel listening");
 
             // macOS / Linux 串口模式下自动创建免驱虚拟串口 /tmp/yunshu-tty-<port>
             let pty = if kind_s == "serial" {
@@ -326,31 +359,36 @@ impl HostTunnels {
                 }
             });
 
-            // USB/IP 模式下若本机已安装 usbip 客户端（usbip-win2 / Linux usbip），尝试自动挂载！
+            // USB/IP 模式下尝试自动挂载为电脑原生 USB 外设；未装驱动或失败时返回清晰提示给控制端
             let mut usbip_attached: Option<bool> = None;
             let mut usbip_port_num: Option<String> = None;
-            if kind_s == "usbip"
-                && let Some(ref b_id) = busid
-                && usbip_client_ready()
-            {
-                let b_clone = b_id.clone();
-                match tokio::task::spawn_blocking(move || attach_usb_device(actual_port, &b_clone))
+            let mut attach_hint: Option<String> = None;
+            if kind_s == "usbip" {
+                if let Some(ref b_id) = busid {
+                    let b_clone = b_id.clone();
+                    let h_clone = bind_host.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        attach_usb_device(&h_clone, actual_port, &b_clone)
+                    })
                     .await
-                {
-                    Ok(Ok(pnum)) => {
-                        usbip_attached = Some(true);
-                        usbip_port_num = pnum;
+                    {
+                        Ok(Ok(pnum)) => {
+                            usbip_attached = Some(true);
+                            usbip_port_num = pnum;
+                        }
+                        Ok(Err(e)) => {
+                            let msg = format!("{e:#}");
+                            warn!(rule_id, "auto usbip attach failed: {msg}");
+                            usbip_attached = Some(false);
+                            attach_hint = Some(msg);
+                        }
+                        Err(_) => {
+                            usbip_attached = Some(false);
+                        }
                     }
-                    Ok(Err(e)) => {
-                        warn!(rule_id, "auto usbip attach skipped: {e:#}");
-                        usbip_attached = Some(false);
-                    }
-                    Err(_) => {
-                        usbip_attached = Some(false);
-                    }
+                } else {
+                    usbip_attached = Some(false);
                 }
-            } else if kind_s == "usbip" {
-                usbip_attached = Some(false);
             }
 
             inner.listeners.lock().unwrap().insert(
@@ -368,7 +406,7 @@ impl HostTunnels {
                     port: actual_port,
                     pty_path,
                     usbip_attached,
-                    error: None,
+                    error: attach_hint,
                 }))
                 .await;
         });

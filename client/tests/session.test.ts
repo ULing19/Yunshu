@@ -7,7 +7,7 @@ import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
 import { detectActiveScenario, SETTINGS_SCENARIOS } from "../src/lib/settingsSearch.ts";
 import { isSixDigitCode } from "../src/lib/devices.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
-import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
+import { aspectWindowSize, fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
@@ -54,7 +54,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, isSixDigitCode,
-    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
+    aspectWindowSize, fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState, setSafeAreaMargin() {}, setActiveSession() {} },
     syncVisibility() {},
@@ -1184,20 +1184,30 @@ test("双向端口转发与 USB/串口共享规则状态维护、命令下发及
   assert.ok(h.calls.some((c: any) => c[0] === "tunnelForwardAdd" && c[1] === 11));
   assert.ok(h.calls.some((c: any) => c[0] === "tunnelReverseAdd" && c[1] === 11));
 
+  // probeRemoteDevices 与 shareRemoteDevice 递增 reqId 以便精准匹配 deviceShared
+  const req1 = s.probeRemoteDevices();
+  const req2 = s.shareRemoteDevice("usbip", "1-1");
+  const req3 = s.shareRemoteDevice("serial", "1-2", 115200);
+  assert.equal(req1, 1);
+  assert.equal(req2, 2);
+  assert.equal(req3, 3);
+
   s.onEvent({
     type: "tunnelRule",
-    ruleId: 1,
-    direction: "forward",
-    state: "active",
-    kind: "tcp",
-    label: "GDB",
-    localHost: "127.0.0.1",
-    localPort: 3333,
-    remoteHost: "127.0.0.1",
-    remotePort: 3333,
-    connections: 1,
-    txBytes: 1024,
-    rxBytes: 2048,
+    rule: {
+      ruleId: 1,
+      direction: "forward",
+      state: "active",
+      kind: "tcp",
+      label: "GDB",
+      localHost: "127.0.0.1",
+      localPort: 3333,
+      remoteHost: "127.0.0.1",
+      remotePort: 3333,
+      connections: 1,
+      txBytes: 1024,
+      rxBytes: 2048,
+    },
   });
   assert.equal(s.tunnelRules.length, 1);
   assert.equal(s.tunnelRules[0].connections, 1);
@@ -1205,58 +1215,187 @@ test("双向端口转发与 USB/串口共享规则状态维护、命令下发及
   // 更新同一规则流量计数
   s.onEvent({
     type: "tunnelRule",
-    ruleId: 1,
-    direction: "forward",
-    state: "active",
-    kind: "tcp",
-    label: "GDB",
-    localHost: "127.0.0.1",
-    localPort: 3333,
-    remoteHost: "127.0.0.1",
-    remotePort: 3333,
-    connections: 2,
-    txBytes: 4096,
-    rxBytes: 8192,
+    rule: {
+      ruleId: 1,
+      direction: "forward",
+      state: "active",
+      kind: "tcp",
+      label: "GDB",
+      localHost: "127.0.0.1",
+      localPort: 3333,
+      remoteHost: "127.0.0.1",
+      remotePort: 3333,
+      connections: 2,
+      txBytes: 4096,
+      rxBytes: 8192,
+    },
   });
   assert.equal(s.tunnelRules.length, 1);
   assert.equal(s.tunnelRules[0].txBytes, 4096);
 
-  // 停止状态移出列表
+  // removed / stopped 状态移出列表
   s.onEvent({
     type: "tunnelRule",
-    ruleId: 1,
-    direction: "forward",
-    state: "stopped",
-    kind: "tcp",
-    label: "GDB",
-    localHost: "127.0.0.1",
-    localPort: 3333,
-    remoteHost: "127.0.0.1",
-    remotePort: 3333,
-    connections: 0,
-    txBytes: 4096,
-    rxBytes: 8192,
+    rule: {
+      ruleId: 1,
+      direction: "forward",
+      state: "removed",
+      kind: "tcp",
+      label: "GDB",
+      localHost: "127.0.0.1",
+      localPort: 3333,
+      remoteHost: "127.0.0.1",
+      remotePort: 3333,
+      connections: 0,
+      txBytes: 4096,
+      rxBytes: 8192,
+    },
+  });
+  assert.equal(s.tunnelRules.length, 0);
+
+  s.onEvent({
+    type: "tunnelRule",
+    rule: {
+      ruleId: 2,
+      direction: "reverse",
+      state: "active",
+      kind: "serial",
+      label: "COM4",
+      localHost: "127.0.0.1",
+      localPort: 45123,
+      remoteHost: "127.0.0.1",
+      remotePort: 50001,
+      ptyPath: "/tmp/yunshu-tty-50001",
+      connections: 0,
+      txBytes: 0,
+      rxBytes: 0,
+    },
+  });
+  assert.equal(s.tunnelRules.length, 1);
+  s.onEvent({
+    type: "tunnelRule",
+    rule: {
+      ruleId: 2,
+      direction: "reverse",
+      state: "stopped",
+      kind: "serial",
+      label: "COM4",
+      localHost: "127.0.0.1",
+      localPort: 45123,
+      remoteHost: "127.0.0.1",
+      remotePort: 50001,
+      connections: 0,
+      txBytes: 0,
+      rxBytes: 0,
+    },
   });
   assert.equal(s.tunnelRules.length, 0);
 
   // 断开会话时自动清空活跃隧道列表
   s.onEvent({
     type: "tunnelRule",
-    ruleId: 2,
-    direction: "reverse",
-    state: "active",
-    kind: "serial",
-    label: "COM4",
-    localHost: "127.0.0.1",
-    localPort: 45123,
-    remoteHost: "127.0.0.1",
-    remotePort: 50001,
-    ptyPath: "/tmp/yunshu-tty-50001",
-    connections: 0,
-    txBytes: 0,
-    rxBytes: 0,
+    rule: {
+      ruleId: 3,
+      direction: "reverse",
+      state: "active",
+      kind: "serial",
+      label: "COM5",
+      localHost: "127.0.0.1",
+      localPort: 45124,
+      remoteHost: "127.0.0.1",
+      remotePort: 50002,
+      ptyPath: "/tmp/yunshu-tty-50002",
+      connections: 0,
+      txBytes: 0,
+      rxBytes: 0,
+    },
   });
   assert.equal(s.tunnelRules.length, 1);
   s.onEvent({ type: "closed", reason: { kind: "hostEnded" }, retry: false });
   assert.equal(s.tunnelRules.length, 0);
+});
+
+test("独立控制窗口按 Android 与 iOS 竖屏画面比例自适应调整，避免黑边", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const fitted: any[] = [];
+  h.api.popouts = {
+    fitSize: async (label: string, width: number, height: number, minW: number, minH: number) => {
+      fitted.push({ label, width, height, minW, minH });
+    },
+  };
+  const fakeWin = {
+    innerWidth: 960,
+    innerHeight: 720,
+    outerHeight: 760,
+    screen: { availWidth: 1920, availHeight: 1080 },
+  };
+  const fakeHost = {
+    isConnected: true,
+    ownerDocument: { defaultView: fakeWin },
+    getBoundingClientRect: () => ({ width: 920, height: 672 }),
+  };
+  s.sessionWindow = { label: "popout-sess-99", fullscreen: false };
+  s.fitPopoutToMobileAspect(9 / 20, fakeHost);
+  assert.equal(fitted.length, 1);
+  assert.equal(fitted[0].label, "popout-sess-99");
+  assert.ok(fitted[0].width < fitted[0].height, `expected portrait window, got ${fitted[0].width}x${fitted[0].height}`);
+  assert.ok(fitted[0].minW <= 320);
+
+  // 切换恢复时使用保存的原窗口尺寸
+  s.lastAndroidRatio = 9 / 20;
+  s.restoreAndroidWindow();
+  assert.equal(fitted.length, 2);
+  assert.equal(fitted[1].width, 960);
+  assert.equal(fitted[1].height, 720);
+});
+
+test("RemoteInput 在 onImeInput 启用时拦截 isComposing / Process / 229 且不泄露原始按键", () => {
+  const handlers = new Map<string, (e: any) => void>();
+  const target: any = {
+    style: {},
+    tabIndex: 0,
+    addEventListener: (ev: string, fn: (e: any) => void) => handlers.set(ev, fn),
+    removeEventListener: () => {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+    ownerDocument: {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      defaultView: { addEventListener: () => {}, removeEventListener: () => {} },
+    },
+  };
+  const sent: any[] = [];
+  let imeTriggers = 0;
+  const input = new RemoteInput(target, () => true, (evs) => sent.push(...evs));
+  input.interactive = true;
+  input.onImeInput = () => { imeTriggers += 1; };
+  const keydown = handlers.get("keydown")!;
+  let prevented = false;
+  const mk = (extra: any) => ({
+    isComposing: false,
+    key: "a",
+    code: "KeyA",
+    keyCode: 65,
+    repeat: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => {},
+    ...extra,
+  });
+
+  keydown(mk({ isComposing: true }));
+  keydown(mk({ key: "Process", keyCode: 229 }));
+  keydown(mk({ key: "Unidentified", keyCode: 229 }));
+  assert.equal(imeTriggers, 3);
+  assert.equal(sent.length, 0);
+  assert.equal(prevented, false);
+
+  keydown(mk({}));
+  assert.equal(imeTriggers, 3);
+  (input as any).flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, "key");
 });

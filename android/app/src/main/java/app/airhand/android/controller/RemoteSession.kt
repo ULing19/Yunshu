@@ -305,15 +305,20 @@ class RemoteSession(
 
     val tunnelRules = MutableStateFlow<List<TunnelRule>>(emptyList())
     private val nextTunnelRuleSeq = java.util.concurrent.atomic.AtomicInteger(1)
+    private val nextTunnelReqSeq = java.util.concurrent.atomic.AtomicInteger(1)
 
     fun nextTunnelRuleId(): Int = nextTunnelRuleSeq.getAndIncrement()
 
-    fun probeRemoteDevices(): Boolean = sendTunnel(JSONObject().put("op", "probeDevices"))
+    fun probeRemoteDevices(): Int {
+        val reqId = nextTunnelReqSeq.getAndIncrement()
+        return if (sendTunnel(JSONObject().put("op", "probeDevices").put("reqId", reqId))) reqId else 0
+    }
 
-    fun shareRemoteDevice(kind: String, id: String, baud: Int? = null): Boolean {
-        val o = JSONObject().put("op", "shareDevice").put("kind", kind).put("id", id)
+    fun shareRemoteDevice(kind: String, id: String, baud: Int? = null): Int {
+        val reqId = nextTunnelReqSeq.getAndIncrement()
+        val o = JSONObject().put("op", "shareDevice").put("reqId", reqId).put("kind", kind).put("id", id)
         if (baud != null) o.put("baud", baud)
-        return sendTunnel(o)
+        return if (sendTunnel(o)) reqId else 0
     }
 
     fun unshareRemoteDevice(kind: String, id: String): Boolean =
@@ -1301,7 +1306,7 @@ class RemoteSession(
                     )
                     val cur = tunnelRules.value.toMutableList()
                     cur.removeAll { it.ruleId == rule.ruleId }
-                    if (rule.state != "removed") cur.add(rule)
+                    if (rule.state != "removed" && rule.state != "stopped") cur.add(rule)
                     tunnelRules.value = cur.sortedBy { it.ruleId }
                 }
             }

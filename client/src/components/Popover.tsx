@@ -83,8 +83,23 @@ export function Popover({
         el.style.overflowY = "auto";
         el.style.setProperty("--pop-max-h", `${maxH}px`);
       } else {
-        const top = el.getBoundingClientRect().top;
-        el.style.setProperty("--pop-max-h", `${Math.max(160, ownerWin.innerHeight - top - BOTTOM_MARGIN)}px`);
+        // 先清空上次动态偏移再测量自然位置，避免连续 resize 叠加错位
+        el.style.transform = "";
+        const box = el.getBoundingClientRect();
+        const maxW = Math.max(180, ownerWin.innerWidth - 16);
+        el.style.maxWidth = `${maxW}px`;
+        let shiftX = 0;
+        if (box.right > ownerWin.innerWidth - 8) {
+          shiftX = ownerWin.innerWidth - 8 - box.right;
+        }
+        if (box.left + shiftX < 8) {
+          shiftX += 8 - (box.left + shiftX);
+        }
+        if (Math.abs(shiftX) >= 0.5) {
+          el.style.transform = `translateX(${Math.round(shiftX)}px)`;
+        }
+        const maxH = Math.max(140, ownerWin.innerHeight - Math.max(8, box.top) - BOTTOM_MARGIN);
+        el.style.setProperty("--pop-max-h", `${maxH}px`);
       }
     };
     fit();

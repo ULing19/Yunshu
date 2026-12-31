@@ -226,6 +226,8 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
   type KeyboardMode = Exclude<AutoKeyboard, "off" | "system">;
   const [keyboard, setKeyboard] = useState<{ mode: KeyboardMode; automatic: boolean } | null>(null);
   const [imeFocusTick, setImeFocusTick] = useState(0);
+  const [imeAnchorPos, setImeAnchorPos] = useState<{ x: number; y: number } | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const keyboardOpen = keyboard !== null;
   const isDesktopHost = s.hostPlatform !== "android" && s.hostPlatform !== "ios";
   const initialMode = IOS && isDesktopHost ? "trackpad" : "touch";
@@ -428,15 +430,26 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
   const inputCovered = dialogOpen || menu !== null;
   useEffect(() => {
     const closeAutomatic = () => setKeyboard(current => current?.automatic ? null : current);
-    // 桌面端的旧默认 "system" 现在表示“电脑输入法直输”（隐藏输入框接收本机输入法上屏文字）。
+    // 桌面端默认 "system" = "ime"（电脑输入法直输）；iOS 默认 "system" = "direct"（系统键盘直接上屏，无需点发送）。
     const autoMode: KeyboardMode | "off" =
-      autoKeyboard === "system" ? (IOS ? "compose" : "ime") : autoKeyboard;
+      autoKeyboard === "system" ? (IOS ? "direct" : "ime") : autoKeyboard;
     if (!allowInput || !supportsTextFocus || autoMode === "off" || (!IOS && autoMode === "direct")) {
       closeAutomatic();
+      s.onImeTrigger = null;
       return;
     }
     const sid = s.sid;
-    return s.addEventListener(event => {
+    // 桌面端控制 Android 时，即使某应用未发 textInputFocus，只要开始用本机输入法打字就立即激活 DirectIme
+    s.onImeTrigger = (!IOS && autoMode === "ime" && s.hostPlatform === "android")
+      ? () => {
+          const app = store.get();
+          if (s.state !== "live" || s.viewOnly || s.pointerLocked || inputCovered || railOpen ||
+              app.settingsTab || app.confirm || app.qrModal || ownerDoc.hidden || !ownerDoc.hasFocus()) return;
+          setKeyboard(current => current ?? { mode: "ime", automatic: true });
+          setImeFocusTick(t => t + 1);
+        }
+      : null;
+    const unlisten = s.addEventListener(event => {
       if (event.type !== "textInputFocus" || s.sid !== sid) return;
       if (!event.active) {
         closeAutomatic();
@@ -449,6 +462,10 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
       // 远端又聚焦到输入框时，把焦点还给隐藏的输入法输入框（用户可能刚点过画面）。
       setImeFocusTick(t => t + 1);
     });
+    return () => {
+      s.onImeTrigger = null;
+      unlisten();
+    };
   }, [s, s.sid, allowInput, supportsTextFocus, autoKeyboard, inputCovered, railOpen, ownerDoc]);
 
   useEffect(() => {
@@ -1070,13 +1087,13 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
           )}
         </div>
 
-        {allowInput && <div className="vi-launch">
+        {allowInput && <div className={`vi-launch${!isDesktopHost ? " compact-phone" : ""}`}>
           <button type="button" title={t("virtual.keyboard")} aria-label={t("virtual.keyboard")}
             aria-pressed={keyboardOpen} className={"tb-btn" + (keyboardOpen ? " on" : "")}
             onClick={() => toggleKeyboard()}>
             <IconKeyboard size={18} /><span>{t("virtual.keyboard")}</span>
           </button>
-          <div className="vi-modes" role="group" aria-label={t("virtual.mode")}>
+          {isDesktopHost && <div className="vi-modes" role="group" aria-label={t("virtual.mode")}>
             {(["trackpad", "touch", "mouse"] as const).map(mode => {
               const label = t(`virtual.${mode}`);
               const selected = pointerMode === mode;
@@ -1087,7 +1104,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
                 {label}
               </button>;
             })}
-          </div>
+          </div>}
         </div>}
         <button className="tb-btn icon tb-rail-toggle" type="button" title={t("session.moreControls")}
           aria-label={t("session.moreControls")} aria-expanded={railOpen}
@@ -1152,15 +1169,17 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
                 >
                   <IconTerminal size={17} />
                 </button>
-                <button
-                  className={`tb-btn icon ${tunnelOpen || s.tunnelRules.length > 0 ? "on" : ""}`}
-                  title={t("tunnel.title")}
-                  onClick={openTunnel}
-                >
-                  <IconUsb size={17} />
-                  {s.tunnelRules.length > 0 && <span className="tb-badge">{s.tunnelRules.length}</span>}
-                </button>
               </>
+            )}
+            {live && !s.viewOnly && (isDesktopHost || s.supportsTunnel) && (
+              <button
+                className={`tb-btn icon ${tunnelOpen || s.tunnelRules.length > 0 ? "on" : ""}`}
+                title={t("tunnel.title")}
+                onClick={openTunnel}
+              >
+                <IconUsb size={17} />
+                {s.tunnelRules.length > 0 && <span className="tb-badge">{s.tunnelRules.length}</span>}
+              </button>
             )}
             <div className="menu-anchor">
               <button
@@ -1271,7 +1290,24 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
       </header>}
 
       <div
+        ref={stageRef}
         className={`stage ${dropping ? "dropping" : ""}`}
+        onPointerDownCapture={(e) => {
+          const box = stageRef.current?.getBoundingClientRect();
+          if (box) {
+            setImeAnchorPos({
+              x: Math.max(8, Math.min(box.width - 24, e.clientX - box.left)),
+              y: Math.max(8, Math.min(box.height - 24, e.clientY - box.top)),
+            });
+          }
+        }}
+        onPointerUpCapture={() => {
+          // 在 Android 输入框内再次点击调整光标时，RemoteInput.pointerdown 会把焦点拉回画布；
+          // 若此时本机 IME 直输仍处于激活态，抬手后立刻将焦点还给隐藏输入框，防止中文输入法掉线。
+          if (!IOS && keyboard?.mode === "ime" && s.hostPlatform === "android" && !inputCovered) {
+            window.setTimeout(() => setImeFocusTick((tick) => tick + 1), 30);
+          }
+        }}
         // 网页拖放由 DOM 接收，桌面原生路径由 Tauri 事件转交远端安全文件流。
         onDragOver={(e) => {
           if (api.kind !== "web" || !live || s.viewOnly || !e.dataTransfer.types.includes("Files")) return;
@@ -1468,6 +1504,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
         return <VirtualKeyboard key={s.id + "-" + s.sid + (bare ? "-ime" : "")}
           session={s} sid={s.sid} startWithIme={keyboard.mode !== "virtual"}
           direct={keyboard.mode === "direct" || bare} bare={bare} focusTick={imeFocusTick}
+          anchorPos={imeAnchorPos}
           onClose={() => toggleKeyboard()}
           combos={isDesktopHost ? combosFor(s.hostPlatform, s.hostOs) : []} />;
       })()}
@@ -1533,7 +1570,7 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
         aria-pressed={s.safeAreaMargin} onClick={() => s.setSafeAreaMargin(!s.safeAreaMargin)}>
         {t(s.safeAreaMargin ? "scale.safeAreaOn" : "scale.safeAreaOff")}
       </button>}
-      {s.hostPlatform === "android" && api.frame?.fitAndroidScreen && (
+      {(s.hostPlatform === "android" || s.hostPlatform === "ios") && (api.frame?.fitAndroidScreen || api.popouts?.fitSize) && (
         <button type="button" aria-pressed={s.followAndroidAspect} className={`dd-item ${s.followAndroidAspect ? "active" : ""}`}
           onClick={() => { s.setFollowAndroidAspect(!s.followAndroidAspect); onClose(); }}>
           {t("scale.followAndroid")}

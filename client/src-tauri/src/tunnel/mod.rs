@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use serial::{PtyBridge, SerialBridgeServer, list_serial_ports};
 use usbip::{
-    attach_usb_device, bind_usb_device, detach_usb_device, list_usb_devices, platform_name,
-    unbind_usb_device, usbip_client_ready, usbip_server_ready,
+    attach_usb_device, bind_usb_device, detach_usb_device, install_usbip_driver, list_usb_devices,
+    platform_name, unbind_usb_device, usbip_client_ready, usbip_server_ready,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,8 +121,8 @@ pub fn stop_local_pty(tcp_port: u16) {
     manager().lock().unwrap().ptys.remove(&tcp_port);
 }
 
-pub fn attach_local_usbip(tcp_port: u16, busid: String) -> LocalAttachResult {
-    match attach_usb_device(tcp_port, &busid) {
+pub fn attach_local_usbip(bind_host: String, tcp_port: u16, busid: String) -> LocalAttachResult {
+    match attach_usb_device(&bind_host, tcp_port, &busid) {
         Ok(port_num) => LocalAttachResult {
             attached: true,
             port_num,
@@ -134,6 +134,10 @@ pub fn attach_local_usbip(tcp_port: u16, busid: String) -> LocalAttachResult {
             message: Some(format!("{e:#}")),
         },
     }
+}
+
+pub fn install_local_usbip_driver(role: String) -> Result<String, String> {
+    install_usbip_driver(&role).map_err(|e| format!("{e:#}"))
 }
 
 pub fn detach_local_usbip(port_num: String) {

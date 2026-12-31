@@ -26,6 +26,7 @@ import app.airhand.android.controller.ControllerClient
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.Native
+import app.airhand.android.core.OtgUsbBridge
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.TransferHistory
@@ -157,7 +158,9 @@ class HostService : Service() {
     }
 
     private fun stopNative() {
+        InputService.setRemoteControlActive(false)
         InputService.setTextInputFocusListener(null)
+        OtgUsbBridge.stopAllHostBridges()
         val h = handle
         handle = 0L
         if (h != 0L) Native.hostStop(h)
@@ -252,6 +255,7 @@ class HostService : Service() {
                 }
                 val before = HostState.value.viewers.map { it.id }.toSet()
                 HostState.update { it.copy(viewers = viewers) }
+                InputService.setRemoteControlActive(viewers.isNotEmpty())
                 if (viewers.isEmpty()) releaseWakeLock() else acquireWakeLock()
                 updateNotification()
                 // 有设备连上来了：提醒手机前的人（配对过的连上来不用谁点允许，所以要让人知道）
@@ -309,6 +313,126 @@ class HostService : Service() {
             // 第一次连上服务器：记下它的证书指纹（不重新连接）
             "serverTrust" -> app.settings.learnTrust(e.optString("server"), e.optString("fp"))
             "identity" -> app.settings.learnIdentity(e.optString("key"))
+            // Android 被控端双向 OTG 外设扫描与共享（电脑控制本机时也可直接挂载手机/平板上的 OTG 外设）
+            "tunnelProbeDevices" -> {
+                val session = e.optString("session")
+                val reqId = e.optInt("reqId")
+                val h = handle
+                if (session.isNotEmpty() && h != 0L) {
+                    thread(name = "airhand-host-otg-probe", isDaemon = true) {
+                        val list = OtgUsbBridge.listOtgDevices(this)
+                        val serialArr = JSONArray()
+                        val usbArr = JSONArray()
+                        for (dev in list) {
+                            if (dev.chip != null) {
+                                serialArr.put(
+                                    JSONObject()
+                                        .put("port", dev.busid)
+                                        .put("name", dev.title)
+                                        .put("vid", dev.vid)
+                                        .put("pid", dev.pid)
+                                        .put("usbBusid", dev.busid)
+                                        .put("chip", dev.chip.displayName),
+                                )
+                            }
+                            usbArr.put(
+                                JSONObject()
+                                    .put("busid", dev.busid)
+                                    .put("vid", dev.vid)
+                                    .put("pid", dev.pid)
+                                    .put("name", dev.title)
+                                    .put("state", if (OtgUsbBridge.isDeviceShared(dev.busid)) "Shared" else "Available")
+                                    .put("serialPort", if (dev.chip != null) dev.busid else JSONObject.NULL)
+                                    .put("kind", dev.kind),
+                            )
+                        }
+                        val msg = JSONObject()
+                            .put("op", "devicesReport")
+                            .put("reqId", reqId)
+                            .put("platform", "android")
+                            .put("usbipServerReady", true)
+                            .put("usbipClientReady", false)
+                            .put("serialPorts", serialArr)
+                            .put("usbDevices", usbArr)
+                        if (handle == h) {
+                            runCatching {
+                                Native.hostCall(
+                                    h,
+                                    JSONObject()
+                                        .put("op", "tunnelReply")
+                                        .put("session", session)
+                                        .put("msg", msg)
+                                        .toString(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            "tunnelShareDevice" -> {
+                val session = e.optString("session")
+                val reqId = e.optInt("reqId")
+                val kind = e.optString("kind")
+                val id = e.optString("id")
+                val baud = e.optInt("baud", 115200)
+                val h = handle
+                fun sendShareReply(port: Int, error: String?) {
+                    if (handle != h || h == 0L || session.isEmpty()) return
+                    val msg = JSONObject()
+                        .put("op", "deviceShared")
+                        .put("reqId", reqId)
+                        .put("port", port)
+                        .put("error", error ?: JSONObject.NULL)
+                    runCatching {
+                        Native.hostCall(
+                            h,
+                            JSONObject()
+                                .put("op", "tunnelReply")
+                                .put("session", session)
+                                .put("msg", msg)
+                                .toString(),
+                        )
+                    }
+                }
+                val item = OtgUsbBridge.listOtgDevices(this).firstOrNull {
+                    it.busid == id || it.deviceName == id
+                }
+                if (item == null) {
+                    sendShareReply(0, "Android 端未检测到 OTG 外设 $id，请确认 OTG 线已插稳")
+                } else {
+                    OtgUsbBridge.requestPermission(this, item.raw) { granted ->
+                        if (!granted) {
+                            sendShareReply(0, "Android 端未授予 USB-OTG 访问权限，请在被控端屏幕上允许后重试")
+                        } else {
+                            thread(name = "airhand-host-otg-share", isDaemon = true) {
+                                val res = runCatching {
+                                    if (kind == "serial") {
+                                        OtgUsbBridge.startSerialBridge(this, item, baud)
+                                    } else {
+                                        OtgUsbBridge.startUsbIpServer(this, item)
+                                    }
+                                }
+                                res.onSuccess { bridge ->
+                                    OtgUsbBridge.registerHostBridge(session, kind, id, bridge)
+                                    sendShareReply(bridge.localPort, null)
+                                }.onFailure { err ->
+                                    sendShareReply(0, err.message ?: "启动 Android OTG 桥接失败")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "tunnelUnshareDevice" -> {
+                OtgUsbBridge.stopHostBridge(
+                    e.optString("session"),
+                    e.optString("kind"),
+                    e.optString("id"),
+                )
+            }
+            "tunnelSessionEnded" -> {
+                OtgUsbBridge.stopHostSession(e.optString("session"))
+            }
         }
     }
 

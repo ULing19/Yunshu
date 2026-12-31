@@ -110,6 +110,8 @@ const popoutFrames: PopoutFrames = {
   isFullscreen: (label) => invoke<boolean>("popout_fullscreen", { label }),
   show: (label) => invoke<void>("popout_show", { label }),
   focus: (label) => invoke<void>("popout_focus", { label }),
+  fitSize: (label, width, height, minW, minH) =>
+    invoke<void>("popout_fit_aspect", { label, width, height, minW, minH }),
   close: (label) => invoke<void>("popout_close", { label }),
   warpPointer: (label, x, y, dpr = devicePixelRatio || 1) =>
     invoke<void>("popout_warp_pointer", { label, x: Math.round(x * dpr), y: Math.round(y * dpr) }),
@@ -196,9 +198,11 @@ const tunnelLocalApi: TunnelLocalApi = {
   stopShare: (shareId: string) => invoke<void>("tunnel_local_stop_share", { shareId }),
   createPty: (tcpPort: number) => invoke<string | null>("tunnel_local_create_pty", { tcpPort }),
   stopPty: (tcpPort: number) => invoke<void>("tunnel_local_stop_pty", { tcpPort }),
-  attachUsbIp: (tcpPort: number, busid: string) =>
-    invoke<LocalAttachResult>("tunnel_local_attach_usbip", { tcpPort, busid }),
+  attachUsbIp: (bindHost: string, tcpPort: number, busid: string) =>
+    invoke<LocalAttachResult>("tunnel_local_attach_usbip", { bindHost, tcpPort, busid }),
   detachUsbIp: (portNum: string) => invoke<void>("tunnel_local_detach_usbip", { portNum }),
+  installDriver: (role: "server" | "client") =>
+    invoke<string>("tunnel_install_usbip_driver", { role }),
 };
 
 const scandropApi: ScanDropControlApi = {

@@ -1822,6 +1822,20 @@ fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
 }
 
 #[cfg(not(target_os = "ios"))]
+/// 按移动端（Android / iOS）画面比例自适应调整独立控制窗口大小与最小尺寸，消除竖屏黑边
+#[tauri::command]
+fn popout_fit_aspect(
+    app: AppHandle,
+    label: String,
+    width: f64,
+    height: f64,
+    min_w: f64,
+    min_h: f64,
+) -> Result<(), Problem> {
+    popout::fit_aspect(&app, &label, width, height, min_w, min_h).map_err(Problem::failed)
+}
+
+#[cfg(not(target_os = "ios"))]
 /// 探测本机（控制端）串口、USB 外设与 USB/IP 驱动就绪状态
 #[tauri::command]
 async fn tunnel_probe_local() -> Result<tunnel::LocalDevicesReport, Problem> {
@@ -1876,10 +1890,15 @@ fn tunnel_local_stop_pty(tcp_port: u16) {
 /// 将正向拉取到本机回环口的远端 USB/IP 外设原生挂载到本机系统
 #[tauri::command]
 async fn tunnel_local_attach_usbip(
+    bind_host: Option<String>,
     tcp_port: u16,
     busid: String,
 ) -> Result<tunnel::LocalAttachResult, Problem> {
-    tokio::task::spawn_blocking(move || tunnel::attach_local_usbip(tcp_port, busid))
+    let host = bind_host
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".into());
+    tokio::task::spawn_blocking(move || tunnel::attach_local_usbip(host, tcp_port, busid))
         .await
         .map_err(Problem::failed)
 }
@@ -1889,6 +1908,16 @@ async fn tunnel_local_attach_usbip(
 async fn tunnel_local_detach_usbip(port_num: String) -> Result<(), Problem> {
     let _ = tokio::task::spawn_blocking(move || tunnel::detach_local_usbip(port_num)).await;
     Ok(())
+}
+
+#[cfg(not(target_os = "ios"))]
+/// 一键安装本机 USB/IP 驱动（Windows 提权调用 winget，role = "server" | "client"）
+#[tauri::command]
+async fn tunnel_install_usbip_driver(role: String) -> Result<String, Problem> {
+    tokio::task::spawn_blocking(move || tunnel::install_local_usbip_driver(role))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(Problem::failed)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -2849,6 +2878,7 @@ pub fn run() {
             popout_fullscreen,
             popout_show,
             popout_focus,
+            popout_fit_aspect,
             popout_close,
             popout_warp_pointer,
             tunnel_probe_local,
@@ -2859,6 +2889,7 @@ pub fn run() {
             tunnel_local_stop_pty,
             tunnel_local_attach_usbip,
             tunnel_local_detach_usbip,
+            tunnel_install_usbip_driver,
             switch_to_host,
             devices_load,
             #[cfg(any(windows, target_os = "macos"))]

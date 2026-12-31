@@ -62,7 +62,7 @@ import type { MediaView } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store, syncVisibility } from "./store";
-import { fitSize, viewMaxShort } from "./fit";
+import { aspectWindowSize, fitSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
@@ -173,6 +173,9 @@ export class RemoteSession {
   supportsTunnel = false;
   tunnelRules: TunnelRuleStatus[] = [];
   private nextTunnelRuleId = 0;
+  private nextTunnelReqId = 0;
+  /** 仅桌面控制端在 Android 等需本机 IME 输入场景下挂载：画布收到 IME 组合键时切到 DirectIme */
+  onImeTrigger: (() => void) | null = null;
   hostLocked: boolean | null = null;
   private unlockAttempted = false;
   unlockBusy = false;
@@ -273,6 +276,7 @@ export class RemoteSession {
   }
   followAndroidAspect = true;
   private lastAndroidRatio = 0;
+  private prevSessionWinSize: { w: number; h: number } | null = null;
   private decodedFirstFrame = false;
 
   setFollowAndroidAspect(on: boolean) {
@@ -282,8 +286,36 @@ export class RemoteSession {
     this.emit();
   }
 
+  private fitPopoutToMobileAspect(ratio: number, host: HTMLElement) {
+    const win = host.ownerDocument?.defaultView ?? window;
+    const label = this.sessionWindow?.label;
+    if (!label || !api.popouts?.fitSize || !host.isConnected) return;
+    if (this.sessionWindow?.fullscreen) return;
+    const rect = host.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const chromeW = Math.max(0, win.innerWidth - rect.width);
+    const chromeH = Math.max(0, win.innerHeight - rect.height);
+    const frameH = Math.max(0, win.outerHeight - win.innerHeight);
+    const availW = Math.max(320, (win.screen?.availWidth || 1280) - 24);
+    const availH = Math.max(360, Math.round(((win.screen?.availHeight || 800) - frameH) * 0.9));
+    const target = aspectWindowSize(ratio, availW, availH, chromeW, chromeH);
+    if (!target) return;
+    this.prevSessionWinSize ??= { w: win.innerWidth, h: win.innerHeight };
+    const minW = Math.min(320, target.width);
+    const minH = Math.min(280, target.height);
+    void api.popouts.fitSize(label, target.width, target.height, minW, minH).catch(() => {});
+  }
+
   private restoreAndroidWindow() {
-    if (this.lastAndroidRatio) void api.frame?.restoreAndroidWindow?.().catch(() => {});
+    if (this.lastAndroidRatio) {
+      if (this.sessionWindow && this.prevSessionWinSize && api.popouts?.fitSize) {
+        const { w, h } = this.prevSessionWinSize;
+        this.prevSessionWinSize = null;
+        void api.popouts.fitSize(this.sessionWindow.label, w, h, 320, 300).catch(() => {});
+      } else {
+        void api.frame?.restoreAndroidWindow?.().catch(() => {});
+      }
+    }
     this.lastAndroidRatio = 0;
   }
   /** 本地放大收到的画面；不改变被控端的编码分辨率 */
@@ -577,6 +609,9 @@ export class RemoteSession {
     input.onModeChange = () => {
       this.applyCursor();
       this.emit();
+    };
+    input.onImeInput = () => {
+      this.onImeTrigger?.();
     };
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
     input.onMouseMode = (mode) => {
@@ -1077,29 +1112,31 @@ export class RemoteSession {
         break;
       }
       case "tunnelRule": {
+        const r = ev.rule;
+        if (!r) break;
         const rule: TunnelRuleStatus = {
-          ruleId: ev.ruleId,
-          direction: ev.direction,
-          state: ev.state,
-          kind: ev.kind,
-          label: ev.label,
-          localHost: ev.localHost,
-          localPort: ev.localPort,
-          remoteHost: ev.remoteHost,
-          remotePort: ev.remotePort,
-          busid: ev.busid ?? null,
-          ptyPath: ev.ptyPath ?? null,
-          usbipAttached: ev.usbipAttached ?? null,
-          connections: ev.connections,
-          txBytes: ev.txBytes,
-          rxBytes: ev.rxBytes,
-          error: ev.error ?? null,
+          ruleId: r.ruleId,
+          direction: r.direction,
+          state: r.state,
+          kind: r.kind,
+          label: r.label,
+          localHost: r.localHost,
+          localPort: r.localPort,
+          remoteHost: r.remoteHost,
+          remotePort: r.remotePort,
+          busid: r.busid ?? null,
+          ptyPath: r.ptyPath ?? null,
+          usbipAttached: r.usbipAttached ?? null,
+          connections: r.connections,
+          txBytes: r.txBytes,
+          rxBytes: r.rxBytes,
+          error: r.error ?? null,
         };
         const current = this.tunnelRules ?? [];
-        if (ev.state === "stopped") {
-          this.tunnelRules = current.filter((r) => r.ruleId !== ev.ruleId);
+        if (r.state === "removed" || r.state === "stopped") {
+          this.tunnelRules = current.filter((item) => item.ruleId !== r.ruleId);
         } else {
-          const idx = current.findIndex((r) => r.ruleId === ev.ruleId);
+          const idx = current.findIndex((item) => item.ruleId === r.ruleId);
           if (idx >= 0) {
             const next = [...current];
             next[idx] = rule;
@@ -1155,9 +1192,10 @@ export class RemoteSession {
     return true;
   }
 
-  /** 请求探测远端（被控端）可用串口、USB 设备与 USB/IP 驱动就绪状态 */
-  probeRemoteDevices(): boolean {
-    return this.sendTunnel({ op: "probeDevices" });
+  /** 请求探测远端（被控端）可用串口、USB 设备与 USB/IP 驱动就绪状态，返回请求 ID */
+  probeRemoteDevices(): number | null {
+    const reqId = (this.nextTunnelReqId = (this.nextTunnelReqId || 0) + 1);
+    return this.sendTunnel({ op: "probeDevices", reqId }) ? reqId : null;
   }
 
   /** 新增正向端口转发（远端内网/本机服务 -> 本机 127.0.0.1:localPort），返回规则 ID */
@@ -1218,9 +1256,10 @@ export class RemoteSession {
     return true;
   }
 
-  /** 请求被控端共享其本机串口或 USB 外设（响应通过 `tunnel` 事件 `deviceShared` 回传） */
-  shareRemoteDevice(kind: "serial" | "usbip", id: string, baud?: number): boolean {
-    return this.sendTunnel({ op: "shareDevice", kind, id, baud: baud ?? null });
+  /** 请求被控端共享其本机串口或 USB 外设（响应通过 `tunnel` 事件 `deviceShared` 回传），返回请求 ID */
+  shareRemoteDevice(kind: "serial" | "usbip", id: string, baud?: number): number | null {
+    const reqId = (this.nextTunnelReqId = (this.nextTunnelReqId || 0) + 1);
+    return this.sendTunnel({ op: "shareDevice", reqId, kind, id, baud: baud ?? null }) ? reqId : null;
   }
 
   /** 通知被控端停止共享其本机串口或 USB 外设 */
@@ -1561,11 +1600,16 @@ export class RemoteSession {
     if (main.length === 1) {
       const m = main[0];
       const { w: fw, h: fh } = this.frameSize(m);
-      if (!this.sessionWindow && this.followAndroidAspect && this.hostPlatform === "android" && this.interactive && this.decodedFirstFrame && this.scaleMode === "fit" && api.frame?.fitAndroidScreen) {
+      const isMobileHost = this.hostPlatform === "android" || this.hostPlatform === "ios";
+      if (this.followAndroidAspect && isMobileHost && this.interactive && this.decodedFirstFrame && this.scaleMode === "fit") {
         const ratio = fw / fh;
         if (!this.lastAndroidRatio || Math.abs(ratio / this.lastAndroidRatio - 1) > 0.01) {
           this.lastAndroidRatio = ratio;
-          void api.frame.fitAndroidScreen(ratio, host).catch(() => {});
+          if (this.sessionWindow && api.popouts?.fitSize) {
+            this.fitPopoutToMobileAspect(ratio, host);
+          } else if (!this.sessionWindow && api.frame?.fitAndroidScreen) {
+            void api.frame.fitAndroidScreen(ratio, host).catch(() => {});
+          }
         }
       }
       const mode = this.phoneViewport && this.scaleMode !== "native" ? this.scaleMode : "snap";

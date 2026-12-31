@@ -12,6 +12,7 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -24,6 +25,7 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -70,8 +72,15 @@ object OtgUsbBridge {
     }
 
     private val activeBridges = ConcurrentHashMap<Int, ActiveBridge>()
+    private val hostBridges = ConcurrentHashMap<String, ActiveBridge>()
 
     fun activeForRule(ruleId: Int): ActiveBridge? = activeBridges[ruleId]
+
+    fun activeRuleForBusid(busid: String): Pair<Int, ActiveBridge>? =
+        activeBridges.entries.firstOrNull { it.value.busid == busid }?.let { it.key to it.value }
+
+    fun isDeviceShared(busid: String): Boolean =
+        activeBridges.values.any { it.busid == busid } || hostBridges.values.any { it.busid == busid }
 
     fun registerBridge(ruleId: Int, bridge: ActiveBridge) {
         activeBridges.put(ruleId, bridge)?.stop()
@@ -84,6 +93,28 @@ object OtgUsbBridge {
     fun stopAll() {
         val all = activeBridges.values.toList()
         activeBridges.clear()
+        all.forEach { runCatching { it.stop() } }
+    }
+
+    fun registerHostBridge(session: String, kind: String, id: String, bridge: ActiveBridge) {
+        val key = "$session:$kind:$id"
+        hostBridges.put(key, bridge)?.stop()
+    }
+
+    fun stopHostBridge(session: String, kind: String, id: String) {
+        val key = "$session:$kind:$id"
+        hostBridges.remove(key)?.stop()
+    }
+
+    fun stopHostSession(session: String) {
+        val prefix = "$session:"
+        val keys = hostBridges.keys.filter { it.startsWith(prefix) }
+        keys.forEach { k -> hostBridges.remove(k)?.stop() }
+    }
+
+    fun stopAllHostBridges() {
+        val all = hostBridges.values.toList()
+        hostBridges.clear()
         all.forEach { runCatching { it.stop() } }
     }
 
@@ -187,14 +218,49 @@ object OtgUsbBridge {
 
     private fun classifyKind(dev: UsbDevice, chip: SerialChip?): String {
         val vid = dev.vendorId
-        if (vid in setOf(0x0483, 0x1366, 0x0D28, 0xC251)) return "debugger"
+        val pid = dev.productId
+        // 常见硬件调试 / 烧录器（ST-LINK / J-Link / CMSIS-DAP / Keil / Black Magic / TI / Microchip / Atmel / ESP-JTAG）
+        if (vid in setOf(0x0483, 0x1366, 0x0D28, 0xC251, 0x1D50, 0x0451, 0x04D8, 0x03EB)) return "debugger"
+        if (vid == 0x303A && pid == 0x1001) return "debugger"
         if (chip != null) return "serial"
+        var hasHid = false
+        var hasAudio = false
+        var hasVideo = false
+        var hasStorage = false
+        var hasPrinter = false
+        var hasNetwork = false
+        var hasSmartcard = false
         for (i in 0 until dev.interfaceCount) {
             val intf = dev.getInterface(i)
-            if (intf.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE) return "storage"
-            if (intf.interfaceClass == UsbConstants.USB_CLASS_VENDOR_SPEC && intf.interfaceSubclass == 0x42) return "adb"
+            when (intf.interfaceClass) {
+                UsbConstants.USB_CLASS_VENDOR_SPEC -> {
+                    if (intf.interfaceSubclass == 0x42 && intf.interfaceProtocol == 0x01) return "adb"
+                }
+                UsbConstants.USB_CLASS_MASS_STORAGE -> hasStorage = true
+                UsbConstants.USB_CLASS_HID -> hasHid = true
+                UsbConstants.USB_CLASS_AUDIO -> hasAudio = true
+                UsbConstants.USB_CLASS_VIDEO -> hasVideo = true
+                UsbConstants.USB_CLASS_PRINTER -> hasPrinter = true
+                UsbConstants.USB_CLASS_CSCID -> hasSmartcard = true
+                UsbConstants.USB_CLASS_WIRELESS_CONTROLLER -> hasNetwork = true
+                UsbConstants.USB_CLASS_COMM -> {
+                    if (intf.interfaceSubclass in setOf(0x06, 0x0D)) hasNetwork = true
+                }
+            }
         }
-        return "usb"
+        if (vid in setOf(0x0B95, 0x0BDA) && (dev.deviceClass == 0 || hasNetwork)) {
+            if (hasNetwork || dev.interfaceCount <= 2) return "network"
+        }
+        return when {
+            hasVideo -> "video"
+            hasAudio -> "audio"
+            hasStorage -> "storage"
+            hasPrinter -> "printer"
+            hasSmartcard -> "smartcard"
+            hasNetwork -> "network"
+            hasHid -> "hid"
+            else -> "usb"
+        }
     }
 
     // ───────────────────────── Engine A: 非 Root OTG 串口 + RFC 2217 桥接 ─────────────────────────
@@ -724,13 +790,16 @@ object OtgUsbBridge {
                             output.flush()
                             return
                         }
-                        val epMap = HashMap<Int, UsbEndpoint>()
-                        for (i in 0 until device.interfaceCount) {
-                            val intf = device.getInterface(i)
-                            if (conn.claimInterface(intf, true)) claimed.add(intf)
-                            for (e in 0 until intf.endpointCount) {
-                                val ep = intf.getEndpoint(e)
-                                epMap[ep.address] = ep
+                        val epMap = ConcurrentHashMap<Int, UsbEndpoint>()
+                        val claimedLock = Any()
+                        synchronized(claimedLock) {
+                            for (i in 0 until device.interfaceCount) {
+                                val intf = device.getInterface(i)
+                                if (conn.claimInterface(intf, true)) claimed.add(intf)
+                                for (e in 0 until intf.endpointCount) {
+                                    val ep = intf.getEndpoint(e)
+                                    epMap[ep.address] = ep
+                                }
                             }
                         }
                         output.writeShort(version)
@@ -738,7 +807,7 @@ object OtgUsbBridge {
                         output.writeInt(0)
                         writeUsbIpDevice(output, includeInterfaces = false, existingConn = conn)
                         output.flush()
-                        serveUrbs(input, output, conn, epMap)
+                        serveUrbs(socket, input, output, conn, epMap, claimed, claimedLock)
                     }
                 }
             } catch (_: EOFException) {
@@ -748,6 +817,33 @@ object OtgUsbBridge {
                 claimed.forEach { runCatching { conn?.releaseInterface(it) } }
                 runCatching { conn?.close() }
                 runCatching { socket.close() }
+            }
+        }
+
+        private fun detectUsbSpeed(rawDesc: ByteArray?): Int {
+            val bcdUsb = if (rawDesc != null && rawDesc.size >= 4) {
+                (rawDesc[2].toInt() and 0xFF) or ((rawDesc[3].toInt() and 0xFF) shl 8)
+            } else 0x0200
+            val maxPkt0 = if (rawDesc != null && rawDesc.size >= 8) {
+                rawDesc[7].toInt() and 0xFF
+            } else 64
+            var maxBulk = 0
+            var maxInt = 0
+            for (i in 0 until device.interfaceCount) {
+                val intf = device.getInterface(i)
+                for (e in 0 until intf.endpointCount) {
+                    val ep = intf.getEndpoint(e)
+                    when (ep.type) {
+                        UsbConstants.USB_ENDPOINT_XFER_BULK -> if (ep.maxPacketSize > maxBulk) maxBulk = ep.maxPacketSize
+                        UsbConstants.USB_ENDPOINT_XFER_INT -> if (ep.maxPacketSize > maxInt) maxInt = ep.maxPacketSize
+                    }
+                }
+            }
+            return when {
+                bcdUsb >= 0x0300 || maxBulk >= 1024 -> 5 // USB_SPEED_SUPER
+                maxBulk >= 512 -> 3 // USB_SPEED_HIGH
+                bcdUsb < 0x0200 && maxPkt0 <= 8 && maxBulk == 0 && maxInt <= 8 -> 1 // USB_SPEED_LOW
+                else -> 2 // USB_SPEED_FULL (64-byte bulk/HID/CDC/ST-LINK — must NOT report HIGH to Windows usbip-win2!)
             }
         }
 
@@ -773,10 +869,11 @@ object OtgUsbBridge {
                 (rawDesc[12].toInt() and 0xFF) or ((rawDesc[13].toInt() and 0xFF) shl 8)
             } else 0x0100
             val cfgVal = if (device.configurationCount > 0) device.getConfiguration(0).id else 1
+            val speed = detectUsbSpeed(rawDesc)
 
             out.writeInt(1) // busnum
             out.writeInt(2) // devnum
-            out.writeInt(3) // USB_SPEED_HIGH (3)
+            out.writeInt(speed)
             out.writeShort(device.vendorId)
             out.writeShort(device.productId)
             out.writeShort(bcdDev)
@@ -803,117 +900,304 @@ object OtgUsbBridge {
             close()
         }
 
+        private fun fallbackDescriptor(rawDesc: ByteArray?, descType: Int, descIdx: Int, maxLen: Int): ByteArray? {
+            if (rawDesc == null || rawDesc.size < 18) return null
+            if (descType == 1 && descIdx == 0) {
+                val len = minOf(maxLen, rawDesc[0].toInt() and 0xFF, rawDesc.size)
+                return if (len > 0) rawDesc.copyOfRange(0, len) else null
+            }
+            if (descType == 2) {
+                var off = rawDesc[0].toInt() and 0xFF
+                var idx = 0
+                while (off + 4 <= rawDesc.size) {
+                    val bLen = rawDesc[off].toInt() and 0xFF
+                    val bType = rawDesc[off + 1].toInt() and 0xFF
+                    if (bLen < 2) break
+                    if (bType == 2) {
+                        val totalLen = (rawDesc[off + 2].toInt() and 0xFF) or
+                            ((rawDesc[off + 3].toInt() and 0xFF) shl 8)
+                        if (idx == descIdx) {
+                            val end = minOf(rawDesc.size, off + minOf(totalLen, maxLen))
+                            return if (end > off) rawDesc.copyOfRange(off, end) else null
+                        }
+                        idx++
+                        off += totalLen.coerceAtLeast(bLen)
+                    } else {
+                        off += bLen
+                    }
+                }
+            }
+            return null
+        }
+
         private fun serveUrbs(
+            socket: Socket,
             input: DataInputStream,
             output: DataOutputStream,
             conn: UsbDeviceConnection,
-            epMap: Map<Int, UsbEndpoint>,
+            epMap: ConcurrentHashMap<Int, UsbEndpoint>,
+            claimed: MutableList<UsbInterface>,
+            claimedLock: Any,
         ) {
-            val setup = ByteArray(8)
-            while (running.get()) {
-                val cmd = input.readInt()
-                val seqnum = input.readInt()
-                val devid = input.readInt()
-                val direction = input.readInt() // 0 = OUT, 1 = IN
-                val epNum = input.readInt()
-                when (cmd) {
-                    CMD_SUBMIT -> {
-                        input.readInt() // transfer_flags
-                        val bufLen = input.readInt().coerceIn(0, 1024 * 1024)
-                        input.readInt() // start_frame
-                        input.readInt() // number_of_packets
-                        input.readInt() // interval
-                        input.readFully(setup)
-
-                        val outPayload = if (direction == 0 && bufLen > 0) {
-                            ByteArray(bufLen).also { input.readFully(it) }
-                        } else null
-
-                        var status = 0
-                        var actualLen = 0
-                        var inPayload: ByteArray? = null
-
-                        if (epNum == 0) {
-                            val reqType = setup[0].toInt() and 0xFF
-                            val req = setup[1].toInt() and 0xFF
-                            val value = (setup[2].toInt() and 0xFF) or ((setup[3].toInt() and 0xFF) shl 8)
-                            val index = (setup[4].toInt() and 0xFF) or ((setup[5].toInt() and 0xFF) shl 8)
-                            val length = (setup[6].toInt() and 0xFF) or ((setup[7].toInt() and 0xFF) shl 8)
-                            val transferBuf = if (direction == 1) ByteArray(length) else outPayload
-                            val n = conn.controlTransfer(
-                                reqType,
-                                req,
-                                value,
-                                index,
-                                transferBuf,
-                                transferBuf?.size ?: 0,
-                                1500,
-                            )
-                            if (n >= 0) {
-                                actualLen = n
-                                if (direction == 1 && transferBuf != null) inPayload = transferBuf
-                            } else {
-                                status = -32 // -EPIPE
-                            }
-                        } else {
-                            val addr = epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
-                            val ep = epMap[addr]
-                            if (ep == null) {
-                                status = -2 // -ENOENT
-                            } else if (direction == 1) {
-                                val buf = ByteArray(bufLen)
-                                val n = conn.bulkTransfer(ep, buf, buf.size, 1500)
-                                if (n >= 0) {
-                                    actualLen = n
-                                    inPayload = buf
-                                } else {
-                                    status = -110 // -ETIMEDOUT
-                                }
-                            } else {
-                                val buf = outPayload ?: ByteArray(0)
-                                val n = conn.bulkTransfer(ep, buf, buf.size, 1500)
-                                if (n >= 0) actualLen = n else status = -110
-                            }
-                        }
-
-                        // Write USBIP_RET_SUBMIT (48-byte header + optional IN data)
-                        val hdr = ByteBuffer.allocate(48).order(ByteOrder.BIG_ENDIAN)
-                        hdr.putInt(RET_SUBMIT)
-                        hdr.putInt(seqnum)
-                        hdr.putInt(0) // devid
-                        hdr.putInt(0) // direction
-                        hdr.putInt(0) // ep
-                        hdr.putInt(status)
-                        hdr.putInt(actualLen)
-                        hdr.putInt(0) // start_frame
-                        hdr.putInt(0) // number_of_packets
-                        hdr.putInt(0) // error_count
-                        hdr.putLong(0L) // padding
-                        output.write(hdr.array())
-                        if (direction == 1 && actualLen > 0 && inPayload != null) {
-                            output.write(inPayload, 0, actualLen)
-                        }
-                        output.flush()
-                    }
-                    CMD_UNLINK -> {
-                        val unlinkSeq = input.readInt()
-                        // Skip remaining 24 bytes of unlink cmd
-                        val skip = ByteArray(24)
-                        input.readFully(skip)
-                        val hdr = ByteBuffer.allocate(48).order(ByteOrder.BIG_ENDIAN)
-                        hdr.putInt(RET_UNLINK)
-                        hdr.putInt(seqnum)
-                        hdr.putInt(0)
-                        hdr.putInt(0)
-                        hdr.putInt(0)
-                        hdr.putInt(-104) // -ECONNRESET
-                        hdr.putInt(unlinkSeq)
-                        repeat(5) { hdr.putInt(0) }
-                        output.write(hdr.array())
-                        output.flush()
-                    }
-                    else -> break
+            val writeLock = Any()
+            val activeUrbs = ConcurrentHashMap<Int, AtomicBoolean>()
+            // 按端点地址独立单线程串行执行：不同端点（EP0 / Bulk OUT / Bulk IN / Int IN）完全并发互不阻塞，
+            // 同时同一端点上的连续 URB（如 U 盘 CBW→Data→CSW、串口流、ADB 包）严格 FIFO 保序！
+            val epExecutors = ConcurrentHashMap<Int, java.util.concurrent.ExecutorService>()
+            fun executorFor(epKey: Int) = epExecutors.computeIfAbsent(epKey) { key ->
+                Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "yunshu-usbip-ep-$busid-$key").apply { isDaemon = true }
                 }
+            }
+            val rawDesc = runCatching { conn.rawDescriptors }.getOrNull()
+
+            fun writeRetSubmit(seqnum: Int, status: Int, actualLen: Int, inPayload: ByteArray?) {
+                val hdr = ByteBuffer.allocate(48).order(ByteOrder.BIG_ENDIAN)
+                hdr.putInt(RET_SUBMIT)
+                hdr.putInt(seqnum)
+                hdr.putInt(0) // devid
+                hdr.putInt(0) // direction
+                hdr.putInt(0) // ep
+                hdr.putInt(status)
+                hdr.putInt(actualLen)
+                hdr.putInt(0) // start_frame
+                hdr.putInt(0) // number_of_packets
+                hdr.putInt(0) // error_count
+                hdr.putLong(0L) // padding
+                synchronized(writeLock) {
+                    if (socket.isClosed) return
+                    output.write(hdr.array())
+                    if (actualLen > 0 && inPayload != null) {
+                        output.write(inPayload, 0, actualLen)
+                    }
+                    output.flush()
+                }
+            }
+
+            fun writeRetUnlink(seqnum: Int, status: Int) {
+                val hdr = ByteBuffer.allocate(48).order(ByteOrder.BIG_ENDIAN)
+                hdr.putInt(RET_UNLINK)
+                hdr.putInt(seqnum)
+                hdr.putInt(0)
+                hdr.putInt(0)
+                hdr.putInt(0)
+                hdr.putInt(status)
+                repeat(6) { hdr.putInt(0) }
+                synchronized(writeLock) {
+                    if (socket.isClosed) return
+                    output.write(hdr.array())
+                    output.flush()
+                }
+            }
+
+            try {
+                while (running.get() && !socket.isClosed) {
+                    val cmd = input.readInt()
+                    val seqnum = input.readInt()
+                    input.readInt() // devid
+                    val direction = input.readInt() // 0 = OUT, 1 = IN
+                    val epNum = input.readInt()
+                    when (cmd) {
+                        CMD_SUBMIT -> {
+                            input.readInt() // transfer_flags
+                            val bufLen = input.readInt().coerceIn(0, 1024 * 1024)
+                            input.readInt() // start_frame
+                            input.readInt() // number_of_packets
+                            input.readInt() // interval
+                            val setup = ByteArray(8)
+                            input.readFully(setup)
+
+                            val outPayload = if (direction == 0 && bufLen > 0) {
+                                ByteArray(bufLen).also { input.readFully(it) }
+                            } else null
+
+                            val cancelled = AtomicBoolean(false)
+                            activeUrbs[seqnum] = cancelled
+                            val epKey = if (epNum == 0) 0 else (epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT))
+
+                            executorFor(epKey).execute {
+                                try {
+                                    var status = 0
+                                    var actualLen = 0
+                                    var inPayload: ByteArray? = null
+
+                                    if (epNum == 0) {
+                                        val reqType = setup[0].toInt() and 0xFF
+                                        val req = setup[1].toInt() and 0xFF
+                                        val value = (setup[2].toInt() and 0xFF) or ((setup[3].toInt() and 0xFF) shl 8)
+                                        val index = (setup[4].toInt() and 0xFF) or ((setup[5].toInt() and 0xFF) shl 8)
+                                        val length = (setup[6].toInt() and 0xFF) or ((setup[7].toInt() and 0xFF) shl 8)
+
+                                        when {
+                                            // SET_CONFIGURATION：由 Android UsbDeviceConnection 原生切换并重申接口，避免内核 USBFS 拒绝
+                                            reqType == 0x00 && req == 0x09 -> {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                                    var cfg = (0 until device.configurationCount)
+                                                        .map { device.getConfiguration(it) }
+                                                        .firstOrNull { it.id == value }
+                                                    if (cfg == null && value > 0 && device.configurationCount > 0) {
+                                                        cfg = device.getConfiguration(0)
+                                                    }
+                                                    if (cfg != null) {
+                                                        synchronized(claimedLock) {
+                                                            claimed.forEach { runCatching { conn.releaseInterface(it) } }
+                                                            claimed.clear()
+                                                            runCatching { conn.setConfiguration(cfg) }
+                                                            epMap.clear()
+                                                            for (i in 0 until cfg.interfaceCount) {
+                                                                val intf = cfg.getInterface(i)
+                                                                if (conn.claimInterface(intf, true)) claimed.add(intf)
+                                                                for (e in 0 until intf.endpointCount) {
+                                                                    val ep = intf.getEndpoint(e)
+                                                                    epMap[ep.address] = ep
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                status = 0
+                                                actualLen = 0
+                                            }
+                                            // SET_INTERFACE：切换备用接口配置并刷新端点映射
+                                            reqType == 0x01 && req == 0x0B -> {
+                                                val target = (0 until device.interfaceCount)
+                                                    .map { device.getInterface(it) }
+                                                    .firstOrNull { it.id == index && it.alternateSetting == value }
+                                                if (target != null) {
+                                                    synchronized(claimedLock) {
+                                                        runCatching { conn.claimInterface(target, true) }
+                                                        runCatching { conn.setInterface(target) }
+                                                        for (e in 0 until target.endpointCount) {
+                                                            val ep = target.getEndpoint(e)
+                                                            epMap[ep.address] = ep
+                                                        }
+                                                    }
+                                                }
+                                                status = 0
+                                                actualLen = 0
+                                            }
+                                            else -> {
+                                                val transferBuf = if (direction == 1) ByteArray(length) else outPayload
+                                                val n = conn.controlTransfer(
+                                                    reqType,
+                                                    req,
+                                                    value,
+                                                    index,
+                                                    transferBuf,
+                                                    transferBuf?.size ?: 0,
+                                                    2000,
+                                                )
+                                                if (n >= 0) {
+                                                    actualLen = n
+                                                    if (direction == 1 && transferBuf != null) inPayload = transferBuf
+                                                } else if (reqType == 0x80 && req == 0x06 && direction == 1) {
+                                                    // GET_DESCRIPTOR 兜底：直接从 Android 缓存的 rawDescriptors 提取设备/配置描述符
+                                                    val descType = (value ushr 8) and 0xFF
+                                                    val descIdx = value and 0xFF
+                                                    val fb = fallbackDescriptor(rawDesc, descType, descIdx, length)
+                                                    if (fb != null) {
+                                                        actualLen = fb.size
+                                                        inPayload = fb
+                                                    } else {
+                                                        status = -32 // -EPIPE
+                                                    }
+                                                } else if (reqType == 0x02 && req == 0x01 && value == 0) {
+                                                    // CLEAR_FEATURE(ENDPOINT_HALT) 容错，避免 Windows 循环重置管道
+                                                    status = 0
+                                                } else {
+                                                    status = -32 // -EPIPE
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val addr = epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
+                                        val ep = epMap[addr]
+                                        val maxChunk = 16384 // Android USBFS 单次 ioctl 16KB 安全上限（保障 U 盘 64KB 块读写稳定）
+                                        if (ep == null) {
+                                            status = -2 // -ENOENT
+                                        } else if (direction == 1) {
+                                            val buf = ByteArray(bufLen)
+                                            var total = 0
+                                            if (bufLen == 0) {
+                                                val n = conn.bulkTransfer(ep, buf, 0, 250)
+                                                if (n < 0) status = -32
+                                            } else {
+                                                // 首片按 250ms 切片等待（兼容 HID/CDC/ADB 长时间挂起轮询），收到数据后继续读满本 URB 直到短包结束
+                                                while (total < bufLen && running.get() && !cancelled.get() && !socket.isClosed) {
+                                                    val chunk = minOf(bufLen - total, maxChunk)
+                                                    val timeout = if (total == 0) 250 else 3000
+                                                    val t0 = SystemClock.elapsedRealtime()
+                                                    val n = conn.bulkTransfer(ep, buf, total, chunk, timeout)
+                                                    if (n >= 0) {
+                                                        total += n
+                                                        if (n < chunk) break // USB 短包自然结束本次 URB
+                                                    } else if (total > 0) {
+                                                        break
+                                                    } else {
+                                                        val elapsed = SystemClock.elapsedRealtime() - t0
+                                                        if (elapsed < 35L) {
+                                                            status = -32 // 设备断开或端点 STALL
+                                                            break
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            actualLen = total
+                                            if (total > 0) inPayload = buf
+                                        } else {
+                                            val buf = outPayload ?: ByteArray(0)
+                                            var total = 0
+                                            if (buf.isEmpty()) {
+                                                val n = conn.bulkTransfer(ep, buf, 0, 3000)
+                                                if (n < 0) status = -110
+                                            } else {
+                                                while (total < buf.size && running.get() && !cancelled.get() && !socket.isClosed) {
+                                                    val chunk = minOf(buf.size - total, maxChunk)
+                                                    val n = conn.bulkTransfer(ep, buf, total, chunk, 5000)
+                                                    if (n >= 0) {
+                                                        total += n
+                                                        if (n < chunk) break
+                                                    } else {
+                                                        if (total == 0) status = -110
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                            actualLen = total
+                                        }
+                                    }
+
+                                    // 若在执行期间已被 CMD_UNLINK 取消，不再发送 RET_SUBMIT（由 RET_UNLINK 完成应答）
+                                    if (activeUrbs.remove(seqnum) != null && !cancelled.get() && running.get()) {
+                                        writeRetSubmit(seqnum, status, actualLen, if (direction == 1) inPayload else null)
+                                    }
+                                } catch (e: Exception) {
+                                    activeUrbs.remove(seqnum)
+                                    Log.d(TAG, "USB/IP URB $seqnum ended: ${e.message}")
+                                }
+                            }
+                        }
+                        CMD_UNLINK -> {
+                            val unlinkSeq = input.readInt()
+                            val skip = ByteArray(24)
+                            input.readFully(skip)
+                            val target = activeUrbs.remove(unlinkSeq)
+                            val unlinkStatus = if (target != null) {
+                                target.set(true)
+                                -104 // -ECONNRESET: successfully unlinked in-flight URB
+                            } else {
+                                0 // already completed
+                            }
+                            writeRetUnlink(seqnum, unlinkStatus)
+                        }
+                        else -> break
+                    }
+                }
+            } finally {
+                activeUrbs.values.forEach { it.set(true) }
+                activeUrbs.clear()
+                epExecutors.values.forEach { runCatching { it.shutdownNow() } }
+                epExecutors.clear()
             }
         }
     }

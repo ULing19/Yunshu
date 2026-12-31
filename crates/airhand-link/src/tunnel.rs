@@ -229,28 +229,61 @@ impl ControllerTunnels {
 
         let this = self.clone();
         let meta_bg = meta.clone();
+        let kind_bg = meta.lock().unwrap().kind.clone();
         let handle = self.rt.spawn(async move {
-            let listener = match TcpListener::bind(("127.0.0.1", local_port)).await {
-                Ok(l) => l,
-                Err(e) => {
-                    {
-                        let mut m = meta_bg.lock().unwrap();
-                        m.state = "error".into();
-                        m.error = Some(format!("bind 127.0.0.1:{local_port} failed: {e}"));
+            // USB/IP 客户端（尤其是 Windows usbip-win2）固定连 3240 端口：自动分配时优先绑定 127.0.0.1:3240（或 127.0.0.2..16:3240）
+            let (listener, bind_host) = if local_port == 0 && kind_bg == "usbip" {
+                let mut bound: Option<(TcpListener, String)> = None;
+                for last_octet in 1u8..=16u8 {
+                    let ip = format!("127.0.0.{last_octet}");
+                    if let Ok(l) = TcpListener::bind((ip.as_str(), 3240)).await {
+                        bound = Some((l, ip));
+                        break;
                     }
-                    this.emit_rule(rule_id, &meta_bg);
-                    return;
+                    if !cfg!(windows) {
+                        break;
+                    }
+                }
+                match bound {
+                    Some(pair) => pair,
+                    None => match TcpListener::bind(("127.0.0.1", 0)).await {
+                        Ok(l) => (l, "127.0.0.1".to_string()),
+                        Err(e) => {
+                            {
+                                let mut m = meta_bg.lock().unwrap();
+                                m.state = "error".into();
+                                m.error = Some(format!("bind 127.0.0.1:3240 failed: {e}"));
+                            }
+                            this.emit_rule(rule_id, &meta_bg);
+                            return;
+                        }
+                    },
+                }
+            } else {
+                match TcpListener::bind(("127.0.0.1", local_port)).await {
+                    Ok(l) => (l, "127.0.0.1".to_string()),
+                    Err(e) => {
+                        {
+                            let mut m = meta_bg.lock().unwrap();
+                            m.state = "error".into();
+                            m.error = Some(format!("bind 127.0.0.1:{local_port} failed: {e}"));
+                        }
+                        this.emit_rule(rule_id, &meta_bg);
+                        return;
+                    }
                 }
             };
             let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(local_port);
             info!(
                 rule_id,
+                bind_host = %bind_host,
                 actual_port,
                 remote = %format!("{target_host}:{remote_port}"),
                 "controller forward tunnel listening"
             );
             {
                 let mut m = meta_bg.lock().unwrap();
+                m.local_host = bind_host;
                 m.local_port = actual_port;
                 m.state = "active".into();
                 m.error = None;
@@ -586,15 +619,15 @@ impl ControllerTunnels {
                 if let Some(meta) = meta {
                     {
                         let mut m = meta.lock().unwrap();
-                        if let Some(err) = error.clone() {
-                            m.state = "error".into();
-                            m.error = Some(err);
-                        } else {
+                        if port > 0 {
                             m.state = "active".into();
                             m.remote_port = port;
                             m.pty_path = pty_path.clone();
                             m.usbip_attached = usbip_attached;
-                            m.error = None;
+                            m.error = error.clone();
+                        } else {
+                            m.state = "error".into();
+                            m.error = error.clone().or_else(|| Some("listen failed".into()));
                         }
                     }
                     self.emit_rule(rule_id, &meta);

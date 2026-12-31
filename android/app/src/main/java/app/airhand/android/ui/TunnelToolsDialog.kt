@@ -123,6 +123,27 @@ private val ANDROID_PORT_PRESETS = listOf(
 
 private val ANDROID_BAUDS = listOf(9600, 57600, 115200, 460800, 921600)
 
+private data class PendingRemoteShare(
+    val reqId: Int,
+    val kind: String,
+    val id: String,
+    val label: String,
+)
+
+private fun usbKindLabelRes(kind: String?): Int = when (kind) {
+    "debugger" -> R.string.tunnel_usb_kind_debugger
+    "serial" -> R.string.tunnel_usb_kind_serial
+    "storage" -> R.string.tunnel_usb_kind_storage
+    "hid" -> R.string.tunnel_usb_kind_hid
+    "audio" -> R.string.tunnel_usb_kind_audio
+    "video" -> R.string.tunnel_usb_kind_video
+    "adb" -> R.string.tunnel_usb_kind_adb
+    "printer" -> R.string.tunnel_usb_kind_printer
+    "network" -> R.string.tunnel_usb_kind_network
+    "smartcard" -> R.string.tunnel_usb_kind_smartcard
+    else -> R.string.tunnel_usb_kind_generic
+}
+
 /**
  * Android 端双向内网端口转发 + 免 Root USB-OTG 烧录/外设共享中心：
  * 1) OTG 共享给电脑：手机/平板插上 ESP32/STM32/Arduino/CH340/CP210x/FTDI/ST-LINK/J-Link/U 盘，
@@ -156,8 +177,8 @@ fun TunnelToolsDialog(
     var listenPort by remember { mutableStateOf("8080") }
     var ruleLabel by remember { mutableStateOf("") }
 
-    // 记录远端串口映射请求（收到 deviceShared 后自动建立正向端口映射）
-    var pendingRemoteShare by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    // 记录远端串口映射请求（收到 deviceShared 后按 reqId 精准匹配并自动建立正向端口映射）
+    var pendingRemoteShare by remember { mutableStateOf<PendingRemoteShare?>(null) }
 
     fun copyText(text: String) {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -221,14 +242,12 @@ fun TunnelToolsDialog(
                 }
                 "deviceShared" -> {
                     val pending = pendingRemoteShare ?: return@collect
-                    val kind = msg.optString("kind")
-                    val id = msg.optString("id")
-                    if (pending.first != kind || pending.second != id) return@collect
+                    val reqId = msg.optInt("reqId", -1)
+                    if (reqId != pending.reqId) return@collect
                     pendingRemoteShare = null
                     busyKey = null
-                    val ok = msg.optBoolean("ok", false)
                     val port = msg.optInt("port", 0)
-                    if (!ok || port <= 0) {
+                    if (port <= 0) {
                         statusBanner = false to (msg.optString("error").ifBlank { ctx.getString(R.string.tunnel_share_failed) })
                     } else {
                         val ruleId = session.nextTunnelRuleId()
@@ -237,10 +256,10 @@ fun TunnelToolsDialog(
                             localPort = 0,
                             remoteHost = "127.0.0.1",
                             remotePort = port,
-                            kind = kind,
-                            label = pending.third,
+                            kind = pending.kind,
+                            label = pending.label,
                         )
-                        statusBanner = true to ctx.getString(R.string.tunnel_mapped_ok, pending.third)
+                        statusBanner = true to ctx.getString(R.string.tunnel_mapped_ok, pending.label)
                     }
                 }
             }
@@ -434,6 +453,22 @@ fun TunnelToolsDialog(
                                 }
                             }
 
+                            // 若被控端是 Windows 且尚未安装 usbip-win2 驱动，醒目提示原因与解决方法
+                            if (remoteReport?.platform == "windows" && remoteReport?.usbipClientReady == false) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                                ) {
+                                    Text(
+                                        stringResource(R.string.tunnel_pc_driver_missing),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    )
+                                }
+                            }
+
                             if (otgDevices.isEmpty()) {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
@@ -467,10 +502,18 @@ fun TunnelToolsDialog(
                                 }
                             } else {
                                 otgDevices.forEach { dev ->
+                                    val activeRule = rules.firstOrNull {
+                                        it.direction == "reverse" &&
+                                            (it.busid == dev.busid || OtgUsbBridge.activeForRule(it.ruleId)?.busid == dev.busid)
+                                    }
+                                    val sharedToRemote = activeRule != null
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
                                         color = c.surfaceContainerHigh,
-                                        border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.6f)),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (sharedToRemote) c.primary.copy(alpha = 0.5f) else c.outlineVariant.copy(alpha = 0.6f),
+                                        ),
                                     ) {
                                         Column(
                                             Modifier
@@ -484,13 +527,30 @@ fun TunnelToolsDialog(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(
-                                                        dev.title,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            dev.title,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = c.primary.copy(alpha = 0.14f),
+                                                        ) {
+                                                            Text(
+                                                                stringResource(usbKindLabelRes(dev.kind)),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = c.primary,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                    }
                                                     Text(
                                                         buildString {
                                                             append(dev.vidPidHex.uppercase(Locale.US))
@@ -503,11 +563,30 @@ fun TunnelToolsDialog(
                                                     )
                                                 }
                                             }
-                                            Row(
-                                                Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                if (dev.chip != null) {
+                                            // 独占使用端切换：在本机使用 <-> 在被控电脑使用（切回本机立即释放 OTG 句柄）
+                                            YunshuSegmentedBar(
+                                                items = listOf(
+                                                    YunshuSegment(stringResource(R.string.tunnel_otg_use_local)),
+                                                    YunshuSegment(stringResource(R.string.tunnel_otg_use_remote)),
+                                                ),
+                                                selectedIndex = if (sharedToRemote) 1 else 0,
+                                                onSelect = { idx ->
+                                                    if (idx == 0 && activeRule != null) {
+                                                        session.removeTunnel(activeRule.ruleId)
+                                                        OtgUsbBridge.stopBridge(activeRule.ruleId)
+                                                        statusBanner = true to ctx.getString(R.string.tunnel_otg_returned_local, dev.title)
+                                                    } else if (idx == 1 && !sharedToRemote && busyKey == null) {
+                                                        startOtgShare(dev, if (dev.chip != null) "serial" else "usbip")
+                                                    }
+                                                },
+                                                showIcons = false,
+                                                height = 34.dp,
+                                            )
+                                            if (dev.chip != null && !sharedToRemote) {
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
                                                     Button(
                                                         onClick = { startOtgShare(dev, "serial") },
                                                         enabled = busyKey == null,
@@ -517,15 +596,15 @@ fun TunnelToolsDialog(
                                                         Spacer(Modifier.width(5.dp))
                                                         Text(stringResource(R.string.tunnel_otg_share_serial), maxLines = 1)
                                                     }
-                                                }
-                                                FilledTonalButton(
-                                                    onClick = { startOtgShare(dev, "usbip") },
-                                                    enabled = busyKey == null,
-                                                    modifier = Modifier.weight(1f),
-                                                ) {
-                                                    Icon(Icons.Outlined.Usb, null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(5.dp))
-                                                    Text(stringResource(R.string.tunnel_otg_share_usbip), maxLines = 1)
+                                                    FilledTonalButton(
+                                                        onClick = { startOtgShare(dev, "usbip") },
+                                                        enabled = busyKey == null,
+                                                        modifier = Modifier.weight(1f),
+                                                    ) {
+                                                        Icon(Icons.Outlined.Usb, null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(5.dp))
+                                                        Text(stringResource(R.string.tunnel_otg_share_usbip), maxLines = 1)
+                                                    }
                                                 }
                                             }
                                         }
@@ -690,9 +769,13 @@ fun TunnelToolsDialog(
                                                 }
                                                 FilledTonalButton(
                                                     onClick = {
-                                                        busyKey = "r-ser:${sp.port}"
-                                                        pendingRemoteShare = Triple("serial", sp.port, sp.port)
-                                                        session.shareRemoteDevice("serial", sp.port, baud)
+                                                        val reqId = session.shareRemoteDevice("serial", sp.port, baud)
+                                                        if (reqId > 0) {
+                                                            busyKey = "r-ser:${sp.port}"
+                                                            pendingRemoteShare = PendingRemoteShare(reqId, "serial", sp.port, sp.port)
+                                                        } else {
+                                                            statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
+                                                        }
                                                     },
                                                     enabled = busyKey == null,
                                                 ) {
@@ -730,12 +813,29 @@ fun TunnelToolsDialog(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(
-                                                        u.name,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            u.name,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = c.primary.copy(alpha = 0.14f),
+                                                        ) {
+                                                            Text(
+                                                                stringResource(usbKindLabelRes(u.kind)),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = c.primary,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                    }
                                                     Text(
                                                         "${u.busid} · %04X:%04X".format(u.vid, u.pid) +
                                                             (u.serialPort?.let { " · $it" } ?: ""),
@@ -746,9 +846,13 @@ fun TunnelToolsDialog(
                                                 if (u.serialPort != null) {
                                                     FilledTonalButton(
                                                         onClick = {
-                                                            busyKey = "r-ser:${u.serialPort}"
-                                                            pendingRemoteShare = Triple("serial", u.serialPort, u.serialPort)
-                                                            session.shareRemoteDevice("serial", u.serialPort, baud)
+                                                            val reqId = session.shareRemoteDevice("serial", u.serialPort, baud)
+                                                            if (reqId > 0) {
+                                                                busyKey = "r-ser:${u.serialPort}"
+                                                                pendingRemoteShare = PendingRemoteShare(reqId, "serial", u.serialPort, u.serialPort)
+                                                            } else {
+                                                                statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
+                                                            }
                                                         },
                                                         enabled = busyKey == null,
                                                     ) {
@@ -779,10 +883,14 @@ fun TunnelToolsDialog(
                     } else {
                         rules.forEach { r ->
                             val isFwd = r.direction == "forward"
+                            val listenHost = if (isFwd) r.localHost.ifBlank { "127.0.0.1" } else "127.0.0.1"
                             val listen = if (isFwd) r.localPort else r.remotePort
-                            val endpoint = "127.0.0.1:$listen"
+                            val endpoint = "$listenHost:$listen"
                             val rfcCmd = "esptool --port ${r.ptyPath ?: "rfc2217://$endpoint?ign_set_control"} chip_id"
-                            val usbCmd = r.busid?.let { "usbip attach -r 127.0.0.1 -P $listen -b $it" }
+                            val usbCmd = r.busid?.let {
+                                if (listen == 3240) "usbip attach -r $listenHost -b $it"
+                                else "usbip --tcp-port $listen attach -r $listenHost -b $it"
+                            }
                             val dotColor = when (r.state) {
                                 "active" -> Color(0xFF10B981)
                                 "error" -> c.error

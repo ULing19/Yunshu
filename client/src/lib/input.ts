@@ -166,6 +166,8 @@ export class RemoteInput {
    * 不设置时粘贴键和别的键一样直接发（桌面版的剪贴板由 Rust 端自己同步）
    */
   onPaste: ((e: ClipboardEvent) => void) | null = null;
+  /** 画布持有焦点时检测到本机 IME 组合输入（e.isComposing / Process / 229），通知界面切换到 DirectIme 避免泄露原始拼音键码 */
+  onImeInput: (() => void) | null = null;
 
   /** `locate`：指针在第几路画面上（多屏）；不给就是整个元素都是第 0 路画面 */
   constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate) {
@@ -546,6 +548,11 @@ export class RemoteInput {
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
       if (!this._interactive) return;
+      // 控制手机且启用本机输入法直输时，不把正在组字的 IME Process/229 原始拼音按键发给远端
+      if (this.onImeInput && (e.isComposing || e.key === "Process" || e.keyCode === 229)) {
+        this.onImeInput();
+        return;
+      }
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (!paste) e.preventDefault();

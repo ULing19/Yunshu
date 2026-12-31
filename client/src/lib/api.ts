@@ -433,35 +433,32 @@ export interface UsbDeviceInfo {
 export type TunnelMsg =
   | { op: "open"; connId: number; host: string; port: number }
   | { op: "opened"; connId: number }
-  | { op: "close"; connId: number; reason?: string | null }
-  | { op: "listen"; ruleId: number; port: number; kind: string; label: string; busid?: string | null }
+  | { op: "close"; connId: number; error?: string | null }
+  | { op: "listen"; ruleId: number; bindPort: number; kind?: string | null; label?: string | null; busid?: string | null }
   | {
       op: "listening";
       ruleId: number;
       port: number;
-      ok: boolean;
-      error?: string | null;
       ptyPath?: string | null;
       usbipAttached?: boolean | null;
+      error?: string | null;
     }
   | { op: "unlisten"; ruleId: number }
-  | { op: "probeDevices" }
+  | { op: "probeDevices"; reqId: number }
   | {
       op: "devicesReport";
+      reqId: number;
       platform: string;
       usbipServerReady: boolean;
       usbipClientReady: boolean;
       serialPorts: SerialPortInfo[];
       usbDevices: UsbDeviceInfo[];
     }
-  | { op: "shareDevice"; kind: string; id: string; baud?: number | null }
+  | { op: "shareDevice"; reqId: number; kind: string; id: string; baud?: number | null }
   | {
       op: "deviceShared";
-      kind: string;
-      id: string;
-      ok: boolean;
+      reqId: number;
       port: number;
-      busid?: string | null;
       error?: string | null;
     }
   | { op: "unshareDevice"; kind: string; id: string };
@@ -512,8 +509,9 @@ export interface TunnelLocalApi {
   stopShare(shareId: string): Promise<void>;
   createPty(tcpPort: number): Promise<string | null>;
   stopPty(tcpPort: number): Promise<void>;
-  attachUsbIp(tcpPort: number, busid: string): Promise<LocalAttachResult>;
+  attachUsbIp(bindHost: string, tcpPort: number, busid: string): Promise<LocalAttachResult>;
   detachUsbIp(portNum: string): Promise<void>;
+  installDriver(role: "server" | "client"): Promise<string>;
 }
 
 /** 系统操作（手机的导航键等），与 airhand_proto::session::SystemAction 对应 */
@@ -631,7 +629,7 @@ export type SessionEvent =
   /** 远端串口 / USB / 端口转发控制事件 */
   | { type: "tunnel"; msg: TunnelMsg }
   /** 端口转发与外设共享规则实时状态 */
-  | ({ type: "tunnelRule" } & TunnelRuleStatus)
+  | { type: "tunnelRule"; rule: TunnelRuleStatus }
   | { type: "lockState"; locked: boolean }
   | { type: "closed"; reason: Problem; retry: boolean };
 
@@ -1016,6 +1014,8 @@ export interface PopoutFrames {
   show?(label: string): Promise<void>;
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
+  /** 按手机/平板画面比例调整独立远控窗口尺寸并更新最小宽高，消除黑边 */
+  fitSize?(label: string, width: number, height: number, minW: number, minH: number): Promise<void>;
   close(label: string): Promise<void>;
   /** 把系统指针移到指定弹出窗口网页里的 (x, y)（CSS 像素，用于 1:1 边缘滚动） */
   warpPointer?(label: string, x: number, y: number, dpr?: number): Promise<void>;

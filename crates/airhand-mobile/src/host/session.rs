@@ -55,6 +55,8 @@ pub(crate) struct Phone {
     publish: Option<(std::net::IpAddr, Admitted)>,
     /// 轻量静默探测/传文件会话：不订阅视频音频、不打扰本机用户弹窗
     transfer_only: bool,
+    /// Android 端双向端口转发与 OTG 外设共享引擎（会话断开时自动全量释放）
+    tunnels: super::tunnel::MobileHostTunnels,
 }
 
 impl Phone {
@@ -68,6 +70,7 @@ impl Phone {
             .lock()
             .unwrap()
             .insert(id, senders.out.clone());
+        let tunnels = super::tunnel::MobileHostTunnels::new(id, shared.clone());
         Self {
             shared,
             id,
@@ -82,6 +85,7 @@ impl Phone {
             broadcasts: None,
             publish: None,
             transfer_only: false,
+            tunnels,
         }
     }
 }
@@ -234,7 +238,12 @@ impl Platform for Phone {
                     | airhand_proto::session::CAP_VIDEO_FEC
                     | airhand_proto::session::CAP_DIRECT_SINGLE_CRYPTO
                     | airhand_proto::session::CAP_TRANSFER_ONLY
-                    | airhand_proto::session::CAP_SCREEN_PREVIEW,
+                    | airhand_proto::session::CAP_SCREEN_PREVIEW
+                    | if info.platform == airhand_proto::session::Platform::Android {
+                        airhand_proto::session::CAP_TUNNEL
+                    } else {
+                        0
+                    },
             }))?;
             if self.transfer_only {
                 return Ok(());
@@ -371,46 +380,8 @@ impl Platform for Phone {
                     }));
             }
             Request::Tunnel(msg) => {
-                use airhand_proto::remote::TunnelMsg;
-                match msg {
-                    TunnelMsg::ProbeDevices { req_id } => {
-                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::DevicesReport {
-                            req_id,
-                            platform: if cfg!(target_os = "ios") {
-                                "ios".into()
-                            } else {
-                                "android".into()
-                            },
-                            usbip_server_ready: false,
-                            usbip_client_ready: false,
-                            serial_ports: Vec::new(),
-                            usb_devices: Vec::new(),
-                        }));
-                    }
-                    TunnelMsg::Open { conn_id, .. } => {
-                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::Close {
-                            conn_id,
-                            error: Some("port forwarding target is only supported on desktop hosts".into()),
-                        }));
-                    }
-                    TunnelMsg::Listen { rule_id, .. } => {
-                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::Listening {
-                            rule_id,
-                            port: 0,
-                            pty_path: None,
-                            usbip_attached: None,
-                            error: Some("reverse port forwarding is only supported on desktop hosts".into()),
-                        }));
-                    }
-                    TunnelMsg::ShareDevice { req_id, .. } => {
-                        let _ = self.out.send(&HostMsg::Tunnel(TunnelMsg::DeviceShared {
-                            req_id,
-                            port: 0,
-                            error: Some("host USB sharing is only supported on desktop hosts".into()),
-                        }));
-                    }
-                    _ => {}
-                }
+                let platform = self.shared.info.lock().unwrap().platform;
+                self.tunnels.handle(msg, &self.out, platform);
             }
         }
         Ok(())

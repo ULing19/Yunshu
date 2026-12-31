@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.0"
+        default: "0.12.1"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.0' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.1' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,23 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.1 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 手机远控零黑边与输入法直输重做、全端 USB / OTG 独占切换与 U 盘/调试器透传增强（Windows / macOS / Android / iOS）
+
+          - **手机远控独立窗口零黑边与窄窗菜单防裁切（Windows / macOS / iOS）**：
+            - 将独立会话窗口最小宽度从 `640px` 放宽至 `320px`，新增 `popout_fit_aspect` 按 Android / iOS 竖屏或横屏比例自适应缩放并居中，彻底消除左右大黑边，退出或切换时自动还原原窗口尺寸。
+            - 控制手机时自动精简顶栏冗余按钮（保留紧凑键盘开关与 USB/端口入口），统一窄窗菜单与弹出面板的视口边界防裁切保护，避免菜单互相遮挡或超出窗口。
+          - **全端直输输入法彻底修复（Windows / macOS / iOS / Android）**：
+            - 修复独立控制窗口中 `DirectIme` 误读主窗口 `document.activeElement` 导致输入全部丢失的根因问题，完整支持多窗口下直接键入中文与候选框跟随点击位置弹出；新增 `isComposing / Process / 229` 拦截，避免拼音原始键码泄露到手机端；macOS 与 iOS 默认启用直接键盘输入与 `Cmd+C/V/X/A` 快捷键映射。
+            - Android 被控端新增 API 33+ `RemoteInputMethod` 精准追踪输入框焦点（兼容 Compose / WebView / Flutter / 微信等），远控期间自动通过 `SHOW_MODE_HIDDEN` 隐藏本地软键盘（断开立即恢复），彻底解决系统安全键盘白屏顶起画面与输入法组字冲突。
+          - **双向 USB / OTG 外设共享升级：11 类设备识别、独占切换与一键安装驱动**：
+            - 完整补齐 Android 被控端 `CAP_TUNNEL` 双向隧道与 `OtgUsbBridge` 桥接（电脑控制手机/平板时也可直接扫描并共享手机/平板上的 OTG 外设），修复前后端 `reqId` 匹配与 `tunnelRule` 事件结构，支持在「控制端使用 / 被控端使用」之间独占切换，切回立即释放归还原生驱动。
+            - 升级 `OtgUsbIpServer` 为按端点独立单线程 FIFO 队列 + `16KB` USBFS 分片传输（兼顾并发响应与 U 盘 CBW→Data→CSW 保序），补齐 `SET_CONFIGURATION` / `SET_INTERFACE` / `GET_DESCRIPTOR` 与精确 USB 速率检测，扩展 11 类 USB 设备识别（调试/烧录器、串口/开发板、U盘/存储、键鼠/手柄/HID、声卡/音频、摄像头/视频、手机/ADB、打印机、USB网卡、加密狗/读卡器、USB外设）。
+            - 修复 Windows `usbip-win2` 挂载参数（改用 `127.0.0.1:3240` 自动顺延绑定，不再传不支持的 `-P` 参数），并新增桌面端「一键安装 `usbip-win2` / `usbipd-win`」提权安装按钮与 Android 端缺驱动提醒。
           CHANGES
           fi
           if [ "$v" = 0.12.0 ]; then

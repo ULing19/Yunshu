@@ -21,8 +21,8 @@ export function TextFocusOptions() {
   const t = useT();
   const saved = useStore(s => s.autoKeyboard);
   // The desktop already forwards physical keys with the panel closed.
-  // 桌面端默认（"system"）改为“电脑输入法直输”：不弹出外置输入框，本机输入法上屏的文字直接发给远端。
-  const selected = saved === "system" ? (IOS ? "compose" : "ime") : !IOS && saved === "off" ? "direct" : saved;
+  // 桌面端默认（"system"）为“电脑输入法直输”；iOS 默认改为“直接输入”（系统键盘实时上屏，无需点发送）。
+  const selected = saved === "system" ? (IOS ? "direct" : "ime") : !IOS && saved === "off" ? "direct" : saved;
   const choices = [
     ["direct", "virtual.directInput"],
     ["ime", "virtual.imeDirect"],
@@ -40,19 +40,21 @@ export function TextFocusOptions() {
   </div>;
 }
 
-export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, bare, focusTick, onClose }: Props & {
+export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, bare, focusTick, anchorPos, onClose }: Props & {
   startWithIme: boolean;
   direct: boolean;
   /** 只显示隐藏的输入法输入框（电脑输入法直输），不显示键盘面板 */
   bare?: boolean;
   focusTick?: number;
+  /** 点击画面坐标（用于定位 Windows / macOS 输入法候选框位置） */
+  anchorPos?: { x: number; y: number } | null;
   onClose: () => void;
 }) {
   const t = useT();
   const [ime, setIme] = useState(startWithIme);
   const input = useRef<HTMLTextAreaElement>(null);
   if (bare) {
-    return <DirectIme session={session} sid={sid} input={input} focusTick={focusTick} onClose={onClose} />;
+    return <DirectIme session={session} sid={sid} input={input} focusTick={focusTick} anchorPos={anchorPos} onClose={onClose} />;
   }
   return (
     <section className="vi" aria-label={t("virtual.keyboard")}
@@ -74,7 +76,7 @@ export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, ba
           </button>
         </div>
         {direct && ime
-          ? <DirectIme session={session} sid={sid} input={input} onClose={onClose} />
+          ? <DirectIme session={session} sid={sid} input={input} focusTick={focusTick} anchorPos={anchorPos} onClose={onClose} />
           : <Keyboard session={session} sid={sid} combos={combos} ime={ime} input={input} />}
       </div>
     </section>
@@ -84,16 +86,27 @@ export function VirtualKeyboard({ session, sid, combos, startWithIme, direct, ba
 // A single placeholder lets the iOS keyboard send Backspace even when there
 // is no local draft. Only committed input is forwarded, never IME candidates.
 const imeAnchor = "\u200B";
-function DirectIme({ session, sid, input, focusTick = 0, onClose }: Pick<Props, "session" | "sid"> & {
+const IME_NAV_KEYS = new Set([
+  "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown", "Delete", "Tab",
+]);
+const IME_SHORTCUT_CODES = new Set(["KeyA", "KeyC", "KeyV", "KeyX", "KeyZ", "KeyY"]);
+
+function DirectIme({ session, sid, input, focusTick = 0, anchorPos, onClose }: Pick<Props, "session" | "sid"> & {
   input: React.RefObject<HTMLTextAreaElement | null>;
   focusTick?: number;
+  anchorPos?: { x: number; y: number } | null;
   onClose?: () => void;
 }) {
   const t = useT();
   const composing = useRef(false);
+  const lastCompEndAt = useRef(0);
   const reset = (field: HTMLTextAreaElement) => {
     field.value = imeAnchor;
-    field.setSelectionRange(1, 1);
+    try {
+      field.setSelectionRange(1, 1);
+    } catch {
+      // ignore if detached
+    }
   };
   useLayoutEffect(() => {
     const field = input.current;
@@ -104,29 +117,96 @@ function DirectIme({ session, sid, input, focusTick = 0, onClose }: Pick<Props, 
   }, [input, focusTick]);
   const commit = (field: HTMLTextAreaElement) => {
     if (composing.current || input.current !== field) return;
+    const ownerDoc = field.ownerDocument ?? document;
     const value = field.value;
     reset(field);
-    if (document.hidden || document.activeElement !== field ||
+    // 必须检查 field.ownerDocument（独立控制窗口是独立文档，不能看主窗口的全局 document！）
+    if (ownerDoc.hidden || ownerDoc.activeElement !== field ||
         session.sid !== sid || session.state !== "live" || session.viewOnly) return;
-    const text = value.startsWith(imeAnchor) ? value.slice(1) : value;
-    if (!value) session.sendCombo(["Backspace"]);
-    else if (text === "\n") session.sendCombo(["Enter"]);
-    else if (text) session.sendText(text);
+    // 无条件剥离所有零宽锚点，避免光标移到锚点前时向远端注入不可见 \u200B
+    const text = value.split(imeAnchor).join("");
+    if (value.length === 0) {
+      session.sendCombo(["Backspace"]);
+    } else if (text === "\n" || text === "\r\n" || text === "\r") {
+      session.sendCombo(["Enter"]);
+    } else if (text) {
+      session.sendText(text);
+    }
   };
-  return <textarea ref={input} className="vi-direct-ime" aria-label={t("virtual.directInput")}
+  const style = anchorPos
+    ? { left: `${Math.max(8, Math.round(anchorPos.x))}px`, top: `${Math.max(8, Math.round(anchorPos.y))}px` }
+    : undefined;
+  return <textarea ref={input} className="vi-direct-ime" style={style} aria-label={t("virtual.directInput")}
+    inputMode="text" enterKeyHint="send"
     autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
     onKeyDown={event => {
-      if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); onClose?.(); }
+      const ne = event.nativeEvent;
+      if (composing.current || ne.isComposing || event.key === "Process" || ne.keyCode === 229) return;
+      // macOS / iOS WKWebView 在中文输入法里按回车确认英文后可能补发一条 Enter keydown，需防误发
+      if (event.key === "Enter" && performance.now() - lastCompEndAt.current < 45) {
+        event.preventDefault();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (session.hostPlatform === "android") session.sendCombo(["Escape"]);
+        onClose?.();
+        return;
+      }
+      // 保留桌面端 Ctrl+K / Cmd+K 命令面板快捷键
+      if (!IOS && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+        return;
+      }
+      if (session.sid !== sid || session.state !== "live" || session.viewOnly) return;
+      // 转发常用组合键（Windows Ctrl+A/C/V/X/Z 与 macOS Cmd+A/C/V/X/Z），避免被隐藏输入框吃掉
+      if (!IOS && (event.ctrlKey || event.metaKey) && !event.altKey && IME_SHORTCUT_CODES.has(event.code)) {
+        event.preventDefault();
+        let mod = event.metaKey ? "MetaLeft" : "ControlLeft";
+        if (session.hostPlatform === "mac" && session.swapCtrlCommand) {
+          mod = mod === "ControlLeft" ? "MetaLeft" : "ControlLeft";
+        }
+        const combo = event.shiftKey ? [mod, "ShiftLeft", event.code] : [mod, event.code];
+        session.sendCombo(combo);
+        return;
+      }
+      if (!IOS && event.altKey && event.code === "Tab") {
+        event.preventDefault();
+        session.sendCombo(["AltLeft", "Tab"]);
+        return;
+      }
+      // 桌面端直接转发编辑与方向键，支持长按连发且不破坏隐藏输入框锚点
+      if (!IOS && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (event.key === "Backspace") {
+          event.preventDefault();
+          session.sendCombo(["Backspace"]);
+          reset(event.currentTarget);
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          session.sendCombo(event.shiftKey ? ["ShiftLeft", "Enter"] : ["Enter"]);
+          reset(event.currentTarget);
+          return;
+        }
+        if (IME_NAV_KEYS.has(event.code)) {
+          event.preventDefault();
+          session.sendCombo(event.shiftKey ? ["ShiftLeft", event.code] : [event.code]);
+          return;
+        }
+      }
     }}
     onCompositionStart={() => { composing.current = true; }}
     onCompositionEnd={event => {
       composing.current = false;
+      lastCompEndAt.current = performance.now();
       const field = event.currentTarget;
       // WebKit can dispatch the final input on either side of compositionend.
       queueMicrotask(() => commit(field));
     }}
     onInput={event => {
-      if (!(event.nativeEvent as InputEvent).isComposing) commit(event.currentTarget);
+      if (!composing.current && !(event.nativeEvent as InputEvent).isComposing) {
+        commit(event.currentTarget);
+      }
     }} />;
 }
 
@@ -156,14 +236,16 @@ function Keyboard({ session, sid, combos, ime, input }: Props & {
     }
   }, [ime, input]);
   useEffect(() => {
+    const ownerDoc = input.current?.ownerDocument ?? document;
+    const ownerWin = ownerDoc.defaultView ?? window;
     const reset = () => setMods({});
-    window.addEventListener("blur", reset);
-    document.addEventListener("visibilitychange", reset);
+    ownerWin.addEventListener("blur", reset);
+    ownerDoc.addEventListener("visibilitychange", reset);
     return () => {
-      window.removeEventListener("blur", reset);
-      document.removeEventListener("visibilitychange", reset);
+      ownerWin.removeEventListener("blur", reset);
+      ownerDoc.removeEventListener("visibilitychange", reset);
     };
-  }, []);
+  }, [input]);
   const key = (code: string) => {
     const modifier = /^(Control|Meta|Alt|Shift)(Left|Right)$/.test(code);
     const label = keyLabel(code, shift, session.hostPlatform);
@@ -332,13 +414,15 @@ export function VirtualPointer({ session, sid, mode, paused, collapsed, onCollap
       observer.observe(body);
       host?.addEventListener("scroll", syncPosition);
     }
-    window.addEventListener("blur", cancel);
-    document.addEventListener("visibilitychange", cancel);
+    const ownerDoc = stage.ownerDocument ?? document;
+    const ownerWin = ownerDoc.defaultView ?? window;
+    ownerWin.addEventListener("blur", cancel);
+    ownerDoc.addEventListener("visibilitychange", cancel);
     return () => {
       observer.disconnect();
       host?.removeEventListener("scroll", syncPosition);
-      window.removeEventListener("blur", cancel);
-      document.removeEventListener("visibilitychange", cancel);
+      ownerWin.removeEventListener("blur", cancel);
+      ownerDoc.removeEventListener("visibilitychange", cancel);
       cancel();
       pad.travel = undefined;
       if (body) {

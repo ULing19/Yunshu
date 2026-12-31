@@ -58,7 +58,7 @@ pub fn on_new_window(
         // 和控制台共用 WebView 的环境（Windows）、配置（macOS）、关联的 webview（Linux），界面才能访问它
         .window_features(features)
         .title("云枢")
-        .min_inner_size(if is_session { 640.0 } else { 480.0 }, if is_session { 400.0 } else { 300.0 })
+        .min_inner_size(if is_session { 320.0 } else { 480.0 }, if is_session { 300.0 } else { 300.0 })
         .visible(false)
         .background_color(bg)
         .theme(wt)
@@ -146,6 +146,63 @@ pub fn set_theme_all(app: &AppHandle, theme: Option<tauri::Theme>) {
 /// 是否为本模块管理的弹出 / 独立远控窗口
 pub fn is_popout(label: &str) -> bool {
     label.starts_with(PREFIX)
+}
+
+/// 按移动端画面宽高比调整独立远控窗口大小（消除竖屏手机左右黑边，同时不越出当前显示器可用区）
+pub fn fit_aspect(
+    app: &AppHandle,
+    label: &str,
+    width: f64,
+    height: f64,
+    min_w: f64,
+    min_h: f64,
+) -> Result<(), String> {
+    let Some(w) = window(app, label) else {
+        return Ok(());
+    };
+    if w.is_maximized().unwrap_or(false) || w.is_fullscreen().unwrap_or(false) {
+        return Ok(());
+    }
+    let scale = w.scale_factor().unwrap_or(1.0).max(0.5);
+    let mut target_w = width.max(280.0);
+    let mut target_h = height.max(240.0);
+    let monitor = w
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.primary_monitor().ok().flatten());
+    if let Some(m) = &monitor {
+        let area = m.work_area();
+        let avail_w = (f64::from(area.size.width) / scale - 16.0).max(320.0);
+        let avail_h = (f64::from(area.size.height) / scale - 16.0).max(300.0);
+        if target_w > avail_w || target_h > avail_h {
+            let s = (avail_w / target_w).min(avail_h / target_h);
+            target_w = (target_w * s).max(280.0);
+            target_h = (target_h * s).max(240.0);
+        }
+    }
+    let _ = w.set_min_size(Some(tauri::LogicalSize::new(
+        min_w.clamp(280.0, target_w),
+        min_h.clamp(240.0, target_h),
+    )));
+    w.set_size(tauri::LogicalSize::new(target_w.round(), target_h.round()))
+        .map_err(|e| e.to_string())?;
+    // 调整宽高后保证窗口仍在当前显示器可见工作区内（若之前较宽导致缩窄后偏左，则保持居中观感）
+    if let Some(m) = monitor {
+        let area = m.work_area();
+        if let (Ok(outer_pos), Ok(outer_size)) = (w.outer_position(), w.outer_size()) {
+            let min_x = area.position.x;
+            let min_y = area.position.y;
+            let max_x = area.position.x + area.size.width.saturating_sub(outer_size.width) as i32;
+            let max_y = area.position.y + area.size.height.saturating_sub(outer_size.height) as i32;
+            let nx = outer_pos.x.clamp(min_x, max_x.max(min_x));
+            let ny = outer_pos.y.clamp(min_y, max_y.max(min_y));
+            if nx != outer_pos.x || ny != outer_pos.y {
+                let _ = w.set_position(PhysicalPosition::new(nx, ny));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 独立远控会话窗口位置：默认开在主控制台所在显示器，多个控制窗口时优雅层叠偏移，确保彼此独立清晰可见

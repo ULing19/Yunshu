@@ -9524,15 +9524,49 @@ html[data-os="win"] .device-card-stage:not(.has-preview) :is(.device-card-pin, .
     border-radius: 12px;
     background: var(--pop);
     box-shadow: var(--shadow);
+    z-index: 25;
   }
   .tb-right.rail-open .tb-group {
     display: contents;
   }
   .tb-right.rail-open .tb-btn { width: 32px; justify-content: center; padding: 0; }
-  .tb-right.rail-open .tb-btn > span:not(.tb-dot),
+  .tb-right.rail-open .tb-btn > span:not(.tb-dot):not(.tb-badge),
   .tb-right.rail-open .tb-sep,
   .tb-right.rail-open .tb-btn > svg:nth-of-type(n + 2) { display: none; }
   .tb-right.rail-open .menu-anchor { position: static; }
+  .tb-right.rail-open .popover {
+    top: 0;
+    right: calc(100% + 7px);
+    left: auto;
+    max-width: calc(100vw - 68px);
+    min-width: min(230px, calc(100vw - 68px));
+  }
+}
+@media (max-width: 560px) {
+  .toolbar {
+    gap: 5px;
+    padding: 0 6px;
+  }
+  .toolbar .addr {
+    min-width: 0;
+    gap: 4px;
+    padding: 0 7px;
+  }
+  .toolbar .addr-code,
+  .toolbar .stat-fps,
+  .toolbar .stat-rate,
+  .toolbar .stat-res,
+  .toolbar .tag {
+    display: none;
+  }
+  .toolbar .vi-launch.compact-phone .tb-btn span {
+    display: none;
+  }
+  .tb-right.rail-open .popover {
+    right: calc(100% + 5px);
+    max-width: calc(100vw - 58px);
+    min-width: min(220px, calc(100vw - 58px));
+  }
 }
 
 /* 7. iPadOS 真平板左侧 NavigationRail（仅在宽高均达标 >=768x600 时启用，不误伤横屏手机） */
@@ -10008,6 +10042,43 @@ html[data-os="win"] .device-card-stage:not(.has-preview) :is(.device-card-pin, .
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.tunnel-owner-switch {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface-sidebar);
+  border: 1px solid var(--line);
+}
+.tunnel-owner-switch button {
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text-2);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.tunnel-owner-switch button:hover:not(:disabled) {
+  color: var(--text);
+}
+.tunnel-owner-switch button.active {
+  background: var(--surface-modal);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.09);
+}
+.tunnel-owner-switch button.active.shared {
+  background: var(--accent);
+  color: #fff;
+}
+.tunnel-owner-hint {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+  padding: 2px 2px 0;
 }
 .tunnel-badge {
   display: inline-flex;

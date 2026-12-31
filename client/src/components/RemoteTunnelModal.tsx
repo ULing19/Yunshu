@@ -25,6 +25,7 @@ interface RemoteDevicesSnapshot {
 }
 
 interface PendingRemoteShare {
+  reqId: number;
   kind: "serial" | "usbip";
   id: string;
   label: string;
@@ -33,6 +34,7 @@ interface PendingRemoteShare {
 
 interface RuleAttachment {
   localShareId?: string;
+  localShareBusid?: string;
   remoteShare?: { kind: "serial" | "usbip"; id: string };
   localPtyPort?: number;
   localPtyPath?: string | null;
@@ -81,6 +83,7 @@ export function RemoteTunnelModal({
   const [probingRemote, setProbingRemote] = useState(false);
   const [probingLocal, setProbingLocal] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [installingDriver, setInstallingDriver] = useState<"server" | "client" | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -151,10 +154,10 @@ export function RemoteTunnelModal({
           });
         } else if (m.op === "deviceShared") {
           const pending = pendingShareRef.current;
-          if (!pending || pending.kind !== m.kind || pending.id !== m.id) return;
+          if (!pending || pending.reqId !== m.reqId) return;
           pendingShareRef.current = null;
           setBusyKey(null);
-          if (!m.ok || !m.port) {
+          if (!m.port || m.port <= 0) {
             showMsg("err", m.error || t("tunnel.shareFailed"));
             return;
           }
@@ -162,7 +165,7 @@ export function RemoteTunnelModal({
             localPort: 0,
             remoteHost: "127.0.0.1",
             remotePort: m.port,
-            kind: m.kind,
+            kind: pending.kind,
             label: pending.label,
           });
           if (ruleId !== null) {
@@ -175,39 +178,41 @@ export function RemoteTunnelModal({
             }));
             pendingAttachRef.current.set(ruleId, {
               kind: pending.kind,
-              busid: m.busid ?? pending.busid,
+              busid: pending.busid,
             });
             showMsg("ok", t("tunnel.mappedOk", { name: pending.label }));
           }
         }
-      } else if (ev.type === "tunnelRule" && ev.state === "active" && ev.direction === "forward") {
-        const req = pendingAttachRef.current.get(ev.ruleId);
-        if (!req || !api.tunnelLocal || !ev.localPort) return;
-        pendingAttachRef.current.delete(ev.ruleId);
+      } else if (ev.type === "tunnelRule" && ev.rule.state === "active" && ev.rule.direction === "forward") {
+        const rule = ev.rule;
+        const req = pendingAttachRef.current.get(rule.ruleId);
+        if (!req || !api.tunnelLocal || !rule.localPort) return;
+        pendingAttachRef.current.delete(rule.ruleId);
         if (req.kind === "serial") {
           // macOS / Linux 自动创建 /tmp/yunshu-tty-<port> 虚拟串口，Windows 返回 null 走 rfc2217://
           void api.tunnelLocal
-            .createPty(ev.localPort)
+            .createPty(rule.localPort)
             .then((ptyPath) => {
               if (!ptyPath) return;
               setAttachments((prev) => ({
                 ...prev,
-                [ev.ruleId]: {
-                  ...prev[ev.ruleId],
-                  localPtyPort: ev.localPort,
+                [rule.ruleId]: {
+                  ...prev[rule.ruleId],
+                  localPtyPort: rule.localPort,
                   localPtyPath: ptyPath,
                 },
               }));
             })
             .catch(() => {});
         } else if (req.kind === "usbip" && req.busid) {
+          const bindHost = rule.localHost || "127.0.0.1";
           void api.tunnelLocal
-            .attachUsbIp(ev.localPort, req.busid)
+            .attachUsbIp(bindHost, rule.localPort, req.busid)
             .then((res) => {
               setAttachments((prev) => ({
                 ...prev,
-                [ev.ruleId]: {
-                  ...prev[ev.ruleId],
+                [rule.ruleId]: {
+                  ...prev[rule.ruleId],
                   localUsbipAttached: res.attached,
                   localUsbipPortNum: res.portNum ?? null,
                   localUsbipNote: res.message ?? null,
@@ -270,16 +275,37 @@ export function RemoteTunnelModal({
     }
   };
 
+  const handleInstallDriver = async (role: "server" | "client") => {
+    if (!api.tunnelLocal) return;
+    const pkgName = role === "server" ? "usbipd-win" : "usbip-win2";
+    setInstallingDriver(role);
+    showMsg("ok", t("tunnel.installingDriver", { name: pkgName }));
+    try {
+      const msg = await api.tunnelLocal.installDriver(role);
+      showMsg("ok", msg);
+      refreshDevices();
+    } catch (e) {
+      showMsg("err", errorText(e));
+    } finally {
+      setInstallingDriver(null);
+    }
+  };
+
   const handleMapRemoteSerial = (p: SerialPortInfo) => {
     const key = `r-ser:${p.port}`;
-    setBusyKey(key);
     setNotice(null);
+    const reqId = s.shareRemoteDevice("serial", p.port, baud);
+    if (!reqId) {
+      showMsg("err", t("tunnel.shareFailed"));
+      return;
+    }
+    setBusyKey(key);
     pendingShareRef.current = {
+      reqId,
       kind: "serial",
       id: p.port,
       label: p.chip ? `${p.port} (${p.chip})` : p.name || p.port,
     };
-    s.shareRemoteDevice("serial", p.port, baud);
   };
 
   const handleShareLocalSerial = async (p: SerialPortInfo) => {
@@ -313,15 +339,20 @@ export function RemoteTunnelModal({
 
   const handleMapRemoteUsb = (u: UsbDeviceInfo) => {
     const key = `r-usb:${u.busid}`;
-    setBusyKey(key);
     setNotice(null);
+    const reqId = s.shareRemoteDevice("usbip", u.busid);
+    if (!reqId) {
+      showMsg("err", t("tunnel.shareFailed"));
+      return;
+    }
+    setBusyKey(key);
     pendingShareRef.current = {
+      reqId,
       kind: "usbip",
       id: u.busid,
       label: u.name || u.busid,
       busid: u.busid,
     };
-    s.shareRemoteDevice("usbip", u.busid);
   };
 
   const handleShareLocalUsb = async (u: UsbDeviceInfo) => {
@@ -342,7 +373,11 @@ export function RemoteTunnelModal({
       if (ruleId !== null) {
         setAttachments((prev) => ({
           ...prev,
-          [ruleId]: { ...prev[ruleId], localShareId: started.shareId },
+          [ruleId]: {
+            ...prev[ruleId],
+            localShareId: started.shareId,
+            localShareBusid: u.busid,
+          },
         }));
         showMsg("ok", t("tunnel.sharedToRemote", { name: u.name || u.busid }));
       }
@@ -353,7 +388,23 @@ export function RemoteTunnelModal({
     }
   };
 
-  const handleStopRule = async (r: TunnelRuleStatus) => {
+  const findActiveRemoteUsbRule = (busid: string): TunnelRuleStatus | undefined =>
+    rules.find(
+      (r) =>
+        r.direction === "forward" &&
+        r.kind === "usbip" &&
+        (r.busid === busid || attachments[r.ruleId]?.remoteShare?.id === busid),
+    );
+
+  const findActiveLocalUsbRule = (busid: string): TunnelRuleStatus | undefined =>
+    rules.find(
+      (r) =>
+        r.direction === "reverse" &&
+        r.kind === "usbip" &&
+        (r.busid === busid || attachments[r.ruleId]?.localShareBusid === busid),
+    );
+
+  const handleStopRule = async (r: TunnelRuleStatus, silentMsg?: string) => {
     const att = attachments[r.ruleId];
     s.removeTunnel(r.ruleId);
     if (att?.remoteShare) {
@@ -375,6 +426,7 @@ export function RemoteTunnelModal({
       delete next[r.ruleId];
       return next;
     });
+    if (silentMsg) showMsg("ok", silentMsg);
   };
 
   const filteredRules = useMemo(() => {
@@ -384,10 +436,30 @@ export function RemoteTunnelModal({
   }, [rules, tab]);
 
   const kindTag = (kind?: string | null) => {
-    if (kind === "debugger") return t("tunnel.usbKindDebugger");
-    if (kind === "serial") return t("tunnel.usbKindSerial");
-    if (kind === "storage") return t("tunnel.usbKindStorage");
-    return "USB";
+    switch (kind) {
+      case "debugger":
+        return t("tunnel.usbKindDebugger");
+      case "serial":
+        return t("tunnel.usbKindSerial");
+      case "storage":
+        return t("tunnel.usbKindStorage");
+      case "hid":
+        return t("tunnel.usbKindHid");
+      case "audio":
+        return t("tunnel.usbKindAudio");
+      case "video":
+        return t("tunnel.usbKindVideo");
+      case "adb":
+        return t("tunnel.usbKindAdb");
+      case "printer":
+        return t("tunnel.usbKindPrinter");
+      case "network":
+        return t("tunnel.usbKindNetwork");
+      case "smartcard":
+        return t("tunnel.usbKindSmartcard");
+      default:
+        return t("tunnel.usbKindGeneric");
+    }
   };
 
   return (
@@ -691,14 +763,50 @@ export function RemoteTunnelModal({
                   </strong>
                 </div>
                 {api.tunnelLocal && (
-                  <div className="tunnel-driver-pill">
-                    <span>{t("tunnel.localUsbipClient")}</span>
-                    <strong className={localDevs?.usbipClientReady ? "ok" : "warn"}>
-                      {localDevs?.usbipClientReady ? t("tunnel.driverReady") : t("tunnel.driverMissing")}
-                    </strong>
+                  <>
+                    <div className="tunnel-driver-pill">
+                      <span>{t("tunnel.localUsbipClient")}</span>
+                      <strong className={localDevs?.usbipClientReady ? "ok" : "warn"}>
+                        {localDevs?.usbipClientReady ? t("tunnel.driverReady") : t("tunnel.driverMissing")}
+                      </strong>
+                    </div>
+                    <div className="tunnel-driver-pill">
+                      <span>{t("tunnel.localUsbipServer")}</span>
+                      <strong className={localDevs?.usbipServerReady ? "ok" : "warn"}>
+                        {localDevs?.usbipServerReady ? t("tunnel.driverReady") : t("tunnel.driverMissing")}
+                      </strong>
+                    </div>
+                  </>
+                )}
+                {api.tunnelLocal && localDevs?.platform === "windows" && (!localDevs.usbipClientReady || !localDevs.usbipServerReady) && (
+                  <div className="tunnel-driver-cmds">
+                    {!localDevs.usbipClientReady && (
+                      <button
+                        type="button"
+                        className="primary-btn small"
+                        disabled={installingDriver !== null}
+                        onClick={() => void handleInstallDriver("client")}
+                      >
+                        {installingDriver === "client"
+                          ? t("tunnel.installingDriver", { name: "usbip-win2" })
+                          : t("tunnel.installDriverBtn", { name: "usbip-win2" })}
+                      </button>
+                    )}
+                    {!localDevs.usbipServerReady && (
+                      <button
+                        type="button"
+                        className="ghost-btn small"
+                        disabled={installingDriver !== null}
+                        onClick={() => void handleInstallDriver("server")}
+                      >
+                        {installingDriver === "server"
+                          ? t("tunnel.installingDriver", { name: "usbipd-win" })
+                          : t("tunnel.installDriverBtn", { name: "usbipd-win" })}
+                      </button>
+                    )}
                   </div>
                 )}
-                {(!remoteDevs?.usbipServerReady || (api.tunnelLocal && !localDevs?.usbipClientReady)) && (
+                {(!remoteDevs?.usbipServerReady || (api.tunnelLocal && localDevs?.platform !== "windows" && !localDevs?.usbipClientReady)) && (
                   <div className="tunnel-driver-cmds">
                     <button
                       type="button"
@@ -720,11 +828,13 @@ export function RemoteTunnelModal({
                 )}
               </div>
 
+              <div className="tunnel-owner-hint">{t("tunnel.ownerHint")}</div>
+
               <div className="tunnel-two-col">
                 <div className="tunnel-dev-card">
                   <div className="tunnel-dev-head">
                     <strong>{t("tunnel.remoteUsbList")}</strong>
-                    <span className="muted small">{remoteDevs?.platform || "—"}</span>
+                    <span className="muted small">{remoteDevs?.platform || s.hostPlatform || "—"}</span>
                   </div>
                   {probingRemote ? (
                     <div className="tunnel-empty">{t("tunnel.scanning")}</div>
@@ -732,65 +842,11 @@ export function RemoteTunnelModal({
                     <div className="tunnel-empty">{t("tunnel.noUsbDevices")}</div>
                   ) : (
                     <div className="tunnel-dev-list">
-                      {remoteDevs.usbDevices.map((u) => (
-                        <div key={u.busid} className="tunnel-dev-row">
-                          <div className="tunnel-dev-info">
-                            <div className="tunnel-dev-name">
-                              <strong className="ellipsis">{u.name}</strong>
-                              <span className="tunnel-badge">{kindTag(u.kind)}</span>
-                            </div>
-                            <div className="muted small">
-                              {u.busid} · {fmtVidPid(u.vid, u.pid)}
-                              {u.serialPort ? ` · ${u.serialPort}` : ""}
-                            </div>
-                          </div>
-                          <div className="tunnel-dev-actions">
-                            {u.serialPort && (
-                              <button
-                                type="button"
-                                className="ghost-btn small"
-                                disabled={!s.supportsTunnel}
-                                onClick={() =>
-                                  handleMapRemoteSerial({
-                                    port: u.serialPort!,
-                                    name: u.name,
-                                    vid: u.vid,
-                                    pid: u.pid,
-                                    chip: u.kind === "serial" ? "UART" : null,
-                                  })
-                                }
-                              >
-                                {t("tunnel.quickSerial")}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="primary-btn small"
-                              disabled={!s.supportsTunnel || busyKey === `r-usb:${u.busid}`}
-                              onClick={() => handleMapRemoteUsb(u)}
-                            >
-                              {busyKey === `r-usb:${u.busid}` ? t("tunnel.mapping") : t("tunnel.attachToLocal")}
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {api.tunnelLocal && (
-                  <div className="tunnel-dev-card">
-                    <div className="tunnel-dev-head">
-                      <strong>{t("tunnel.localUsbList")}</strong>
-                      <span className="muted small">{localDevs?.platform || "local"}</span>
-                    </div>
-                    {probingLocal ? (
-                      <div className="tunnel-empty">{t("tunnel.scanning")}</div>
-                    ) : !localDevs?.usbDevices.length ? (
-                      <div className="tunnel-empty">{t("tunnel.noUsbDevices")}</div>
-                    ) : (
-                      <div className="tunnel-dev-list">
-                        {localDevs.usbDevices.map((u) => (
+                      {remoteDevs.usbDevices.map((u) => {
+                        const activeRule = findActiveRemoteUsbRule(u.busid);
+                        const onLocal = !!activeRule;
+                        const busy = busyKey === `r-usb:${u.busid}`;
+                        return (
                           <div key={u.busid} className="tunnel-dev-row">
                             <div className="tunnel-dev-info">
                               <div className="tunnel-dev-name">
@@ -807,30 +863,128 @@ export function RemoteTunnelModal({
                                 <button
                                   type="button"
                                   className="ghost-btn small"
-                                  disabled={!s.supportsTunnel}
+                                  disabled={!s.supportsTunnel || busy}
                                   onClick={() =>
-                                    void handleShareLocalSerial({
+                                    handleMapRemoteSerial({
                                       port: u.serialPort!,
                                       name: u.name,
                                       vid: u.vid,
                                       pid: u.pid,
+                                      chip: u.kind === "serial" ? "UART" : null,
                                     })
                                   }
                                 >
                                   {t("tunnel.quickSerial")}
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                className="ghost-btn small"
-                                disabled={!s.supportsTunnel || busyKey === `l-usb:${u.busid}`}
-                                onClick={() => void handleShareLocalUsb(u)}
-                              >
-                                {busyKey === `l-usb:${u.busid}` ? t("tunnel.sharing") : t("tunnel.shareToRemote")}
-                              </button>
+                              <div className="tunnel-owner-switch" role="group">
+                                <button
+                                  type="button"
+                                  className={!onLocal ? "active" : ""}
+                                  disabled={!s.supportsTunnel || busy || !onLocal}
+                                  onClick={() => {
+                                    if (activeRule) {
+                                      void handleStopRule(
+                                        activeRule,
+                                        t("tunnel.releasedToHost", { name: u.name || u.busid }),
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {t("tunnel.useOnRemote")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={onLocal ? "active shared" : ""}
+                                  disabled={!s.supportsTunnel || busy || onLocal}
+                                  onClick={() => handleMapRemoteUsb(u)}
+                                >
+                                  {busy ? t("tunnel.switching") : t("tunnel.useOnLocal")}
+                                </button>
+                              </div>
                             </div>
                           </div>
-                        ))}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {api.tunnelLocal && (
+                  <div className="tunnel-dev-card">
+                    <div className="tunnel-dev-head">
+                      <strong>{t("tunnel.localUsbList")}</strong>
+                      <span className="muted small">{localDevs?.platform || "local"}</span>
+                    </div>
+                    {probingLocal ? (
+                      <div className="tunnel-empty">{t("tunnel.scanning")}</div>
+                    ) : !localDevs?.usbDevices.length ? (
+                      <div className="tunnel-empty">{t("tunnel.noUsbDevices")}</div>
+                    ) : (
+                      <div className="tunnel-dev-list">
+                        {localDevs.usbDevices.map((u) => {
+                          const activeRule = findActiveLocalUsbRule(u.busid);
+                          const onRemote = !!activeRule;
+                          const busy = busyKey === `l-usb:${u.busid}`;
+                          return (
+                            <div key={u.busid} className="tunnel-dev-row">
+                              <div className="tunnel-dev-info">
+                                <div className="tunnel-dev-name">
+                                  <strong className="ellipsis">{u.name}</strong>
+                                  <span className="tunnel-badge">{kindTag(u.kind)}</span>
+                                </div>
+                                <div className="muted small">
+                                  {u.busid} · {fmtVidPid(u.vid, u.pid)}
+                                  {u.serialPort ? ` · ${u.serialPort}` : ""}
+                                </div>
+                              </div>
+                              <div className="tunnel-dev-actions">
+                                {u.serialPort && (
+                                  <button
+                                    type="button"
+                                    className="ghost-btn small"
+                                    disabled={!s.supportsTunnel || busy}
+                                    onClick={() =>
+                                      void handleShareLocalSerial({
+                                        port: u.serialPort!,
+                                        name: u.name,
+                                        vid: u.vid,
+                                        pid: u.pid,
+                                      })
+                                    }
+                                  >
+                                    {t("tunnel.quickSerial")}
+                                  </button>
+                                )}
+                                <div className="tunnel-owner-switch" role="group">
+                                  <button
+                                    type="button"
+                                    className={!onRemote ? "active" : ""}
+                                    disabled={!s.supportsTunnel || busy || !onRemote}
+                                    onClick={() => {
+                                      if (activeRule) {
+                                        void handleStopRule(
+                                          activeRule,
+                                          t("tunnel.releasedToLocal", { name: u.name || u.busid }),
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    {t("tunnel.useOnLocal")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={onRemote ? "active shared" : ""}
+                                    disabled={!s.supportsTunnel || busy || onRemote}
+                                    onClick={() => void handleShareLocalUsb(u)}
+                                  >
+                                    {busy ? t("tunnel.switching") : t("tunnel.useOnRemote")}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -854,11 +1008,16 @@ export function RemoteTunnelModal({
                   const isFwd = r.direction === "forward";
                   const ptyPath = isFwd ? att?.localPtyPath : r.ptyPath;
                   const usbAttached = isFwd ? att?.localUsbipAttached : r.usbipAttached;
+                  const listenHost = isFwd ? (r.localHost || "127.0.0.1") : "127.0.0.1";
                   const listenPort = isFwd ? r.localPort : r.remotePort;
-                  const endpoint = `127.0.0.1:${listenPort}`;
+                  const endpoint = `${listenHost}:${listenPort}`;
                   const rfcUrl = `rfc2217://${endpoint}?ign_set_control`;
                   const espCmd = `esptool --port ${ptyPath || rfcUrl} chip_id`;
-                  const usbAttachCmd = r.busid ? `usbip attach -r 127.0.0.1 -P ${listenPort} -b ${r.busid}` : "";
+                  const usbAttachCmd = r.busid
+                    ? listenPort === 3240
+                      ? `usbip attach -r ${listenHost} -b ${r.busid}`
+                      : `usbip --tcp-port ${listenPort} attach -r ${listenHost} -b ${r.busid}`
+                    : "";
                   return (
                     <div key={r.ruleId} className={`tunnel-rule-card state-${r.state}`}>
                       <div className="tunnel-rule-main">

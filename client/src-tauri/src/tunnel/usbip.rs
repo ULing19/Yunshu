@@ -47,21 +47,102 @@ fn usbipd_bin() -> Option<String> {
     None
 }
 
-/// 查找 Windows `usbip-win2` 客户端可执行文件
+/// 查找 Windows `usbip-win2` 客户端可执行文件（不依赖 `version` 子命令退出码，优先检测标准安装路径与 PATH）
 #[cfg(windows)]
 fn usbip_client_bin() -> Option<String> {
-    if run_quiet("usbip", &["version"]).is_some_and(|(ok, _, _)| ok) {
-        return Some("usbip".into());
-    }
     for cand in [
         r"C:\Program Files\USBip\usbip.exe",
         r"C:\Program Files\usbip-win2\usbip.exe",
+        r"C:\Program Files (x86)\USBip\usbip.exe",
+        r"C:\Program Files (x86)\usbip-win2\usbip.exe",
     ] {
         if std::path::Path::new(cand).exists() {
             return Some(cand.into());
         }
     }
+    if let Some((true, stdout, _)) = run_quiet("where", &["usbip"])
+        && let Some(first) = stdout.lines().map(str::trim).find(|l| !l.is_empty())
+    {
+        return Some(first.to_string());
+    }
     None
+}
+
+/// 通过 UAC 提权执行 Windows 命令（用于 `usbipd bind` / `usbip attach` 需要管理员权限的场景）
+#[cfg(windows)]
+fn run_elevated_windows(exe: &str, args: &[&str]) -> bool {
+    let escaped_exe = exe.replace('\'', "''");
+    let escaped_args: Vec<String> = args
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .collect();
+    let script = format!(
+        "$p = Start-Process -FilePath '{escaped_exe}' -ArgumentList @({}) -Verb RunAs -WindowStyle Hidden -PassThru -Wait; if ($p) {{ exit $p.ExitCode }} else {{ exit 1 }}",
+        escaped_args.join(",")
+    );
+    run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script])
+        .is_some_and(|(ok, _, _)| ok)
+}
+
+/// 一键安装开源 USB/IP 驱动（Windows `usbipd-win` 服务端 / `usbip-win2` 客户端）
+pub fn install_usbip_driver(role: &str) -> Result<String> {
+    #[cfg(windows)]
+    {
+        let (pkg_id, display, fallback_url) = match role {
+            "server" => (
+                "dorssel.usbipd-win",
+                "usbipd-win（本机共享 USB 驱动）",
+                "https://github.com/dorssel/usbipd-win/releases",
+            ),
+            "client" => (
+                "vadimgrn.usbip-win2",
+                "usbip-win2（挂载远端/OTG USB 驱动）",
+                "https://github.com/vadimgrn/usbip-win2/releases",
+            ),
+            _ => bail!("未知的驱动类型: {role}"),
+        };
+        let has_winget = run_quiet("winget", &["--version"]).is_some_and(|(ok, _, _)| ok);
+        if !has_winget {
+            let _ = run_quiet("cmd", &["/C", "start", "", fallback_url]);
+            return Ok(format!(
+                "当前系统未安装 winget，已打开 {display} 官方下载页，请下载安装后点击「刷新设备」。"
+            ));
+        }
+        let ok = run_elevated_windows(
+            "winget",
+            &[
+                "install",
+                "--exact",
+                "--id",
+                pkg_id,
+                "--accept-package-agreements",
+                "--accept-source-agreements",
+            ],
+        );
+        let ready = if role == "server" {
+            usbip_server_ready()
+        } else {
+            usbip_client_ready()
+        };
+        if ready {
+            Ok(format!("{display} 安装完成并已就绪！"))
+        } else if ok {
+            Ok(format!("{display} 安装程序已执行，若驱动刚安装完毕请点击「刷新设备」（部分环境需重启一次）。"))
+        } else {
+            let _ = run_quiet("cmd", &["/C", "start", "", fallback_url]);
+            bail!("自动安装 {display} 未完成（可能取消了 UAC 授权或网络受限），已打开官方下载页。")
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = role;
+        bail!("Linux 请在终端安装系统包：`sudo apt install usbip` 或 `linux-tools-generic`，并加载 `sudo modprobe usbip_host vhci-hcd`。")
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = role;
+        bail!("macOS 无需安装 USB/IP 内核驱动：串口/开发板请直接使用免驱串口烧录（自动生成 /tmp/yunshu-tty-*），其他服务可使用内网端口转发。")
+    }
 }
 
 /// 本机是否具备将 USB 外设通过 USB/IP 共享给对端的能力
@@ -120,23 +201,81 @@ fn classify_usb_kind(vid: u16, pid: u16, name: &str) -> Option<String> {
         || lower.contains("jtag")
         || lower.contains("swd")
         || lower.contains("dfu")
+        || lower.contains("isp")
     {
         return Some("debugger".into());
     }
     if identify_chip(Some(vid), Some(pid), name).is_some()
         || lower.contains("serial")
         || lower.contains("uart")
-        || lower.contains("com")
+        || lower.contains("(com")
     {
         return Some("serial".into());
     }
-    if lower.contains("adb") || lower.contains("android") || lower.contains("fastboot") {
+    if lower.contains("adb")
+        || lower.contains("android")
+        || lower.contains("fastboot")
+        || lower.contains("mtp")
+        || lower.contains("iphone")
+        || lower.contains("ipad")
+    {
         return Some("adb".into());
     }
-    if lower.contains("mass storage") || lower.contains("u盘") || lower.contains("disk") || lower.contains("flash") {
+    if lower.contains("mass storage")
+        || lower.contains("u盘")
+        || lower.contains("disk")
+        || lower.contains("flash")
+        || lower.contains("card reader")
+        || lower.contains("读卡器")
+        || lower.contains("storage")
+    {
         return Some("storage".into());
     }
-    None
+    if lower.contains("camera")
+        || lower.contains("webcam")
+        || lower.contains("video")
+        || lower.contains("capture")
+        || lower.contains("摄像头")
+    {
+        return Some("video".into());
+    }
+    if lower.contains("audio")
+        || lower.contains("microphone")
+        || lower.contains("headset")
+        || lower.contains("speaker")
+        || lower.contains("dac")
+        || lower.contains("声卡")
+        || lower.contains("耳机")
+        || lower.contains("麦克风")
+    {
+        return Some("audio".into());
+    }
+    if matches!(vid, 0x045e | 0x054c | 0x057e | 0x2dc8 | 0x056a)
+        || lower.contains("gamepad")
+        || lower.contains("controller")
+        || lower.contains("xbox")
+        || lower.contains("dualsense")
+        || lower.contains("keyboard")
+        || lower.contains("mouse")
+        || lower.contains("hid")
+        || lower.contains("wacom")
+        || lower.contains("手柄")
+        || lower.contains("键盘")
+        || lower.contains("鼠标")
+        || lower.contains("数位板")
+    {
+        return Some("hid".into());
+    }
+    if lower.contains("printer") || lower.contains("打印") {
+        return Some("printer".into());
+    }
+    if lower.contains("ethernet") || lower.contains("rndis") || lower.contains("lan") || lower.contains("网卡") {
+        return Some("network".into());
+    }
+    if lower.contains("smart card") || lower.contains("ccid") || lower.contains("ukey") || lower.contains("u盾") || lower.contains("加密") || lower.contains("yubikey") || lower.contains("fido") {
+        return Some("smartcard".into());
+    }
+    Some("usb".into())
 }
 
 /// 枚举本机连接的 USB 外设
@@ -184,8 +323,9 @@ fn list_usb_windows() -> Vec<UsbDeviceInfo> {
             let pnp = parts.next().unwrap_or("").trim();
             if name.is_empty()
                 || name.contains("Root Hub")
+                || name.contains("Host Controller")
+                || name.contains("Generic USB Hub")
                 || name.contains("Composite Device")
-                || name.contains("USB Input Device")
             {
                 continue;
             }
@@ -406,7 +546,19 @@ pub fn bind_usb_device(busid: &str) -> Result<u16> {
             } else {
                 stderr.trim()
             };
-            bail!("usbipd bind 失败（可能需要管理员权限）: {detail}");
+            let lower = detail.to_ascii_lowercase();
+            // 未以管理员身份运行云枢时，自动弹出 UAC 提权完成 usbipd bind
+            if lower.contains("administrator")
+                || lower.contains("privilege")
+                || lower.contains("access is denied")
+                || lower.contains("管理员")
+            {
+                if run_elevated_windows(&bin, &["bind", "--busid", busid]) {
+                    info!(busid, "usbipd bound local USB device via elevation");
+                    return Ok(USBIP_DEFAULT_PORT);
+                }
+            }
+            bail!("usbipd bind 失败: {detail}");
         }
         info!(busid, "usbipd bound local USB device");
         Ok(USBIP_DEFAULT_PORT)
@@ -444,16 +596,23 @@ pub fn unbind_usb_device(busid: &str) {
 }
 
 /// 将本机回环隧道上的远端 USB/IP 设备挂载为本机原生 USB 外设（返回已挂载的虚拟端口号以便卸载）
-pub fn attach_usb_device(tcp_port: u16, busid: &str) -> Result<Option<String>> {
+pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<Option<String>> {
+    let host = if bind_host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        bind_host.trim()
+    };
     #[cfg(windows)]
     {
         let Some(bin) = usbip_client_bin() else {
-            bail!("未检测到 usbip-win2 客户端驱动（可运行 `winget install -e --id vadimgrn.usbip-win2` 安装）。隧道端口 127.0.0.1:{tcp_port} 已就绪。");
+            bail!("未检测到 usbip-win2 客户端驱动（请在电脑端云枢点击「一键安装 usbip-win2」或运行 `winget install -e --id vadimgrn.usbip-win2`）。");
         };
-        let port_s = tcp_port.to_string();
+        if tcp_port != USBIP_DEFAULT_PORT {
+            bail!("Windows usbip-win2 仅支持连接 3240 端口（当前 3240 端口被本机其他程序占用，实际绑定为 {host}:{tcp_port}）。请先释放 3240 端口后重试。");
+        }
         let Some((ok, stdout, stderr)) = run_quiet(
             &bin,
-            &["attach", "-r", "127.0.0.1", "-P", &port_s, "-b", busid],
+            &["attach", "-r", host, "-b", busid],
         ) else {
             bail!("无法启动 usbip 客户端");
         };
@@ -463,10 +622,18 @@ pub fn attach_usb_device(tcp_port: u16, busid: &str) -> Result<Option<String>> {
             } else {
                 stderr.trim()
             };
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("access") || lower.contains("privilege") || lower.contains("denied") || lower.contains("admin") {
+                if run_elevated_windows(&bin, &["attach", "-r", host, "-b", busid]) {
+                    let port_num = find_attached_port_by_busid(&bin, busid);
+                    info!(host, tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows via elevation");
+                    return Ok(port_num);
+                }
+            }
             bail!("usbip attach 失败: {detail}");
         }
         let port_num = extract_attached_port(&stdout).or_else(|| find_attached_port_by_busid(&bin, busid));
-        info!(tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows");
+        info!(host, tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows");
         Ok(port_num)
     }
     #[cfg(target_os = "linux")]
@@ -474,9 +641,9 @@ pub fn attach_usb_device(tcp_port: u16, busid: &str) -> Result<Option<String>> {
         let port_s = tcp_port.to_string();
         let Some((ok, stdout, stderr)) = run_quiet(
             "usbip",
-            &["--tcp-port", &port_s, "attach", "-r", "127.0.0.1", "-b", busid],
+            &["--tcp-port", &port_s, "attach", "-r", host, "-b", busid],
         ) else {
-            bail!("未检测到 Linux usbip 工具");
+            bail!("未检测到 Linux usbip 工具，请安装 `usbip` 并加载 `vhci-hcd` 内核模块。");
         };
         if !ok {
             let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
@@ -487,7 +654,7 @@ pub fn attach_usb_device(tcp_port: u16, busid: &str) -> Result<Option<String>> {
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = (tcp_port, busid);
+        let _ = (host, tcp_port, busid);
         bail!("macOS 不支持第三方内核 USB/IP 挂载，请改用免驱串口（自动生成 /tmp/yunshu-tty-*）或端口转发。")
     }
 }
