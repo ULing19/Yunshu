@@ -65,7 +65,7 @@ fun ScanDropRoomDialog(onDismiss: () -> Unit) {
         LaunchedEffect(Unit) { onDismiss() }
     } else if (room.qrUrl.isNotBlank()) {
         QrShareDialog(
-            title = stringResource(R.string.scandrop_room_qr_title, room.roomId),
+            title = stringResource(R.string.scandrop_room_qr_title),
             subtitle = stringResource(if (room.accountRoom) R.string.qr_account_room_hint else R.string.scandrop_room_qr_subtitle),
             uri = room.qrUrl,
             onDismiss = onDismiss,

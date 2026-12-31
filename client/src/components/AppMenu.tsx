@@ -236,7 +236,7 @@ export function ThemeSwitch() {
 
 // ───────────────────────── 标题栏右侧按钮 ─────────────────────────
 
-/** 顶栏已连接远控设备提示：本机被平板/手机远控连接时直接绿点显示，点击直达文件快传悬浮窗 */
+/** 顶栏已连接远控设备提示：本机被平板/手机远控连接时直接绿点显示，点击直达文件快传页 */
 export function HostConnectedIndicator() {
   const t = useT();
   const tray = useStore((s) => s.tray);
@@ -251,7 +251,7 @@ export function HostConnectedIndicator() {
       type="button"
       className="server-ind connected"
       title={t("tray.remoteConnectedTip")}
-      onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+      onClick={() => store.setNavPage("drop")}
     >
       <span className="dot" />
       <span>{t("tray.remoteConnectedPill", { name })}</span>
@@ -259,19 +259,16 @@ export function HostConnectedIndicator() {
   );
 }
 
-/** 顶栏一键文件快传入口（仅桌面端） */
+/** 顶栏一键文件快传入口（会话顶栏中点击直接切回内嵌文件快传页） */
 export function QuickDropButton() {
   const t = useT();
-  const tray = useStore((s) => s.tray);
   if (api.kind === "web" || !api.scandrop) return null;
-  const hk = tray?.scandropFloatEnabled && tray?.scandropHotkey ? tray.scandropHotkey : "";
-  const title = hk ? t("titlebar.dropTip", { hotkey: hk }) : t("titlebar.dropTipSimple");
   return (
     <button
       type="button"
       className="title-pill"
-      title={title}
-      onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+      title={t("titlebar.dropTipSimple")}
+      onClick={() => store.setNavPage("drop")}
     >
       <IconDrop size={14} />
       <span>{t("titlebar.drop")}</span>
@@ -430,7 +427,6 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   const [confirmClearDevices, setConfirmClearDevices] = useState(false);
   const web = api.kind === "web";
   const autoStartId = useId();
-  const floatId = useId();
   const clipSyncId = useId();
   const devicePreviewId = useId();
   const muteHostId = useId();
@@ -504,42 +500,22 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
     </section>
   );
 
-  const startupSection = !web && !IOS && (tray?.autostart !== null || api.scandrop) && (
+  const startupSection = !web && !IOS && tray && tray.autostart !== null && (
     <section className="st-section">
       <div className="st-section-title">{t("settings.section.startup")}</div>
       <div className="st-card">
-        {tray && tray.autostart !== null && (
-          <div className="st-row">
-            <label className="st-row-main" htmlFor={autoStartId}>
-              <span className="st-row-title">{t("tray.autostart")}</span>
-            </label>
-            <input
-              id={autoStartId}
-              type="checkbox"
-              className="switch"
-              checked={tray.autostart}
-              onChange={() => void api.tray?.action("autostart")}
-            />
-          </div>
-        )}
-        {api.scandrop && (
-          <div className="st-row">
-            <label className="st-row-main" htmlFor={floatId}>
-              <span className="st-row-title">{t("drop.floatToggle")}</span>
-              <span className="st-row-hint">
-                {tray?.scandropHotkey ? `${tray.scandropHotkey} · ` : ""}
-                {t("drop.floatToggleHint")}
-              </span>
-            </label>
-            <input
-              id={floatId}
-              type="checkbox"
-              className="switch"
-              checked={tray?.scandropFloatEnabled !== false}
-              onChange={(e) => void api.scandrop?.setFloatEnabled(e.target.checked)}
-            />
-          </div>
-        )}
+        <div className="st-row">
+          <label className="st-row-main" htmlFor={autoStartId}>
+            <span className="st-row-title">{t("tray.autostart")}</span>
+          </label>
+          <input
+            id={autoStartId}
+            type="checkbox"
+            className="switch"
+            checked={tray.autostart}
+            onChange={() => void api.tray?.action("autostart")}
+          />
+        </div>
       </div>
     </section>
   );
@@ -993,16 +969,14 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
   const [form, setForm] = useState<ScanDropSettings>({
     scandropUrl: "",
     scandropHotkey: "",
-    scandropFloatEnabled: true,
+    scandropFloatEnabled: false,
     dropTempDays: 7,
   });
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const urlId = useId();
-  const hotkeyId = useId();
   const daysId = useId();
-  const floatId = useId();
 
   useEffect(() => {
     if (!sd) return;
@@ -1033,8 +1007,8 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
     try {
       await sd.saveSettings({
         scandropUrl: cleanUrl,
-        scandropHotkey: form.scandropHotkey.trim(),
-        scandropFloatEnabled: form.scandropFloatEnabled,
+        scandropHotkey: "",
+        scandropFloatEnabled: false,
         dropTempDays: Math.max(0, Math.round(Number(form.dropTempDays) || 0)),
       });
       setNotice({ ok: true, text: t("drop.saved") });
@@ -1069,22 +1043,14 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
             <span className="st-row-title">{t("tray.scandrop")}</span>
             <span className="st-row-hint">{t("drop.subtitle")}</span>
           </div>
-          <div className="am-btn-row" style={{ marginTop: 0 }}>
-            {!urlLocked && form.scandropUrl.trim() && (
+          {!urlLocked && form.scandropUrl.trim() && (
+            <div className="am-btn-row" style={{ marginTop: 0 }}>
               <button type="button" className="btn btn-sm" onClick={onShareServerQr}>
                 <IconQr size={13} />
                 <span>{t("drop.shareServerQr")}</span>
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => void sd.openWindow().catch(() => {})}
-            >
-              <IconDrop size={13} />
-              <span>{t("drop.openNow")}</span>
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1106,50 +1072,20 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
           </label>
         )}
 
-        <div className="wd-grid-2">
-          <label className="sp-input-group" htmlFor={hotkeyId}>
-            <span className="am-label">{t("drop.hotkeyLabel")}</span>
-            <input
-              id={hotkeyId}
-              className="sp-input mono"
-              type="text"
-              value={form.scandropHotkey}
-              disabled={!loaded || saving}
-              placeholder={t("drop.hotkeyPlaceholder")}
-              spellCheck={false}
-              onChange={(e) => setForm((p) => ({ ...p, scandropHotkey: e.target.value }))}
-            />
-          </label>
-          <label className="sp-input-group" htmlFor={daysId}>
-            <span className="am-label">{t("drop.tempDaysLabel")}</span>
-            <input
-              id={daysId}
-              className="sp-input mono"
-              type="number"
-              min={0}
-              max={365}
-              value={form.dropTempDays}
-              disabled={!loaded || saving}
-              onChange={(e) => setForm((p) => ({ ...p, dropTempDays: Math.max(0, Number(e.target.value) || 0) }))}
-            />
-            <span className="am-hint">{t("drop.tempDaysHint")}</span>
-          </label>
-        </div>
-
-        <div className="st-row st-row-plain">
-          <label className="st-row-main" htmlFor={floatId}>
-            <span className="st-row-title">{t("drop.floatToggle")}</span>
-            <span className="st-row-hint">{t("drop.floatToggleHint")}</span>
-          </label>
+        <label className="sp-input-group" htmlFor={daysId}>
+          <span className="am-label">{t("drop.tempDaysLabel")}</span>
           <input
-            id={floatId}
-            type="checkbox"
-            className="switch"
-            checked={form.scandropFloatEnabled}
+            id={daysId}
+            className="sp-input mono"
+            type="number"
+            min={0}
+            max={365}
+            value={form.dropTempDays}
             disabled={!loaded || saving}
-            onChange={(e) => setForm((p) => ({ ...p, scandropFloatEnabled: e.target.checked }))}
+            onChange={(e) => setForm((p) => ({ ...p, dropTempDays: Math.max(0, Number(e.target.value) || 0) }))}
           />
-        </div>
+          <span className="am-hint">{t("drop.tempDaysHint")}</span>
+        </label>
 
         {notice && (
           <div className={`wd-status ${notice.ok ? "ok" : "err"}`} role={notice.ok ? "status" : "alert"}>

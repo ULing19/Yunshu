@@ -1009,11 +1009,11 @@
     <string name="scandrop_room_loading">Loading room QR code…</string>
     <string name="scandrop_paste_link">Paste a link</string>
     <string name="scandrop_status_connected">Connected · %1$s</string>
-    <string name="scandrop_status_waiting">Room %1$s · waiting for peer…</string>
+    <string name="scandrop_status_waiting">Encrypted channel ready, waiting for peer…</string>
     <string name="scandrop_status_connecting">Connecting to relay…</string>
-    <string name="scandrop_room_qr_title">Room · %1$s</string>
+    <string name="scandrop_room_qr_title">Scan to Join Quick Drop</string>
     <string name="scandrop_room_qr_subtitle">Scan with another device to join this end-to-end encrypted transfer room</string>
-    <string name="scandrop_joined_notice">Connected to ScanDrop room %1$s</string>
+    <string name="scandrop_joined_notice">Connected to encrypted Quick Drop channel</string>
     <string name="scandrop_share_room_qr">Share QR</string>
     <string name="scandrop_disconnect">Disconnect</string>
     <string name="transfer_hist_url">Link</string>

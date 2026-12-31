@@ -825,7 +825,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   className="dd-item"
                   onClick={() => {
                     closeMenu();
-                    void api.scandrop?.openWindow().catch((e) => setToast(errorText(e)));
+                    store.setNavPage("drop");
                   }}
                 >
                   <span>

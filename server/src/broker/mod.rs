@@ -377,9 +377,8 @@ pub struct Config {
 impl Config {
     pub const DEFAULT_MAX_CONNS_PER_IP: usize = 128;
     pub const DEFAULT_NEW_CODES_PER_IP: usize = 30;
-    /// 发起之后不开流的会话占着槽位到配对超时（20 多秒）：一分钟 6 个，平均占着 2 个多，
-    /// 一个来源靠它占不满默认的 4 个槽位。正常使用（输错配对码再试、断线重连）到不了这个数
-    pub const DEFAULT_CONNECTS_PER_MINUTE: usize = 6;
+    /// 单来源每分钟向同一台被控端发起会话的上限：兼顾正常重连、多端预览探测与防恶意占槽
+    pub const DEFAULT_CONNECTS_PER_MINUTE: usize = 16;
     /// 剪贴板里的文件经中转的上限：50 MiB（大的走直连，见 `airhand_proto::files` 的"走哪条路"）
     pub const DEFAULT_FILE_LIMIT: u64 = 50 << 20;
 }

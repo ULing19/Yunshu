@@ -331,6 +331,11 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   readonly takeOpenHostQr = IOS ? undefined : () => invoke<boolean>("take_open_host_qr");
 
+  readonly onOpenDropPage = IOS ? undefined : (cb: () => void) =>
+    unlistenLater(listen("open-drop-page", () => cb()));
+
+  readonly takeOpenDropPage = IOS ? undefined : () => invoke<boolean>("take_open_drop_page");
+
   readonly hostShareInfo = IOS ? undefined : () => invoke<HostShareInfo>("host_share_info");
 
   // 换成物理像素交给 Rust：各系统怎么移、移不了时报错，见 src-tauri/src/pointer.rs

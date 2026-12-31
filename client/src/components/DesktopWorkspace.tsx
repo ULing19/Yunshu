@@ -31,7 +31,7 @@ import {
 } from "./AppMenu";
 import { ConnectView, MyDevices } from "./ConnectView";
 import { IosScreenShare } from "./IosScreenShare";
-import { formatCode6, PairingCode } from "./PairingCode";
+import { formatCode6 } from "./PairingCode";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
 import { useSshStore } from "../lib/sshClient";
 import {
@@ -368,12 +368,6 @@ function ThisPcHeroStrip() {
                 <code className="mono uu-this-pc-code">{formatCode6(tray.hostCode)}</code>
                 <CopyButton text={String(tray.hostCode).padStart(6, "0")} compact />
               </span>
-              {tray.showsHost && tray.pairing && !tray.pairingLocked && (
-                <span className="uu-this-pc-kv">
-                  <span className="muted">{t("hostCard.pairing")}</span>
-                  <PairingCode code={tray.pairing} />
-                </span>
-              )}
             </div>
           )}
         </div>
@@ -395,7 +389,7 @@ function ThisPcHeroStrip() {
                   const shareText = formatHostShareText({
                     hostCode: tray.hostCode,
                     directAddr: tray.directAddrs?.[0] ?? app?.directAddrs?.[0] ?? null,
-                    pairing: tray.pairingLocked ? null : tray.pairing,
+                    pairing: null,
                     online: hostState === "connected",
                     lang: getLang(),
                   });
@@ -575,15 +569,6 @@ function DropPage() {
             <IconQr size={14} />
             <span>{t("qr.scanJoinRoom")}</span>
           </button>
-        ) : api.scandrop && api.frame ? (
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => void api.scandrop?.openWindow().catch(() => {})}
-          >
-            <IconDrop size={14} />
-            <span>{t("nav.openDropFloat")}</span>
-          </button>
         ) : undefined
       }
     >
@@ -614,6 +599,9 @@ function SettingsPage() {
   const devicePreview = useStore((s) => s.devicePreview);
   const autoClipboardSync = useStore((s) => s.autoClipboardSync);
   const autoPrivacy = useStore((s) => s.autoPrivacy);
+  const muteHostAudio = useStore((s) => s.muteHostAudio);
+  const localCursor = useStore((s) => s.localCursor);
+  const showStats = useStore((s) => s.showStats);
   const draftPreset = useStore((s) => s.draft?.preset ?? "balanced");
   const [searchQuery, setSearchQuery] = useState("");
   const web = api.kind === "web";
@@ -637,6 +625,7 @@ function SettingsPage() {
   const activeScenario = detectActiveScenario({
     preset: draftPreset,
     autoPrivacy,
+    muteHostAudio,
     autoClipboardSync,
     lockOnEnd: tray?.lockOnEnd ?? null,
     preventSleep: tray?.preventSleep ?? null,
@@ -645,6 +634,7 @@ function SettingsPage() {
   const applyScenario = (sc: SettingsScenarioSpec) => {
     store.patchDraft({ preset: sc.preset });
     store.setAutoClipboardSync(sc.autoClipboardSync);
+    store.setMuteHostAudio(sc.muteHostAudio);
     setOfficePrivacy(sc.autoPrivacy);
     if (tray && tray.lockOnEnd !== null && tray.lockOnEnd !== sc.lockOnEnd) {
       void toggleHostPreference("lock_on_end");
@@ -652,8 +642,18 @@ function SettingsPage() {
     if (tray && tray.preventSleep !== null && tray.preventSleep !== sc.preventSleep) {
       void toggleHostPreference("prevent_sleep");
     }
+    const st = store.get();
+    const live = st.sessions.filter((s) => s.state === "live" && !s.viewOnly);
+    const nextQuality = presetSettings(sc.preset, bestCodec(st.decoders));
+    for (const s of live) {
+      s.setMuteHostAudio(sc.muteHostAudio);
+      s.setClipboardSync(sc.autoClipboardSync);
+      s.updateSettings(nextQuality);
+      if (!sc.autoPrivacy && (s.officePrivacyRequested || s.privacyState === "on" || s.privacyState === "starting")) {
+        s.setPrivacy(false);
+      }
+    }
     if (sc.autoPrivacy) {
-      const live = store.get().sessions.filter(s => s.state === "live" && !s.viewOnly);
       if (live.length === 1) live[0].requestOfficePrivacy();
       store.showToast(t(live.length > 1 ? "privacy.multipleSessions" : "privacy.presetApplied"), true);
     } else {
@@ -663,17 +663,44 @@ function SettingsPage() {
 
   const runSearchAction = (item: SettingsSearchEntry) => {
     switch (item.action) {
-      case "toggle_privacy":
-        setOfficePrivacy(!autoPrivacy);
+      case "toggle_privacy": {
+        const next = !autoPrivacy;
+        setOfficePrivacy(next);
+        if (next) {
+          store.setMuteHostAudio(true);
+          const live = store.get().sessions.filter((s) => s.state === "live" && !s.viewOnly);
+          for (const s of live) s.setMuteHostAudio(true);
+          if (live.length === 1) live[0].requestOfficePrivacy();
+        }
         return;
+      }
+      case "toggle_mute_host_audio": {
+        const next = !muteHostAudio;
+        store.setMuteHostAudio(next);
+        for (const s of store.get().sessions) {
+          if (s.state === "live" && !s.viewOnly) s.setMuteHostAudio(next);
+        }
+        return;
+      }
       case "toggle_device_preview": {
         const next = !devicePreview;
         store.setDevicePreview(next);
         if (!next) clearDevicePreviews();
         return;
       }
-      case "toggle_clipboard":
-        store.setAutoClipboardSync(!autoClipboardSync);
+      case "toggle_clipboard": {
+        const next = !autoClipboardSync;
+        store.setAutoClipboardSync(next);
+        for (const s of store.get().sessions) {
+          if (s.state === "live" && !s.viewOnly) s.setClipboardSync(next);
+        }
+        return;
+      }
+      case "toggle_local_cursor":
+        store.setLocalCursor(!localCursor);
+        return;
+      case "toggle_show_stats":
+        store.setShowStats(!showStats);
         return;
       case "toggle_autostart":
         void api.tray?.action("autostart");
@@ -684,6 +711,10 @@ function SettingsPage() {
       case "toggle_prevent_sleep":
         void toggleHostPreference("prevent_sleep");
         return;
+      case "jump_drop":
+        store.setNavPage("drop");
+        setSearchQuery("");
+        return;
       default:
         store.setSettingsSection(item.section);
         setSearchQuery("");
@@ -693,8 +724,11 @@ function SettingsPage() {
   const searchToggleChecked = (item: SettingsSearchEntry): boolean | null => {
     switch (item.action) {
       case "toggle_privacy": return autoPrivacy;
+      case "toggle_mute_host_audio": return muteHostAudio;
       case "toggle_device_preview": return devicePreview;
       case "toggle_clipboard": return autoClipboardSync;
+      case "toggle_local_cursor": return localCursor;
+      case "toggle_show_stats": return showStats;
       case "toggle_autostart": return tray?.autostart ?? null;
       case "toggle_lock_on_end": return tray?.lockOnEnd ?? null;
       case "toggle_prevent_sleep": return tray?.preventSleep ?? null;
@@ -852,14 +886,76 @@ function SettingsPage() {
                       );
                     })}
                   </div>
-                  <label className="st-row">
-                    <span className="st-row-main">
-                      <span className="st-row-title">{t("privacy.auto")}</span>
-                      <span className="st-row-hint">{t("privacy.autoHint")}</span>
-                    </span>
-                    <input type="checkbox" className="switch" checked={autoPrivacy}
-                      onChange={(e) => setOfficePrivacy(e.target.checked)} />
-                  </label>
+                  <div className="st-card">
+                    <label className="st-row">
+                      <span className="st-row-main">
+                        <span className="st-row-title">{t("privacy.auto")}</span>
+                        <span className="st-row-hint">{t("privacy.autoHint")}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={autoPrivacy}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          setOfficePrivacy(on);
+                          const live = store.get().sessions.filter((s) => s.state === "live" && !s.viewOnly);
+                          if (on) {
+                            store.setMuteHostAudio(true);
+                            for (const s of live) s.setMuteHostAudio(true);
+                            if (live.length === 1) live[0].requestOfficePrivacy();
+                          } else {
+                            for (const s of live) {
+                              if (s.officePrivacyRequested || s.privacyState === "on" || s.privacyState === "starting") {
+                                s.setPrivacy(false);
+                              }
+                            }
+                          }
+                        }}
+                      />
+                    </label>
+                    <label className="st-row">
+                      <span className="st-row-main">
+                        <span className="st-row-title">{t("session.muteHostAudio")}</span>
+                        <span className="st-row-hint">{t("session.muteHostAudioHint")}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={muteHostAudio}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          store.setMuteHostAudio(on);
+                          for (const s of store.get().sessions) {
+                            if (s.state === "live" && !s.viewOnly) s.setMuteHostAudio(on);
+                          }
+                        }}
+                      />
+                    </label>
+                    <label className="st-row">
+                      <span className="st-row-main">
+                        <span className="st-row-title">{t("session.showStats")}</span>
+                        <span className="st-row-hint">{t("session.showStatsHint")}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={showStats}
+                        onChange={(e) => store.setShowStats(e.target.checked)}
+                      />
+                    </label>
+                    <label className="st-row">
+                      <span className="st-row-main">
+                        <span className="st-row-title">{t("session.localCursor")}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={localCursor}
+                        onChange={(e) => store.setLocalCursor(e.target.checked)}
+                      />
+                    </label>
+                  </div>
                 </section>
               )}
               {update?.enabled && api.updates && (

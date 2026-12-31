@@ -291,7 +291,7 @@ fun applyAirhandInvite(
                 if (error != null) {
                     onMessage(error)
                 } else {
-                    onMessage(context.getString(R.string.scandrop_joined_notice, invite.roomId))
+                    onMessage(context.getString(R.string.scandrop_joined_notice))
                     onSwitchTab(MainActivity.TAB_TRANSFER)
                 }
             }

@@ -1926,6 +1926,13 @@ pub fn host_security() -> HostSecurity {
     host_security_in(&doc)
 }
 
+/// 读取本机作为被控端的端到端公钥（64 位十六进制），供控制端精准排除本机设备记录
+pub fn host_public_key_hex() -> Option<String> {
+    host_security()
+        .key
+        .map(|k| airhand_link::secure::hex(Identity::from_private(k).public()))
+}
+
 fn host_security_in(doc: &DocumentMut) -> HostSecurity {
     let mut s = HostSecurity::default();
     if let Some(t) = doc.get("host").and_then(Item::as_table_like) {

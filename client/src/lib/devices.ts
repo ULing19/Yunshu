@@ -42,18 +42,34 @@ function normKey(key?: string | null): string {
   return /^[a-f0-9]{64}$/.test(hex) ? hex : raw;
 }
 
-/** 判断两条设备记录是否指向同一台物理设备（按控制码/直连地址或端到端公钥 hostKey 匹配） */
-export type DeviceIdentity = { code?: string | null; hostKey?: string | null };
+/** 判断两条设备记录是否指向同一台物理设备（按控制码/直连地址、本机直连列表或端到端公钥 hostKey 匹配） */
+export type DeviceIdentity = {
+  code?: string | null;
+  hostKey?: string | null;
+  directAddrs?: readonly string[] | null;
+};
 
 function deviceCode(value?: string | null): string {
   const code = value?.trim() || "";
   return /^\d{3}[ -]\d{3}$/.test(code) ? code.slice(0, 3) + code.slice(4) : code;
 }
 
+function normAddr(addr?: string | null): string {
+  return (addr ?? "").trim().toLowerCase();
+}
+
+function matchesDirectAddr(code: string, addrs?: readonly string[] | null): boolean {
+  if (!code || !addrs || addrs.length === 0) return false;
+  const target = normAddr(code);
+  if (!target.includes(":")) return false;
+  return addrs.some((a) => normAddr(a) === target);
+}
+
 export function isSameDevice(a: DeviceIdentity, b: DeviceIdentity): boolean {
   const codeA = deviceCode(a.code);
   const codeB = deviceCode(b.code);
   if (codeA && codeA === codeB) return true;
+  if (matchesDirectAddr(codeA, b.directAddrs) || matchesDirectAddr(codeB, a.directAddrs)) return true;
   const ka = normKey(a.hostKey);
   const kb = normKey(b.hostKey);
   return ka.length > 0 && ka === kb;

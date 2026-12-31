@@ -303,7 +303,7 @@ async fn run(
     let identity_hex = airhand_link::secure::hex(gate.identity().public());
     let direct_listener = match DirectListener::start(
         DEFAULT_DIRECT_PORT,
-        identity_hex,
+        identity_hex.clone(),
         host_name,
         host_os,
         true,
@@ -333,6 +333,7 @@ async fn run(
         .map(|l| l.addrs())
         .unwrap_or_default();
     hub.send_modify(|s| {
+        s.host.host_key = Some(identity_hex.clone());
         s.host.direct_port = direct_port;
         s.host.direct_addrs = direct_addrs.clone();
     });

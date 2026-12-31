@@ -38,10 +38,14 @@ const EMPTY_ENTRY: DevicePreviewEntry = Object.freeze({
   updatedAt: 0,
 });
 
-const PREVIEW_TTL_MS = 45_000;
+const PREVIEW_TTL_MS = 120_000;
+const NO_PREVIEW_TTL_MS = 300_000;
+const RATE_LIMIT_COOLDOWN_MS = 95_000;
+const MIN_FORCE_GAP_MS = 12_000;
+const INTERACTIVE_PAUSE_MS = 8_000;
 const PROBE_CONNECT_TIMEOUT_MS = 7_000;
 const SNAPSHOT_TIMEOUT_MS = 4_500;
-const MAX_CONCURRENCY = 2;
+const MAX_CONCURRENCY = 1;
 const MAX_WATCHED = 128;
 
 const ONLINE_PAIRING_PROBLEMS = new Set([
@@ -58,6 +62,14 @@ let cache = new Map<string, DevicePreviewEntry>();
 let serverPresence = new Map<number, boolean>();
 /** 局域网/Tailscale 扫描发现的在线 hostKey -> 发现时间戳 */
 let lanOnlineKeys = new Map<string, number>();
+/** 明确不支持截图预览的设备（例如手机被控端）：长 TTL 缓存，杜绝切页时反复触发静默连接打满限流 */
+let noPreviewUntil = new Map<string, number>();
+/** 单设备限流 / 冷却截止时间，防止重复探测触发中继 RateLimited */
+let cooldownUntil = new Map<string, number>();
+/** 用户正在发起交互式连接时暂缓后台探测，避免争抢控制台通道与中继每分钟连接额度 */
+let interactivePauseUntil = 0;
+let interactivePauseTimer: number | undefined;
+let previewRevision = 0;
 const inFlight = new Set<string>();
 const pendingQueue: { key: string; device: SavedDevice; force: boolean }[] = [];
 let activeWorkers = 0;
@@ -80,6 +92,7 @@ function onVisibilityChange() {
 }
 
 function emit() {
+  previewRevision++;
   for (const fn of listeners) fn();
 }
 
@@ -99,6 +112,8 @@ function ensureScope() {
     cache = new Map();
     serverPresence = new Map();
     lanOnlineKeys = new Map();
+    noPreviewUntil = new Map();
+    cooldownUntil = new Map();
     inFlight.clear();
     pendingQueue.length = 0;
     lastWatchSignature = "";
@@ -174,8 +189,11 @@ function applyPresenceSnapshot(snap: DevicePresence) {
       if (!cur || cur.status === "idle" || cur.status === "offline") {
         setEntry(key, { status: "online" });
       }
-      if (previewOn && queueActive && (wasOffline || !cur?.imageUrl || Date.now() - cur.updatedAt >= PREVIEW_TTL_MS)) {
-        enqueueDevicePreview(dev, wasOffline);
+      const now = Date.now();
+      const cooling = (cooldownUntil.get(key) ?? 0) > now || (noPreviewUntil.get(key) ?? 0) > now;
+      const stale = !cur || cur.updatedAt === 0 || now - cur.updatedAt >= PREVIEW_TTL_MS;
+      if (previewOn && queueActive && !cooling && (wasOffline || stale)) {
+        enqueueDevicePreview(dev, false);
       }
     }
   }
@@ -183,15 +201,21 @@ function applyPresenceSnapshot(snap: DevicePresence) {
 }
 
 function syncServerWatch(devices: SavedDevice[]) {
+  // 始终合并全量已保存设备与同账号在线主机，避免在「我的设备 / 远程协助 / 文件快传」之间切页时反复重置订阅触发限流
+  const st = store.get();
+  const merged: SavedDevice[] = [...devices, ...st.devices, ...st.accountHosts];
+  const seen = new Set<number>();
   const watched: WatchedDevice[] = [];
-  for (const d of devices) {
+  for (const d of merged) {
     if (watched.length >= MAX_WATCHED) break;
     const num = parseSixDigitCode(d.code);
-    if (num !== null && d.resume && d.resume.length === 16) {
+    if (num !== null && !seen.has(num) && d.resume && d.resume.length === 16) {
+      seen.add(num);
       watched.push({ code: num, resume: d.resume });
     }
   }
-  const serverConnected = store.get().server.state === "connected";
+  watched.sort((a, b) => a.code - b.code);
+  const serverConnected = st.server.state === "connected";
   const sig = `${serverConnected ? "1" : "0"}|${watched.map((w) => w.code).join(",")}`;
   if (sig === lastWatchSignature) return;
   lastWatchSignature = sig;
@@ -368,6 +392,7 @@ async function probeOne(device: SavedDevice, gen: number): Promise<void> {
       if (gen !== generation) return;
       const nextStatus: PreviewStatus = snap?.locked ? "locked" : "online";
       if (snap && snap.data) {
+        noPreviewUntil.delete(key);
         setEntry(key, {
           status: nextStatus,
           imageUrl: `data:image/jpeg;base64,${snap.data}`,
@@ -379,13 +404,19 @@ async function probeOne(device: SavedDevice, gen: number): Promise<void> {
         setEntry(key, { status: nextStatus, updatedAt: Date.now() });
       }
     } else {
+      noPreviewUntil.set(key, Date.now() + NO_PREVIEW_TTL_MS);
       setEntry(key, { status: "online", updatedAt: Date.now() });
     }
   } catch (err) {
     if (gen === generation) {
       const prob = toProblem(err);
-      if (ONLINE_PAIRING_PROBLEMS.has(prob.kind)) {
+      if (prob.kind === "rateLimited") {
+        // 触发中继限流时立即冷却 95s，绝不继续抢占手动连接额度
+        cooldownUntil.set(key, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+        setEntry(key, { status: "online", updatedAt: Date.now() });
+      } else if (ONLINE_PAIRING_PROBLEMS.has(prob.kind)) {
         // 对方在线，仅需交互式配对
+        noPreviewUntil.set(key, Date.now() + NO_PREVIEW_TTL_MS);
         setEntry(key, { status: "online", updatedAt: Date.now() });
       } else if (OFFLINE_PROBLEMS.has(prob.kind)) {
         setEntry(key, { status: "offline", updatedAt: Date.now() });
@@ -405,12 +436,29 @@ async function probeOne(device: SavedDevice, gen: number): Promise<void> {
 function pumpQueue() {
   ensureScope();
   if (!queueActive || !store.get().devicePreview || document.hidden) return;
+  const now = Date.now();
+  if (now < interactivePauseUntil) {
+    if (interactivePauseTimer === undefined && pendingQueue.length > 0) {
+      interactivePauseTimer = window.setTimeout(() => {
+        interactivePauseTimer = undefined;
+        pumpQueue();
+      }, Math.max(200, interactivePauseUntil - now));
+    }
+    return;
+  }
   const gen = generation;
   while (activeWorkers < MAX_CONCURRENCY && pendingQueue.length > 0) {
     const next = pendingQueue.shift()!;
     if (inFlight.has(next.key)) continue;
+    const nowLoop = Date.now();
+    if ((cooldownUntil.get(next.key) ?? 0) > nowLoop) continue;
     const existing = cache.get(next.key);
-    if (!next.force && existing && existing.updatedAt > 0 && Date.now() - existing.updatedAt < PREVIEW_TTL_MS) {
+    if (!next.force) {
+      if ((noPreviewUntil.get(next.key) ?? 0) > nowLoop) continue;
+      if (existing && existing.updatedAt > 0 && nowLoop - existing.updatedAt < PREVIEW_TTL_MS) {
+        continue;
+      }
+    } else if (existing && existing.updatedAt > 0 && nowLoop - existing.updatedAt < MIN_FORCE_GAP_MS) {
       continue;
     }
     inFlight.add(next.key);
@@ -438,9 +486,18 @@ export function setPreviewQueueActive(active: boolean) {
         serverPresence.set(numCode, true);
         const dev = knownDevicesByCode.get(numCode);
         if (dev) {
-          setEntry(previewKeyOf(dev), { status: "online" });
-          if (queueActive && store.get().devicePreview) {
-            enqueueDevicePreview(dev, true);
+          const key = previewKeyOf(dev);
+          const prev = cache.get(key);
+          setEntry(key, { status: "online" });
+          const now = Date.now();
+          if (
+            queueActive &&
+            store.get().devicePreview &&
+            (cooldownUntil.get(key) ?? 0) <= now &&
+            (noPreviewUntil.get(key) ?? 0) <= now &&
+            (!prev || prev.status === "offline" || now - prev.updatedAt >= PREVIEW_TTL_MS)
+          ) {
+            enqueueDevicePreview(dev, false);
           }
         } else {
           emit();
@@ -538,18 +595,34 @@ export function updatePreviewFromSession(
   });
 }
 
+/** 用户点击发起真实远控连接时立即暂缓后台探测并移除该设备排队，绝不争抢中继每分钟连接额度 */
+export function pausePreviewsForConnect(code: string, hostKey?: string | null) {
+  const key = previewKeyOf({ code, hostKey: hostKey ?? null });
+  for (let i = pendingQueue.length - 1; i >= 0; i--) {
+    if (pendingQueue[i].key === key) pendingQueue.splice(i, 1);
+  }
+  cooldownUntil.set(key, Math.max(cooldownUntil.get(key) ?? 0, Date.now() + 25_000));
+  interactivePauseUntil = Math.max(interactivePauseUntil, Date.now() + INTERACTIVE_PAUSE_MS);
+}
+
 export function enqueueDevicePreview(device: SavedDevice, force = false) {
   ensureScope();
   if (!store.get().devicePreview) return;
   if (!canSilentProbe(device) && !findLiveSession(device)) return;
+  const key = previewKeyOf(device);
+  const now = Date.now();
+  if ((cooldownUntil.get(key) ?? 0) > now) return;
+  if (!force && (noPreviewUntil.get(key) ?? 0) > now) return;
   const num = parseSixDigitCode(device.code);
   if (!force && num !== null && serverPresence.get(num) === false && !findLiveSession(device)) {
-    setEntry(previewKeyOf(device), { status: "offline", updatedAt: Date.now() });
+    setEntry(key, { status: "offline", updatedAt: now });
     return;
   }
-  const key = previewKeyOf(device);
   const existing = cache.get(key);
-  if (!force && existing && existing.updatedAt > 0 && Date.now() - existing.updatedAt < PREVIEW_TTL_MS) {
+  if (!force && existing && existing.updatedAt > 0 && now - existing.updatedAt < PREVIEW_TTL_MS) {
+    return;
+  }
+  if (force && existing && existing.updatedAt > 0 && now - existing.updatedAt < MIN_FORCE_GAP_MS) {
     return;
   }
   if (inFlight.has(key) || pendingQueue.some((item) => item.key === key)) return;
@@ -559,7 +632,6 @@ export function enqueueDevicePreview(device: SavedDevice, force = false) {
 
 export function scheduleDevicePreviews(devices: SavedDevice[], force = false) {
   ensureScope();
-  knownDevicesByCode = new Map();
   for (const d of devices) {
     const num = parseSixDigitCode(d.code);
     if (num !== null) {
@@ -578,6 +650,8 @@ export function clearDevicePreviews() {
   generation++;
   snapshotMemo.clear();
   cache = new Map();
+  noPreviewUntil = new Map();
+  cooldownUntil = new Map();
   inFlight.clear();
   pendingQueue.length = 0;
   emit();
@@ -640,6 +714,20 @@ export function useDevicePreview(device: Pick<SavedDevice, "code" | "hostKey">):
       return () => void listeners.delete(cb);
     },
     () => stableSnapshot(device),
+  );
+}
+
+export function getDevicePreviewStatus(device: Pick<SavedDevice, "code" | "hostKey">): PreviewStatus {
+  return resolveEntry(device).status;
+}
+
+export function usePreviewRevision(): number {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => void listeners.delete(cb);
+    },
+    () => previewRevision,
   );
 }
 

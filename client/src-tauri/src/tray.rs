@@ -141,18 +141,37 @@ fn server_line(server: &ServerState) -> String {
     }
 }
 
-/// 展示服务器状态：未配置或断开时可直接点击跳转中转服务器设置，不再是点不了的灰字
+fn header_status_suffix(st: &AppStatus) -> String {
+    if let Some(svc) = st.service {
+        if !svc.running {
+            return tr!(" · 服务未运行", " · Service stopped");
+        }
+        if !svc.connected {
+            return tr!(" · 启动中", " · Starting");
+        }
+    }
+    match &st.host.server {
+        ServerState::Connected => tr!(" · 在线", " · Online"),
+        ServerState::Connecting => tr!(" · 连接中", " · Connecting"),
+        ServerState::Disconnected { .. } => tr!(" · 离线", " · Offline"),
+        ServerState::Unconfigured => tr!(" · 未配置", " · Unconfigured"),
+    }
+}
+
+/// 展示服务器异常状态：正常在线时已合并在顶部标题行，仅在断开/未配置时显示可点击设置项
 fn append_server_status(
     app: &AppHandle,
     menu: &Menu<Wry>,
     server: &ServerState,
 ) -> tauri::Result<()> {
+    if matches!(server, ServerState::Connected | ServerState::Connecting) {
+        return Ok(());
+    }
     if crate::config::addresses_locked() {
         let line = match server {
             ServerState::Unconfigured => tr!("服务器：未配置", "Server: not configured"),
-            ServerState::Connecting => tr!("服务器：连接中…", "Server: connecting…"),
-            ServerState::Connected => tr!("服务器：已连接 ●", "Server: connected ●"),
             ServerState::Disconnected { reason } => server_problem(reason),
+            _ => return Ok(()),
         };
         menu.append(&label(app, line)?)?;
         return Ok(());
@@ -166,18 +185,17 @@ fn append_server_status(
             let text = tr!("{msg}（点击设置）", "{msg} (click to configure)");
             menu.append(&item(app, "server_settings", text)?)?;
         }
-        ServerState::Connecting | ServerState::Connected => {
-            menu.append(&label(app, server_line(server))?)?;
-        }
+        ServerState::Connecting | ServerState::Connected => {}
     }
     Ok(())
 }
 
 fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
+    let suffix = header_status_suffix(st);
     menu.append(&label(
         app,
-        format!("云枢  v{}", crate::config::VERSION),
+        format!("云枢 v{}{suffix}", crate::config::VERSION),
     )?)?;
     // 找到了新版本：紧接着版本号，一眼看得到
     update_banner(app, &menu, &st.update)?;
@@ -194,18 +212,9 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    let drop_cfg = crate::config::drop_settings();
-    let float_on = drop_cfg.scandrop_float_enabled;
-    let scandrop_label = if float_on && !drop_cfg.scandrop_hotkey.trim().is_empty() {
-        let hk = drop_cfg.scandrop_hotkey.trim();
-        tr!("文件快传（{hk}）…", "Quick Drop ({hk})…")
-    } else {
-        tr!("文件快传悬浮窗…", "Quick Drop window…")
-    };
-
     // 1. 常用主入口与状态概要
-    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-    menu.append(&item(app, "scandrop", scandrop_label)?)?;
+    menu.append(&item(app, "console", tr!("打开云枢", "Open Yunshu"))?)?;
+    menu.append(&item(app, "scandrop", tr!("文件快传", "Quick Drop"))?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     if let Some(svc) = st.service {
         service_top_items(app, &menu, st, svc)?;
@@ -221,13 +230,13 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    // 2. 分组子菜单：被控端与配对（仅被控端激活时出现）
+    // 2. 分组子菜单：本机被控（仅被控端激活时出现）
     if st.shows_host() {
         menu.append(&host_manage_submenu(app, st)?)?;
     }
 
-    // 3. 分组子菜单：设置与偏好（服务器、快传快捷键、开机启动、更新、语言）
-    menu.append(&preferences_submenu(app, st, float_on)?)?;
+    // 3. 分组子菜单：偏好设置（服务器、开机启动、更新、语言）
+    menu.append(&preferences_submenu(app, st)?)?;
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     // macOS 的 App 没有卸载程序：在这里一次清理干净（见 crate::uninstall）。直接运行可执行文件（开发时）不提供
@@ -239,7 +248,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             tr!("卸载云枢…", "Uninstall 云枢…"),
         )?)?;
     }
-    menu.append(&item(app, "quit", tr!("退出云枢", "Quit 云枢"))?)?;
+    menu.append(&item(app, "quit", tr!("退出云枢", "Quit Yunshu"))?)?;
     Ok(menu)
 }
 
@@ -255,12 +264,12 @@ fn host_top_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::R
         menu.append(&item(
             app,
             "copy_code",
-            tr!("控制码：{code}（点击复制）", "Control code: {code} (click to copy)"),
+            tr!("复制控制码  {code}", "Copy control code  {code}"),
         )?)?;
         menu.append(&item(
             app,
             "host_qr",
-            tr!("本机配对二维码…", "Device pairing QR code…"),
+            tr!("分享配对二维码", "Share pairing QR code"),
         )?)?;
         if st.host.pairing_locked {
             menu.append(&item(
@@ -331,9 +340,9 @@ fn host_top_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::R
     Ok(())
 }
 
-/// 子菜单：被控端与配对管理（收拢低频配对、换码、锁屏与防休眠选项，避免顶层菜单冗长）
+/// 子菜单：本机被控管理（收拢低频配对、换码、锁屏与防休眠选项，避免顶层菜单冗长）
 fn host_manage_submenu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Submenu<Wry>> {
-    let sub = Submenu::new(app, tr!("被控端与配对", "Host & pairing"), true)?;
+    let sub = Submenu::new(app, tr!("本机被控", "This PC (Host)"), true)?;
     if let Some(pairing) = &st.host.pairing {
         if st.host.pairing_locked {
             sub.append(&item(
@@ -350,7 +359,7 @@ fn host_manage_submenu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Submenu
             sub.append(&item(
                 app,
                 "copy_pairing",
-                tr!("配对码：{p}（点击复制）", "Pairing code: {p} (click to copy)"),
+                tr!("复制配对码  {p}", "Copy pairing code  {p}"),
             )?)?;
             sub.append(&item(
                 app,
@@ -407,9 +416,9 @@ fn host_manage_submenu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Submenu
     Ok(sub)
 }
 
-/// 子菜单：偏好与设置
-fn preferences_submenu(app: &AppHandle, st: &AppStatus, float_on: bool) -> tauri::Result<Submenu<Wry>> {
-    let sub = Submenu::new(app, tr!("设置与偏好", "Settings"), true)?;
+/// 子菜单：偏好设置
+fn preferences_submenu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Submenu<Wry>> {
+    let sub = Submenu::new(app, tr!("偏好设置", "Preferences"), true)?;
     if !crate::config::addresses_locked() {
         sub.append(&item(
             app,
@@ -417,17 +426,6 @@ fn preferences_submenu(app: &AppHandle, st: &AppStatus, float_on: bool) -> tauri
             tr!("中转服务器设置…", "Relay server settings…"),
         )?)?;
     }
-    sub.append(&CheckMenuItem::with_id(
-        app,
-        "toggle_scandrop_float",
-        tr!(
-            "文件快传快捷键与自动弹出",
-            "Quick Drop hotkey & auto-popup"
-        ),
-        true,
-        float_on,
-        None::<&str>,
-    )?)?;
     if let Some(svc) = st.service {
         sub.append(&CheckMenuItem::with_id(
             app,

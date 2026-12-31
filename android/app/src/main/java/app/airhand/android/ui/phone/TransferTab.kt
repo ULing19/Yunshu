@@ -60,6 +60,8 @@ import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +84,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
@@ -89,6 +92,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.AirhandInvite
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
+import app.airhand.android.core.DevicePreviewManager
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.QrInvite
 import app.airhand.android.core.TransferHistory
@@ -133,30 +137,34 @@ private fun SendBentoTile(
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = cardBorder(alpha = if (enabled) 0.44f else 0.24f),
+        border = if (enabled) {
+            androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.22f))
+        } else {
+            cardBorder(alpha = 0.26f)
+        },
         modifier = modifier.alpha(if (enabled) 1f else 0.48f),
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 14.dp)
+                .padding(horizontal = 8.dp, vertical = 15.dp)
                 .clearAndSetSemantics { contentDescription = description },
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accent.copy(alpha = 0.14f)),
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+                Icon(icon, null, tint = accent, modifier = Modifier.size(21.dp))
             }
             Text(
                 stringResource(labelRes),
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -196,6 +204,22 @@ fun TransferTab(
     }
     val dropState by app.scandrop.state.collectAsState()
     val bgState by app.backgroundTransfer.state.collectAsState()
+    val previewEntries by app.devicePreviews.entries.collectAsState()
+    val desktopCandidates = remember(devices) {
+        devices.filter { OsKind.of(it.hostOs).let { o -> o != OsKind.ANDROID && o != OsKind.IOS } }
+    }
+    val desktopCandKey = remember(desktopCandidates) {
+        desktopCandidates.joinToString("|") { "${it.code}:${it.hostKey.orEmpty()}" }
+    }
+    DisposableEffect(Unit) {
+        app.devicePreviews.acquire()
+        onDispose { app.devicePreviews.release() }
+    }
+    LaunchedEffect(desktopCandKey) {
+        if (desktopCandidates.isNotEmpty()) {
+            app.devicePreviews.scheduleAll(desktopCandidates, force = false)
+        }
+    }
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     val liveSession = session?.takeIf { phase is RemoteSession.Phase.Live }
@@ -364,8 +388,18 @@ fun TransferTab(
                     lastUsed = System.currentTimeMillis(),
                 )
         } else null
-    } ?: bgTarget
-        ?: devices.firstOrNull { OsKind.of(it.hostOs).let { o -> o != OsKind.ANDROID && o != OsKind.IOS } }
+    } ?: bgTarget?.takeIf {
+        bgState.phase is RemoteSession.Phase.Live ||
+            previewEntries[app.devicePreviews.keyOf(it)]?.status in setOf(
+                DevicePreviewManager.Status.ONLINE,
+                DevicePreviewManager.Status.LOCKED,
+            )
+    } ?: desktopCandidates.firstOrNull { d ->
+        previewEntries[app.devicePreviews.keyOf(d)]?.status in setOf(
+            DevicePreviewManager.Status.ONLINE,
+            DevicePreviewManager.Status.LOCKED,
+        )
+    }
 
     val sendClipboardNow: () -> Unit = {
         val clip = app.clipboard.read()
@@ -476,9 +510,9 @@ fun TransferTab(
         Column(blockModifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 卡片 1：通道切换与在线连接状态
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                border = cardBorder(alpha = 0.42f),
+                border = cardBorder(alpha = 0.44f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -596,7 +630,7 @@ fun TransferTab(
                                     R.string.scandrop_status_connected,
                                     dropState.peerName ?: "${dropState.peerCount}",
                                 )
-                                dropState.wsConnected -> stringResource(R.string.scandrop_status_waiting, dropState.roomId)
+                                dropState.wsConnected -> stringResource(R.string.scandrop_status_waiting)
                                 else -> stringResource(R.string.scandrop_status_connecting)
                             }
                             Text(
@@ -737,7 +771,7 @@ fun TransferTab(
                 }
             }
 
-            // 卡片 4：桌面端远程文件与远程终端快捷入口
+            // 卡片 4：仅显示在线桌面端的远程文件与远程终端快捷入口
             if (desktopTarget != null) {
                 val targetName = desktopTarget.title().ifBlank { Code.format(desktopTarget.code) }
                 Row(
@@ -747,9 +781,9 @@ fun TransferTab(
                     Surface(
                         onClick = { explorerTarget = desktopTarget },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = cardBorder(alpha = 0.42f),
+                        border = cardBorder(alpha = 0.44f),
                     ) {
                         Row(
                             Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
@@ -759,7 +793,7 @@ fun TransferTab(
                             Box(
                                 Modifier
                                     .size(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(11.dp))
                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -777,22 +811,28 @@ fun TransferTab(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    targetName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.good))
+                                    Text(
+                                        targetName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
                     Surface(
                         onClick = { terminalTarget = desktopTarget to null },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = cardBorder(alpha = 0.42f),
+                        border = cardBorder(alpha = 0.44f),
                     ) {
                         Row(
                             Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
@@ -802,8 +842,8 @@ fun TransferTab(
                             Box(
                                 Modifier
                                     .size(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF129B73).copy(alpha = 0.13f)),
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color(0xFF129B73).copy(alpha = 0.12f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -820,13 +860,19 @@ fun TransferTab(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    targetName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.good))
+                                    Text(
+                                        targetName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -835,9 +881,9 @@ fun TransferTab(
 
             // 卡片 5：免远控后台轻量快传开关
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                border = cardBorder(alpha = 0.42f),
+                border = cardBorder(alpha = 0.44f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -901,9 +947,9 @@ fun TransferTab(
 
     val historyContent: @Composable (Modifier) -> Unit = { blockModifier ->
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
-            border = cardBorder(alpha = 0.42f),
+            border = cardBorder(alpha = 0.44f),
             modifier = blockModifier,
         ) {
             Column(Modifier.fillMaxWidth()) {
@@ -1030,7 +1076,7 @@ fun TransferTab(
         item {
             PageHeader(
                 title = stringResource(R.string.tab_transfer),
-                maxWidth = if (isWide) 1100.dp else ContentMaxWidth,
+                maxWidth = if (isWide) 1360.dp else ContentMaxWidth,
                 actions = {
                     FilledTonalButton(
                         onClick = { showPairModal = true },
@@ -1057,10 +1103,10 @@ fun TransferTab(
             item {
                 Row(
                     Modifier
-                        .widthIn(max = 1100.dp)
+                        .widthIn(max = 1360.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
                     studioContent(Modifier.weight(1.04f))

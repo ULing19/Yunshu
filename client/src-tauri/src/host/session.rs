@@ -285,6 +285,10 @@ struct Desktop {
     /// 远端交互式终端管理器（会话结束或 Drop 时自动终止子进程）
     terms: term::TermManager,
     sound: Option<AudioSubscription>,
+    /// 当前订阅是转发声音还是仅保持被控端本机静音
+    sound_forwarding: bool,
+    /// 该控制端当前是否要听远端声音
+    want_audio: bool,
     /// 该控制端是否要求被控端本机静音（仅在控制端播放声音）
     mute_host_audio: bool,
     /// 是否向该控制端同步普通剪贴板文本（默认 true 兼容桌面/网页控制端，Android 按配置实时下发）
@@ -454,6 +458,8 @@ impl Desktop {
             injector,
             terms: term::TermManager::default(),
             sound: None,
+            sound_forwarding: false,
+            want_audio: false,
             mute_host_audio: false,
             sync_clip_text: true,
             sync_clip_files: true,
@@ -903,13 +909,34 @@ impl Desktop {
         }
     }
 
-    fn subscribe_audio(&mut self) -> Result<()> {
-        let s = audio::subscribe_with_mute(self.audio.clone(), self.mute_host_audio);
+    fn subscribe_audio(&mut self, forward: bool) -> Result<()> {
+        let tx = if forward {
+            self.audio.clone()
+        } else {
+            tokio::sync::mpsc::channel(1).0
+        };
+        let s = audio::subscribe_with_mute(tx, self.mute_host_audio);
         // 别的会话已经在采集、并且正打不开：马上告诉这个控制端
-        if let Some(detail) = s.failure() {
+        if forward && let Some(detail) = s.failure() {
             self.out.send(&notice(Notice::AudioFailed { detail }))?;
         }
         self.sound = Some(s);
+        self.sound_forwarding = forward;
+        Ok(())
+    }
+
+    fn sync_audio_subscription(&mut self) -> Result<()> {
+        if self.want_audio || self.mute_host_audio {
+            if let Some(s) = &self.sound && self.sound_forwarding == self.want_audio {
+                s.set_mute_host(self.mute_host_audio);
+            } else {
+                self.sound = None;
+                self.subscribe_audio(self.want_audio)?;
+            }
+        } else {
+            self.sound = None;
+            self.sound_forwarding = false;
+        }
         Ok(())
     }
 
@@ -1128,10 +1155,9 @@ impl Platform for Desktop {
         } else {
             self.apply_view(view).await;
         }
+        self.want_audio = start.audio;
         self.mute_host_audio = start.mute_host_audio;
-        if start.audio {
-            self.subscribe_audio()?;
-        }
+        self.sync_audio_subscription()?;
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
@@ -1275,17 +1301,12 @@ impl Platform for Desktop {
                 }
             }
             Request::Audio(enabled) => {
-                if !enabled {
-                    self.sound = None;
-                } else if self.sound.is_none() {
-                    self.subscribe_audio()?;
-                }
+                self.want_audio = enabled;
+                self.sync_audio_subscription()?;
             }
             Request::MuteHostAudio(muted) => {
                 self.mute_host_audio = muted;
-                if let Some(s) = &self.sound {
-                    s.set_mute_host(muted);
-                }
+                self.sync_audio_subscription()?;
             }
             Request::ClipboardPolicy { text, files } => {
                 self.sync_clip_text = text;

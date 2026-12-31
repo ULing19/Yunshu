@@ -142,6 +142,16 @@ function Console() {
       const acc = store.get().account;
       if (pending && (!acc?.enabled || acc.loggedIn)) void openHostQrModal();
     });
+    // 托盘菜单点击"文件快传"或收到文件邀请时，直接切至主窗口内嵌「文件快传」页
+    const unDropPage = api.onOpenDropPage?.(() => {
+      void api.takeOpenDropPage?.();
+      const acc = store.get().account;
+      if (!acc?.enabled || acc.loggedIn) store.setNavPage("drop");
+    });
+    void api.takeOpenDropPage?.().then((pending) => {
+      const acc = store.get().account;
+      if (pending && (!acc?.enabled || acc.loggedIn)) store.setNavPage("drop");
+    });
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
@@ -198,7 +208,7 @@ function Console() {
     document.addEventListener("visibilitychange", onVisibilityChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     let unDropOffer: (() => void) | undefined;
-    if (IOS) {
+    if (api.kind === "desktop") {
       void import("@tauri-apps/api/event")
         .then(({ listen }) =>
           listen("scandrop-offer-available", () => {
@@ -215,6 +225,7 @@ function Console() {
     }
     return () => {
       unDropOffer?.();
+      unDropPage?.();
       unStatus();
       unOnline();
       unLang();

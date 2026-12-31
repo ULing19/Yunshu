@@ -33,11 +33,17 @@ const q = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "
 const seen = (code: string, name = `PC-${code}`) => ({ code, name, os: "Windows 11", resume: [1, 2, 3], quality: q });
 
 test("设备、最近连接和局域网发现按本机控制码或公钥过滤，保留同名设备", () => {
-  const local = { code: "482913", hostKey: "aabb" };
+  const local = { code: "482913", hostKey: "aabb", directAddrs: ["192.168.1.9:21118", "100.64.0.9:21118"] };
   const peer = { ...seen("731205", "iPhone"), hostKey: "bbcc" };
-  const records = [seen("482913"), { ...seen("10.0.0.1:7000", "iPhone"), hostKey: " AABB " }, peer];
+  const records = [
+    seen("482913"),
+    { ...seen("10.0.0.1:7000", "iPhone"), hostKey: " AABB " },
+    seen("192.168.1.9:21118", "LEOVO"),
+    seen("100.64.0.9:21118", "LEOVO"),
+    peer,
+  ];
   assert.deepEqual(remoteDevices(records, local), [peer]);
-  assert.equal(records.length, 3);
+  assert.equal(records.length, 5);
   assert.deepEqual(remoteDevices([{ hostKey: "aabb" }, { hostKey: "bbcc" }], local), [{ hostKey: "bbcc" }]);
   assert.equal(isSameDevice({ code: "482 913" }, local), true);
   assert.equal(isSameDevice({ code: "482-913" }, local), true);

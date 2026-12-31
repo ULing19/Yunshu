@@ -1047,7 +1047,7 @@ function ThisPcPanel({ onShowQr }: { onShowQr: () => void }) {
                 <button
                   type="button"
                   className="chip-btn accent"
-                  onClick={() => void api.scandrop?.openWindow().catch(() => {})}
+                  onClick={() => store.setNavPage("drop")}
                 >
                   <IconDrop size={12} />
                   <span>{t("hostCard.sendFiles")}</span>

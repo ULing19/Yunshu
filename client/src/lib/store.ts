@@ -662,11 +662,24 @@ export function useStore<T>(select: (s: State) => T): T {
 
 export function useRemoteHosts<T extends DeviceIdentity>(items: T[]): T[] {
   const iosHost = useStore((s) => s.iosHost);
-  const code = useStore((s) => s.tray?.hostCode);
+  const hostCode = useStore((s) => s.tray?.hostCode);
+  const hostKey = useStore((s) => s.tray?.hostKey);
+  const directAddrs = useStore((s) => s.tray?.directAddrs);
   return useMemo(() => {
-    const desktopHost = code == null ? null : { code: String(code).padStart(6, "0") };
-    return remoteDevices(items, IOS ? iosHost : desktopHost);
-  }, [items, iosHost, code]);
+    if (IOS) return remoteDevices(items, iosHost);
+    const hasIdentity =
+      hostCode != null ||
+      (typeof hostKey === "string" && hostKey.trim().length > 0) ||
+      (Array.isArray(directAddrs) && directAddrs.length > 0);
+    const desktopHost: DeviceIdentity | null = hasIdentity
+      ? {
+          code: hostCode == null ? null : String(hostCode).padStart(6, "0"),
+          hostKey: hostKey ?? null,
+          directAddrs: directAddrs ?? null,
+        }
+      : null;
+    return remoteDevices(items, desktopHost);
+  }, [items, iosHost, hostCode, hostKey, directAddrs]);
 }
 
 export function useRemoteDevices(): SavedDevice[] {

@@ -140,6 +140,9 @@ pub struct AppState {
     /// 从托盘菜单点击"本机配对二维码…"打开控制台时自动弹出本机配对二维码
     #[cfg(not(target_os = "ios"))]
     open_host_qr: AtomicBool,
+    /// 从托盘菜单或快传邀请打开控制台时自动切换至「文件快传」页
+    #[cfg(not(target_os = "ios"))]
+    open_drop_page: AtomicBool,
     /// 单实例锁：退出开始时立即释放，避免清理临时目录期间阻塞升级后刚拉起的新实例
     #[cfg(windows)]
     single_instance: Mutex<Option<single_instance::Guard>>,
@@ -530,7 +533,6 @@ fn set_lang_state(app: &AppHandle, state: &AppState, lang: Lang) -> LanguageChan
         let _ = window.set_title(&console_title());
     }
     let _ = app.emit_to(CONSOLE, "lang-changed", change);
-    let _ = app.emit_to(scandrop::WINDOW_LABEL, "lang-changed", change);
     // 总是通知状态循环刷新托盘菜单：勾选项被点击时系统会自动翻转勾选状态，需要重建菜单恢复
     state.hub.send_modify(|_| {});
     change
@@ -677,6 +679,16 @@ pub(crate) fn deactivate_authenticated_services(app: &AppHandle, auth_state: &ac
 }
 
 #[cfg(not(target_os = "ios"))]
+pub(crate) fn open_drop_in_console(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if app.get_webview_window(CONSOLE).is_none() || state.console_opening.load(Ordering::Acquire) {
+        state.open_drop_page.store(true, Ordering::Release);
+    }
+    set_mode(app, Mode::Controller);
+    let _ = app.emit_to(CONSOLE, "open-drop-page", ());
+}
+
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     if !account::is_authenticated_local()
         && !matches!(id, "quit" | "lang_zh" | "lang_en")
@@ -745,26 +757,9 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             let on = !app.state::<AppState>().hub.borrow().update.auto_check;
             set_update_prefs(app, None, Some(on));
         }
-        "toggle_scandrop_float" => {
-            let cur = config::drop_settings();
-            let next = !cur.scandrop_float_enabled;
-            let app_c = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = apply_drop_settings(
-                    &app_c,
-                    cur.scandrop_url,
-                    cur.scandrop_hotkey,
-                    next,
-                    cur.drop_temp_days,
-                )
-                .await;
-                app_c.state::<AppState>().hub.send_modify(|_| {});
-            });
-        }
+        "toggle_scandrop_float" => {}
         "scandrop" => {
-            if let Err(e) = scandrop::open_or_focus(app) {
-                warn!("can't open ScanDrop window: {e:#}");
-            }
+            open_drop_in_console(app);
         }
         "kick_all" | "new_code" => {
             let cmd = if id == "kick_all" {
@@ -982,6 +977,7 @@ struct TraySnapshot {
     scandrop_hotkey: String,
     direct_port: Option<u16>,
     direct_addrs: Vec<String>,
+    host_key: Option<String>,
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -1038,6 +1034,7 @@ fn build_tray_snapshot(st: &status::AppStatus) -> TraySnapshot {
         scandrop_hotkey: drop_cfg.scandrop_hotkey,
         direct_port: st.host.direct_port,
         direct_addrs: st.host.direct_addrs.clone(),
+        host_key: st.host.host_key.clone().or_else(config::host_public_key_hex),
     }
 }
 
@@ -1459,6 +1456,13 @@ fn take_open_host_qr(state: tauri::State<'_, AppState>) -> bool {
 }
 
 #[cfg(not(target_os = "ios"))]
+/// 读取并消费"从托盘菜单或快传邀请打开控制台时自动进入文件快传页"的标记
+#[tauri::command]
+fn take_open_drop_page(state: tauri::State<'_, AppState>) -> bool {
+    state.open_drop_page.swap(false, Ordering::AcqRel)
+}
+
+#[cfg(not(target_os = "ios"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HostShareInfo {
@@ -1697,14 +1701,8 @@ async fn set_theme_mode(app: AppHandle, window: tauri::WebviewWindow, mode: Stri
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.set_theme(wt);
     }
-    if let Some(w) = app.get_webview_window(scandrop::WINDOW_LABEL) {
-        let _ = w.set_theme(wt);
-    }
     if sender != CONSOLE {
         let _ = app.emit_to(CONSOLE, "theme-changed", &normalized);
-    }
-    if sender != scandrop::WINDOW_LABEL {
-        let _ = app.emit_to(scandrop::WINDOW_LABEL, "theme-changed", &normalized);
     }
 }
 
@@ -2723,6 +2721,7 @@ pub fn run() {
             server_gen: tokio::sync::watch::Sender::new(0),
             open_server_panel: AtomicBool::new(false),
             open_host_qr: AtomicBool::new(false),
+            open_drop_page: AtomicBool::new(false),
             #[cfg(windows)]
             single_instance: Mutex::new(None),
         })
@@ -2757,6 +2756,7 @@ pub fn run() {
             render_invite_qr_svg,
             take_open_server_panel,
             take_open_host_qr,
+            take_open_drop_page,
             host_share_info,
             update_status,
             update_check,
@@ -2870,10 +2870,7 @@ pub fn run() {
             start_account_verification(&handle);
             register_drop_hooks(&handle);
             drop_sink::spawn_temp_cleanup();
-            let drop_cfg = config::drop_settings();
-            if drop_cfg.scandrop_float_enabled {
-                register_scandrop_hotkey(&handle, &drop_cfg.scandrop_hotkey);
-            }
+            register_scandrop_hotkey(&handle, "");
             // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
             // Windows 由安装包停下这一份、装好后重新打开托盘
             let h = handle.clone();
@@ -3390,17 +3387,9 @@ pub(crate) fn push_to_remote_controllers_text(text: String) -> bool {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn register_scandrop_hotkey(app: &AppHandle, hotkey: &str) {
+fn register_scandrop_hotkey(app: &AppHandle, _hotkey: &str) {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    let trimmed = hotkey.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    if let Err(e) = gs.register(trimmed) {
-        warn!(hotkey = trimmed, "failed to register ScanDrop global shortcut: {e}");
-    }
+    let _ = app.global_shortcut().unregister_all();
 }
 
 async fn apply_drop_settings(

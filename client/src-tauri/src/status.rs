@@ -97,6 +97,9 @@ pub struct HostStatus {
     /// 本机可用于直连的地址（`ip:port`）
     #[serde(default)]
     pub direct_addrs: Vec<String>,
+    /// 本机作为被控端的端到端公钥（64 位十六进制），供控制端精准排除本机（含局域网/Tailscale 直连记录）
+    #[serde(default)]
+    pub host_key: Option<String>,
 }
 
 impl Default for HostStatus {
@@ -113,6 +116,7 @@ impl Default for HostStatus {
             prevent_sleep: None,
             direct_port: None,
             direct_addrs: Vec::new(),
+            host_key: None,
         }
     }
 }

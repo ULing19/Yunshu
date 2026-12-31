@@ -47,6 +47,8 @@ class DevicePreviewManager(private val app: AirhandApp) {
     private val reqSeq = AtomicInteger(100)
     private val watchGen = AtomicInteger(0)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val noPreviewUntil = ConcurrentHashMap<String, Long>()
+    private val cooldownUntil = ConcurrentHashMap<String, Long>()
     private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     val entries: StateFlow<Map<String, Entry>> = _entries.asStateFlow()
 
@@ -119,6 +121,8 @@ class DevicePreviewManager(private val app: AirhandApp) {
     fun clear() {
         generation++
         cancelPending()
+        noPreviewUntil.clear()
+        cooldownUntil.clear()
         lastWatchSignature = ""
         serverPresence = emptyMap()
         _entries.value = emptyMap()
@@ -206,9 +210,11 @@ class DevicePreviewManager(private val app: AirhandApp) {
                 val wasOfflineOrIdle = prev == null || prev.status == Status.IDLE || prev.status == Status.OFFLINE
                 putEntry(key, gen) { cur ->
                     val nextStatus = if (cur.status == Status.LOCKED) Status.LOCKED else Status.ONLINE
-                    cur.copy(status = nextStatus, updatedAtMs = if (cur.bitmap != null) cur.updatedAtMs else now)
+                    cur.copy(status = nextStatus, updatedAtMs = if (cur.updatedAtMs > 0L) cur.updatedAtMs else now)
                 }
-                if (wantThumbs && (wasOfflineOrIdle || prev?.bitmap == null)) {
+                val cooling = (cooldownUntil[key] ?: 0L) > now || (noPreviewUntil[key] ?: 0L) > now
+                val stale = prev == null || prev.updatedAtMs == 0L || now - prev.updatedAtMs >= TTL_MS
+                if (wantThumbs && !cooling && (wasOfflineOrIdle || stale)) {
                     scheduleOne(d, force = false)
                 }
             }
@@ -235,11 +241,13 @@ class DevicePreviewManager(private val app: AirhandApp) {
             return
         }
         val now = SystemClock.elapsedRealtime()
+        if ((cooldownUntil[key] ?: 0L) > now) return
+        if (!force && (noPreviewUntil[key] ?: 0L) > now) return
         val existing = _entries.value[key]
-        if (!force && existing != null && existing.bitmap != null && existing.updatedAtMs > 0L && now - existing.updatedAtMs < TTL_MS) {
+        if (!force && existing != null && existing.updatedAtMs > 0L && now - existing.updatedAtMs < TTL_MS) {
             return
         }
-        if (!force && existing != null && existing.status == Status.OFFLINE && existing.updatedAtMs > 0L && now - existing.updatedAtMs < TTL_MS) {
+        if (force && existing != null && existing.updatedAtMs > 0L && now - existing.updatedAtMs < MIN_FORCE_GAP_MS) {
             return
         }
         if (activeJobs[key]?.isActive == true) {
@@ -397,7 +405,14 @@ class DevicePreviewManager(private val app: AirhandApp) {
             if (!connected) {
                 val now = SystemClock.elapsedRealtime()
                 val nextStatus = when {
-                    terminalProblem in PAIRING_PROBLEMS -> Status.ONLINE
+                    terminalProblem == "rateLimited" -> {
+                        cooldownUntil[key] = now + RATE_LIMIT_COOLDOWN_MS
+                        Status.ONLINE
+                    }
+                    terminalProblem in PAIRING_PROBLEMS -> {
+                        noPreviewUntil[key] = now + NO_PREVIEW_TTL_MS
+                        Status.ONLINE
+                    }
                     waitingHost || terminalProblem in OFFLINE_PROBLEMS -> Status.OFFLINE
                     serverPresence[codeNum] == true -> Status.ONLINE
                     else -> Status.OFFLINE
@@ -412,8 +427,10 @@ class DevicePreviewManager(private val app: AirhandApp) {
                 delay(40L)
             }
             if (temp.hello.value?.supportsPreview == true) {
+                noPreviewUntil.remove(key)
                 applySnapshot(key, gen, fetchSnapshot(temp))
             } else {
+                noPreviewUntil[key] = SystemClock.elapsedRealtime() + NO_PREVIEW_TTL_MS
                 putEntry(key, gen) { it.copy(status = Status.ONLINE, updatedAtMs = SystemClock.elapsedRealtime()) }
             }
         } catch (_: Exception) {
@@ -425,9 +442,12 @@ class DevicePreviewManager(private val app: AirhandApp) {
     }
 
     companion object {
-        private const val MAX_CONCURRENCY = 2
+        private const val MAX_CONCURRENCY = 1
         private const val MAX_WATCHED = 128
-        private const val TTL_MS = 45_000L
+        private const val TTL_MS = 120_000L
+        private const val NO_PREVIEW_TTL_MS = 300_000L
+        private const val RATE_LIMIT_COOLDOWN_MS = 95_000L
+        private const val MIN_FORCE_GAP_MS = 12_000L
         private const val CONNECT_TIMEOUT_MS = 7_000L
         private const val SNAPSHOT_TIMEOUT_MS = 4_500L
         private val PAIRING_PROBLEMS = setOf("pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged")

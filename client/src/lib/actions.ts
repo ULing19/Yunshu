@@ -1,5 +1,6 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
 import { api, toProblem, type AccountState, type HostShareInfo, type PowerAction, type QualitySettings, type SavedDevice, type SessionEvent, type SyncActionResult, type VirtualDisplaySpec, type WebDavApi, type WebDavConfig } from "./api";
+import { pausePreviewsForConnect } from "./devicePreview";
 import * as devices from "./devices";
 import { invoke } from "@tauri-apps/api/core";
 import { IOS } from "./ios";
@@ -219,6 +220,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   // A key from discovery is a lookup hint. Only a saved, verified key may pin a peer.
   const saved = st.devices.find((d) => d.code === target)
     ?? st.devices.find((d) => devices.isSameDevice(d, { code: target, hostKey: opts.hostKey }));
+  pausePreviewsForConnect(target, opts.hostKey ?? saved?.hostKey);
   const dup = st.sessions.find((s) => devices.isSameDevice(s, { code: target, hostKey: saved?.hostKey }));
   if (dup) {
     if (opts.viewOnly !== undefined) dup.setViewOnly(opts.viewOnly);

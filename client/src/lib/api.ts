@@ -851,6 +851,7 @@ export interface TraySnapshot {
   scandropHotkey?: string;
   directPort?: number | null;
   directAddrs?: string[];
+  hostKey?: string | null;
 }
 
 export interface TrayApi {
@@ -1017,6 +1018,10 @@ export interface Backend {
   readonly onOpenHostQr?: (cb: () => void) => () => void;
   /** 读取并消费打开控制台前是否从托盘请求了弹出本机配对二维码 */
   readonly takeOpenHostQr?: () => Promise<boolean>;
+  /** 托盘菜单或快传邀请通知界面直接切至「文件快传」页（只有桌面版） */
+  readonly onOpenDropPage?: (cb: () => void) => () => void;
+  /** 读取并消费打开控制台前是否请求了直接进入「文件快传」页 */
+  readonly takeOpenDropPage?: () => Promise<boolean>;
   /** 获取本机作为被控端的配对信息（用于生成设备配对二维码） */
   readonly hostShareInfo?: () => Promise<HostShareInfo>;
   /** 独立文件快传悬浮窗开关与控制（只有桌面版） */

@@ -3328,7 +3328,7 @@ private fun DropCategoryPage(session: RemoteSession) {
             is AirhandInvite.ScanDropRoom -> {
                 airhandApp.scandrop.joinScannedRoom(inv) { error ->
                     if (error == null) channel = 1
-                    val message = error ?: ctx.getString(R.string.scandrop_joined_notice, inv.roomId)
+                    val message = error ?: ctx.getString(R.string.scandrop_joined_notice)
                     android.widget.Toast.makeText(ctx, message, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
@@ -3547,13 +3547,13 @@ private fun DropCategoryPage(session: RemoteSession) {
                                 R.string.scandrop_status_connected,
                                 dropState.peerName ?: "${dropState.peerCount}",
                             )
-                            dropState.wsConnected -> stringResource(R.string.scandrop_status_waiting, dropState.roomId)
+                            dropState.wsConnected -> stringResource(R.string.scandrop_status_waiting)
                             else -> stringResource(R.string.scandrop_status_connecting)
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(sdStatus, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (dropState.baseUrl.isNotBlank()) {
+                                if (!BuildConfig.LOCK_SERVERS && dropState.baseUrl.isNotBlank()) {
                                     Text(
                                         dropState.baseUrl,
                                         style = MaterialTheme.typography.bodySmall,
